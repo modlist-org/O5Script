@@ -31,7 +31,7 @@ public sealed class Lexer {
                 while (_pos < _len && (char.IsLetterOrDigit(_src[_pos]) || _src[_pos] == '_')) {
                     _pos++;
                 }
-                string tagName = _src[idStart.._pos];
+                string tagName = _src.Substring(idStart, _pos - idStart);
                 tokens.Add(new Token(TokenType.HostTag, tagName, start, _pos - start));
                 continue;
             }
@@ -176,7 +176,7 @@ public sealed class Lexer {
 
             if (c == '{') {
                 hasInterpolation = true;
-                if (sb.Length > 0 || tokens.Count == 0 || tokens[^1].Type != TokenType.Plus) {
+                if (sb.Length > 0 || tokens.Count == 0 || tokens[tokens.Count - 1].Type != TokenType.Plus) {
                     tokens.Add(new Token(TokenType.String, sb.ToString(), strStart, _pos - strStart));
                     tokens.Add(new Token(TokenType.Plus, "+", _pos, 1));
                     sb.Clear();
@@ -196,7 +196,7 @@ public sealed class Lexer {
                     _pos++;
                 }
 
-                string innerSrc = _src[innerStart.._pos];
+                string innerSrc = _src.Substring(innerStart, _pos - innerStart);
                 if (_pos < _len && _src[_pos] == '}') _pos++;
 
                 var innerLexer = new Lexer(innerSrc);
@@ -231,7 +231,7 @@ public sealed class Lexer {
 
         if (!hasInterpolation || sb.Length > 0) {
             tokens.Add(new Token(TokenType.String, sb.ToString(), strStart, _pos - strStart));
-        } else if (hasInterpolation && tokens.Count > 0 && tokens[^1].Type == TokenType.Plus) {
+        } else if (hasInterpolation && tokens.Count > 0 && tokens[tokens.Count - 1].Type == TokenType.Plus) {
             tokens.Add(new Token(TokenType.String, string.Empty, _pos, 0));
         }
     }
@@ -245,7 +245,7 @@ public sealed class Lexer {
             while (_pos < _len && char.IsDigit(_src[_pos])) _pos++;
         }
 
-        string text = _src[start.._pos];
+        string text = _src.Substring(start, _pos - start);
         double val = double.Parse(text, CultureInfo.InvariantCulture);
         return new Token(TokenType.Number, text, start, _pos - start, val);
     }
@@ -256,7 +256,7 @@ public sealed class Lexer {
             _pos++;
         }
 
-        string text = _src[start.._pos];
+        string text = _src.Substring(start, _pos - start);
         TokenType type = text switch {
             "let" => TokenType.Let,
             "sta" => TokenType.Sta,

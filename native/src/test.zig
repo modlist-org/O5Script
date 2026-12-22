@@ -2,6 +2,12 @@ const std = @import("std");
 const compiler = @import("compiler.zig");
 const vm = @import("vm.zig");
 
+test {
+    _ = @import("regression_test.zig");
+    _ = @import("jit_test.zig");
+    _ = @import("abi_test.zig");
+}
+
 test "basic arithmetic" {
     const allocator = std.testing.allocator;
     const prog = try compiler.compileSource("1 + 2 * 3", allocator);

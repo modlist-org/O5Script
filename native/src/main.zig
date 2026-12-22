@@ -48,12 +48,16 @@ fn readFile(allocator: std.mem.Allocator, path: []const u8) ?[]const u8 {
     defer c_close(fd);
 
     var buf = allocator.alloc(u8, 65536) catch return null;
-    const n = c_read(fd, buf.ptr, buf.len);
-    if (n <= 0) {
-        allocator.free(buf);
-        return null;
+    var len: usize = 0;
+    while (true) {
+        if (len == buf.len) buf = allocator.realloc(buf, buf.len * 2) catch break;
+        const n = c_read(fd, buf[len..].ptr, buf.len - len);
+        if (n < 0) break;
+        if (n == 0) return allocator.realloc(buf, len) catch buf;
+        len += @intCast(n);
     }
-    return buf[0..@intCast(n)];
+    allocator.free(buf);
+    return null;
 }
 
 fn printResult(res: vm.Value) void {
@@ -83,8 +87,12 @@ const max_in_retries: usize = 64;
 /// Run with Dbg.in support: on InputEmpty, snapshot-restore state, read one
 /// stdin line (blocking, CLI only), feed it, and rerun for exact-once semantics.
 fn runWithInput(prog: *vm.Prog, entry_ip: usize, allocator: std.mem.Allocator) vm.EvalError!vm.Value {
-    const saved_state = allocator.dupe(vm.Value, prog.state_slots) catch null;
-    defer if (saved_state) |s| allocator.free(s);
+    const saved_state = try allocator.dupe(vm.Value, prog.state_slots);
+    defer allocator.free(saved_state);
+    // String states point into state_strs, so both are restored together.
+    const saved_strs = try allocator.dupe(u8, prog.state_strs);
+    defer allocator.free(saved_strs);
+    const saved_bank = prog.state_bank;
     var in_buf: [256]u8 = undefined;
     var retries: usize = 0;
     while (true) {
@@ -92,7 +100,9 @@ fn runWithInput(prog: *vm.Prog, entry_ip: usize, allocator: std.mem.Allocator) v
             if (err != error.InputEmpty) return err;
             if (retries >= max_in_retries) return err;
             retries += 1;
-            if (saved_state) |s| @memcpy(prog.state_slots, s);
+            @memcpy(prog.state_slots, saved_state);
+            @memcpy(prog.state_strs, saved_strs);
+            prog.state_bank = saved_bank;
             std.debug.print("in> ", .{});
             const n = c_read(0, in_buf[0..].ptr, in_buf.len);
             if (n <= 0) return err;
@@ -124,14 +134,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
                 source = code;
             }
         } else if (std.mem.endsWith(u8, arg, ".o5s")) {
-            if (readFile(allocator, arg)) |content| {
-                source = content;
-                file_buffer = content;
-            }
+            source = readFile(allocator, arg) orelse {
+                std.debug.print("Cannot read {s}\n", .{arg});
+                return;
+            };
+            file_buffer = source;
         }
 
         const prog = compiler.compileSource(source, allocator) catch |err| {
-            std.debug.print("Compile error: {}\n", .{err});
+            std.debug.print("Compile error: line {d}: {}\n", .{ compiler.last_diagnostic.line, err });
             return;
         };
         defer prog.deinit();

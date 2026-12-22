@@ -260,7 +260,7 @@ public class O5ScriptEngineTests {
         }
         bad(1, 2)
         """;
-        Assert.Throws<InvalidOperationException>(() => O5ScriptEngine.Compile(badSrc));
+        Assert.ThrowsAny<InvalidOperationException>(() => O5ScriptEngine.Compile(badSrc));
     }
 
     [Fact]
@@ -449,5 +449,110 @@ public class O5ScriptEngineTests {
         Assert.Equal("-0", num.ExecuteString([-0.0]));
         Assert.Equal("0", num.ExecuteString([0.0]));
         Assert.Equal(O5Value.FromStr("same").ToString(), "same");
+    }
+
+    [Fact]
+    public void Compile_Error_Has_Name_And_Line() {
+        var e = Assert.Throws<O5CompileException>(() => O5ScriptEngine.Compile("let a = 1;\nlet b = nope;\n"));
+        Assert.Equal("UndefinedVariable", e.Error);
+        Assert.Equal(2, e.Line);
+    }
+
+    [Fact]
+    public void Failed_Run_Is_Distinguishable_From_A_Real_Zero() {
+        using var ok = O5ScriptEngine.Compile("0");
+        Assert.Equal(O5Value.Zero, ok.Execute());
+        Assert.Equal(O5RunStatus.Ok, ok.LastStatus);
+
+        using var bad = O5ScriptEngine.Compile("let a = [1]; a[#I]");
+        Assert.Equal(O5Value.Zero, bad.Execute([5.0]));
+        Assert.Equal(O5RunStatus.OutOfBounds, bad.LastStatus);
+        Assert.True(double.IsNaN(bad.ExecuteNum([5.0])));
+        Assert.Equal(1.0, bad.ExecuteNum([0.0]));
+        Assert.Equal(O5RunStatus.Ok, bad.LastStatus);
+
+        using var endless = O5ScriptEngine.Compile("lop tru { 1; } 0");
+        Assert.True(double.IsNaN(endless.ExecuteNum()));
+        Assert.Equal(O5RunStatus.StepLimitExceeded, endless.LastStatus);
+    }
+
+    [Fact]
+    public void Empty_String_Result_Stays_A_String() {
+        using var program = O5ScriptEngine.Compile("tag T => ''; \"\"".Replace("''", "\"\""));
+        Assert.Equal(O5Type.Str, program.Execute().Type);
+        Assert.Equal("", program.ExecuteString());
+        Assert.Equal("", program.EvalTagString(0));
+        Assert.Equal(O5RunStatus.Ok, program.LastStatus);
+    }
+
+    [Fact]
+    public void Tag_Index_And_Name_Agree_And_Bad_Ones_Fail() {
+        using var program = O5ScriptEngine.Compile("tag N => #A * 2; tag S => \"v{#A}\"; 9");
+        Assert.Equal(6.0, program.EvalTagNum(0, [3.0]));
+        Assert.Equal(6.0, program.EvalTagNum("N", [3.0]));
+        Assert.Equal("v3", program.EvalTagString(1, [3.0]));
+        Assert.Equal("v3", program.EvalTag("S", [3.0]).Str);
+        // One past the last tag must not fall through to the main program.
+        foreach (int index in new[] { -1, 2, 99 }) {
+            Assert.True(double.IsNaN(program.EvalTagNum(index, [3.0])));
+            Assert.Equal(O5RunStatus.Invalid, program.LastStatus);
+        }
+        Assert.True(double.IsNaN(program.EvalTagNum("Missing")));
+    }
+
+    [Fact]
+    public void Two_Interpolated_Host_Tags_Keep_Their_Own_Slots() {
+        using var program = O5ScriptEngine.Compile("\"{#Aaa} {#Bbb}\"");
+        Assert.Equal(["Aaa", "Bbb"], program.HostTags);
+        Assert.Equal("1 2", program.ExecuteString([1.0, 2.0]));
+    }
+
+    [Fact]
+    public void String_State_Survives_Other_Programs_And_Reset() {
+        using var program = O5ScriptEngine.Compile("sta s = \"\"; s = s + \"x\"; s");
+        using var other = O5ScriptEngine.Compile("\"yyyyyyyyyyyyyyyy\" + #A");
+        Assert.Equal("x", program.ExecuteString());
+        other.ExecuteString([1.0]);
+        Assert.Equal("xx", program.ExecuteString());
+        program.ResetState();
+        Assert.Equal("x", program.ExecuteString());
+    }
+
+    [Fact]
+    public void Disposed_Program_Returns_Invalid() {
+        var program = O5ScriptEngine.Compile("tag T => 1; 2");
+        program.Dispose();
+        program.Dispose();
+        program.ResetState();
+        Assert.False(program.IsValid);
+        Assert.True(double.IsNaN(program.ExecuteNum()));
+        Assert.Equal(O5RunStatus.Invalid, program.LastStatus);
+        Assert.Equal("", program.EvalTagString(0));
+    }
+
+    [Fact]
+    public void Concurrent_Runs_And_Dispose_Are_Safe() {
+        for (int round = 0; round < 50; round++) {
+            var program = O5ScriptEngine.Compile("sta s = \"\"; s = \"v{#A}\"; s + s");
+            Parallel.For(0, 8, worker => {
+                for (int i = 0; i < 200; i++) {
+                    if (worker == 0 && i == 100) program.Dispose();
+                    string text = program.ExecuteString([worker]);
+                    Assert.True(text == $"v{worker}v{worker}" || text == "", text);
+                }
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData(300, "a")]
+    [InlineData(200, "\uD55C")]
+    public void Debug_Input_Is_Cut_At_A_Character_Boundary(int count, string unit) {
+        string line = string.Concat(Enumerable.Repeat(unit, count));
+        int taken = O5ScriptEngine.FeedDebugInput(line);
+        string got = O5ScriptEngine.EvalString("con Dbg = @(\"std.dbg\"); Dbg.in()");
+        Assert.StartsWith(got, line);
+        Assert.Equal(count == 300 ? 256 : 255, taken);
+        Assert.Equal(taken, System.Text.Encoding.UTF8.GetByteCount(got));
     }
 }

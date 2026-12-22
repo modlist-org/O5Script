@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
         .strip = true,
+        .omit_frame_pointer = optimize != .debug,
     });
 
     const lib = b.addLibrary(.{
@@ -26,6 +27,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
         .strip = true,
+        .omit_frame_pointer = optimize != .debug,
     });
     const exe = b.addExecutable(.{
         .name = "o5s",
@@ -41,6 +43,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .ReleaseFast,
             .link_libc = true,
+            .omit_frame_pointer = true,
         }),
         .use_llvm = true,
     });

@@ -8,7 +8,8 @@ O5Script is an ultra-fast, zero-allocation, Turing-complete compiled scripting l
 
 ### Types
 - `num`: 64-bit IEEE 754 floating point number (`f64`). Standard number type.
-- `str`: String type for text, labels, and formatting.
+- `str`: String type for text, labels, and formatting. Every double-quoted
+  string is `str`, including `"{5}"`.
 - Type annotations are optional (inferred by default) but can be explicitly annotated:
   ```o5s
   let a: num = 10;
@@ -19,6 +20,17 @@ O5Script is an ultra-fast, zero-allocation, Turing-complete compiled scripting l
 - `let <ident>[: <type>] = <expr>;`: Local variable (valid only within current tick/scope).
 - `sta <ident>[: <type>] = <expr>;`: Persistent state variable (retains its value across frames/ticks).
 - `con <ident>[: <type>] = <expr>;`: Compile-time constant (constant folded).
+  A `con` whose value is not constant (`con k = #A;`) is a read-only local.
+
+**`sta` initializers** run once, before the first use after compile or
+`resetState`. Constant ones are stored in the program; others (`sta s = #A;`)
+are evaluated the first time the declaration is reached. `sta` supports `num`,
+`str`, arrays and structs. State belongs to the program and survives runtime
+errors.
+
+**Scope**: functions and tags have their own frame. They see `sta` variables,
+top-level constant `con`s, `enm`s, other functions, and their own locals. A
+top-level `let` or non-constant `con` is `UndefinedVariable` there.
 
 ---
 
@@ -52,6 +64,7 @@ O5Script is an ultra-fast, zero-allocation, Turing-complete compiled scripting l
     lop 1..=20 { ... }
     lop |i| 1..=20 { ... }  // captures loop index 'i' (1 to 20)
     ```
+- The range limit is evaluated once. Loop variables exist only inside the loop.
 - Loop control:
   - `out`: Loop break (escape current loop).
   - `skp`: Loop continue (skip to next iteration).
@@ -90,7 +103,8 @@ O5Script is an ultra-fast, zero-allocation, Turing-complete compiled scripting l
   ```
 
 ### Tag Registration (`tag`)
-Registers tags directly for the Overlayer engine:
+Registers tags directly for the Overlayer engine (at most 64 per program).
+Declaring a function or tag name twice is a compile error:
 - Direct delegate / function mapping:
   ```o5s
   tag Moon_CRot => rot;
@@ -102,6 +116,23 @@ Registers tags directly for the Overlayer engine:
       rot + diff * 0.5
   }
   ```
+
+### Result Types
+Every tag has a result type the host can read before running it: `num`, `str`,
+or dynamic when it depends on the run. It is inferred from the values the tag
+can return, looking through functions, `ret`, ternaries, branches and `jmp`:
+```o5s
+tag Speed => #CurBpm * 2;                          // num
+tag Label => #CurBpm > 300 ? "FAST" : "NORMAL";    // str
+tag Mixed => #CurBpm > 300 ? "FAST" : 0;           // dynamic
+```
+- A `jmp` without a `_` arm yields `0` when nothing matches, so one with string
+  arms is dynamic.
+- Unannotated parameters are dynamic. `fun f(n) => n;` returns dynamic, while
+  `fun f(n: num) => n;` returns `num`.
+- An unannotated function whose returns all have one type is treated as
+  declared with it, so `fun f() => "x"; f() * 2` is `TypeMismatch`.
+- A run that breaks the result type fails with `InvalidType`.
 
 ---
 
@@ -115,6 +146,8 @@ Registers tags directly for the Overlayer engine:
       speed > 300 ? "FAST" : "NORMAL"
   }
   ```
+- **Branches**: when `if`/`lf`/`el` or a statement-form `jmp` is the last item of
+  a block and every branch ends in a value, that value is the block's value.
 - **Explicit `ret`**:
   `ret <expr>;` is supported for early return from functions or blocks.
 
@@ -124,8 +157,11 @@ Registers tags directly for the Overlayer engine:
   - Strings are strictly non-heap, bounded by a compile-time and runtime limit of 256 bytes (`max_str_len = 256`).
   - Literal strings exceeding 256 bytes fail with compile error `StringLiteralTooLong`.
   - Dynamic string concatenation exceeding 256 bytes fails with runtime error `StringTooLong`.
-- **Host Tag Strings**:
-  - Host strings (e.g. `#SongTitle`, `#Artist`) are passed as zero-copy 16-byte Fat Pointers (`str_ptr` + `str_len`). Zero allocations, zero copies, O(1) pointer reference.
+- **Host Tag Types**: the host declares each host tag as `num`, `str` or
+  dynamic (either, decided per run) when it compiles the script. Tags it does
+  not declare are `num`. Misusing a declared type is a compile error
+  (`#SongTitle * 2` is `TypeMismatch`). A host value of the wrong type fails the
+  run with `InvalidType`, one over 256 bytes with `StringTooLong`.
 - String concatenation with `+` is supported (`"BPM: " + #CurBpm`).
 - Embedded string interpolation:
   ```o5s
@@ -292,6 +328,8 @@ Arrays are allocated purely as contiguous stack slots in the VM frame with zero 
   - Dynamic out-of-bounds index: runtime error (`OutOfBounds` trap).
 
 ### Length Property (`.len`)
+- Arrays are not values: only elements, `.len` and `lop` may use one. A bare
+  literal or a partial index (`m[0]` of a 2D array) is `DimensionMismatch`.
 - Compile-time folded zero-cost length access:
   ```o5s
   let len = a.len;       // 3
@@ -477,6 +515,10 @@ let c = |a|;   // Deep copy
 c.x = 0;       // a.x remains 99
 ```
 
+Which struct a name refers to is fixed at compile time, so rebinding it inside
+a nested scope (`if c { r = b; }`) is a `LifetimeError`. Passing a value of the
+wrong struct type to a function is `TypeMismatch`.
+
 ### Function Parameter Passing
 - Pass-by-reference (default):
   ```o5s
@@ -563,13 +605,45 @@ $loop_end
 
 ---
 
-## 13. Performance & Architecture
+## 13. Limits & Errors
 
-- **Portable Interpreter**: The VM (`native/src/vm.zig`) is plain Zig compiled through the LLVM backend (`use_llvm = true`), so it builds on any LLVM target (x86_64, arm64, ...).
-- **Zero Heap / Zero GC**: All local variables, arrays, structs, and strings reside on contiguous stack memory or fixed buffers.
-- **Micro-benchmark Comparison (AMD/Intel x86_64)**:
-  - 100M Loop: **O5Script 209 ms** vs **Native Zig 212 ms** (O5Script is ~1% faster due to direct register-fused loop step).
-  - 10M Struct Method Calls: **O5Script 61 ms** vs **Native Zig 20 ms** (~3x of native C/Zig).
-  - Recursive Fib(35) [29.8M call frames]: **O5Script 153 ms** vs **Native Zig 14 ms** (Python ~1800 ms, LuaJIT Interpreter ~550 ms).
+| Limit | Value | When exceeded |
+| :--- | :--- | :--- |
+| Instructions per run | 1,000,000 | `StepLimitExceeded` |
+| One string | 256 bytes | `StringTooLong` / `StringLiteralTooLong` |
+| Strings built per run | 64 KB | `OutOfMemory` |
+| Expression/block nesting | 128 | `NestingTooDeep` |
+| Tags per program | 64 | `TooManyTags` |
+| Host tags per program | 128 | `TooManyHostTags` |
+| Live programs per process | 1024 | `TooManyPrograms` |
 
+`o5s_last_error` (C#: `O5CompileException.Error` / `.Line`) reports the compile
+error name and source line. The run functions return `0` or a negative code (C#:
+`O5ScriptProgram.LastStatus`). One program must not run on two threads at once;
+the C# wrapper serializes this. The RNG and the `Std.Dbg` buffers are per thread
+and shared by all programs.
 
+### Native ABI (version 3)
+Hosts check `o5s_abi_version()` before anything else.
+
+| Function | Purpose |
+| :--- | :--- |
+| `o5s_compile(src, len, host_types, count)` | Compiles. `host_types` has one byte per host tag in order of first appearance: `0` num, `1` str, `2` dynamic. Tags past `count` are num |
+| `o5s_run`, `o5s_run_tag` | Runs with `f64` host values |
+| `o5s_run_values`, `o5s_run_tag_values` | Runs with `O5Result` host values, numbers and strings mixed. Strings are only read during the call |
+| `o5s_tag_type(h, tag)` | Result type of a tag, with the codes above. `-1` when there is no such tag |
+| `o5s_tag_uses_host(h, tag, host)` | `1` when the tag may read the host tag, so the host can skip fetching the others. `tag` = tag count asks about the main program |
+| `o5s_set_step_limit(h, limit)` | Instructions per run, up to the built-in limit. `0` restores it |
+
+A string result stays valid until the next run on the same thread.
+
+---
+
+## 14. Performance & Architecture
+
+- **Interpreter**: `native/src/vm.zig` defines what every program does, on any LLVM target. Each op is a function that tail-calls the next.
+- **JIT**: on x86-64, `native/src/jit.zig` compiles a program on its third run. `flow.zig` first inlines small functions and works out the type and constant value of every slot; numbers then live in registers. The code only covers the common case: when a bounds check, a type or a limit would fail, it hands its exact state to the interpreter, which raises the error.
+- **Same Results**: both engines give the same values, errors, state, random numbers and step counts. `jit_test.zig` compares them on random programs.
+- **Zero Heap / Zero GC**: runs never allocate. Locals, arrays, structs and strings live in fixed per-thread buffers. Only compiling allocates.
+- **Executable Memory**: pages are written first and then made executable, never both at once. If the system refuses, the program stays interpreted.
+- **Measurements**: see the README.

@@ -2,6 +2,8 @@
 
 Ultra-fast, zero-allocation, compiled scripting language designed for in-game HUDs, real-time math expressions, and state evaluation.
 
+**Documentation:** [Overview](docs/overview.md) · [Language guide](docs/language-guide.md) · [Standard library](docs/standard-library.md) · [Tags and hosts](docs/tags-and-hosts.md) · [Examples](docs/examples.md) · [Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
+
 ---
 
 ## Features
@@ -24,24 +26,36 @@ Ultra-fast, zero-allocation, compiled scripting language designed for in-game HU
 - **Tag Direct Binding**:
   - Function delegate: `tag Name => Func;`
   - Block tags: `tag Name => { ... }` (implicit return of last expression)
+  - Number and string host tags (`#CurBpm`, `#Title`), and a known result type per tag.
 - **Zero Pollution**: No global built-in functions. Modules imported at compile time via `@("std")` and `@("std.mat")`.
 - **Cross-Platform Dual Runtime**:
-  - Native Zig execution engine (`libo5script.so` / `o5script.dll`) + standalone CLI (`o5s`).
+  - Native Zig execution engine (`libo5script.so` / `libo5script.dll`) + standalone CLI (`o5s`).
   - High-performance C# / .NET bindings (`O5ScriptEngine`).
 
 ---
 
 ## Performance
 
-Tested on Linux x86_64 against native Zig compiled with `-OReleaseFast` (LLVM -O3):
+A program is interpreted at first. On x86-64 (Linux, Windows, macOS) it is
+compiled to machine code on its third run, which takes about 6 µs for a small
+script. Elsewhere, and for the few programs the JIT refuses, it stays
+interpreted with the same results.
 
-| Benchmark | Native Zig (`-OReleaseFast`) | O5Script (Direct-VM) | Relative Speed |
-| :--- | :--- | :--- | :--- |
-| **100M Loop Counter** | 212.2 ms | **209.2 ms** | **~1.0x (Equal / 1% faster)** |
-| **10M Struct Method Invocations** | 20.9 ms | **61.5 ms** | **~2.9x of Native** |
-| **Recursive Fib(35) [29.8M calls]** | 14.1 ms | **153.6 ms** | **~10.9x of Native** |
+Time per run, Linux x86-64:
 
-> *Note: For comparison on Fib(35), standard Python takes ~1,800 ms (12x slower than O5Script) and LuaJIT Interpreter takes ~550 ms (3.5x slower).*
+| Workload | Interpreter before | Now |
+| :--- | ---: | ---: |
+| `#Acc * 2 + #Combo / 10` | 35.2 ns | 7.6 ns |
+| Loop, 10,000 iterations | 135.1 µs | 5.8 µs |
+| Loop with branches and `%`, 10,000 iterations | 387.8 µs | 12.7 µs |
+| `fib(20)`, 21,891 calls | 250.6 µs | 20.3 µs |
+| 5,000 struct method calls | 93.5 µs | 2.8 µs |
+| `"BPM {#Bpm} \| {#Acc}% \| x{#Combo}"` | 106.1 ns | 78.9 ns |
+| C# `EvalTag`, number | 59.7 ns | 13.9 ns |
+| C# `EvalTag`, unchanged text | 87.3 ns | 59.7 ns |
+
+Reproduce with `(cd native && zig build bench)` and
+`dotnet run -c Release --project tests/O5Script.Bench`.
 
 ---
 
@@ -116,6 +130,42 @@ o5s -e "let s = 0; lop |i| 0..=10 { s += i; } s"
 
 # REPL mode
 o5s
+```
+
+---
+
+## Embedding in C#
+
+```csharp
+using var program = O5ScriptEngine.Compile("sta n = 0; n += #Step; n");
+// program.HostTags is ["Step"]; pass values in that order.
+double value = program.ExecuteNum([2.0]);
+if (program.LastStatus != O5RunStatus.Ok) { /* value is NaN */ }
+```
+
+`Compile` throws `O5CompileException` with the error name and line.
+
+To use string host tags, say what each one holds:
+
+```csharp
+using var program = O5ScriptEngine.Compile(
+    "tag Label => \"{#Title} @ {#Bpm}\"; 0",
+    name => name == "Title" ? O5StaticType.Str : O5StaticType.Num);
+O5Value[] host = [new O5Value("Song"), new O5Value(180)];
+O5Value label = program.EvalTag(0, host, out O5RunStatus status); // "Song @ 180"
+// program.TagTypes[0] is Str; program.TagUsesHost(0, 1) is true.
+```
+
+The native library ships as `libo5script.so` / `libo5script.dll`. Keep that name
+next to `O5Script.dll`: `o5script.dll` would be the same file on Windows.
+
+## Build & Test
+
+```bash
+(cd native && zig build test)              # compiler, VM, JIT, fuzz tests
+./native/build.sh                          # Linux/macOS host, copied into runtimes/
+./native/build.sh x86_64-windows-gnu       # Windows, cross-compiled
+dotnet test tests/O5Script.Tests           # needs the native library above
 ```
 
 ---

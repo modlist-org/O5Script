@@ -5,6 +5,7 @@ const compiler = @import("compiler.zig");
 
 pub const Value = types.Value;
 pub const O5Result = types.O5Result;
+pub const O5HostValue = types.O5HostValue;
 pub const Prog = vm.Prog;
 
 const max_slots: usize = 1024;
@@ -24,7 +25,7 @@ const SpinLock = struct {
 };
 
 var prog_lock: SpinLock = .{};
-var prog_slots: [max_slots]?*Prog = std.mem.zeroes([max_slots]?*Prog);
+var prog_slots: [max_slots]std.atomic.Value(?*Prog) = @splat(.init(null));
 var prog_free: [max_slots]u16 = undefined;
 var prog_free_count: usize = 0;
 
@@ -39,7 +40,7 @@ fn progAlloc(prog: *Prog) ?u16 {
     } else {
         var k: usize = 0;
         while (k < max_slots) : (k += 1) {
-            if (prog_slots[k] == null) {
+            if (prog_slots[k].load(.monotonic) == null) {
                 idx = @intCast(k);
                 break;
             }
@@ -47,37 +48,57 @@ fn progAlloc(prog: *Prog) ?u16 {
     }
 
     if (idx) |v| {
-        prog_slots[v] = prog;
+        prog_slots[v].store(prog, .release);
         return v;
     }
     return null;
 }
 
-fn progGet(h: i64) ?*Prog {
-    if (h <= 0 or h > max_slots) return null;
-    prog_lock.lock();
-    defer prog_lock.unlock();
-    return prog_slots[@intCast(h - 1)];
+/// Lock-free: the lock only guards allocating and freeing slots, and hosts must
+/// not free a program they are still using.
+inline fn progGet(h: i64) ?*Prog {
+    const idx = @as(u64, @bitCast(h)) -% 1;
+    if (idx >= max_slots) return null;
+    return prog_slots[@intCast(idx)].load(.acquire);
 }
 
-export fn o5s_compile(src: [*]const u8, len: usize) i64 {
+/// Bumped when an export changes shape; hosts check it to reject stale binaries.
+pub export fn o5s_abi_version() u32 {
+    return 3;
+}
+
+/// Name and 1-based line of this thread's last o5s_compile failure.
+/// Returns bytes copied, 0 when the last compile succeeded.
+pub export fn o5s_last_error(out_buf: [*]u8, max_buf: usize, out_line: *u32) usize {
+    const d = compiler.last_diagnostic;
+    out_line.* = d.line;
+    const name = if (d.err) |err| @errorName(err) else return 0;
+    const len = @min(name.len, max_buf);
+    @memcpy(out_buf[0..len], name[0..len]);
+    return len;
+}
+
+/// `host_types` holds one code per host tag in order of first appearance: 0 num,
+/// 1 str, 2 dynamic (either, decided per run). Tags past the end are num.
+pub export fn o5s_compile(src: [*]const u8, len: usize, host_types: ?[*]const u8, host_type_count: usize) i64 {
     const allocator = std.heap.c_allocator;
-    const prog = compiler.compileSource(src[0..len], allocator) catch return 0;
+    const type_slice = if (host_types) |ptr| ptr[0..host_type_count] else &[_]u8{};
+    const prog = compiler.compileTyped(src[0..len], allocator, type_slice) catch return 0;
     const slot = progAlloc(prog) orelse {
         prog.deinit();
+        compiler.last_diagnostic = .{ .err = error.TooManyPrograms };
         return 0;
     };
     return @as(i64, slot) + 1;
 }
 
-export fn o5s_free(h: i64) void {
+pub export fn o5s_free(h: i64) void {
     if (h <= 0 or h > max_slots) return;
     prog_lock.lock();
     defer prog_lock.unlock();
     const idx: usize = @intCast(h - 1);
-    if (prog_slots[idx]) |prog| {
+    if (prog_slots[idx].swap(null, .acq_rel)) |prog| {
         prog.deinit();
-        prog_slots[idx] = null;
         if (prog_free_count < max_slots) {
             prog_free[prog_free_count] = @intCast(idx);
             prog_free_count += 1;
@@ -85,38 +106,65 @@ export fn o5s_free(h: i64) void {
     }
 }
 
-export fn o5s_run(
+/// Shared by o5s_run and o5s_run_tag; mirrored by O5RunStatus in C#.
+fn errorCode(err: vm.EvalError) i32 {
+    return switch (err) {
+        error.StackOverflow, error.CallStackOverflow => -2,
+        error.StackUnderflow, error.CallStackUnderflow, error.InvalidOpcode => -3,
+        error.StepLimitExceeded => -4,
+        error.InvalidType => -5,
+        error.OutOfBounds => -6,
+        error.StringTooLong => -7,
+        error.InputEmpty => -8,
+        error.AssertionFailed => -9,
+        error.OutOfMemory => -10,
+    };
+}
+
+comptime {
+    // Results are written in place through a *Value.
+    std.debug.assert(@sizeOf(Value) == @sizeOf(O5Result));
+    for (.{ "num", "str_ptr", "str_len", "val_type" }) |name| {
+        std.debug.assert(@offsetOf(Value, name) == @offsetOf(O5Result, name));
+    }
+}
+
+/// `tag` is null for the main program. A tag whose value breaks the type
+/// o5s_tag_type reported fails instead of handing the host a surprise.
+inline fn runProg(prog: *Prog, tag: ?usize, host: vm.Host, out_res: *O5Result) i32 {
+    const entry_ip = if (tag) |t| prog.tags[t].entry_ip else 0;
+    const out: *Value = @ptrCast(out_res);
+    vm.runInto(prog, entry_ip, host, out) catch |err| return errorCode(err);
+    if (tag) |t| {
+        if (!prog.tags[t].result_type.accepts(out.val_type)) {
+            out_res.* = .{};
+            return errorCode(error.InvalidType);
+        }
+    }
+    return 0;
+}
+
+fn runNums(prog: *Prog, tag: ?usize, host_vars: ?[*]const f64, host_count: usize, out_res: *O5Result) i32 {
+    return runProg(prog, tag, .{ .nums = if (host_vars) |ptr| ptr[0..host_count] else &.{} }, out_res);
+}
+
+fn runValues(prog: *Prog, tag: ?usize, host_values: ?[*]const O5HostValue, host_count: usize, out_res: *O5Result) i32 {
+    return runProg(prog, tag, .{ .values = if (host_values) |ptr| ptr[0..host_count] else &.{} }, out_res);
+}
+
+/// Runs the main program. A string result stays valid until this thread's next
+/// run. One program must not run, reset or be freed concurrently.
+pub export fn o5s_run(
     h: i64,
     host_vars: ?[*]const f64,
     host_count: usize,
     out_res: *O5Result,
 ) i32 {
     const prog = progGet(h) orelse return -1;
-    const vars_slice = if (host_vars) |ptr| ptr[0..host_count] else &[_]f64{};
-
-    const val = vm.run(prog, 0, vars_slice) catch |err| {
-        return switch (err) {
-            error.StackOverflow => -2,
-            error.StackUnderflow => -3,
-            error.StepLimitExceeded => -4,
-            error.OutOfBounds => -6,
-            error.StringTooLong => -7,
-            error.InputEmpty => -8,
-            error.AssertionFailed => -9,
-            else => -5,
-        };
-    };
-
-    out_res.* = .{
-        .num = val.num,
-        .str_ptr = val.str_ptr,
-        .str_len = val.str_len,
-        .val_type = @intFromEnum(val.val_type),
-    };
-    return 0;
+    return runNums(prog, null, host_vars, host_count, out_res);
 }
 
-export fn o5s_run_tag(
+pub export fn o5s_run_tag(
     h: i64,
     tag_idx: usize,
     host_vars: ?[*]const f64,
@@ -124,37 +172,63 @@ export fn o5s_run_tag(
     out_res: *O5Result,
 ) i32 {
     const prog = progGet(h) orelse return -1;
-    if (tag_idx >= prog.tags.len) return -2;
-
-    const entry_ip = prog.tags[tag_idx].entry_ip;
-    const vars_slice = if (host_vars) |ptr| ptr[0..host_count] else &[_]f64{};
-
-    const val = vm.run(prog, entry_ip, vars_slice) catch |err| {
-        return switch (err) {
-            error.StackOverflow => -3,
-            error.StackUnderflow => -4,
-            error.StepLimitExceeded => -5,
-            error.InputEmpty => -8,
-            error.AssertionFailed => -9,
-            else => -6,
-        };
-    };
-
-    out_res.* = .{
-        .num = val.num,
-        .str_ptr = val.str_ptr,
-        .str_len = val.str_len,
-        .val_type = @intFromEnum(val.val_type),
-    };
-    return 0;
+    if (tag_idx >= prog.tags.len) return -1;
+    return runNums(prog, tag_idx, host_vars, host_count, out_res);
 }
 
-export fn o5s_tag_count(h: i64) usize {
+/// Like o5s_run with numbers and strings mixed. Host strings are UTF-8, at most
+/// 256 bytes, and only read during the call.
+pub export fn o5s_run_values(
+    h: i64,
+    host_values: ?[*]const O5HostValue,
+    host_count: usize,
+    out_res: *O5Result,
+) i32 {
+    const prog = progGet(h) orelse return -1;
+    return runValues(prog, null, host_values, host_count, out_res);
+}
+
+pub export fn o5s_run_tag_values(
+    h: i64,
+    tag_idx: usize,
+    host_values: ?[*]const O5HostValue,
+    host_count: usize,
+    out_res: *O5Result,
+) i32 {
+    const prog = progGet(h) orelse return -1;
+    if (tag_idx >= prog.tags.len) return -1;
+    return runValues(prog, tag_idx, host_values, host_count, out_res);
+}
+
+/// Instructions each later run may execute; 0 or anything above the built-in
+/// limit selects the built-in limit.
+pub export fn o5s_set_step_limit(h: i64, limit: u32) void {
+    const prog = progGet(h) orelse return;
+    prog.step_limit = if (limit == 0) vm.max_steps else @min(limit, vm.max_steps);
+}
+
+/// 0 num, 1 str, 2 dynamic, -1 when there is no such tag.
+pub export fn o5s_tag_type(h: i64, tag_idx: usize) i32 {
+    const prog = progGet(h) orelse return -1;
+    if (tag_idx >= prog.tags.len) return -1;
+    return @intFromEnum(prog.tags[tag_idx].result_type);
+}
+
+/// 1 when a run of the tag may read the host tag, so the host can skip the
+/// rest. `tag_idx` == o5s_tag_count asks about the main program.
+pub export fn o5s_tag_uses_host(h: i64, tag_idx: usize, host_idx: usize) i32 {
+    const prog = progGet(h) orelse return 0;
+    if (tag_idx > prog.tags.len or host_idx >= prog.host_tags.len) return 0;
+    const used = if (tag_idx == prog.tags.len) prog.main_host_use else prog.tags[tag_idx].host_use;
+    return @intCast((used >> @intCast(host_idx)) & 1);
+}
+
+pub export fn o5s_tag_count(h: i64) usize {
     const prog = progGet(h) orelse return 0;
     return prog.tags.len;
 }
 
-export fn o5s_tag_name(h: i64, tag_idx: usize, out_buf: [*]u8, max_buf: usize) usize {
+pub export fn o5s_tag_name(h: i64, tag_idx: usize, out_buf: [*]u8, max_buf: usize) usize {
     const prog = progGet(h) orelse return 0;
     if (tag_idx >= prog.tags.len) return 0;
     const name = prog.tags[tag_idx].name;
@@ -163,7 +237,7 @@ export fn o5s_tag_name(h: i64, tag_idx: usize, out_buf: [*]u8, max_buf: usize) u
     return len;
 }
 
-export fn o5s_tag_find(h: i64, name_ptr: [*]const u8, name_len: usize) i32 {
+pub export fn o5s_tag_find(h: i64, name_ptr: [*]const u8, name_len: usize) i32 {
     const prog = progGet(h) orelse return -1;
     const target = name_ptr[0..name_len];
     for (prog.tags, 0..) |t, i| {
@@ -174,12 +248,12 @@ export fn o5s_tag_find(h: i64, name_ptr: [*]const u8, name_len: usize) i32 {
     return -1;
 }
 
-export fn o5s_host_tag_count(h: i64) usize {
+pub export fn o5s_host_tag_count(h: i64) usize {
     const prog = progGet(h) orelse return 0;
     return prog.host_tags.len;
 }
 
-export fn o5s_host_tag_name(h: i64, host_idx: usize, out_buf: [*]u8, max_buf: usize) usize {
+pub export fn o5s_host_tag_name(h: i64, host_idx: usize, out_buf: [*]u8, max_buf: usize) usize {
     const prog = progGet(h) orelse return 0;
     if (host_idx >= prog.host_tags.len) return 0;
     const name = prog.host_tags[host_idx];
@@ -188,23 +262,23 @@ export fn o5s_host_tag_name(h: i64, host_idx: usize, out_buf: [*]u8, max_buf: us
     return len;
 }
 
-export fn o5s_reset_state(h: i64) void {
+pub export fn o5s_reset_state(h: i64) void {
     const prog = progGet(h) orelse return;
     prog.resetState();
 }
 
 /// Drain the Dbg.out buffer: copy up to max_buf bytes out and clear it.
 /// Returns bytes copied.
-export fn o5s_dbg_take(out_buf: [*]u8, max_buf: usize) usize {
+pub export fn o5s_dbg_take(out_buf: [*]u8, max_buf: usize) usize {
     return vm.dbgTake(out_buf[0..max_buf]);
 }
 
 /// Feed the Dbg.in slot (truncated to 256B). Returns bytes stored.
-export fn o5s_dbg_feed(in_ptr: [*]const u8, in_len: usize) usize {
+pub export fn o5s_dbg_feed(in_ptr: [*]const u8, in_len: usize) usize {
     return vm.dbgFeed(in_ptr[0..in_len]);
 }
 
 /// Seed the Rng state (0 selects the default seed).
-export fn o5s_rng_seed(seed: u64) void {
+pub export fn o5s_rng_seed(seed: u64) void {
     vm.rngSeed(seed);
 }

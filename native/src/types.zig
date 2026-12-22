@@ -53,6 +53,36 @@ pub const O5Result = extern struct {
     _pad: [3]u8 = [_]u8{ 0, 0, 0 },
 };
 
+/// One host tag value. Same layout as a result; unlike Value, `val_type` comes
+/// from outside and may hold any byte.
+pub const O5HostValue = O5Result;
+
+/// What a host tag or a script tag is known to hold before it runs.
+pub const StaticType = enum(u8) {
+    num = 0,
+    str = 1,
+    /// Either one, decided per run.
+    dynamic = 2,
+
+    pub fn fromCode(code: u8) StaticType {
+        return switch (code) {
+            0 => .num,
+            1 => .str,
+            else => .dynamic,
+        };
+    }
+
+    pub fn accepts(self: StaticType, t: ValueType) bool {
+        return switch (self) {
+            .num => t == .num,
+            .str => t == .str,
+            .dynamic => true,
+        };
+    }
+};
+
+pub const max_host_tags: usize = 128;
+
 pub const max_str_len: usize = 256;
 
 pub const OpCode = enum(u8) {
@@ -132,9 +162,20 @@ pub const OpCode = enum(u8) {
 
 pub const Op = extern struct {
     code: OpCode,
-    _pad: [7]u8 = [_]u8{ 0, 0, 0, 0, 0, 0, 0 },
+    // Facts for the JIT; the interpreter ignores them.
+    /// Declared type of the value a load reads. Unchecked parameters can break
+    /// it, so it is a guess to guard, not a promise.
+    hint: Hint = .none,
+    /// On the push of a struct reference: slots the struct spans.
+    ref_slots: u8 = 0,
+    _pad: u8 = 0,
+    /// On array element ops: elements in the array. 0 marks an access through
+    /// a struct reference.
+    extent: u32 = 0,
     arg: i64 = 0,
 };
+
+pub const Hint = enum(u8) { none, num, str };
 
 pub const Builtin = enum(u8) {
     sin = 0,
@@ -170,11 +211,16 @@ pub const Builtin = enum(u8) {
     nos_per = 30,
     nos_per2 = 31,
     dbg_asr = 32,
+    // Not callable from scripts: the exclusive limit of a `..=` loop.
+    next_up = 33,
 };
 
 pub const TagDef = struct {
     name: []const u8,
     entry_ip: usize,
+    result_type: StaticType = .dynamic,
+    // Bit i: a run may read host tag i.
+    host_use: u128 = 0,
 };
 
 pub const FuncDef = struct {

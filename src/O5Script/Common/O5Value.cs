@@ -33,7 +33,7 @@ public readonly struct O5Value : IEquatable<O5Value> {
     public override bool Equals(object? obj) => obj is O5Value other && Equals(other);
 
     public override int GetHashCode() =>
-        Type == O5Type.Num ? HashCode.Combine((byte)Type, Num) : HashCode.Combine((byte)Type, Str);
+        Type == O5Type.Num ? Num.GetHashCode() : StringComparer.Ordinal.GetHashCode(Str ?? string.Empty) ^ 1;
 
     public static bool operator ==(O5Value left, O5Value right) => left.Equals(right);
     public static bool operator !=(O5Value left, O5Value right) => !left.Equals(right);

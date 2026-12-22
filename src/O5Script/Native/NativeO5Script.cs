@@ -15,17 +15,22 @@ public unsafe struct O5NativeResult {
     public byte ValType;
     private fixed byte _pad[3];
 
+    public static O5NativeResult FromNum(double num) => new() { Num = num };
+    public static O5NativeResult FromStr(byte* ptr, int length) =>
+        new() { StrPtr = ptr, StrLen = (uint)length, ValType = (byte)O5Type.Str };
+
     public readonly O5Value ToValue() {
-        if (ValType == (byte)O5Type.Str && StrPtr != null && StrLen > 0) {
-            string s = Encoding.UTF8.GetString(StrPtr, (int)StrLen);
-            return O5Value.FromStr(s);
-        }
-        return O5Value.FromNum(Num);
+        if (ValType != (byte)O5Type.Str) return O5Value.FromNum(Num);
+        // An empty string is still a string, not the number 0.
+        return O5Value.FromStr(StrLen == 0 ? string.Empty : Encoding.UTF8.GetString(StrPtr, (int)StrLen));
     }
 }
 
 internal static unsafe class NativeO5Script {
-    private const string LibName = "o5script";
+    // The "lib" prefix is for Windows too: o5script.dll and the managed
+    // O5Script.dll are one file on a case-insensitive disk.
+    private const string LibName = "libo5script";
+    private const uint AbiVersion = 3;
     private static readonly bool Available;
 
     public static bool IsAvailable => Available;
@@ -46,7 +51,17 @@ internal static unsafe class NativeO5Script {
         } catch {
         }
 #endif
-        Available = TryLoad();
+        Available = TryLoad() && HasExpectedAbi();
+    }
+
+    // A preloaded file proves nothing on Mono, which resolves DllImport by name,
+    // and an old binary lacks newer exports. Probe a real call instead.
+    private static bool HasExpectedAbi() {
+        try {
+            return o5s_abi_version() == AbiVersion;
+        } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
+            return false;
+        }
     }
 
     private static bool TryLoad() {
@@ -63,7 +78,7 @@ internal static unsafe class NativeO5Script {
     private static IEnumerable<string> CandidatePaths() {
         var paths = new List<string>();
         void Add(string? p) {
-            if (!string.IsNullOrEmpty(p) && !paths.Contains(p)) paths.Add(p);
+            if (!string.IsNullOrEmpty(p) && !paths.Contains(p!)) paths.Add(p!);
         }
 
         string[] names = FileNames();
@@ -124,10 +139,12 @@ internal static unsafe class NativeO5Script {
     }
 
     private static string[] FileNames() {
-        if (Path.DirectorySeparatorChar == '\\') return new[] { "o5script.dll", "O5ScriptNative.win.dll" };
-        if (File.Exists("/System/Library/CoreServices/SystemVersion.plist")) return new[] { "libo5script.dylib", "O5ScriptNative.mac.dylib" };
+        if (Path.DirectorySeparatorChar == '\\') return new[] { "libo5script.dll", "O5ScriptNative.win.dll" };
+        if (IsMac()) return new[] { "libo5script.dylib", "O5ScriptNative.mac.dylib" };
         return new[] { "libo5script.so", "O5ScriptNative.linux.so" };
     }
+
+    private static bool IsMac() => File.Exists("/System/Library/CoreServices/SystemVersion.plist");
 
     private static bool Preload(string fullPath) {
         try {
@@ -135,7 +152,7 @@ internal static unsafe class NativeO5Script {
                 return LoadLibraryW(fullPath) != IntPtr.Zero;
             }
             const int RtldNow = 2;
-            const int RtldGlobal = 0x100;
+            int RtldGlobal = IsMac() ? 8 : 0x100;
             try {
                 if (DlopenLibDl2(fullPath, RtldNow | RtldGlobal) != IntPtr.Zero) return true;
             } catch {
@@ -159,16 +176,37 @@ internal static unsafe class NativeO5Script {
     private static extern IntPtr LoadLibraryW(string lpFileName);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern long o5s_compile(byte* src, nuint len);
+    private static extern uint o5s_abi_version();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern nuint o5s_last_error(byte* out_buf, nuint max_buf, out uint line);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern long o5s_compile(byte* src, nuint len, byte* host_types, nuint host_type_count);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void o5s_free(long h);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run(long h, double* host_vars, nuint host_count, out O5NativeResult out_res);
+    public static extern int o5s_run(long h, double* host_vars, nuint host_count, O5NativeResult* out_res);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run_tag(long h, nuint tag_idx, double* host_vars, nuint host_count, out O5NativeResult out_res);
+    public static extern int o5s_run_tag(long h, nuint tag_idx, double* host_vars, nuint host_count, O5NativeResult* out_res);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int o5s_run_values(long h, O5NativeResult* host_values, nuint host_count, O5NativeResult* out_res);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int o5s_run_tag_values(long h, nuint tag_idx, O5NativeResult* host_values, nuint host_count, O5NativeResult* out_res);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void o5s_set_step_limit(long h, uint limit);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int o5s_tag_type(long h, nuint tag_idx);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int o5s_tag_uses_host(long h, nuint tag_idx, nuint host_idx);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint o5s_tag_count(long h);
