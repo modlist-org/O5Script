@@ -1,0 +1,522 @@
+// The C side of jit.o5s: loads an image and gives generated code access to the
+// runtime. Every function in the table takes the context and plain 64-bit
+// words, numbers as their bits.
+#if defined __x86_64__ && (defined _WIN32 || defined __linux__)
+#define JIT_OK 1
+#endif
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
+// `c` comes first: generated code only knows its fields.
+typedef struct {
+    O5 c;
+    // The text being put together, and where its last padded part starts.
+    O5Buf f;
+    u64 part;
+    // Where generated code called the runtime last.
+    u64 pc;
+    u64 code_from, code_to;
+    u64 *trace;
+    i64 trace_n;
+    void (*leave)(O5 *);
+    // The region for code and data, and the image in it that runs now.
+    u8 *mem, *code;
+    u64 mem_size, used;
+    O5Type *types;
+    char **files;
+    i64 file_n;
+    // What a program around this one provides.
+    u64 (*host)(O5 *, i64, u64 *);
+    void *owner;
+    // The way to a failure in another task, which the next one here goes on from.
+    u64 *before;
+    i64 before_n;
+} Jit;
+// Globals of a program with tasks are behind its context, from here on.
+#define J_GLOBALS 1024
+_Static_assert(sizeof(Jit) <= J_GLOBALS, "jit.o5s counts on this");
+
+#define P(x) ((void *)(x))
+#define N(x) o5_unbits(x)
+#define F(c) (&((Jit *)(c))->f)
+
+// Kinds of elements: 0 eight bytes, 1 a reference, 2 one byte.
+#define ETYPE(k) ((k) == 1 ? T_REFS : T_RAW)
+#define ESIZE(k) ((k) == 2 ? 1 : 8)
+
+static void j_push(O5 *c, void *l, u64 v, u64 k) {
+    if (k == 1) o5_pushr(c, l, P(v)); else if (k == 2) o5_pushb(c, l, v); else o5_pushi(c, l, v);
+}
+static u64 j_pop(O5 *c, i64 pos, void *l, u64 k) { return k == 2 ? o5_popb(c, pos, l) : o5_popi(c, pos, l); }
+static void j_resize(O5 *c, i64 pos, void *l, u64 k, i64 n, u64 v) {
+    if (k == 1) o5_resizer(c, pos, l, n, P(v)); else if (k == 2) o5_resizeb(c, pos, l, n, v); else o5_resizei(c, pos, l, n, v);
+}
+static void j_append(O5 *c, void *l, void *from, u64 k) {
+    O5List *s = from;
+    o5_append(c, l, ETYPE(k), ESIZE(k), s->d, s->n);
+}
+static void *j_array_slice(O5 *c, i64 pos, void *p, u64 n_k, i64 a, i64 b) {
+    O5List l = {p, n_k >> 2, n_k >> 2};
+    return o5_list_slice(c, pos, &l, ETYPE(n_k & 3), ESIZE(n_k & 3), a, b);
+}
+
+// An enum: how many variants, its name, then each value and its text.
+static void j_enum_text(O5 *c, i64 *t, i64 v) {
+    for (i64 i = 0; i < t[0]; i++) if (t[2 + i * 2] == v) { o5_fs(c, F(c), P(t[3 + i * 2])); return; }
+}
+static i64 j_enum(O5 *c, i64 pos, i64 *t, i64 v) {
+    for (i64 i = 0; i < t[0]; i++) if (t[2 + i * 2] == v) return v;
+    o5_trapf(c, pos, "no `%s` has the value %lld", (char *)((O5Str *)t[1])->b, (long long)v);
+}
+// A value that was typed into the REPL, and its type.
+static void j_echo(O5 *c, void *text, void *type) {
+    static int color = -1;
+    if (color < 0) color = isatty(1) && !getenv("NO_COLOR");
+    const char *t = (char *)((O5Str *)type)->b;
+    o5_flush(c);
+    if (color) printf("\x1b[38;5;114m%s\x1b[0m  \x1b[38;5;244m%s\x1b[0m\n", (char *)((O5Str *)text)->b, t);
+    else printf("%s  %s\n", (char *)((O5Str *)text)->b, t);
+    fflush(stdout);
+}
+static void j_slow(O5 *c, u64 x, u64 what, u64 pc) {
+    ((Jit *)c)->pc = pc;
+    if (what) o5_more(c, x); else o5_note(c, (void **)x);
+}
+COLD static void j_deep(O5 *c, i64 pos) { o5_trapf(c, pos, "stack overflow (too much recursion)"); }
+COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for too long"); }
+
+#define J_FUNS(X) \
+    X(j_slow, (j_slow(c, x, y, z), 0)) \
+    X(j_deep, (j_deep(c, x), 0)) \
+    X(j_fuel, (j_fuel(c, x), 0)) \
+    X(o5_oob, (o5_oob(c, x, y, z), 0)) \
+    X(o5_ovf, (o5_ovf(c, x), 0)) \
+    X(o5_div0, (o5_div0(c, x), 0)) \
+    X(o5_null, (o5_null(c, x), 0)) \
+    X(o5_badint, (o5_badint(c, x, N(y)), 0)) \
+    X(o5_panic, (o5_panic(c, x, P(y)), 0)) \
+    X(j_mem_begin, (o5_mem_begin(c), 0)) \
+    X(o5_mem_end, (o5_mem_end(c, P(x), y), 0)) \
+    X(o5_copy, o5_copy(c, P(x))) \
+    X(o5_steps, o5_steps(c, x, y, z, v, w)) \
+    X(j_fmod, o5_bits(fmod(N(x), N(y)))) \
+    X(o5_str_eq, o5_str_eq(P(x), P(y))) \
+    X(o5_str_cmp, o5_str_cmp(P(x), P(y))) \
+    X(o5_str_slice, o5_str_slice(c, x, P(y), z, v)) \
+    X(o5_cat, o5_cat(c, P(x), P(y))) \
+    X(j_fbegin, (*F(c) = o5_fbegin(c), 0)) \
+    X(j_fmark, ((Jit *)c)->part = F(c)->n) \
+    X(j_fs, (o5_fs(c, F(c), P(x)), 0)) \
+    X(j_fi, (o5_fi(c, F(c), x), 0)) \
+    X(j_fn, (o5_fn(c, F(c), N(x)), 0)) \
+    X(j_fb, (o5_ftext(c, F(c), x ? "tru" : "fls", 3), 0)) \
+    X(j_fe, (j_enum_text(c, P(x), y), 0)) \
+    X(j_fixed, (o5_fixed(c, F(c), N(x), y), 0)) \
+    X(j_fixed_int, (o5_fixed(c, F(c), (double)(i64)x, y), 0)) \
+    X(j_hex, (o5_hex(c, F(c), x), 0)) \
+    X(j_pad, (o5_pad(c, F(c), ((Jit *)c)->part, x, y, z), 0)) \
+    X(j_fend, o5_fend(c, F(c))) \
+    X(j_list, o5_list(c, ETYPE(x), ESIZE(x), y, y)) \
+    X(j_array, o5_array(c, ETYPE(x), y * ESIZE(x))) \
+    X(j_slice, o5_list_slice(c, x, P(y), ETYPE(z), ESIZE(z), v, w)) \
+    X(j_array_slice, j_array_slice(c, x, P(y), z, v, w)) \
+    X(j_push, (j_push(c, P(x), y, z), 0)) \
+    X(j_pop, j_pop(c, x, P(y), z)) \
+    X(j_resize, (j_resize(c, x, P(y), z, v, w), 0)) \
+    X(j_append, (j_append(c, P(x), P(y), z), 0)) \
+    X(j_append_str, (o5_append(c, P(x), T_RAW, 1, ((O5Str *)y)->b, ((O5Str *)y)->n), 0)) \
+    X(o5_bytes_str, o5_bytes_str(c, P(x))) \
+    X(o5_str_bytes, o5_str_bytes(c, P(x))) \
+    X(o5_map, o5_map(c, x)) \
+    X(o5_map_at, o5_map_at(c, x, P(y), z)) \
+    X(o5_map_ref, o5_map_ref(P(x), y)) \
+    X(o5_map_box, o5_map_box(c, P(x), y)) \
+    X(o5_map_get, o5_map_get(P(x), y)) \
+    X(o5_map_set, (o5_map_set(c, P(x), y, z), 0)) \
+    X(j_map_has, o5_map_get(P(x), y) != 0) \
+    X(o5_map_del, o5_map_del(P(x), y)) \
+    X(o5_map_clear, (o5_map_clear(P(x)), 0)) \
+    X(o5_map_next, o5_map_next(P(x), y)) \
+    X(j_map_key, ((O5Map *)x)->ent[y].k) \
+    X(j_map_val, ((O5Map *)x)->ent[y].v) \
+    X(j_enum, j_enum(c, x, P(y), z)) \
+    X(j_host, ((Jit *)c)->host(c, x, P(y)))
+
+// Those the standard library declares with `ext fun`: first the ones that
+// only compute, then those that reach the outside.
+#define J_PURE(X) \
+    X(o5_parse_num, o5_parse_num(c, P(x))) \
+    X(o5_find, o5_find(c, P(x), P(y), z)) \
+    X(o5_num_bits, x) \
+    X(o5_bits_num, x) \
+    X(o5_sin, o5_bits(sin(N(x)))) \
+    X(o5_cos, o5_bits(cos(N(x)))) \
+    X(o5_tan, o5_bits(tan(N(x)))) \
+    X(o5_asin, o5_bits(asin(N(x)))) \
+    X(o5_acos, o5_bits(acos(N(x)))) \
+    X(o5_atan, o5_bits(atan(N(x)))) \
+    X(o5_log, o5_bits(log(N(x)))) \
+    X(o5_exp, o5_bits(exp(N(x)))) \
+    X(o5_round, o5_bits(round(N(x)))) \
+    X(o5_atan2, o5_bits(atan2(N(x), N(y)))) \
+    X(o5_pow, o5_bits(pow(N(x), N(y)))) \
+    X(o5_hypot, o5_bits(hypot(N(x), N(y)))) \
+    X(o5_log2, o5_bits(log2(N(x)))) \
+    X(o5_log10, o5_bits(log10(N(x)))) \
+    X(o5_cbrt, o5_bits(cbrt(N(x)))) \
+    X(o5_sinh, o5_bits(sinh(N(x)))) \
+    X(o5_cosh, o5_bits(cosh(N(x)))) \
+    X(o5_tanh, o5_bits(tanh(N(x)))) \
+    X(o5_small_bits, o5_small_bits(c, N(x))) \
+    X(o5_bits_small, o5_bits(o5_bits_small(c, x))) \
+    X(o5_ones, o5_ones(c, x)) \
+    X(o5_lead, o5_lead(c, x)) \
+    X(o5_trail, o5_trail(c, x)) \
+    X(o5_write, (o5_write(c, P(x)), 0)) \
+    X(o5_write_err, (o5_write_err(c, P(x)), 0)) \
+    X(j_echo, (j_echo(c, P(x), P(y)), 0)) \
+    X(o5_clock, o5_bits(o5_clock(c))) \
+    X(o5_mem_used, o5_mem_used(c))
+#define J_OS(X) \
+    X(o5_read_line, o5_read_line(c)) \
+    X(o5_read_file, o5_read_file(c, P(x))) \
+    X(o5_read_all, o5_read_all(c)) \
+    X(o5_write_file, o5_write_file(c, P(x), P(y))) \
+    X(o5_append_file, o5_append_file(c, P(x), P(y))) \
+    X(o5_why, o5_why(c)) \
+    X(o5_remove, o5_remove(c, P(x))) \
+    X(o5_arg_count, o5_arg_count(c)) \
+    X(o5_arg, o5_arg(c, x)) \
+    X(o5_env, o5_env(c, P(x))) \
+    X(o5_exit, (o5_exit(c, x), 0)) \
+    X(o5_system, o5_system(c, P(x))) \
+    X(sys_stat, sys_stat(c, P(x), y)) \
+    X(sys_dir, sys_dir(c, P(x))) \
+    X(sys_mkdir, sys_mkdir(c, P(x), y)) \
+    X(sys_rmdir, sys_rmdir(c, P(x))) \
+    X(sys_rename, sys_rename(c, P(x), P(y))) \
+    X(sys_copy, sys_copy(c, P(x), P(y))) \
+    X(sys_link, sys_link(c, P(x), P(y))) \
+    X(sys_chmod, sys_chmod(c, P(x), y)) \
+    X(sys_full, sys_full(c, P(x))) \
+    X(sys_cwd, sys_cwd(c)) \
+    X(sys_cd, sys_cd(c, P(x))) \
+    X(sys_open, sys_open(c, P(x), P(y))) \
+    X(sys_read, sys_read(c, x, y)) \
+    X(sys_line, sys_line(c, x)) \
+    X(sys_write, sys_write(c, x, P(y))) \
+    X(sys_seek, sys_seek(c, x, y, z)) \
+    X(sys_flush, sys_flush(c, x)) \
+    X(sys_close, sys_close(c, x)) \
+    X(sys_os, sys_os(c)) \
+    X(sys_cpu, sys_cpu(c)) \
+    X(sys_cores, sys_cores(c)) \
+    X(sys_machine, sys_machine(c)) \
+    X(sys_pid, sys_pid(c)) \
+    X(sys_self, sys_self(c)) \
+    X(sys_set_env, sys_set_env(c, P(x), P(y))) \
+    X(sys_envs, sys_envs(c)) \
+    X(sys_sh, sys_sh(c, P(x))) \
+    X(sys_code, sys_code(c)) \
+    X(sys_spawn, sys_spawn(c, P(x))) \
+    X(sys_wait, sys_wait(c, x, y)) \
+    X(sys_kill, sys_kill(c, x, y)) \
+    X(sys_now, sys_now(c)) \
+    X(sys_zone, sys_zone(c, x)) \
+    X(sys_sleep, (sys_sleep(c, N(x)), 0)) \
+    X(sys_random, sys_random(c, x)) \
+    X(sys_tty, sys_tty(c, x)) \
+    X(sys_size, sys_size(c)) \
+    X(sys_raw, (sys_raw(c, x), 0)) \
+    X(sys_key, sys_key(c, x)) \
+    X(net_lookup, net_lookup(c, P(x))) \
+    X(net_dial, net_dial(c, P(x), y, N(z))) \
+    X(net_open, net_open(c, P(x), y, z)) \
+    X(net_accept, net_accept(c, x)) \
+    X(net_send, net_send(c, x, P(y))) \
+    X(net_recv, net_recv(c, x, y)) \
+    X(net_send_to, net_send_to(c, x, P(y), z, P(v))) \
+    X(net_recv_from, net_recv_from(c, x)) \
+    X(net_from, net_from(c)) \
+    X(net_from_port, net_from_port(c)) \
+    X(net_peer, net_peer(c, x)) \
+    X(net_port, net_port(c, x)) \
+    X(net_limit, (net_limit(c, x, N(y)), 0)) \
+    X(net_ready, net_ready(c, P(x), N(y))) \
+    X(net_done, (net_done(c, x), 0)) \
+    X(net_close, (net_close(c, x), 0)) \
+    X(tsk_go, tsk_go(c, P(x), P(y), z)) \
+    X(tsk_give, (tsk_give(c, P(x)), 0)) \
+    X(tsk_wait, tsk_wait(c, x, N(y))) \
+    X(tsk_take, tsk_take(c, x)) \
+    X(tsk_why, tsk_why(c, x)) \
+    X(tsk_stop, (tsk_stop(c, x), 0)) \
+    X(tsk_any, tsk_any(c, P(x), N(y))) \
+    X(tsk_yield, (tsk_yield(c), 0)) \
+    X(tsk_chan, tsk_chan(c, x)) \
+    X(tsk_put, tsk_put(c, x, P(y), N(z))) \
+    X(tsk_get, tsk_get(c, x, N(y))) \
+    X(tsk_close, (tsk_close(c, x), 0)) \
+    X(tsk_size, tsk_size(c, x)) \
+    X(tsk_count, tsk_count(c, x)) \
+    X(tsk_add, tsk_add(c, x, y, z)) \
+    X(tsk_cell, tsk_cell(c, P(x))) \
+    X(tsk_cell_get, tsk_cell_get(c, x)) \
+    X(tsk_cell_put, (tsk_cell_put(c, x, P(y)), 0)) \
+    X(tsk_share, tsk_share(c, P(x))) \
+    X(tsk_threads, tsk_threads(c))
+
+#define J_WRAP(name, value) \
+    static u64 w_##name(O5 *c, u64 x, u64 y, u64 z, u64 v, u64 w) { \
+        ((Jit *)c)->pc = (u64)__builtin_return_address(0); \
+        return (u64)(value); \
+    }
+#define J_ENTRY(name, value) {#name, w_##name},
+typedef struct { const char *name; u64 (*f)(O5 *, u64, u64, u64, u64, u64); } JFun;
+J_FUNS(J_WRAP)
+J_PURE(J_WRAP)
+J_OS(J_WRAP)
+static const JFun j_own[] = {J_FUNS(J_ENTRY){0}}, j_pure[] = {J_PURE(J_ENTRY){0}}, j_os[] = {J_OS(J_ENTRY){0}};
+
+static void *j_lookup(const JFun *t, const u8 *n, i64 len) {
+    for (; t->name; t++) if (!strncmp(t->name, (char *)n, len) && !t->name[len]) return t->f;
+    return 0;
+}
+// 0: nothing the runtime has, 1: only computes, 2: reaches the outside.
+static i64 j_known(O5 *c, void *name) {
+    (void)c;
+    O5Str *s = name;
+    return j_lookup(j_pure, s->b, s->n) ? 1 : j_lookup(j_os, s->b, s->n) ? 2 : 0;
+}
+// 0: no code for this machine, 1: Linux and its relatives, 2: Windows.
+static i64 j_abi(O5 *c) {
+    (void)c;
+#ifndef JIT_OK
+    return 0;
+#elif defined _WIN32
+    return 2;
+#else
+    return 1;
+#endif
+}
+
+// The lowest address the current thread's stack may reach.
+static u64 j_stack_end(void) {
+#ifdef _WIN32
+    ULONG_PTR lo, hi;
+    GetCurrentThreadStackLimits(&lo, &hi);
+    return lo;
+#elif defined __linux__
+    // Asking takes far longer than a short run.
+    static __thread void *lo;
+    pthread_attr_t a;
+    size_t size;
+    if (lo) return (u64)lo;
+    if (pthread_getattr_np(pthread_self(), &a)) return (u64)&a - (1 << 20);
+    pthread_attr_getstack(&a, &lo, &size);
+    pthread_attr_destroy(&a);
+    return (u64)lo;
+#else
+    return 0;
+#endif
+}
+
+static void j_free(Jit *j) {
+    if (!j) return;
+#ifdef _WIN32
+    if (j->mem) VirtualFree(j->mem, 0, MEM_RELEASE);
+#else
+    if (j->mem) munmap(j->mem, j->mem_size);
+#endif
+    for (i64 i = 0; i < j->file_n; i++) free(j->files[i]);
+    free(j->files);
+    free(j->types);
+    free(j->trace);
+    o5_heap_close(&j->c);
+    free(j);
+}
+
+enum { MAX = 1 << 16 };
+// The failure of another task is the beginning of this one.
+static void j_go_on(Jit *j) {
+    if (j->before_n) memcpy(j->trace, j->before, j->before_n * 8);
+    j->trace_n = j->before_n;
+    free(j->before);
+    j->before = 0;
+    j->before_n = 0;
+}
+// Notes how the program got here, then jumps out of its code.
+COLD static void j_unwind(O5 *c) {
+    Jit *j = (Jit *)c;
+    // Failed outside of its code: `trap` says where to go on.
+    if (!c->sp) { if (tsk_inside(c)) tsk_fell(c); return; }
+    if (!j->trace) j->trace = malloc(MAX * 8);
+    u64 *fp = P(c->fp), pc = j->pc - (u64)j->code;
+    j->trace_n = 0;
+    j_go_on(j);
+    for (; pc - j->code_from < j->code_to - j->code_from && j->trace_n < MAX;) {
+        j->trace[j->trace_n++] = pc;
+        pc = fp[1] - (u64)j->code;
+        fp = P(fp[0]);
+    }
+    j->leave(c);
+}
+
+// Reserves `size` bytes for code and `heap` for the program; 0 when the system
+// does not let us. Without a size the heap is as large as makes sense.
+// `globals`: how many of them the context has to have room for.
+static i64 j_open(O5 *c, i64 size, i64 heap, i64 globals) {
+    (void)c;
+    Jit *j = calloc(1, J_GLOBALS + globals * 8);
+    j->mem_size = (size + 4095) & ~4095ull;
+#ifdef _WIN32
+    j->mem = VirtualAlloc(0, j->mem_size, MEM_RESERVE, PAGE_READWRITE);
+#else
+    j->mem = mmap(0, j->mem_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (j->mem == MAP_FAILED) j->mem = 0;
+#endif
+    if (!j->mem || !o5_heap_open(&j->c, heap ? (u64)heap : o5_heap_size())) { j_free(j); return 0; }
+    j->c.unwind = j_unwind;
+    return (i64)j;
+}
+
+// Puts an image behind those that are there and makes it the current one.
+static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *relocs_, void *types_, void *files_, i64 unwind, i64 first) {
+    (void)c;
+    Jit *j = P(h);
+    O5List *code = code_, *data = data_, *names = names_, *relocs = relocs_, *types = types_, *files = files_;
+    u64 size = (code->n + data->n + 4095) & ~4095ull;
+    if (j->used + size > j->mem_size) return 0;
+    u8 *at = j->mem + j->used, *d = at + code->n;
+#ifdef _WIN32
+    if (!VirtualAlloc(at, size, MEM_COMMIT, PAGE_READWRITE)) return 0;
+#else
+    if (mprotect(at, size, PROT_READ | PROT_WRITE)) return 0;
+#endif
+    memcpy(at, code->d, code->n);
+    memcpy(d, data->d, data->n);
+    for (i64 i = 0; i < relocs->n; i++) *(u64 *)(d + ((i64 *)relocs->d)[i]) += (u64)d;
+    for (i64 i = 0; i < names->n; i++) {
+        O5Str *s = ((void **)names->d)[i];
+        i64 len = strcspn((char *)s->b, " ");
+        void *f = j_lookup(j_own, s->b, len);
+        if (!f) f = j_lookup(j_pure, s->b, len);
+        if (!f) f = j_lookup(j_os, s->b, len);
+        if (!f) { fprintf(stderr, "o5s: the runtime has no `%.*s`\n", (int)len, s->b); abort(); }
+        *(void **)(d + atoll((char *)s->b + len + 1)) = f;
+    }
+    // The table before this one stays: tasks of an earlier line may use it.
+    j->types = malloc(sizeof(O5Type) * (T_USER + types->n / 2));
+    memcpy(j->types, (O5Type[]){O5_BASE_TYPES}, sizeof(O5Type) * T_USER);
+    memcpy(j->types + T_USER, types->d, types->n * 8);
+    j->files = realloc(j->files, sizeof(char *) * (files->n + 1));
+    for (; j->file_n < files->n; j->file_n++) j->files[j->file_n] = strdup((char *)((O5Str **)files->d)[j->file_n]->b);
+#ifdef _WIN32
+    DWORD old;
+    if (!VirtualProtect(at, code->n, PAGE_EXECUTE_READ, &old)) return 0;
+#else
+    if (mprotect(at, code->n, PROT_READ | PROT_EXEC)) return 0;
+#endif
+    j->code = at;
+    j->code_from = first;
+    j->code_to = code->n;
+    j->leave = (void (*)(O5 *))(at + unwind);
+    j->c.types = j->types;
+    j->c.files = (const char *const *)j->files;
+    j->used += size;
+    return 1;
+}
+
+// Runs the code at `at`. Returns 0 when it failed; then `c.msg` says why.
+static int j_enter(Jit *j, i64 at, u64 *args, i64 n) {
+    u64 (*go)(O5 *, void *, u64 *, i64) = (void *)j->code;
+    u64 lim = j->c.stack_lim;
+    // What the runtime and the C library need below that is far less.
+    j->c.stack_lim = j_stack_end() + (192 << 10);
+    int ok = !go(&j->c, j->code + at, args, n);
+    j->c.stack_lim = lim;
+    return ok;
+}
+
+// ---- Tasks ----
+
+static void j_task_open(O5 *c, O5 *root) {
+    Jit *j = (Jit *)c, *r = (Jit *)root;
+    c->unwind = j_unwind;
+    j->code = r->code;
+    j->code_from = r->code_from;
+    j->code_to = r->code_to;
+    j->leave = r->leave;
+    j->trace_n = 0;
+}
+static int j_task_call(O5 *c, void *f) {
+    u64 (*go)(O5 *, void *, u64 *, i64) = (void *)((Jit *)c)->code, x = (u64)f;
+    return !go(c, P(*(u64 *)f), &x, 1);
+}
+static u64 *j_task_trace(O5 *c, i64 *n) {
+    Jit *j = (Jit *)c;
+    u64 *t = malloc(j->trace_n * 8 + 8);
+    if (j->trace_n) memcpy(t, j->trace, j->trace_n * 8);
+    *n = j->trace_n;
+    return t;
+}
+static void j_task_before(O5 *c, u64 *trace, i64 n) {
+    Jit *j = (Jit *)c;
+    free(j->before);
+    j->before = trace;
+    // The way from here on needs room too.
+    j->before_n = n < MAX / 2 ? n : MAX / 2;
+}
+static void j_task_close(O5 *c) {
+    Jit *j = (Jit *)c;
+    free(j->trace);
+    free(j->before);
+}
+// Before a program with tasks runs, and again when it has more globals.
+static void j_tasks(O5 *c, i64 h, i64 globals) {
+    (void)c;
+    Jit *j = P(h);
+    tsk_host = (TaskHost){J_GLOBALS, globals * 8, &j->c, j_task_open, j_task_call, j_task_trace, j_task_before, j_task_close};
+}
+// Between the start of a program and its first test.
+static void j_tests(O5 *c, i64 h) { (void)c; Jit *j = P(h); tsk_tests(&j->c); }
+// Waits for the tasks of a program that came to its end `well`, or stops them.
+// Gives what `tsk_finish` does.
+static i64 j_finish(O5 *c, i64 h, i64 well) {
+    (void)c;
+    Jit *j = P(h);
+    int r = tsk_finish(&j->c, (int)well);
+    if (r == 2) {
+        if (!j->trace) j->trace = malloc(MAX * 8);
+        j_go_on(j);
+    }
+    o5_flush(&j->c);
+    return r;
+}
+
+// ---- For the command line ----
+
+static i64 j_run(O5 *c, i64 h, i64 at) {
+    o5_flush(c);
+    Jit *j = P(h);
+    int ok = j_enter(j, at, 0, 0);
+    o5_flush(&j->c);
+    if (!ok) j->c.reg_n = j->c.log_n = j->c.mark = 0;
+    return ok;
+}
+static void *j_message(O5 *c, i64 h) { char *m = ((Jit *)h)->c.msg; return o5_str(c, m, strlen(m)); }
+// The return addresses at the last failure, innermost first, as code offsets.
+static void *j_trace(O5 *c, i64 h) {
+    Jit *j = P(h);
+    O5List *l = o5_list(c, T_RAW, 8, j->trace_n, j->trace_n);
+    if (j->trace_n) memcpy(l->d, j->trace, j->trace_n * 8);
+    return l;
+}
+// The program's arguments are the compiler's from number `from` on.
+static void j_args(O5 *c, i64 h, i64 from) {
+    Jit *j = P(h);
+    j->c.argc = c->argc - from;
+    j->c.argv = c->argv + from;
+}
+static i64 j_heap(O5 *c, i64 h) { (void)c; return o5_mem_used(&((Jit *)h)->c); }

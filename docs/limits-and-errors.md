@@ -1,127 +1,180 @@
-# Limits and Errors
+# Limits and errors
 
 [Index](README.md) · Previous: [Examples](examples.md)
 
-## Common Mistakes
+## What a message looks like
 
-| Code | Problem | Use |
-| :--- | :--- | :--- |
-| `el if x { }` | Else-if is one keyword | `lf x { }` |
-| `lop 1 { }` | Endless | `lop 0..1 { }`, or no loop |
-| `let s: str;` | Starts as `0`, not `""` | `let s = "";` |
-| `s += 1` on a string | `TypeMismatch` | `s = s + 1` |
-| `x & 1 == 0` | Means `x & (1 == 0)` | `(x & 1) == 0` |
-| `2 ^ 3` | Bitwise xor | `Mat.pow(2, 3)` |
-| `"{x:0.00}"` | `SyntaxError` | [`fixed2`](examples.md#fixed-decimals-and-clock-text) |
-| `Fmt.f("{}", x)` | `SyntaxError` | `Fmt.f("{{}}", x)` |
-| `skp` inside a `jmp` arm | Leaves the `jmp`, not the iteration | Test with `if` first |
-| `stats.push(1)` on a `sta` struct | Changes a copy | [Copy and write back](language-guide.md#structs-in-sta) |
-| `if` inside an expression | `SyntaxError` | `a ? b : c`, or `jmp` |
-| A top-level `let` in a function or tag | `UndefinedVariable`, or `UndefinedFunction` for `tag T => x;` | `sta`, a constant `con`, or a parameter |
-| A `con` name as a `jmp` pattern | `SyntaxError` | A literal or an `enm` member |
+```text
+hud.o5s:4:8: error: there is no `cuont`; did you mean `count`?
+    Io.out(cuont);
+           ^
+```
+
+File, line and column come first, so editors can jump there. The compiler goes on
+after a mistake and shows all of them. Warnings, such as a variable that nobody
+uses, do not stop a program. `o5s check --json` gives the same for tools.
+
+A failure while running looks the same, and `o5s run` adds the calls that led
+there. With `--native`, and in programs made by `o5s build`, there is only the
+first line.
+
+## Common mistakes
+
+A condition is a `bool`:
+
+```o5s
+let hits = 3;
+if hits { Io.out("some"); } // error: compare it, as in `x != 0`
+```
+
+`/` gives a `num`:
+
+```o5s
+let half: int = 7 / 2; // error: `~/` divides whole numbers
+```
+
+Text and numbers do not add up. Use braces:
+
+```o5s
+let n = 3;
+Io.out("n = " + n); // error: `+` joins two texts, but one side is `int`
+```
+
+A value that may be `nul` has to be looked at first:
+
+```o5s
+let m = { "a": 1 };
+let n = m.get("a") + 1; // error: may be `nul`
+```
+
+Declared functions do not see the `let`s of the main program:
+
+```o5s
+let speed = 5;
+fun faster(): int => speed * 2; // error: declare it with `sta`
+Io.out(faster());
+```
+
+A function without a name has copies of what it uses:
+
+```o5s
+let n = 0;
+let count = fun() { n += 1; }; // error: this function has a copy of `n`
+count();
+```
+
+`lop n` counts, and an endless loop has no head:
+
+```o5s
+lop 1 { out; } // error: this runs once; an endless loop is `lop { }`
+```
+
+An empty map does not say what will be in it when it is read first:
+
+```o5s
+let count = {};
+let a = count.get("a") ?? 0; // error: what this map holds is not known here
+```
+
+Else-if is one word:
+
+```o5s
+let x = 5;
+if x > 9 { } el if x > 4 { } // error: else-if is one word: `lf`
+```
+
+What a task changes in a copy would be lost. Give the result back, send it through
+a channel, or keep it in a `Tsk.cell`:
+
+```o5s
+let names: []str;
+wat asy { names.push("Ada"); }; // error: a task has its own copy of `names`, so this change would be lost
+```
+
+A loop over a channel goes on until someone closes it:
+
+```o5s
+con Tsk = @("std.tsk");
+let jobs: Tsk.Chan[int];
+asy {
+    lop |i| 3 { jobs.send(i); }
+    jobs.close(); // without this: all tasks wait for each other, and none can go on
+};
+lop |n| jobs { Io.put("{n} "); }
+Io.out("done"); // => 0 1 2 done
+```
+
+`asy` in a script of a host is refused with `a script in a host has no tasks`.
+
+## Failures while running
+
+| Message | |
+| :--- | :--- |
+| `index 5 is out of range for length 3` | Also for slices and texts |
+| `integer overflow` | `+% -% *%` wrap around instead |
+| `integer division by zero` | `num`s give `Infinity` or `NaN` |
+| `1e+300 does not fit in an int` | From `int(x)`, also for NaN |
+| `no key "a" in the map` | `m.get(k)` gives `nul` instead |
+| `unwrapped a nul value` | From `x!` |
+| `assertion failed: x == 3 (2 == 3 is false)` | From `asr` |
+| `pop from an empty list` | |
+| `stack overflow (too much recursion)` | With `--native` and `o5s build` it ends the whole program, also from a task |
+| `out of memory` | |
+| `the program ran for too long` | Only in a host, see [Embedding](embedding.md#what-a-script-may-do) |
+
+With tasks there are a few more:
+
+| Message | |
+| :--- | :--- |
+| `all tasks wait for each other, and none can go on` | A channel that nobody closes or sends to, or two tasks that wait for each other |
+| `the program is at its end, but its tasks wait for each other` | The same, when the main program has nothing left to do |
+| `the channel is closed, so nobody will ever get this` | From `send` in the main program |
+| `the task was stopped: the channel it sends to is closed` | From `wat` on a task that did the same. If nobody waits for it, it ends without a word |
+| `the task was stopped` | From `wat` on a task after `t.stop()` |
+| `another task has waited for this one already` | Only one gets the result |
+| `the task that made this counter has ended` | Also for a cell. Make it in the task that lives longest |
+| ``this cell is used inside of its own `with` `` | Also inside of `update` |
+| `a value that all tasks share cannot be changed` | One from `Tsk.share`. This ends the whole program |
+
+A failure ends the program, or only the task it happens in. There `t.ok()` tells
+about it, and `wat t` fails with the same message; see [When it ends, and when it
+fails](language-guide.md#when-it-ends-and-when-it-fails). For a task that nobody
+waits for, the message ends with `in a task that nobody waits for`.
+
+Nothing else catches a failure. What can be expected to go wrong, such as a missing
+file or text that is not a number, comes back as `nul`.
 
 ## Limits
 
-### Per Run
-
-| Limit | Value | Error |
-| :--- | ---: | :--- |
-| Instructions | 1,000,000 | `StepLimitExceeded` |
-| Active calls | 64 | `StackOverflow` |
-| Local slots across all active calls | 512 | `StackOverflow` |
-| One string | 256 bytes | `StringTooLong` |
-| Strings built | 64 KB | `OutOfStringMemory` |
-| Unread debug output | 256 bytes | `StringTooLong` |
-
-An instruction is one bytecode operation. A short loop body takes roughly 2 to
-20 per iteration. The host can lower the instruction limit.
-
-### Per Program
-
-| Limit | Value | Error |
-| :--- | ---: | :--- |
-| Tags | 64 | `TooManyTags` |
-| Different host tags | 128 | `TooManyHostTags` |
-| Functions, including methods | 64 | `TooManyFuncs` |
-| Local slots per function or tag | 128 | `TooManyLocals` |
-| `sta` slots | 128 | `TooManyStates` |
-| Top-level constants | 64 | `TooManyLocals` |
-| Structs, enumerations | 16 each | `TooManyLocals` |
-| Fields per struct | 16 | `TooManyLocals` |
-| Methods per struct | 16 | `TooManyFuncs` |
-| Members per enumeration | 32 | `TooManyLocals` |
-| Imports | 16 | `TooManyLocals` |
-| Bytecode operations | 8192 | `OutOfOps` |
-
-A number or string uses one slot. Arrays use one slot per element, structs one
-per field, including the fields of nested structs. The `let` variables of a
-closed block free their slots. `sta` variables in functions count toward the
-program total.
-
-### Per Construct
-
-| Limit | Value | Error |
-| :--- | ---: | :--- |
-| Function parameters, including `slf` | 8 | `TooManyLocals`, or `ArgumentCountMismatch` at the call |
-| Values after the format in `Fmt.f` | 7 | `TooManyLocals` |
-| Array dimensions | 4 | `TooManyDimensions` |
-| `jmp` arms | 64 | `TooManyLocals` |
-| Patterns per arm | 8 | `TooManyLocals` |
-| Nested `jmp` | 8 | `NestingTooDeep` |
-| Nested loops | 16 | `NestingTooDeep` |
-| `out` or `skp` per loop | 64 each | `TooManyJumps` |
-| Nested expressions and blocks | 128 | `NestingTooDeep` |
-
-One process can hold 1024 compiled programs. The next compile fails with
-`TooManyPrograms`.
-
-## Compile Errors
-
-C# reports them as `O5CompileException` with `Error` and `Line`. The C ABI uses
-`o5s_last_error`.
-
-| Error | Typical cause |
+| | |
 | :--- | :--- |
-| `SyntaxError` | Unexpected token, unterminated string or comment, unknown character |
-| `UndefinedVariable` | Unknown name, unknown field or label, or a variable of another frame |
-| `UndefinedFunction` | Call to a function that is never declared, or `tag T => name;` with an unknown name |
-| `UnknownType` | Annotation that is not `num`, `str`, or a declared struct or enumeration |
-| `TypeMismatch` | String used as a number, wrong assigned type, wrong struct, or a whole struct used as a value |
-| `ArgumentCountMismatch` | Wrong number of arguments |
-| `MissingReturn` | A function path ends without `ret` |
-| `ExpectedFunctionBody` | Neither `=>` nor `{` after the parameters |
-| `DuplicateVariable` | Function, tag, label, struct, or enumeration member declared twice |
-| `CannotAssignToConstant` | Assignment to a `con` |
-| `LifetimeError` | Reference to a struct or string of an inner block, or a struct rebound inside a nested block |
-| `BreakOutsideLoop`, `ContinueOutsideLoop` | `out` or `skp` with nothing to leave |
-| `IndexOutOfBounds` | Literal index outside the array |
-| `ArraySizeMismatch` | Element count differs from the declared size |
-| `DimensionMismatch`, `TooManyDimensions` | Wrong number of indexes, uneven literal, or an invalid size |
-| `ExpectedArrayDimension`, `ExpectedClosingBracket` | Malformed array type, literal or index |
-| `StringLiteralTooLong` | String literal over 256 bytes |
-| `StringPoolOverflow` | String literals over 64 KB in total |
-| `StackMismatch` | A conditional `ret` inside a larger expression: `let z = 1 + { if c { ret 5; } 2 };` |
+| Memory | As much as the machine has, at most 64 GB; 256 MB for a script in a host |
+| Depth of calls | What fits on the stack of the system: usually 8 MB, enough for 50,000 small calls inside of each other. The same for each task |
+| Number of tasks | What fits in memory, see below |
+| Fields of a struct | 60 |
+| Outer variables one function without a name can use | 60 |
+| Nesting of expressions and blocks | 200 levels |
+| Width and decimals in a format | 1000 and 100 |
+| Parameters of a function between script and host | 32 |
+| `o5s run`, `test`, `repl`, and scripts in a host | x86-64 with SSE4.2 (any processor since 2009), Linux or Windows |
 
-The `TooMany...`, `NestingTooDeep` and `OutOfOps` errors belong to the limits
-above. `TooManyCalls` means more than 64 calls to functions that are declared
-later; move the functions up.
+What tasks cost:
 
-## Runtime Errors
+- A small one that waits takes some 9 KB, and the system another 5 KB to keep track
+  of it: 1.4 GB for 100,000 of them, 6.6 GB for 500,000. The 8 MB for its stack are
+  only addresses until it uses them.
+- With very many tasks, each can have less memory for itself: some 120 MB with
+  100,000 of them.
+- A value from a channel takes a few bytes, 16 for a number, until the `mem { }`
+  around it or the task ends. A task that receives for ever needs `mem`:
+  `lop { mem { work(jobs.next() ?? out); } }`.
 
-| C# `O5RunStatus` | Code | Cause |
-| :--- | ---: | :--- |
-| `Ok` | 0 | |
-| `Invalid` | -1 | The program is disposed, or the tag does not exist |
-| `StackOverflow` | -2 | Recursion too deep |
-| `StackUnderflow` | -3 | Internal error, not expected from compiled scripts |
-| `StepLimitExceeded` | -4 | Too many instructions |
-| `InvalidType` | -5 | Host value or tag result of the wrong type, or a value of the wrong type passed to `std.str`, `std.hsh` or an index |
-| `OutOfBounds` | -6 | Index or `Str.sub` range outside the data |
-| `StringTooLong` | -7 | String or unread debug output over 256 bytes |
-| `InputEmpty` | -8 | `Dbg.in()` without a supplied line |
-| `AssertionFailed` | -9 | `Dbg.asr` condition was false |
-| `OutOfStringMemory` | -10 | More than 64 KB of strings in one run |
+## What there is not
 
-Math never fails: division by zero gives `Infinity` or `NaN`, and invalid
-arguments give `NaN`. A *dynamic* value that holds a string counts as `0` in
-arithmetic and comparisons other than `+`, `==` and `!=`.
+- Exceptions, classes with inheritance, macros, and memory that tasks share.
+- A garbage collector. Long programs use [`mem`](language-guide.md#memory).
+- Machine code of its own for ARM and for macOS: there, `o5s build` and `--native`
+  need a C compiler. The runtime compiles for both, but it is only tested on
+  x86-64 with Linux and, less, with Windows.
+- A language server and packages. `o5s check --json` and `o5s fmt -` are what
+  editors have for now.

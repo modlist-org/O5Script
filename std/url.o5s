@@ -1,0 +1,96 @@
+// Addresses: "http://user@host:8080/a/b?x=1&y=2#top".
+con Enc = @("std.enc");
+
+pub stu Url {
+    scheme: str,
+    // "name" or "name:password".
+    user: str,
+    host: str,
+    // 0 when the address names none.
+    port: int,
+    // Starts with "/" unless it is empty, and is still encoded.
+    path: str,
+    query: {str: str},
+    hash: str,
+
+    // The port of the address, or the usual one.
+    dial_port(): int => slf.port != 0 ? slf.port : slf.scheme == "https" ? 443 : 80,
+    // What a server gets to see: path and query.
+    target(): str => (slf.path == "" ? "/" : slf.path) + (slf.query.len == 0 ? "" : "?" + query(slf.query)),
+    show(): str {
+        let s = slf.scheme == "" ? "" : slf.scheme + ":";
+        if slf.host != "" { s += "//{slf.user == "" ? "" : slf.user + "@"}{slf.host}{slf.port == 0 ? "" : ":{slf.port}"}"; }
+        ret s + slf.path + (slf.query.len == 0 ? "" : "?" + query(slf.query)) + (slf.hash == "" ? "" : "#" + slf.hash);
+    }
+}
+
+// nul when it is no address; parts of one, like "/a?b", are fine.
+pub fun parse(text: str): ?Url {
+    let u = Url { };
+    let s = text.trim();
+    if s.bytes().any(fun(c) => c <= ' ') { ret nul; }
+    if |(a, b)| s.split_once("#") { s = a; u.hash = b; }
+    if |(a, b)| s.split_once("?") { s = a; u.query = read_query(b) ?? ret nul; }
+    if |(a, b)| s.split_once(":") {
+        if a != "" && !a.has("/") { u.scheme = a.lower(); s = b; }
+    }
+    if s.starts("//") {
+        s = s[2..];
+        let end = s.find("/") ?? s.len;
+        let host = s[..end];
+        u.path = s[end..];
+        if |(a, b)| host.rsplit_once("@") { u.user = a; host = b; }
+        // "[::1]:80" has a colon in the name too.
+        let colon = host.rfind(":") ?? -1;
+        if colon > (host.rfind("]") ?? -1) {
+            let p = host[colon + 1..];
+            if p != "" { u.port = p.int() ?? ret nul; }
+            if u.port < 0 || u.port > 65535 { ret nul; }
+            host = host[..colon];
+        }
+        if host == "" && u.scheme != "file" { ret nul; }
+        u.host = host.lower();
+    } el { u.path = s; }
+    ret u;
+}
+
+// "a=1&b=x%20y" as a map, and back.
+pub fun read_query(s: str): ?{str: str} {
+    let to: {str: str};
+    lop |part| s.split("&") {
+        if part == "" { skp; }
+        let (k, v) = part.split_once("=") ?? (part, "");
+        to[Enc.unpercent(k.replace("+", " ")) ?? ret nul] = Enc.unpercent(v.replace("+", " ")) ?? ret nul;
+    }
+    ret to;
+}
+pub fun query(m: {str: str}): str {
+    let to: []str;
+    lop |k, v| m { to.push(v == "" ? Enc.percent(k) : "{Enc.percent(k)}={Enc.percent(v)}"); }
+    ret to.join("&");
+}
+
+// Where a link leads that was found at `base`.
+pub fun join(base: Url, link: str): ?Url {
+    let u = parse(link) ?? ret nul;
+    if u.scheme != "" { ret u; }
+    u.scheme = base.scheme;
+    if u.host != "" { ret u; }
+    u.user = base.user;
+    u.host = base.host;
+    u.port = base.port;
+    if u.path == "" { u.path = base.path; if u.query.len == 0 { u.query = base.query; } ret u; }
+    if u.path[0] != '/' { u.path = base.path[..(base.path.rfind("/") ?? -1) + 1] + u.path; }
+    if u.path[0] != '/' { u.path = "/" + u.path; }
+    // Dots go up, but not further than the root.
+    let to: []str;
+    let parts = u.path[1..].split("/");
+    lop |p, i| parts {
+        let last = i == parts.len - 1;
+        if p == ".." { if to.len > 0 { to.pop(); } if last { to.push(""); } }
+        lf p == "." { if last { to.push(""); } }
+        el { to.push(p); }
+    }
+    u.path = "/" + to.join("/");
+    ret u;
+}

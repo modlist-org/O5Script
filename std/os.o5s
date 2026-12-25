@@ -1,0 +1,89 @@
+// The machine, this process and others.
+con Io = @("std.io");
+con Pth = @("std.pth");
+ext fun sys_os(): str;
+ext fun sys_cpu(): str;
+ext fun sys_cores(): int;
+ext fun sys_machine(): str;
+ext fun sys_pid(): int;
+ext fun sys_self(): str;
+ext fun sys_set_env(name: str, value: ?str): bool;
+ext fun sys_envs(): []str;
+ext fun sys_sh(cmd: str): ?str;
+ext fun sys_code(): int;
+ext fun sys_spawn(args: []str): int;
+ext fun sys_wait(h: int, block: bool): int;
+ext fun sys_kill(h: int, hard: bool): bool;
+
+pub con args = Io.args;
+pub con env = Io.env;
+pub con exit = Io.exit;
+pub con run = Io.run;
+pub con why = Io.why;
+
+// "linux", "windows", "macos" or "unix", and "x86-64", "arm64", "riscv" or
+// "unknown".
+pub fun name(): str => sys_os();
+pub fun cpu(): str => sys_cpu();
+// How many threads the processor runs at once.
+pub fun cores(): int => sys_cores();
+// The name of the machine in its network.
+pub fun machine(): str => sys_machine();
+pub fun pid(): int => sys_pid();
+// The file of the program that runs. For `o5s run` that is `o5s`.
+pub fun self(): str => Pth.clean(sys_self());
+pub fun home(): ?str => (Io.env("HOME") ?? Io.env("USERPROFILE")).map(fun(p) => Pth.clean(p));
+pub fun user(): str => Io.env("USER") ?? Io.env("USERNAME") ?? "";
+
+// Sets a variable for this process and those it starts; nul removes it.
+pub fun set_env(name: str, value: ?str): bool => sys_set_env(name, value);
+pub fun envs(): {str: str} {
+    let to: {str: str};
+    lop |s| sys_envs() { if |(k, v)| s.split_once("=") { to[k] = v; } }
+    ret to;
+}
+
+// ---- Other programs ----
+
+// What a command printed, and its exit code.
+pub stu Done { code: int, out: str, ok(): bool => slf.code == 0 }
+// Runs a shell command and collects what it prints. Errors go where those of
+// this program go, unless the command ends in `2>&1`.
+pub fun sh(cmd: str): Done {
+    let text = sys_sh(cmd) ?? ret Done { 127, "" };
+    ret Done { sys_code(), text };
+}
+// Text as one word of a shell command, whatever is in it.
+pub fun quote(word: str): str {
+    if sys_os() == "windows" { ret "\"{word.replace("\"", "\\\"")}\""; }
+    let plain = word != "" && word.bytes().all(fun(c) => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || "-_./=:,+@%".has(str([c])));
+    ret plain ? word : "'{word.replace("'", `'\''`)}'";
+}
+
+// A program that runs beside this one.
+pub stu Process {
+    h: int,
+    code: int,
+    over: bool,
+
+    // Waits for its end and gives its exit code.
+    wait(): int {
+        if !slf.over { slf.code = sys_wait(slf.h, tru); slf.over = tru; }
+        ret slf.code;
+    }
+    running(): bool {
+        if slf.over { ret fls; }
+        let c = sys_wait(slf.h, fls);
+        if c >= 0 { slf.code = c; slf.over = tru; }
+        ret !slf.over;
+    }
+    // Asks it to end; `kill` does not ask.
+    stop(): bool => slf.over || sys_kill(slf.h, fls),
+    kill(): bool => slf.over || sys_kill(slf.h, tru)
+}
+// Starts a program with its arguments, without a shell: nothing in them has a
+// special meaning. nul when there is no such program.
+pub fun start(args: []str): ?Process {
+    let h = sys_spawn(args);
+    ret h == 0 ? nul : Process { h };
+}

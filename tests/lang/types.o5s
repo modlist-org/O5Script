@@ -1,0 +1,127 @@
+// Type names: `stu Set[T]`, `enm Res[T, E]`, `fun first[T](...)`, and code
+// that works for every struct, enum and optional.
+stu Queue[T] {
+    items: []T,
+    head: int,
+    push(x: T) { slf.items.push(x); }
+    pop(): ?T {
+        if slf.head == slf.items.len { ret nul; }
+        slf.head += 1;
+        ret slf.items[slf.head - 1];
+    }
+    of(xs: []T): Queue[T] => Queue[T] { items: xs[..] },
+    map(f) => Queue { items: slf.items.map(f) }
+}
+stu Pair[A, B] { a: A, b: B }
+enm Res[T, E] { Ok(v: T), Bad(e: E) }
+enm Color { Red, Green = "green", Blue = 9 }
+stu Conf { name: str, port: int, ratio: num, on: bool, tags: []str, more: ?int }
+con Names = Queue[str];
+sta waiting: Queue[int];
+
+fun first[T](xs: []T): ?T => xs.len == 0 ? nul : xs[0];
+fun swap[A, B](p: Pair[A, B]): Pair[B, A] => Pair { a: p.b, b: p.a };
+fun larger[T](a: T, b: T): T => a > b ? a : b;
+fun empty[T](): T { let x: T; ret x; }
+fun half(x: int): Res[int, str] {
+    if x % 2 != 0 { ret Res.Bad("{x} is odd"); }
+    ret .Ok(x ~/ 2);
+}
+fun apply[T, R](xs: []T, f: fun(T): R): []R {
+    let to: []R;
+    lop |x| xs { to.push(f(x)); }
+    ret to;
+}
+
+tst "structs with types" {
+    let q: Queue[int];
+    q.push(3);
+    q.push(4);
+    asr q.pop()! == 3;
+    asr "{q}" == "Queue \{ items: [3, 4], head: 1 \}";
+    let s = Queue.of(["x", "y"]);
+    asr s.pop()! + s.pop()! == "xy";
+    asr s.pop() == nul;
+    asr Names { ["abc"] }.pop()! == "abc";
+    asr Queue { [1, 2] }.map(fun(x) => x * 1.5).items.same([1.5, 3]);
+    waiting.push(1);
+    asr waiting.items.len == 1;
+    let deep: Queue[Queue[[]int]] = Queue { [Queue { [[]] }] };
+    deep.items[0].items[0].push(4);
+    asr "{deep.items[0].items}" == "[[4]]";
+}
+tst "bytes stay bytes" {
+    let raw: Queue[u8];
+    raw.push(65);
+    raw.push(256 + 66);
+    asr str(raw.items) == "AB";
+    asr raw.pop()! + 1 == 66;
+    asr first("hi".bytes())! == 'h';
+}
+tst "functions with types" {
+    asr first([1, 2])! == 1;
+    asr first[num]([]) == nul;
+    let none: ?str = first([]);
+    asr none == nul;
+    asr swap(Pair { a: 1, b: "z" }).a == "z";
+    asr larger(1, 2.5) == 2.5 && larger("a", "b") == "b";
+    asr apply([1, 2], fun(x) => "<{x}>").same(["<1>", "<2>"]);
+    asr [[1], [2, 3]].map(first).map(fun(x) => x!).sum() == 3;
+    let f: fun([]int): ?int = first;
+    asr f([9])! == 9;
+    let m: {str: int} = empty();
+    m["a"] = empty[int]();
+    asr m["a"] == 0 && empty[[]str]().len == 0;
+    let z: ?int = empty();
+    asr z == nul;
+}
+tst "enums with types" {
+    asr jmp half(8) { .Ok(v) => v == 4, .Bad(e) => fls };
+    asr "{half(3)}" == "Bad(3 is odd)";
+    let r: Res[str, int] = .Ok("yes");
+    asr jmp r { .Ok(v) => v, .Bad(e) => "no" } == "yes";
+}
+tst "every variant" {
+    asr "{Color.all()}" == "[Red, green, Blue]";
+    asr int(Color.all()[2]) == 9;
+}
+
+fun int.next(): slf => slf + 1;
+fun num.next(): slf => slf + 0.5;
+fun str.next(): slf => slf + "!";
+fun bool.next(): slf => !slf;
+fun list.next(): slf => slf.map(fun(x) => x.next());
+fun stu.next(): slf { lop |n, x| slf { x = x.next(); } ret slf; }
+fun enm.next(): str => "enum {slf}";
+fun opt.next(): slf { if |x| slf { ret x.next(); } ret nul; }
+tst "the fields of a struct" {
+    let c = Conf { name: "a", port: 80, tags: ["t"] };
+    let list = [];
+    lop |name, x| c { list.push("{name}={x}"); }
+    asr list.join(" ") == "name=a port=80 ratio=0 on=fls tags=[t] more=nul";
+    list.clear();
+    $all: lop |name, x| c {
+        if name == "port" { skp; }
+        lop 2 { if name == "on" { out $all; } }
+        let texts = [];
+        texts.push(x);
+        list.push("{name}{texts.len}");
+    }
+    asr list.same(["name1", "ratio1"]);
+    c.next();
+    asr "{c}" == "Conf \{ name: a!, port: 81, ratio: 0.5, on: tru, tags: [t!], more: nul \}";
+    let sum = 0;
+    lop |_, x| (Pair { a: 3, b: 4 }) { sum += x; }
+    asr sum == 7;
+}
+fun find(c: Conf, name: str): str {
+    lop |n, x| c { if n == name { ret "{x}"; } }
+    ret "none";
+}
+tst "leaving a loop over fields" {
+    let c = Conf { name: "a", port: 80 };
+    asr find(c, "port") == "80" && find(c, "nope") == "none";
+    asr Color.Red.next() == "enum Red";
+    c.more = 5;
+    asr c.more.next()! == 6;
+}

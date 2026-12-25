@@ -1,0 +1,115 @@
+// Paths as text; nothing here looks at files. The separator is `/`, on Windows
+// too, and `clean` turns what comes from elsewhere into that.
+
+pub fun is_abs(path: str): bool => path.starts("/") || drive(path) != "";
+// The "C:" of "C:/dir".
+fun drive(path: str): str {
+    if path.len < 2 || path[1] != ':' { ret ""; }
+    let c = path[0] | 32;
+    ret c >= 'a' && c <= 'z' ? path[..2] : "";
+}
+// `b` seen from the directory `a`.
+pub fun join(a: str, b: str): str => a == "" || is_abs(b) ? b : b == "" ? a : a.ends("/") ? a + b : "{a}/{b}";
+// Everything before the last name: "a/b.txt" gives "a", and "b.txt" gives "".
+pub fun dir(path: str): str {
+    let at = trimmed(path).rfind("/") ?? ret drive(path);
+    ret path[..at] == drive(path) ? path[..at + 1] : path[..at];
+}
+// The last name: "b.txt" of "a/b.txt" and of "a/b.txt/".
+pub fun name(path: str): str {
+    let p = trimmed(path);
+    ret p[(p.rfind("/") ?? -1) + 1..];
+}
+fun trimmed(path: str): str => path.len > 1 && path.ends("/") ? path[..path.len - 1] : path;
+// The end of the name from its last dot on: ".txt". A dot at the start of the
+// name does not count.
+pub fun ext(path: str): str => end_of(path);
+fun end_of(path: str): str {
+    let n = name(path);
+    let at = n.rfind(".") ?? 0;
+    ret at == 0 ? "" : n[at..];
+}
+// The name without that end.
+pub fun stem(path: str): str => name(path).strip_end(end_of(path));
+// The same path with another end: `with_ext("a/b.txt", ".md")`.
+pub fun with_ext(path: str, end: str): str => trimmed(path).strip_end(end_of(path)) + end;
+// The names in a path. An absolute path starts with "/".
+pub fun parts(path: str): []str {
+    let list = path.split("/").keep(fun(p) => p != "");
+    if path.starts("/") { list.insert(0, "/"); }
+    ret list;
+}
+// Without "." and "..", without double and closing slashes, with `/` for `\`.
+pub fun clean(path: str): str {
+    let p = path.replace(`\`, "/");
+    let root = drive(p);
+    p = p[root.len..];
+    if p.starts("/") { root += "/"; }
+    let to: []str;
+    lop |x| p.split("/") {
+        if x == "" || x == "." { skp; }
+        if x != ".." || to.len == 0 && root == "" || to.len > 0 && to.last() == ".." { to.push(x); }
+        lf to.len > 0 { to.pop(); }
+    }
+    ret root == "" && to.len == 0 ? "." : root + to.join("/");
+}
+// How to get to `path` from the directory `from`: `rel("a/b", "a/c")` is
+// "../c". Both have to be absolute, or neither.
+pub fun rel(from: str, path: str): str {
+    let a = parts(clean(from)).keep(fun(x) => x != ".");
+    let b = parts(clean(path)).keep(fun(x) => x != ".");
+    let same = 0;
+    lop same < a.len && same < b.len && a[same] == b[same] { same += 1; }
+    let to: []str;
+    lop a.len - same { to.push(".."); }
+    to.append(b[same..]);
+    ret to.len == 0 ? "." : to.join("/");
+}
+// Whether a path fits a pattern: `*` stands for anything within a name, `**`
+// for any number of directories, `?` for one character, `[a-z]` for one of
+// several, and `\{a,b\}` for either.
+pub fun fits(path: str, pattern: str): bool => choices(pattern).any(fun(p) => fit(path, 0, p, 0));
+pub fun choices(pattern: str): []str {
+    let from = pattern.find("\{") ?? ret [pattern];
+    let end = pattern.find("\}", from) ?? ret [pattern];
+    ret pattern[from + 1..end].split(",").flat_map(fun(x) => choices(pattern[..from] + x + pattern[end + 1..]));
+}
+fun fit(s: str, from: int, p: str, start: int): bool {
+    let i = from;
+    let k = start;
+    lop k < p.len {
+        let c = p[k];
+        if c == '*' {
+            let deep = k + 1 < p.len && p[k + 1] == '*';
+            k += deep ? 2 : 1;
+            // `**/` may also be no directory at all.
+            if deep && k < p.len && p[k] == '/' && fit(s, i, p, k + 1) { ret tru; }
+            lop {
+                if fit(s, i, p, k) { ret tru; }
+                if i == s.len || s[i] == '/' && !deep { ret fls; }
+                i += 1;
+            }
+        }
+        if i == s.len { ret fls; }
+        if c == '?' {
+            if s[i] == '/' { ret fls; }
+            // A whole character, not a byte.
+            lop i + 1 < s.len && s[i + 1] & 0xC0 == 0x80 { i += 1; }
+        } lf c == '[' && p.find("]", k + 2) != nul {
+            let end = p.find("]", k + 2)!;
+            let not = p[k + 1] == '!' || p[k + 1] == '^';
+            let found = fls;
+            let j = not ? k + 2 : k + 1;
+            lop j < end {
+                let hi = j + 2 < end && p[j + 1] == '-' ? p[j + 2] : p[j];
+                if s[i] >= p[j] && s[i] <= hi { found = tru; }
+                j += hi == p[j] ? 1 : 3;
+            }
+            if found == not || s[i] == '/' { ret fls; }
+            k = end;
+        } lf s[i] != c { ret fls; }
+        i += 1;
+        k += 1;
+    }
+    ret i == s.len;
+}

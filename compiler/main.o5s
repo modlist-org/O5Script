@@ -1,0 +1,692 @@
+// The command line.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Tim = @("std.tim");
+con Txt = @("std.txt");
+con Mat = @("std.mat");
+con Lex = @("lex.o5s");
+con Check = @("check.o5s");
+con Cgen = @("cgen.o5s");
+con Hir = @("hir.o5s");
+con Ui = @("ui.o5s");
+con Diag = @("diag.o5s");
+con Fmt = @("fmt.o5s");
+con Exec = @("exec.o5s");
+con Repl = @("repl.o5s");
+
+con Version = "0.6.0";
+con Flags = "-std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off";
+
+// What `watch` runs: one shell command at a time, with all that it starts.
+ext fun cli_start(cmd: str): bool;
+ext fun cli_poll(): int;
+ext fun cli_stop();
+
+// ---- What there is ----
+
+stu Flag { n: str, text: str }
+stu Cmd { n: str, args: str, text: str, flags: []Flag, tries: []str, group: str = "" }
+
+con Commands = [
+    Cmd { "run", "<file> [args]", "Run a program", [
+        Flag { "-w, --watch", "run it again whenever a source file changes" },
+        Flag { "-t, --time", "show what checking, compiling and running took" },
+        Flag { "    --native", "go through the C compiler, for the last bit of speed" },
+    ], ["o5s run game.o5s", "o5s game.o5s --level 3", "o5s run -w game.o5s", "o5s - < game.o5s"], "Run" },
+    Cmd { "repl", "", "Try things out, line by line", [], ["o5s repl"], "Run" },
+    Cmd { "bench", "<files>", "Measure how long programs take", [
+        Flag { "-n, --rounds <count>", "how often each one runs (10)" },
+    ], ["o5s bench a.o5s", "o5s bench old.o5s new.o5s -n 20"], "Run" },
+    Cmd { "check", "[files]", "Find mistakes without running", [
+        Flag { "-w, --watch", "again after every change" },
+        Flag { "    --json", "one JSON object per message, for editors" },
+    ], ["o5s check", "o5s check game.o5s --json"], "Work on it" },
+    Cmd { "test", "[files]", "Run `tst` blocks", [
+        Flag { "-f, --filter <text>", "only tests with this in their name" },
+        Flag { "-w, --watch", "again after every change" },
+        Flag { "    --native", "go through the C compiler" },
+    ], ["o5s test", "o5s test tests/ -f parser"], "Work on it" },
+    Cmd { "fmt", "[files]", "Put files in good order", [
+        Flag { "    --check", "only tell which files would change" },
+    ], ["o5s fmt", "o5s fmt game.o5s", "o5s fmt --check", "o5s fmt - < in.o5s > out.o5s"], "Work on it" },
+    Cmd { "build", "<file>", "Make an executable", [
+        Flag { "-o, --output <path>", "where to put it" },
+        Flag { "    --emit c", "stop at the C code" },
+        Flag { "    --lib", "a shared library; a C file named with `ext` is its interface" },
+        Flag { "    --cc <command>", "the C compiler; also taken from CC" },
+        Flag { "    --debug", "no optimization, with symbols for a debugger" },
+    ], ["o5s build game.o5s", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe"], "Ship it" },
+    Cmd { "new", "<name>", "Start a program in a new directory", [], ["o5s new game"], "Set up" },
+    Cmd { "doctor", "", "Show what this installation can do", [], ["o5s doctor"], "Set up" },
+    Cmd { "completions", "<shell>", "Print completions for bash, zsh or fish", [], ["o5s completions zsh > ~/.zfunc/_o5s"], "Set up" },
+];
+con Everywhere = [
+    Flag { "-h, --help", "help, also for one command" },
+    Flag { "-V, --version", "the version" },
+    Flag { "    --color <when>", "auto, always or never" },
+];
+
+fun head(): str => "{Ui.shine("◆ O5Script")} {Ui.dim(Version)}";
+
+fun help() {
+    Ui.to(1);
+    Io.out("\n  {head()}  {Ui.dim("a small typed language that compiles itself")}\n");
+    Io.out("  {Ui.dim("$")} o5s {Ui.accent("<command>")} [flags] [file]   {Ui.dim("or just")}  o5s file.o5s");
+    let group = "";
+    lop |c| Commands {
+        if c.group != group { Io.out("\n  {Ui.bold(c.group)}"); }
+        group = c.group;
+        Io.out("    {Ui.pad(Ui.accent(c.n), 12)} {Ui.pad(Ui.dim(c.args), 15)} {Ui.prose(c.text)}");
+    }
+    Io.out("\n  {Ui.bold("Anywhere")}");
+    lop |f| Everywhere { flag(f, 28); }
+    Io.out("\n  {Ui.dim("o5s help <command> tells more, with examples")}\n");
+}
+fun help_for(name: str) {
+    let c = find(name) ?? { unknown(name); ret; };
+    Ui.to(1);
+    Io.out("\n  {Ui.shine("◆ o5s {c.n}")}{c.args == "" ? "" : " {Ui.dim(c.args)}"}  {Ui.prose(c.text)}\n");
+    if c.flags.len > 0 {
+        Io.out("  {Ui.bold("Flags")}");
+        lop |f| c.flags { flag(f, 24); }
+        Io.out("");
+    }
+    Io.out("  {Ui.bold("Examples")}");
+    lop |e| c.tries { Io.out("    {Ui.dim("$")} {e}"); }
+    Io.out("");
+}
+// The flag itself stands out, and its value does not.
+fun flag(f: Flag, w: int) {
+    let (name, val) = f.n.split_once(" <") ?? (f.n, "");
+    if val != "" { val = " <{val}"; }
+    let text = Ui.rich ? Txt.wrap(f.text, Ui.cols() - w - 6).replace("\n", "\n{" ".times(w + 5)}") : f.text;
+    Io.out("    {Ui.pad("{Ui.green(name)}{Ui.dim(val)}", w)} {Ui.prose(text)}");
+}
+fun find(name: str): ?Cmd {
+    lop |c| Commands { if c.n == name { ret c; } }
+    ret nul;
+}
+
+fun nearest(word: str, list: []str): str => Txt.nearest(word, list) ?? "";
+fun unknown(name: str): ! {
+    let near = nearest(name, Commands.map(fun(c) => c.n));
+    die("there is no command `{name}`", near == "" ? "`o5s help` lists all of them" : "did you mean `o5s {near}`?")
+}
+fun die(what: str, advice: str): ! {
+    if Ui.rich {
+        Io.err("\n  {Ui.wrong("error")} {Ui.prose(what, "1")}");
+        if advice != "" { Io.err("     {Ui.faint("╰─")} {Ui.prose(advice)}"); }
+        Io.err("");
+    } el { Io.err(advice == "" ? "o5s: {what}" : "o5s: {what}; {advice}"); }
+    Io.exit(2)
+}
+
+fun colors(when: str) {
+    if !["auto", "always", "never"].has(when) { die("`--color` takes `auto`, `always` or `never`", ""); }
+    Ui.setup(when);
+}
+
+// ---- Arguments ----
+
+stu Opts {
+    files: []str,
+    // Where the command's own arguments start, and those of the program.
+    from: int, rest: int,
+    watch: bool, time: bool, native: bool, json: bool, debug: bool, lib: bool, check: bool,
+    output: str, emit: str, cc: str, filter: str, rt: str,
+    rounds: int,
+}
+
+fun options(cmd: Cmd, args: []str, from: int): Opts {
+    let o = Opts { rounds: 10, from: from, rest: args.len };
+    let i = from;
+    lop i < args.len {
+        let a = args[i];
+        i += 1;
+        if a.len < 2 || a[0] != '-' {
+            o.files.push(a);
+            // The rest belongs to the program.
+            if cmd.n == "run" { o.rest = i - 1; ret o; }
+            skp;
+        }
+        // For bootstrap.sh: the runtime may be newer than the compiler.
+        if a == "--rt" && i < args.len { o.rt = source(args[i]); i += 1; skp; }
+        let long = a;
+        let known: []str;
+        let wants = fls;
+        let all = cmd.flags[0..];
+        all.append(Everywhere);
+        let found = fls;
+        lop |f| all {
+            let names = f.n.trim().split(", ");
+            let full = names.last().split(" ");
+            known.push(full[0]);
+            if a == full[0] || names.len > 1 && a == names[0] { found = tru; long = full[0]; wants = full.len > 1; }
+        }
+        if !found {
+            let near = nearest(a, known);
+            die("`o5s {cmd.n}` has no flag `{a}`", near == "" ? "`o5s help {cmd.n}` lists them" : "did you mean `{near}`?");
+        }
+        let val = "";
+        if wants {
+            if i == args.len { die("`{a}` needs a value", "`o5s help {cmd.n}` shows examples"); }
+            val = args[i];
+            i += 1;
+        }
+        jmp long {
+            "--watch" => { o.watch = tru; }
+            "--time" => { o.time = tru; }
+            "--native" => { o.native = tru; }
+            "--json" => { o.json = tru; }
+            "--debug" => { o.debug = tru; }
+            "--lib" => { o.lib = tru; }
+            "--check" => { o.check = tru; }
+            "--output" => { o.output = val; }
+            "--emit" => { o.emit = val; if val != "c" { die("`--emit` knows only `c`", ""); } }
+            "--cc" => { o.cc = val; }
+            "--filter" => { o.filter = val; }
+            "--rounds" => { o.rounds = (val.int() ?? die("`{val}` is not a count", "")).clamp(1, 100000); }
+            "--color" => { colors(val); }
+            "--version" => { version(); Io.exit(0); }
+            _ => { help_for(cmd.n); Io.exit(0); }
+        }
+    }
+    ret o;
+}
+
+// ---- Steps ----
+
+// "-" is the standard input.
+fun title(path: str): str => path == "-" ? "input" : path;
+fun source(path: str): str {
+    if path == "-" { ret Io.all(); }
+    if |text| Io.read(path) { ret text; }
+    if Fs.is_dir(path) { die("`{path}` is a directory", "name a `.o5s` file in it"); }
+    let near = "";
+    let at = path.split("/");
+    let name = at.pop();
+    let list: []str;
+    lop |n| Fs.list(at.len == 0 ? "." : at.join("/")) ?? [] { if n.ends(".o5s") { list.push(n); } }
+    near = nearest(name, list);
+    at.push(near);
+    die("cannot read `{path}`", near == "" ? "" : "did you mean `{at.join("/")}`?")
+}
+// The typed program, or the end after showing the mistakes.
+fun load(path: str, tests: bool, warn: bool): Hir.Program {
+    let p = Check.check(title(path), source(path), Exec.library(), tests);
+    if p == nul {
+        let list = Lex.diags.keep(fun(d) => !d.warn);
+        Diag.show(list, fls);
+        Diag.summary(list);
+        Io.exit(1);
+    }
+    if warn { Diag.show(Lex.diags, fls); Diag.summary(Lex.diags); }
+    if |f| Exec.missing(p!) {
+        Lex.note(p!.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, "nothing here provides `{f.n}`; it takes a host that does, or a C file: `ext \"file.c\";`", fls);
+        Diag.show(Lex.diags.keep(fun(d) => !d.warn), fls);
+        Io.exit(1);
+    }
+    ret p!;
+}
+fun windows(): bool => Os.name() == "windows";
+fun nowhere(): str => windows() ? "NUL" : "/dev/null";
+fun temp(): str => "{Fs.temp()}/o5s-{Os.pid():x}-{int(Io.clock() * 1000000.0):x}{windows() ? ".exe" : ""}";
+fun save(path: str, text: str) {
+    if !Io.write(path, text) { die("cannot write `{path}`", ""); }
+}
+// Compiles C text to an executable.
+fun link(c: str, to: str, o: Opts) {
+    let src = "{to}.c";
+    if !Io.write(src, c) { die("cannot write `{to}`", Io.why()); }
+    let cc = o.cc != "" ? o.cc : Io.env("CC") ?? "cc";
+    let win = cc.has("windows") || cc.has("mingw") || windows();
+    // On Windows nothing else has to be there. zig takes `-static` as the wish
+    // for an archive when it makes a library.
+    let libs = !win ? " -lm -pthread" : "{o.lib && cc.has("zig") ? "" : " -static"}{c.has("#define O5_SYS\n") ? " -lws2_32" : ""}";
+    Ui.busy("{Ui.bold("Compiling")} with {cc}");
+    let code = Io.run("{cc} {Flags} {o.debug ? "-O0 -g" : "-O3 -s"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""} -o {Os.quote(to)} {Os.quote(src)}{libs}");
+    Ui.rest();
+    if code == 127 { Io.remove(src); die("there is no C compiler `{cc}`", "install gcc or clang, or name one with `--cc`; `o5s run` needs none"); }
+    if code != 0 { die("the C compiler failed; its input is in `{src}`", ""); }
+    if !o.debug { Io.remove(src); }
+}
+
+// ---- Commands ----
+
+fun run(o: Opts, args: []str) {
+    if o.files.len == 0 { die("`o5s run` needs a file", "as in `o5s run game.o5s`"); }
+    if o.watch { watch("run", o, args); }
+    let t = Io.clock();
+    let p = load(o.files[0], fls, fls);
+    let checked = Io.clock();
+    if o.native || !Exec.jits(p) { run_native(p, args[o.rest + 1..], o, t); }
+    let l = Exec.make(p) ?? run_native(p, args[o.rest + 1..], o, t);
+    // The program sees its own name first, as usual.
+    Exec.args(l, o.rest + 1);
+    let mid = Io.clock();
+    let ok = Exec.go(l, l.im.init) && Exec.go(l, l.im.main);
+    let left = Exec.finish(l, ok);
+    if !ok || left == 2 { Exec.crashed(l); }
+    if o.time {
+        times([
+            Phase { "check", t, checked, Ui.count(p.srcs.len, "file") },
+            Phase { "compile", checked, mid, "{Ui.count(l.im.names_of.len, "function")}, {Ui.size(l.im.code.len)}" },
+            Phase { "run", mid, Io.clock(), "{Ui.size(Exec.heap(l))} of memory" },
+        ]);
+    }
+    Io.exit(ok && left == 0 ? 0 : 1);
+}
+// Something that took from `a` to `b`.
+stu Phase { n: str, a: num, b: num, more: str }
+// Below each other, each one where it was on the way.
+fun times(list: []Phase) {
+    let from = list[0].a;
+    let all = (list.last().b - from).max(0.000001);
+    let n = (Ui.cols() - 50).clamp(10, 40);
+    Io.err("");
+    lop |p, i| list {
+        let line = Ui.rich ? "  {Ui.stretch((p.a - from) / all, (p.b - from) / all, n, i / (list.len - 1).max(1))}" : "";
+        Io.err("  {Ui.pad(Ui.dim(p.n), 8)} {Ui.bold("{Ui.time(p.b - p.a):>7}")}{line}  {Ui.dim(p.more)}");
+    }
+    Io.err("");
+}
+fun run_native(p: Hir.Program, args: []str, o: Opts, began: num): ! {
+    let exe = temp();
+    let checked = Io.clock();
+    link(Cgen.emit(p, @str("rt.c"), fls), exe, o);
+    let t = Io.clock();
+    let size = Fs.size(exe) ?? 0;
+    let cmd = Os.quote(exe);
+    lop |a| args { cmd += " " + Os.quote(a); }
+    let code = Io.run(cmd);
+    Io.remove(exe);
+    if o.time {
+        times([
+            Phase { "check", began, checked, Ui.count(p.srcs.len, "file") },
+            Phase { "compile", checked, t, "{o.cc != "" ? o.cc : Io.env("CC") ?? "cc"}, {Ui.size(size)}" },
+            Phase { "run", t, Io.clock(), "" },
+        ]);
+    }
+    Io.exit(code)
+}
+
+fun build(o: Opts) {
+    if o.files.len != 1 { die("`o5s build` needs one file", "as in `o5s build game.o5s`"); }
+    let file = o.files[0];
+    let base = file.ends(".o5s") ? file[0..file.len - 4] : "{file}.out";
+    let t = Io.clock();
+    let p = load(file, fls, tru);
+    if o.lib && p.tasks { die("a library cannot have tasks or channels", "they belong to a program; its tasks may call a library"); }
+    let c = Cgen.emit(p, o.rt == "" ? @str("rt.c") : o.rt, o.lib);
+    Ui.done("Checked", file, "", Io.clock() - t);
+    if o.emit == "c" {
+        let to = o.output == "" ? "{base}.c" : o.output;
+        save(to, c);
+        Ui.done("Wrote", to, Ui.size(c.len), Io.clock() - t);
+        ret;
+    }
+    let to = o.output != "" ? o.output : "{base}{o.lib ? (windows() ? ".dll" : ".so") : windows() ? ".exe" : ""}";
+    link(c, to, o);
+    Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
+}
+
+// All `.o5s` files below the given places; whatever is hidden or made by
+// tools stays out.
+fun files(from: []str, tests: bool): []str {
+    let list: []str;
+    if from.len == 0 { collect(".", list); }
+    lop |f| from { if Fs.is_dir(f) { collect(f, list); } el { list.push(f); } }
+    list.sort();
+    ret tests ? list.keep(fun(f) => (Io.read(f) ?? "").has("tst \"")) : list;
+}
+fun collect(dir: str, to: []str) {
+    lop |n| Fs.list(dir) ?? [] {
+        if n[0] == '.' { skp; }
+        let path = dir == "." ? n : dir.ends("/") ? "{dir}{n}" : "{dir}/{n}";
+        if n.ends(".o5s") { to.push(path); }
+        lf n != "node_modules" && n != "bin" && n != "obj" && Fs.is_dir(path) { collect(path, to); }
+    }
+}
+
+fun check(o: Opts, args: []str) {
+    if o.watch { watch("check", o, args); }
+    let list = files(o.files, fls);
+    if list.len == 0 { die("there are no `.o5s` files here", ""); }
+    let t = Io.clock();
+    let errors = 0;
+    let all: []Lex.Diag;
+    lop |f| list {
+        Check.check(title(f), source(f), Exec.library(), tru);
+        // A file that others use comes up again and again.
+        lop |d| Lex.diags {
+            let seen = all.any_same(d);
+            if !seen { all.push(d); }
+        }
+    }
+    errors = Diag.show(all, o.json);
+    if !o.json {
+        if all.len == 0 { if Ui.rich { Ui.done("Checked", Ui.count(list.len, "file"), "no mistakes", Io.clock() - t); } }
+        el { Diag.summary(all); }
+    }
+    Io.exit(errors > 0 ? 1 : 0);
+}
+fun list.any_same(d: Lex.Diag): bool {
+    lop |x| slf { if x.at == d.at && x.src.path == d.src.path && x.what == d.what { ret tru; } }
+    ret fls;
+}
+
+fun test(o: Opts, args: []str) {
+    if o.watch { watch("test", o, args); }
+    let list = files(o.files, tru);
+    if list.len == 0 { die("there are no `tst` blocks {o.files.len == 0 ? "here" : "in `{o.files.join(" ")}`"}", "a test is `tst \"name\" \{ asr 1 + 1 == 2; \}`"); }
+    let t = Io.clock();
+    let sum = Sum {};
+    // With many files, one line for each says enough; pipes get everything.
+    let brief = Ui.rich && list.len > 1;
+    let w = 0;
+    if brief {
+        lop |f| list { w = w.max(Ui.width(f)); }
+        Io.err("");
+    }
+    lop |f| list {
+        let p = load(f, tru, fls);
+        let was = sum.failed;
+        let all = p.tests.keep(fun(x) => x.n.has(o.filter)).len;
+        sum.skipped += p.tests.len - all;
+        if brief && all == 0 { skp; }
+        if !brief { Io.err("\n  {Ui.bold(f)}"); }
+        let from = Io.clock();
+        let made = o.native || !Exec.jits(p) ? nul : Exec.make(p);
+        if |l| made { tests_here(l, p, o.filter, brief ? f : "", sum); }
+        el { tests_native(p, all, o, brief ? f : "", sum); }
+        if brief && sum.failed == was { Io.err("  {Ui.green("✓")} {Ui.pad(f, w.min(Ui.cols() - 22))}  {Ui.dim("{all:>4}  {Ui.time(Io.clock() - from):>6}")}"); }
+    }
+    let parts = [Ui.green("{sum.passed} passed")];
+    if sum.failed > 0 { parts.push(Ui.red("{sum.failed} failed")); }
+    if sum.skipped > 0 { parts.push(Ui.dim("{sum.skipped} skipped")); }
+    if Ui.rich { Io.err("\n  {share(sum)}\n  {parts.join(Ui.faint(" · "))}  {Ui.dim(Ui.time(Io.clock() - t))}\n"); }
+    el { Io.err("\n  {parts.join(", ")}  {Ui.time(Io.clock() - t)}\n"); }
+    Io.exit(sum.failed > 0 ? 1 : 0);
+}
+stu Sum { passed: int, failed: int, skipped: int }
+// How many of all the tests are well, as a line.
+fun share(s: Sum): str {
+    let n = 40;
+    let all = (s.passed + s.failed).max(1);
+    let bad = s.failed == 0 ? 0 : int(s.failed * n / all + 0.5).clamp(1, n);
+    ret Ui.meter(1, n - bad, Ui.Good) + (Ui.color ? Ui.red("━".times(bad)) : "");
+}
+// Runs the tests in this process. `title`: the file, if only failures are of
+// interest.
+fun tests_here(l: Exec.Loaded, p: Hir.Program, only: str, title: str, sum: Sum) {
+    let titled = title == "";
+    if !Exec.begin(l) {
+        if !titled { Io.err("  {Ui.red("✗")} {title}"); }
+        Exec.crashed(l);
+        sum.failed += p.tests.len;
+        ret;
+    }
+    lop |x, i| p.tests {
+        if !x.n.has(only) { skp; }
+        let from = Io.clock();
+        let well = Exec.go(l, l.im.tests[i]);
+        let left = Exec.finish(l, well);
+        let ok = well && left == 0;
+        let took = Io.clock() - from;
+        if ok { sum.passed += 1; } el { sum.failed += 1; }
+        if !ok && !titled { Io.err("  {Ui.red("✗")} {title}"); titled = tru; }
+        if !ok || title == "" { Io.err("    {ok ? Ui.green("✓") : Ui.red("✗")} {x.n}{took < 0.001 ? "" : "  {Ui.dim(Ui.time(took))}"}"); }
+        if !well || left == 2 { Exec.crashed(l); }
+    }
+}
+// Makes an executable of them first.
+fun tests_native(p: Hir.Program, all: int, o: Opts, title: str, sum: Sum) {
+    let exe = temp();
+    link(Cgen.emit(p, @str("rt.c"), fls), exe, o);
+    let log = title == "" ? "" : temp();
+    let bad = Io.run("{Os.quote(exe)} {Ui.color ? 1 : 0}{title == "" ? "" : "q"} {Os.quote(o.filter)}{log == "" ? "" : " 2> {Os.quote(log)}"}").min(all);
+    Io.remove(exe);
+    if log != "" {
+        if bad > 0 { Io.err("  {Ui.red("✗")} {title}"); }
+        Io.err_put(Io.read(log) ?? "");
+        Io.remove(log);
+    }
+    sum.failed += bad;
+    sum.passed += all - bad;
+}
+
+fun format(o: Opts) {
+    if o.files.len == 1 && o.files[0] == "-" {
+        let text = Io.all();
+        let to = Fmt.run(title("-"), text) ?? { Diag.show(Lex.diags, fls); Io.exit(1); };
+        if o.check { Io.exit(to == text ? 0 : 1); }
+        Io.put(to);
+        ret;
+    }
+    let list = files(o.files, fls);
+    if list.len == 0 { die("there are no `.o5s` files here", ""); }
+    let t = Io.clock();
+    let changed = 0;
+    let errors = 0;
+    lop |f| list {
+        let text = source(f);
+        Lex.diags = [];
+        let to = Fmt.run(f, text) ?? { errors += Diag.show(Lex.diags, fls); skp; };
+        if to == text { skp; }
+        changed += 1;
+        if o.check { Io.out(f); } el { save(f, to); Io.err("  {Ui.green("✓")} {f}"); }
+    }
+    if Ui.rich { Io.err("  {changed == 0 || !o.check ? Ui.green("✓") : Ui.red("✗")} {Ui.count(list.len, "file")}, {changed} {o.check ? "to change" : "changed"}  {Ui.dim(Ui.time(Io.clock() - t))}"); }
+    Io.exit(errors > 0 || o.check && changed > 0 ? 1 : 0);
+}
+
+fun changed_at(path: str): num => Fs.info(path).map(fun(i) => i.time) ?? -1.0;
+// Runs the same command again after each change of a file that it uses.
+fun watch(cmd: str, o: Opts, args: []str) {
+    if o.files.has("-") { die("only files can be watched", ""); }
+    let line = "{Os.quote(Os.self())} {cmd} --color {Ui.color ? "always" : "never"}";
+    lop |i| o.from..args.len {
+        let a = args[i];
+        if i >= o.rest || a != "-w" && a != "--watch" { line += " " + Os.quote(a); }
+    }
+    lop {
+        let used: []str;
+        lop |f| files(o.files, fls) {
+            used.push(f);
+            if Io.read(f) == nul { skp; }
+            Check.check(f, source(f), Exec.library(), fls);
+            lop |x| Lex.files { if !x.starts("std.") && !used.has(x) { used.push(x); } }
+        }
+        let times = used.map(fun(f) => changed_at(f));
+        if Ui.rich { Io.put("\x1b[2J\x1b[3J\x1b[H"); }
+        Io.err("  {Ui.shine("◆ {cmd}")}  {used.len > 3 ? Ui.count(used.len, "file") : used.join(" ")}  {Ui.dim(Tim.today().text("%H:%M:%S"))}\n");
+        let t = Io.clock();
+        let running = cli_start(line);
+        lop {
+            Tim.sleep(running ? 0.01 : 0.1);
+            if running {
+                let code = cli_poll();
+                if code >= 0 {
+                    running = fls;
+                    let how = code == 0 ? Ui.green("✓ done") : Ui.red("✗ exit code {code}");
+                    Io.err("\n  {how} {Ui.dim("in {Ui.time(Io.clock() - t)}")}{Ui.faint(" · ")}{Ui.dim("waiting for changes")}");
+                }
+            }
+            let changed = fls;
+            lop |f, i| used { if changed_at(f) != times[i] { changed = tru; } }
+            if changed { out; }
+        }
+        if running { cli_stop(); }
+        // Editors write in more than one step.
+        Tim.sleep(0.05);
+    }
+}
+
+stu Row { n: str, mean: num, dev: num, all: []num }
+fun measure(name: str, cmd: str, rounds: int): Row {
+    let list: []num;
+    Ui.busy("{Ui.bold("Measuring")} {name}");
+    // The first round only warms the caches.
+    lop |i| rounds + 1 {
+        let t = Io.clock();
+        if Io.run("{cmd} > {nowhere()}") != 0 { Ui.rest(); die("`{name}` failed", ""); }
+        if i > 0 { list.push(Io.clock() - t); }
+    }
+    Ui.rest();
+    let mean = list.sum() / list.len;
+    let sq = 0.0;
+    lop |x| list { sq += (x - mean) * (x - mean); }
+    ret Row { name, mean, Mat.sqrt(sq / list.len), list };
+}
+fun bench(o: Opts) {
+    if o.files.len == 0 { die("`o5s bench` needs files", "as in `o5s bench old.o5s new.o5s`"); }
+    let rows: []Row;
+    lop |f| o.files {
+        let p = load(f, fls, fls);
+        // The name alone says enough, and the bars need the space.
+        let more = o.files.len > 1 ? "{f.split("/").last().replace(".o5s", "")} " : "";
+        if Exec.jits(p) { rows.push(measure("{more}run", "{Os.quote(Os.self())} run {Os.quote(f)}", o.rounds)); }
+        let exe = temp();
+        link(Cgen.emit(p, @str("rt.c"), fls), exe, o);
+        rows.push(measure("{more}build", Os.quote(exe), o.rounds));
+        Io.remove(exe);
+    }
+    Ui.to(1);
+    let best = rows[0].mean;
+    let worst = best;
+    let w = 0;
+    lop |r| rows { best = best.min(r.mean); worst = worst.max(r.mean); w = w.max(Ui.width(r.n)); }
+    Io.out("\n  {head()}  {Ui.dim("{o.files.len == 1 ? "{o.files[0]}, " : ""}{Ui.count(o.rounds, "round")}")}\n");
+    let n = (Ui.cols() - w - 38).clamp(10, 40);
+    lop |r, i| rows {
+        if i > 0 { Io.out(""); }
+        let first = r.mean == best;
+        let times = rows.len == 1 ? "" : first ? Ui.green("fastest") : Ui.dim("{r.mean / best:.2}x");
+        Io.out("  {Ui.pad(r.n, w)}  {Ui.bold("{Ui.time(r.mean):>7}")} {Ui.dim(Ui.pad("± {Ui.time(r.dev)}", 9))}  {Ui.meter(r.mean / worst, n, first ? Ui.Good : Ui.Brand)}  {times}");
+        // Where the single rounds were.
+        Io.out("  {" ".times(w)}  {Ui.dim("{Ui.time(r.all.min()):>7}")} {Ui.spread(r.all, 9)} {Ui.dim(Ui.time(r.all.max()))}");
+    }
+    Io.out("");
+}
+
+con Hello = "con Io = @(\"std.io\");
+
+fun greet(name: str): str => \"Hello, \{name\}!\";
+
+Io.out(greet(\"world\"));
+
+tst \"greetings\" \{
+    asr greet(\"you\") == \"Hello, you!\";
+\}
+";
+fun new(o: Opts) {
+    if o.files.len != 1 { die("`o5s new` needs a name", "as in `o5s new game`"); }
+    let name = o.files[0];
+    if Fs.exists(name) { die("`{name}` is already there", ""); }
+    if !Fs.make_dir(name) { die("cannot make the directory `{name}`", ""); }
+    save("{name}/main.o5s", Hello);
+    save("{name}/.gitignore", "/main\n");
+    Io.err("\n  {Ui.shine("◆ {name}")} is ready\n");
+    Io.err("    {Ui.dim("$")} cd {name}");
+    Io.err("    {Ui.dim("$")} o5s main.o5s         {Ui.dim("run it")}");
+    Io.err("    {Ui.dim("$")} o5s run -w main.o5s  {Ui.dim("again after every change")}");
+    Io.err("    {Ui.dim("$")} o5s test             {Ui.dim("run its tests")}\n");
+}
+
+fun first_line(cmd: str): str {
+    let log = temp();
+    let code = Io.run("{cmd} > {Os.quote(log)} 2> {nowhere()}");
+    let text = Io.read(log) ?? "";
+    Io.remove(log);
+    ret code == 0 && text != "" ? text.lines()[0] : "";
+}
+fun doctor() {
+    Ui.to(1);
+    let ok = Ui.green("✓");
+    Io.out("\n  {head()}\n");
+    Io.out("  {ok} {Ui.pad("machine", 12)} {Os.name()} {Os.cpu()}  {Ui.dim(Ui.count(Os.cores(), "processor"))}");
+    Io.out("  {ok} {Ui.pad("installed", 12)} {Os.self()}  {Ui.dim(Ui.size(Fs.size(Os.self()) ?? 0))}");
+    Io.out(Exec.can() ? "  {ok} {Ui.pad("run", 12)} makes machine code itself" : "  {Ui.yellow("!")} {Ui.pad("run", 12)} needs a C compiler on this machine");
+    let cc = Io.env("CC") ?? "cc";
+    let line = first_line("{cc} --version");
+    Io.out(line != "" ? "  {ok} {Ui.pad("build", 12)} {line}" : "  {Ui.yellow("!")} {Ui.pad("build", 12)} {Ui.prose("there is no `{cc}`; only `o5s build` needs a C compiler")}");
+    let mods: []str;
+    lop |k, v| Exec.library() { if k.starts("std.") && k != "std.core" { mods.push(k[4..]); } }
+    Io.out("  {ok} {Ui.pad("library", 12)} {Ui.count(mods.len, "module")}");
+    lop |l| Txt.wrap(mods.join(" "), (Ui.cols() - 18).clamp(20, 64)).lines() { Io.out("    {" ".times(12)} {Ui.dim(l)}"); }
+    Io.out("  {Ui.color ? ok : Ui.yellow("!")} {Ui.pad("terminal", 12)} {Ui.colors()}  {Ui.dim("{Ui.cols()} columns")}\n");
+}
+
+// The names of a flag: "-o" and "--output" of "-o, --output <path>".
+fun Flag.names(): []str => slf.n.words().keep(fun(w) => w[0] == '-').map(fun(w) => w.strip_end(","));
+fun Flag.about(): str => slf.text.replace("`", "").replace("'", "");
+fun completions(o: Opts) {
+    let all = Commands.map(fun(c) => c.n).join(" ");
+    jmp o.files.len > 0 ? o.files[0] : "" {
+        "bash" => {
+            Io.out("_o5s() \{\n  local word=\"$\{COMP_WORDS[COMP_CWORD]\}\" flags=\"\"\n  case \"$\{COMP_WORDS[1]\}\" in");
+            lop |c| Commands { if c.flags.len > 0 { Io.out("    {c.n}) flags=\"{c.flags.flat_map(fun(f) => f.names()).join(" ")}\" ;;"); } }
+            Io.out("  esac\n  if [ $COMP_CWORD = 1 ]; then COMPREPLY=($(compgen -W \"{all}\" -- \"$word\") $(compgen -f -X '!*.o5s' -- \"$word\"))");
+            Io.out("  elif [[ $word == -* ]]; then COMPREPLY=($(compgen -W \"$flags --help --color\" -- \"$word\"))");
+            Io.out("  else COMPREPLY=($(compgen -f -- \"$word\")); fi\n\}\ncomplete -o filenames -F _o5s o5s");
+        }
+        "zsh" => {
+            Io.out("#compdef o5s\nif (( CURRENT == 2 )); then\n  local -a cmds=(");
+            lop |c| Commands { Io.out("    '{c.n}:{c.text.replace("`", "")}'"); }
+            Io.out("  )\n  _describe command cmds\n  _files -g '*.o5s'\n  return\nfi\nlocal -a flags=()\ncase $words[2] in");
+            lop |c| Commands {
+                if c.flags.len == 0 { skp; }
+                let list = c.flags.flat_map(fun(f) => f.names().map(fun(n) => "'{n}:{f.about()}'"));
+                Io.out("  {c.n}) flags=({list.join(" ")}) ;;");
+            }
+            Io.out("esac\n[[ $PREFIX == -* ]] && _describe flag flags || _files");
+        }
+        "fish" => {
+            lop |c| Commands {
+                Io.out("complete -c o5s -n __fish_use_subcommand -a {c.n} -d '{c.text.replace("`", "")}'");
+                lop |f| c.flags {
+                    let names = f.names().map(fun(n) => n.starts("--") ? "-l {n[2..]}" : "-s {n[1..]}").join(" ");
+                    Io.out("complete -c o5s -n '__fish_seen_subcommand_from {c.n}' {names} -d '{f.about()}'");
+                }
+            }
+        }
+        _ => die("name a shell", "`o5s completions` knows bash, zsh and fish"),
+    }
+}
+fun version() {
+    Ui.to(1);
+    Io.out("o5s {Version} ({Os.name()} {Os.cpu()})");
+}
+
+// ---- Start ----
+
+Ui.setup("auto");
+let args = Io.args();
+let at = 0;
+lop at + 1 < args.len && args[at] == "--color" { colors(args[at + 1]); at += 2; }
+if at >= args.len { help(); Io.exit(0); }
+let first = args[at];
+at += 1;
+if first == "-h" || first == "--help" || first == "help" {
+    if at < args.len { help_for(args[at]); } el { help(); }
+    Io.exit(0);
+}
+if first == "-V" || first == "--version" || first == "version" { version(); Io.exit(0); }
+// A file by itself is run.
+if first == "-" || first.ends(".o5s") || find(first) == nul && Io.read(first) != nul { first = "run"; at -= 1; }
+if first.starts("-") { die(first == "--color" ? "`--color` takes `auto`, `always` or `never`" : "there is no flag `{first}`", "`o5s help` lists all of them"); }
+let cmd = find(first) ?? unknown(first);
+let o = options(cmd, args, at);
+jmp first {
+    "run" => run(o, args),
+    "build" => build(o),
+    "test" => test(o, args),
+    "check" => check(o, args),
+    "fmt" => format(o),
+    "bench" => bench(o),
+    "new" => new(o),
+    "doctor" => doctor(),
+    "completions" => completions(o),
+    _ => { if !Exec.can() { die("the REPL needs a processor that `o5s run` makes code for", ""); } Repl.start(head()); }
+}

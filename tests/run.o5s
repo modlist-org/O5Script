@@ -1,0 +1,168 @@
+// All tests of the language: `bin/o5s run tests/run.o5s bin/o5s`, and once more
+// through the C compiler with `--native` at the end.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Txt = @("std.txt");
+con Ter = @("std.ter");
+con Jsn = @("std.jsn");
+
+// A program that fails: its text, a part of the message, and whether it does so
+// only when it runs.
+stu Case { want: str, runs: bool, body: []str }
+
+fun cases(path: str): []Case {
+    let to: []Case;
+    lop |line| Fs.lines(path) ?? panic("no {path}") {
+        let runs = line.starts("!!! ");
+        if runs || line.starts("=== ") { to.push(Case { line[4..], runs, [] }); } lf to.len > 0 { to.last().body.push(line); }
+    }
+    ret to;
+}
+// What is wrong with it, or "".
+fun judge(o5s: str, file: str, c: Case): str {
+    let body = c.body.join("\n") + "\n";
+    Io.write(file, body);
+    let got = Os.sh("{o5s} {c.runs ? "run" : "check"} {file} 2>&1").out;
+    ret got.has(c.want) ? "" : "FAIL expected: {c.want}\n     got: {got.trim()}\n     from: {body.replace("\n", "\n           ")}";
+}
+
+// `o5s fmt` with a file that nobody took care of.
+con Messy = `con Io=@("std.io");
+fun  f( a:int,b : int=2 ):int=>a+b*-1;   // stays here
+/* a block
+   comment */
+stu P{x:num,y:num,
+  len():num{ret (slf.x*slf.x+slf.y*slf.y);}
+}
+
+
+let p=P{1,2};
+let l:[]?int=[1 , 2,nul] ;
+if !(f(1)==3)&&-f(2)<0{
+Io.out("{f(1,b:3)} { p.x }");
+}el{
+      Io.out( p.len( ) );
+}
+let x=l.len>2?l[0]!:-1;
+lop |i| 0 .. 10 by 2 { x+=i ; }
+if |q|l[0]{x = q|1;}
+let by=3; let z=by-1;
+let m:{str:[]int}={"a":[1,2],"b":[]};
+let s = Io.args()
+   .map(fun(a)=>a.len)
+        .keep(fun(n) => n>1);
+`;
+con Neat = `con Io = @("std.io");
+fun f(a: int, b: int = 2): int => a + b * -1;   // stays here
+/* a block
+   comment */
+stu P { x: num, y: num,
+    len(): num { ret (slf.x * slf.x + slf.y * slf.y); }
+}
+
+let p = P { 1, 2 };
+let l: []?int = [1, 2, nul];
+if !(f(1) == 3) && -f(2) < 0 {
+    Io.out("{f(1,b:3)} { p.x }");
+} el {
+    Io.out(p.len());
+}
+let x = l.len > 2 ? l[0]! : -1;
+lop |i| 0..10 by 2 { x += i; }
+if |q| l[0] { x = q | 1; }
+let by = 3; let z = by - 1;
+let m: {str: []int} = {"a": [1, 2], "b": []};
+let s = Io.args()
+    .map(fun(a) => a.len)
+    .keep(fun(n) => n > 1);
+`;
+fun formats(o5s: str, dir: str): str {
+    Io.write("{dir}/messy.o5s", Messy);
+    let got = Os.sh("{o5s} fmt - < {dir}/messy.o5s 2>&1").out;
+    if got != Neat { ret "FAIL `o5s fmt` gives\n{Txt.diff(Neat, got).join("\n")}"; }
+    let rest = Os.sh("{o5s} fmt --check compiler std tests bench 2>&1").out;
+    ret rest == "" ? "" : "FAIL `o5s fmt` would change\n{rest}";
+}
+
+// How a mistake looks on a terminal, and for an editor.
+con Wrong = `con Io = @("std.io");
+fun area(w: num, h: num): num => w * h;
+Io.out(area("two", 3));
+`;
+con Frame = `
+  error expected num, but this is str
+     ╭─ shapes.o5s:3:13
+   1 │ con Io = @("std.io");
+   2 │ fun area(w: num, h: num): num => w * h;
+     │          ┯
+     │          ╰─ w of area has the type num
+   3 │ Io.out(area("two", 3));
+     │             ━━┯━━
+     │               ╰─ s.num() reads a number from text
+     ╵
+
+  ✗ 1 error
+
+`;
+con Crash = `fun half(n: int): int {
+    asr n % 2 == 0;
+    ret n ~/ 2;
+}
+half(half(6));
+`;
+con Calls = `
+  crash assertion failed
+     ╭─ crash.o5s:2:5 in half
+   2 │     asr n % 2 == 0;
+     │         ━━━━━┯━━━━
+     │              ╰─ 1 == 0 is false
+     ├─ crash.o5s:5:1 in main
+   5 │ half(half(6));
+     │ ━━━━
+     ╵
+
+`;
+fun frames(o5s: str, dir: str): str {
+    Io.write("{dir}/shapes.o5s", Wrong);
+    Io.write("{dir}/crash.o5s", Crash);
+    let exe = o5s.has("/") ? Fs.full(o5s) : o5s;
+    let bad = "";
+    lop |t| [("check shapes.o5s", Frame), ("run crash.o5s", Calls)] {
+        let (cmd, want) = t;
+        let got = Ter.plain(Os.sh("cd {Os.quote(dir)} && {exe} --color always {cmd} 2>&1").out);
+        if got != want { bad += "FAIL the frame of `{cmd}` differs
+{Txt.diff(want, got).join("
+")}
+"; }
+    }
+    let got = Os.sh("{o5s} check --json {dir}/shapes.o5s").out;
+    let j = Jsn.parse(got) ?? Jsn.Json.Null;
+    if (j.path("line") ?? j).int() != 3 || (j.path("related.line") ?? j).int() != 2 { bad += "FAIL `check --json` gives {got}"; }
+    ret bad.trim();
+}
+
+let args = Io.args();
+let o5s = args.get(0) ?? "bin/o5s";
+let native = args.get(1) ?? "";
+// Some tests start it themselves.
+Os.set_env("O5S", o5s);
+let dir = Fs.temp_dir("o5s-tests") ?? panic(Fs.why());
+fin Fs.remove_all(dir);
+
+let work = [asy formats(o5s, dir), asy frames(o5s, dir)];
+lop |c, i| cases("tests/errors.txt") { work.push(asy judge(o5s, "{dir}/{i}.o5s", c)); }
+let bad = (wat work).keep(fun(s) => s != "");
+lop |s| bad { Io.out(s); }
+Io.out("{work.len - bad.len} of {work.len} small checks are fine");
+let failed = bad.len;
+
+let runs = ["core", "data", "types", "lists", "mem", "flow", "std_text", "std_data", "std_sys", "tasks"].map(fun(name) =>
+    asy Os.sh("{o5s} test {native} tests/lang/{name}.o5s 2>&1")
+);
+lop |r| wat runs {
+    Io.put(r.out);
+    if !r.ok() { failed += 1; }
+}
+Io.out(failed == 0 ? "all is well" : "{failed} failed");
+if failed > 0 { Io.exit(1); }

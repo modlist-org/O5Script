@@ -1,11 +1,83 @@
-// Declaration stub for @("std.rng").
-// Not executed. Kept in sync with the compiler by test
-// "std declaration stubs compile".
-// Click-through anchor for future editor support:
-// `@("std.rng")` maps to this file.
+// Random numbers. The same seed gives the same sequence, on every machine;
+// `seed_any` starts one that nobody can repeat.
+con Mat = @("std.mat");
+ext fun o5_num_bits(x: num): int;
+ext fun sys_random(n: int): str;
 
-con Rng = @("std.rng");
+con Start = -7046029254386353131;
+fun low(x: int, n: int): int => x >> n & (1 << 64 - n) - 1;
 
-fun Rng.next(): num => 0;
-fun Rng.range(lo: num, hi: num): num => 0;
-fun Rng.seed(n: num): num => 0;
+// A sequence of its own, for parts of a program that should not disturb each
+// other. The functions below are the same with a shared one.
+pub stu Gen {
+    state: int = Start,
+
+    // Any 64 bits (xorshift64*).
+    bits(): int {
+        let x = slf.state;
+        x = x ^ low(x, 12);
+        x = x ^ x << 25;
+        x = x ^ low(x, 27);
+        slf.state = x;
+        ret x *% 2685821657736338717;
+    }
+    // 0 or more, less than 1.
+    next(): num => low(slf.bits(), 11) / 9007199254740992.0,
+    // `lo` or more, less than `hi`.
+    range(lo: num, hi: num): num => lo + (hi - lo) * slf.next(),
+    // A whole number from `lo` to `hi`, both included.
+    between(lo: int, hi: int): int => lo + int(slf.next() * (hi - lo + 1)),
+    // `tru` in `p` of all cases: 0.25 is one of four.
+    chance(p: num): bool => slf.next() < p,
+    // Around `mean`, most of them not further than `dev` away: a bell curve.
+    normal(mean: num = 0.0, dev: num = 1.0): num => mean + dev * Mat.sqrt(-2 * Mat.log(1 - slf.next())) * Mat.cos(Mat.tau * slf.next()),
+    // Any element, or an index that comes up as often as its number says.
+    pick(list) => list[slf.between(0, list.len - 1)],
+    weighted(weights): int {
+        let x = slf.next() * weights.sum();
+        lop |w, i| weights { x -= w; if x < 0 { ret i; } }
+        ret weights.len - 1;
+    }
+    shuffle(list) {
+        lop |i| list.len - 1..0 by -1 { list.swap(i, slf.between(0, i)); }
+    }
+    // `n` different elements in any order.
+    sample(list, n: int) {
+        let l = list[..];
+        lop |i| n.min(l.len) { l.swap(i, slf.between(i, l.len - 1)); }
+        ret l.take(n);
+    }
+}
+pub fun gen(seed: num): Gen => Gen { start(seed) };
+fun start(seed: num): int { let b = o5_num_bits(seed); ret b == 0 ? Start : b; }
+
+asy sta all: Gen;
+// 0 starts over with the default sequence.
+pub fun seed(n: num) { all.state = start(n); }
+pub fun seed_any() {
+    all.state = 0;
+    lop all.state == 0 { lop |c| sys_random(8) { all.state = all.state << 8 | c; } }
+}
+pub fun bits(): int => all.bits();
+pub fun next(): num => all.next();
+pub fun range(lo: num, hi: num): num => all.range(lo, hi);
+pub fun between(lo: int, hi: int): int => all.between(lo, hi);
+pub fun chance(p: num): bool => all.chance(p);
+pub fun normal(mean: num = 0.0, dev: num = 1.0): num => all.normal(mean, dev);
+pub fun pick(list) => all.pick(list);
+pub fun weighted(weights): int => all.weighted(weights);
+pub fun shuffle(list) { all.shuffle(list); }
+pub fun sample(list, n: int) => all.sample(list, n);
+
+// Bytes that nobody can guess, for keys and the like. They come from the
+// system, not from a seed.
+pub fun secret(n: int): str => sys_random(n);
+// A name that no other one is equal to: "3f0c9a5e-6b1d-4c2e-9a7f-...".
+pub fun uuid(): str {
+    let b = sys_random(16).bytes();
+    b[6] = b[6] & 15 | 0x40;
+    b[8] = b[8] & 63 | 0x80;
+    let s = "";
+    lop |c, i| b { s += "{i == 4 || i == 6 || i == 8 || i == 10 ? "-" : ""}{c:02x}"; }
+    ret s;
+}

@@ -1,0 +1,201 @@
+// Modules for numbers and collections: mat, big, vec, bit, rng, nos, col, bin,
+// tim, and operators as methods.
+con Std = @("std");
+con Mat = Std.Mat;
+con Big = Std.Big;
+con Vec = Std.Vec;
+con Bit = Std.Bit;
+con Rng = Std.Rng;
+con Nos = Std.Nos;
+con Col = Std.Col;
+con Bin = Std.Bin;
+con Tim = Std.Tim;
+
+stu Money {
+    n: int,
+    add(o: Money): Money => Money { slf.n + o.n },
+    sub(o: Money): Money => Money { slf.n - o.n },
+    mul(k: int): Money => Money { slf.n * k },
+    neg(): Money => Money { -slf.n },
+    cmp(o: Money): int => (slf.n - o.n).sign(),
+    same(o: Money): bool => slf.n == o.n,
+    show(): str => "${slf.n}"
+}
+tst "operators of a struct" {
+    let a = Money { 3 };
+    let b = Money { 5 };
+    asr str(a + b) == "$8" && str(b - a) == "$2" && str(a * 2) == "$6" && str(2 * a) == "$6" && str(-a) == "$-3";
+    asr a < b && a <= b && !(a > b) && b >= a && a == Money { 3 } && a != b;
+    a += b;
+    a *= 2;
+    asr a == Money { 16 };
+    let l = [Money { 3 }, Money { 1 }, Money { 2 }];
+    l.sort();
+    asr "{l} {l.max()} {l.sum()}" == "[$1, $2, $3] $3 $6" && l.has(Money { 2 });
+    let o: ?Money = b;
+    let p: ?Money = Money { 5 };
+    asr o == b && o == p && o != nul;
+    p = nul;
+    asr o != p;
+    let none: []Money;
+    asr none.sum().n == 0;
+}
+tst "numbers" {
+    asr Mat.gcd(12, -18) == 6 && Mat.lcm(4, 6) == 12 && Mat.lcm(0, 5) == 0 && Mat.isqrt(99) == 9 && Mat.isqrt(9223372036854775807) == 3037000499;
+    asr Mat.is_prime(2) && Mat.is_prime(1000003) && !Mat.is_prime(1000001) && !Mat.is_prime(1) && !Mat.is_prime(-7);
+    asr Mat.pow_mod(3, 1000, 1000007) == 297623 && Mat.mul_mod(9223372036854775806, 9223372036854775805, 9223372036854775807) == 2;
+    asr Mat.mean([1, 2, 6]) == 3 && Mat.median([5, 1, 3]) == 3 && Mat.median([1, 2]) == 1.5 && Mat.dev([2, 4]) == 1 && Mat.quantile([1, 2, 3, 4, 5], 0.25) == 2;
+    asr Mat.round_to(2.345, 1) == 2.3 && Mat.remap(5, 0, 10, 0, 1) == 0.5 && Mat.smooth(0, 1, 0.5) == 0.5 && Mat.turn(0.1, Mat.tau).near(-0.1, 1e-12);
+    asr Mat.clamp(5, 1, 3) == 3 && Mat.fract(-1.25) == -0.25 && Mat.hypot(3, 4) == 5 && Mat.deg(Mat.pi) == 180;
+}
+tst "large numbers" {
+    let x = Big.of(2).pow(200);
+    asr str(x + 1) == "1606938044258990275541962092341162602522202993782792835301377" && 1 + x == x + 1 && 2 * x == x * 2;
+    asr str(Big.factorial(30)) == "265252859812191058636308480000000" && Big.factorial(500).digits() == 1135;
+    asr Big.of(7) == 7 && 7 == Big.of(7) && Big.of(7) > 6 && 6 < Big.of(7) && -Big.of(7) < 0 && Big.of(3) - 5 == -2;
+    asr Big.of(-9223372036854775807 - 1).int() == -9223372036854775807 - 1 && x.int() == nul && Big.of(2).pow(100).num() == 1.2676506002282294e30;
+    let q = Big.of(-7).div_rem(2);
+    asr q.0 == -3 && q.1 == -1 && Big.of(-7).mod(2) == 1 && Big.of(3).pow_mod(1000, 1000007) == 297623;
+    // A division against its product, over the size where the way to multiply changes.
+    let a = Big.of(3).pow(3000) + 12345;
+    let b = Big.of(7).pow(700) - 1;
+    asr a / b * b + a % b == a && a % b < b && (a * a).sqrt() == a && (a * a - 1).sqrt() == a - 1 && (a * b).gcd(b) == b;
+    asr Big.parse("-1_000")! == -1000 && Big.parse("12x") == nul && Big.parse("") == nul && Big.parse("-0")!.sign() == 0;
+}
+tst "vectors" {
+    let a = Vec.V2 { 1, 2 };
+    asr str(a + a * 2 - a / 2) == "(2.5, 5)" && a.unit().len().near(1, 1e-12) && a.side().dot(a) == 0 && 2 * a == Vec.V2 { 2, 4 };
+    asr Vec.V2 { 1, 0 }.turn(Mat.pi / 2).near(Vec.V2 { 0, 1 }, 1e-12) && Vec.V2 { 1, -1 }.reflect(Vec.V2 { 0, 1 }) == Vec.V2 { 1, 1 };
+    let x = Vec.V3 { 1, 0, 0 };
+    let z = Vec.V3 { 0, 0, 1 };
+    asr z.cross(x) == Vec.V3 { 0, 1, 0 } && x.turn(z, Mat.pi / 2).near(Vec.V3 { 0, 1, 0 }, 1e-12) && [x, x, z].sum() == Vec.V3 { 2, 0, 1 };
+    asr Vec.V2 { 0, 0 }.unit().len() == 0 && x.lerp(z, 0.5) == Vec.V3 { 0.5, 0, 0.5 } && Vec.polar(0, 2) == Vec.V2 { 2, 0 };
+}
+tst "bits" {
+    asr Bit.ones(255) == 8 && Bit.lead(1) == 63 && Bit.trail(8) == 3 && Bit.len(5) == 3 && Bit.len(0) == 0 && Bit.ones(-1) == 64;
+    asr Bit.has(5, 2) && Bit.set(1, 3) == 9 && Bit.clear(9, 3) == 1 && Bit.flip(1, 0) == 0 && Bit.shr(-1, 60) == 15 && Bit.shr(5, 0) == 5;
+    asr Bit.rotl(1 << 63, 1) == 1 && Bit.rotr(1, 1) == 1 << 63 && Bit.rotl32(0x80000000, 1) == 1 && Bit.swap(1) == 1 << 56 && Bit.reverse(1) == 1 << 63;
+    asr Bit.is_pow2(64) && !Bit.is_pow2(0) && Bit.next_pow2(65) == 128 && Bit.next_pow2(64) == 64;
+    asr Bit.text(-1) == "18446744073709551615" && Bit.less(1, -1) && Bit.div(-1, 10) == 1844674407370955161 && Bit.rem(-1, 10) == 5;
+}
+tst "random numbers repeat for a seed" {
+    Rng.seed(7);
+    let a = [Rng.next(), Rng.next(), Rng.range(1, 7)];
+    asr "{a}" == "[0.925258483540682, 0.40696718262187337, 2.727825881000624]";
+    Rng.seed(7);
+    asr Rng.next() == a[0];
+    lop 1000 { let x = Rng.between(1, 6); asr x >= 1 && x <= 6; }
+    let cards: []int;
+    lop |i| 52 { cards.push(i); }
+    Rng.shuffle(cards);
+    asr cards.sum() == 1326 && cards[0..5].same([0, 1, 2, 3, 4]) == fls;
+    cards.sort();
+    asr cards[51] == 51 && cards.has(Rng.pick(cards)) && Rng.sample(cards, 5).uniq().len == 5;
+    lop 50 { asr Rng.weighted([0, 1, 0]) == 1; }
+    let g = Rng.gen(1);
+    let h = Rng.gen(1);
+    asr g.next() == h.next() && Rng.uuid().len == 36 && Rng.uuid()[14] == '4' && Rng.secret(16).len == 16;
+}
+tst "noise" {
+    asr "{Nos.per(2.5)} {Nos.per(-3.3)} {Nos.per2(1.25, 7.75)}" == "0.13187666307203472 -0.40824034924805175 0.5446042098819817";
+    asr Nos.per(0.5) == Nos.per(1024.5) && Mat.abs(Nos.per(2.5) - Nos.per(2.501)) < 0.01;
+}
+tst "sets" {
+    let s = Col.Set.of([3, 1, 3]);
+    asr s.add(5) && !s.add(5) && s.len() == 3 && s.has(1) && s.del(1) && !s.del(1);
+    let t = Col.Set.of([5, 9]);
+    asr "{s} {s.or(t)} {s.and(t)} {s.minus(t)}" == "\{3, 5\} \{3, 5, 9\} \{5\} \{3\}" && s.and(t).within(s) && !t.within(s);
+    asr Col.Set.of([1, 2]) == Col.Set.of([2, 1]) && Col.Set[str] { }.len() == 0;
+}
+tst "queues and heaps" {
+    let q: Col.Queue[int];
+    // Against a list, with both ends in use.
+    let l: []int;
+    let g = Rng.gen(3);
+    lop |i| 3000 {
+        jmp g.between(0, 4) {
+            0 | 1 => { q.push(i); l.push(i); }
+            2 => { q.push_first(i); l.insert(0, i); }
+            3 => { let a = q.pop(); asr l.len == 0 ? a == nul : a! == l[0]; if l.len > 0 { l.remove(0); } }
+            _ => { let a = q.pop_last(); asr l.len == 0 ? a == nul : a! == l.last(); if l.len > 0 { l.pop(); } }
+        }
+        asr q.len() == l.len;
+    }
+    asr q.list().same(l) && (l.len == 0 || q.at(0) == l[0]);
+    let h = Col.Heap[int] { fun(a, b) => a < b };
+    let all: []int;
+    lop 500 { let x = g.between(0, 1000); h.push(x); all.push(x); }
+    all.sort();
+    lop |x| all { asr h.pop() == x; }
+    asr h.pop() == nul && h.len() == 0;
+}
+tst "trees" {
+    let t: Col.Tree[int, int];
+    let m: {int: int};
+    let g = Rng.gen(5);
+    lop |i| 6000 {
+        let k = g.between(0, 800);
+        if g.chance(0.6) { t.set(k, i); m[k] = i; } el { asr t.del(k) == m.del(k); }
+    }
+    let keys = m.keys();
+    keys.sort();
+    asr t.keys().same(keys) && t.len() == m.len && t.first() == keys[0] && t.last() == keys.last();
+    lop |k| 0..810 by 7 {
+        asr t.get(k) == m.get(k) && t.has(k) == m.has(k);
+        let below = keys.keep(fun(x) => x <= k);
+        let above = keys.keep(fun(x) => x >= k);
+        asr below.len == 0 ? t.up_to(k) == nul : t.up_to(k)! == below.last();
+        asr above.len == 0 ? t.from(k) == nul : t.from(k)! == above[0];
+        asr t.between(k, k + 30).same(keys.keep(fun(x) => x >= k && x < k + 30));
+    }
+}
+tst "caches, bits and grids" {
+    let l = Col.Lru[str, int] { 2 };
+    l.set("a", 1);
+    l.set("b", 2);
+    l.get("a");
+    l.set("c", 3);
+    asr l.get("a") == 1 && l.get("b") == nul && l.get("c") == 3 && l.len() == 2;
+    let b = Col.Bits.of([1, 64, 200]);
+    asr "{b}" == "\{1, 64, 200\}" && b.len() == 3 && b.next(2) == 64 && b.next(201) == nul && !b.has(-1) && !b.has(9999);
+    asr b.minus(Col.Bits.of([64])) == Col.Bits.of([1, 200]) && b.or(Col.Bits.of([3])).len() == 4;
+    let g = Col.Grid.new(3, 2, ".");
+    g.set(1, 1, "#");
+    asr "{g}" == ". . .\n. # ." && g.at(1, 1) == "#" && g.has(2, 1) && !g.has(3, 0) && g.row(1).same([".", "#", "."]);
+}
+tst "numbers as bytes" {
+    let w = Bin.writer();
+    w.u16(258);
+    w.i64(-2);
+    w.f32(1.5);
+    w.f64(-0.1);
+    lop |x| [0, -300, 300, 9223372036854775807, -9223372036854775807 - 1] { w.var(x); }
+    w.text("hey");
+    w.align(8);
+    w.big = tru;
+    w.u32(1);
+    let r = Bin.reader(w.done());
+    asr r.u16() == 258 && r.i64() == -2 && r.f32() == 1.5 && r.f64() == -0.1;
+    lop |x| [0, -300, 300, 9223372036854775807, -9223372036854775807 - 1] { asr r.var() == x; }
+    asr r.text() == "hey";
+    r.align(8);
+    r.big = tru;
+    asr r.u32() == 1 && r.left() == 0 && r.ok && r.u8() == 0 && !r.ok;
+    let s = Bin.reader("\xff\xfe\xff");
+    asr s.i8() == -1 && s.i16() == -2;
+}
+tst "dates" {
+    let d = Tim.parse("2026-12-25T09:30:00.5+09:00")!;
+    asr str(d) == "2026-12-25T09:30:00.500+09:00" && d.time() == 1798158600.5 && str(Tim.utc(d.time())) == "2026-12-25T00:30:00.500Z";
+    asr d.weekday() == 5 && d.yearday() == 359 && d.week() == 52 && Tim.date(2021, 1, 3).week() == 53;
+    asr d.text("%a %A %b %B %d/%m/%y %I:%M %p %j %%") == "Fri Friday Dec December 25/12/26 09:30 AM 359 %";
+    asr Tim.date(2024, 1, 31).add_months(1).text("%F") == "2024-02-29" && Tim.date(2024, 3, 1).add_days(-1).text("%F") == "2024-02-29";
+    asr Tim.date(2024, 1, 31).add_months(-2).text("%F") == "2023-11-30" && Tim.utc(-1).text("%F %T") == "1969-12-31 23:59:59";
+    asr Tim.is_leap(2000) && !Tim.is_leap(1900) && Tim.days_in(2023, 2) == 28;
+    lop |s| ["2026-02-30", "2026-13-01", "x", "2026-1-1", "2026-01-01T25:00", "2026-01-01 10:00:00.", "2026-01-01Tzz"] { asr Tim.parse(s) == nul, s; }
+    // Every day of 400 years, there and back.
+    lop |i| 0..146097 by 13 { asr Tim.utc(i * 86400.0).seconds() == i * 86400; }
+}
+tst "spans of time" {
+    asr "{[0.00000001, 0.0000025, 0.35, 2.5, 250, 11100, 187200, -5].map(fun(x) => Tim.span(x))}" == "[10ns, 2.5µs, 350ms, 2.5s, 4m 10s, 3h 5m, 2d 4h, -5s]";
+}

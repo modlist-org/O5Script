@@ -1,0 +1,155 @@
+// Connections to other machines, or to other programs on this one:
+//
+//   let c = Net.dial("example.com", 80) ?? panic(Net.why());
+//   c.write("GET / HTTP/1.0\r\n\r\n");
+//   lop { Io.put(c.read() ?? out); }
+//
+// Names and numbers both work as a host; "" is this machine for `dial`, and
+// everyone may come for `listen`. What fails gives nul or `fls`, and `why`
+// tells the reason.
+con Io = @("std.io");
+ext fun net_lookup(host: str): ?[]str;
+ext fun net_dial(host: str, port: int, seconds: num): int;
+ext fun net_open(host: str, port: int, kind: int): int;
+ext fun net_accept(h: int): int;
+ext fun net_send(h: int, text: str): bool;
+ext fun net_recv(h: int, most: int): ?str;
+ext fun net_send_to(h: int, host: str, port: int, text: str): bool;
+ext fun net_recv_from(h: int): ?str;
+ext fun net_from(): str;
+ext fun net_from_port(): int;
+ext fun net_peer(h: int): str;
+ext fun net_port(h: int): int;
+ext fun net_limit(h: int, seconds: num);
+ext fun net_ready(list: []int, seconds: num): []int;
+ext fun net_done(h: int);
+ext fun net_close(h: int);
+
+pub con why = Io.why;
+
+pub stu Conn {
+    h: int,
+    open: bool = tru,
+    // What arrived last. Everything before `at` has been asked for.
+    got: str,
+    at: int,
+    // Why reading failed; "" when the other side was simply done.
+    bad: str,
+
+    write(text: str): bool => slf.open && net_send(slf.h, text),
+    // Whatever comes next, at least one byte. nul when the other side is done.
+    read(): ?str {
+        if !slf.waits() && !slf.more() { ret nul; }
+        ret slf.part(slf.got.len);
+    }
+    // One line without its end. nul when there is none any more, and when it
+    // is longer than `most` bytes.
+    line(most: int = 1000000): ?str {
+        let to = "";
+        lop slf.waits() || slf.more() {
+            let end = slf.got.find("\n", slf.at);
+            let s = slf.part(end ?? slf.got.len);
+            to = to == "" ? s : to + s;
+            if to.len > most { slf.bad = "a line has more than {most} bytes"; ret nul; }
+            if end != nul { slf.at += 1; ret to.strip_end("\r"); }
+        }
+        ret to == "" ? nul : to;
+    }
+    // Exactly `n` bytes, or nul when it ends before that.
+    take(n: int): ?str {
+        let to: []u8;
+        lop to.len < n {
+            if !slf.waits() && !slf.more() { ret nul; }
+            to.append(slf.part((slf.at + n - to.len).min(slf.got.len)));
+        }
+        ret str(to);
+    }
+    // Whether something has arrived already that was not asked for yet.
+    waits(): bool => slf.at < slf.got.len,
+    more(): bool {
+        if !slf.open { ret fls; }
+        slf.got = net_recv(slf.h, 65536) ?? { slf.bad = why(); "" };
+        slf.at = 0;
+        ret slf.got != "";
+    }
+    part(end: int): str {
+        let s = slf.at == 0 && end == slf.got.len ? slf.got : slf.got[slf.at..end];
+        slf.at = end;
+        ret s;
+    }
+    // Everything until the other side is done.
+    all(): str {
+        let to: []u8;
+        lop { to.append(slf.read() ?? out); }
+        ret str(to);
+    }
+    // Reading and writing give up after so many seconds; 0 waits for ever.
+    limit(seconds: num) { net_limit(slf.h, seconds); }
+    // Tells the other side that nothing more will come, but still listens.
+    done() { if slf.open { net_done(slf.h); } }
+    // The address of the other side.
+    peer(): str => net_peer(slf.h),
+    close() { if slf.open { net_close(slf.h); slf.open = fls; } }
+}
+
+// Connects to a host. It gives up after so many seconds.
+pub fun dial(host: str, port: int, seconds: num = 30.0): ?Conn {
+    let h = net_dial(host == "" ? "localhost" : host, port, seconds);
+    ret h < 0 ? nul : Conn { h };
+}
+// The addresses of a name, like "127.0.0.1".
+pub fun lookup(host: str): []str => (net_lookup(host) ?? ret []).uniq();
+
+pub stu Server {
+    h: int,
+    port: int,
+    open: bool = tru,
+
+    // Waits for the next one who calls.
+    accept(): ?Conn {
+        let h = slf.open ? net_accept(slf.h) : -1;
+        ret h < 0 ? nul : Conn { h };
+    }
+    close() { if slf.open { net_close(slf.h); slf.open = fls; } }
+}
+// Waits for calls at a port; 0 takes one that is free, see `port` of the result.
+// With the host "localhost" only this machine can call.
+pub fun listen(host: str, port: int): ?Server {
+    let h = net_open(host, port, 0);
+    ret h < 0 ? nul : Server { h, net_port(h) };
+}
+
+// Which of the connections have something to read, or have ended. Without a
+// limit it waits as long as it takes. A task for each connection is simpler,
+// but this also works where there are none.
+pub fun ready(list: []Conn, seconds: ?num = nul): []Conn {
+    // What was read already needs no waiting.
+    let now = list.keep(fun(c) => c.waits());
+    if now.len > 0 { ret now; }
+    let hs = net_ready(list.map(fun(c) => c.h), seconds ?? -1.0);
+    ret list.keep(fun(c) => hs.has(c.h));
+}
+// Whether someone calls at the server.
+pub fun called(s: Server, seconds: ?num = nul): bool => net_ready([s.h], seconds ?? -1.0).len > 0;
+
+// ---- Packets ----
+
+// A packet arrives whole or not at all, and nobody hears about the latter
+// (UDP).
+pub stu Packet { host: str, port: int, text: str }
+pub stu Box {
+    h: int,
+    port: int,
+    send(host: str, port: int, text: str): bool => net_send_to(slf.h, host, port, text),
+    // Waits for the next packet. nul after a `limit`.
+    read(): ?Packet {
+        let s = net_recv_from(slf.h) ?? ret nul;
+        ret Packet { net_from(), net_from_port(), s };
+    }
+    limit(seconds: num) { net_limit(slf.h, seconds); }
+    close() { net_close(slf.h); }
+}
+pub fun packets(host: str, port: int): ?Box {
+    let h = net_open(host, port, 1);
+    ret h < 0 ? nul : Box { h, net_port(h) };
+}

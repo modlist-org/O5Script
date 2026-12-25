@@ -1,0 +1,49 @@
+// Settings in the simplest format:
+//
+//   name = value      ; before any section
+//   [window]
+//   width = 800
+//
+// Lines that start with `;` or `#` are comments.
+
+// The sections by name; what comes before the first one is in "".
+pub fun parse(text: str): {str: {str: str}} {
+    let to: {str: {str: str}};
+    let section = "";
+    lop |raw| text.lines() {
+        let l = raw.trim();
+        if l == "" || l[0] == ';' || l[0] == '#' { skp; }
+        if l[0] == '[' && l.ends("]") {
+            section = l[1..l.len - 1].trim();
+            if !to.has(section) { to[section] = {}; }
+            skp;
+        }
+        if !to.has(section) { to[section] = {}; }
+        let (k, v) = l.split_once("=") ?? (l, "");
+        k = k.trim();
+        v = v.trim();
+        let quoted = v.len > 1 && (v[0] == '"' || v[0] == '\'') && v[v.len - 1] == v[0];
+        to[section][k] = quoted ? v[1..v.len - 1] : v;
+    }
+    ret to;
+}
+pub fun text(sections: {str: {str: str}}): str {
+    let to: []str;
+    lop |name, m| sections {
+        if name != "" { if to.len > 0 { to.push(""); } to.push("[{name}]"); }
+        lop |k, v| m { to.push("{k} = {v != "" && v.trim() == v ? v : "\"{v}\""}"); }
+    }
+    ret to.join("\n") + "\n";
+}
+// Puts the values of a section into a struct, by the names of its fields. Gives
+// what did not fit, or "".
+pub fun fill(into, section: {str: str}): str {
+    let bad = "";
+    lop |name, x| into {
+        if |s| section.get(name) {
+            if |v| like(x, s) { x = v; } lf s != "" { bad = "`{s}` does not fit `{name}`"; }
+        }
+    }
+    ret bad;
+}
+fun like[T](old: T, s: str): ?T => T.from(s);

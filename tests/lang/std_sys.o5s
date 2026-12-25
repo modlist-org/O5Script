@@ -1,0 +1,141 @@
+// Modules for the machine: io, fs, pth, os, tim, ter, arg, log, net, web. The
+// tests run in the directory of the project; O5S names the program to test.
+con Std = @("std");
+con Io = Std.Io;
+con Fs = Std.Fs;
+con Pth = Std.Pth;
+con Os = Std.Os;
+con Tim = Std.Tim;
+con Ter = Std.Ter;
+con Arg = Std.Arg;
+con Log = Std.Log;
+con Net = Std.Net;
+con Web = Std.Web;
+con Tsk = Std.Tsk;
+
+tst "paths" {
+    asr Pth.join("a", "b") == "a/b" && Pth.join("a/", "b") == "a/b" && Pth.join("a", "/b") == "/b" && Pth.join("", "b") == "b";
+    asr Pth.dir("a/b.txt") == "a" && Pth.dir("b.txt") == "" && Pth.dir("/a") == "/" && Pth.dir("C:/a") == "C:/" && Pth.name("a/b.txt/") == "b.txt";
+    asr Pth.ext("a.b/c.tar.gz") == ".gz" && Pth.ext(".rc") == "" && Pth.stem("a/b.txt") == "b" && Pth.with_ext("a/b.txt", ".md") == "a/b.md";
+    asr Pth.clean("a/./b//../c/") == "a/c" && Pth.clean(`C:\x\..\y`) == "C:/y" && Pth.clean("../..") == "../.." && Pth.clean("/../a") == "/a" && Pth.clean("") == ".";
+    asr Pth.rel("a/b", "a/c") == "../c" && Pth.rel("/a", "/a") == "." && Pth.parts("/a/b").same(["/", "a", "b"]);
+    asr Pth.fits("src/a/b.c", "src/**/*.c") && Pth.fits("src/b.c", "src/**/*.c") && !Pth.fits("src/a/b.c", "src/*.c") && Pth.fits("x.png", `*.{jpg,png}`);
+    asr Pth.fits("a1", "a[0-9]") && !Pth.fits("ab", "a[!b]") && Pth.fits("한.c", "?.c");
+}
+tst "files" {
+    let dir = Fs.temp_dir("o5s-test") ?? panic(Fs.why());
+    let p = Pth.join(dir, "한 글.txt");
+    asr Fs.write(p, "a\nb\n") && Fs.append(p, "c") && Fs.read(p) == "a\nb\nc" && Fs.lines(p)!.same(["a", "b", "c"]) && Fs.size(p) == 5;
+    asr Fs.is_file(p) && !Fs.is_dir(p) && Fs.is_dir(dir) && !Fs.exists(p + "x") && Fs.info(p)!.kind == .File;
+    asr (Tim.now() - Fs.info(p)!.time).abs() < 60;
+    asr Fs.replace(p, "new") && Fs.read(p) == "new" && Fs.list(dir)!.len == 1;
+    asr Fs.make_dir(dir + "/x/y/z") && Fs.make_dir(dir + "/x/y/z") && Fs.write(dir + "/x/y/k.c", "") && Fs.write(dir + "/x/l.c", "");
+    asr Fs.walk(dir).map(fun(f) => Pth.rel(dir, f)).same(["x/l.c", "x/y/k.c", "한 글.txt"]);
+    asr Fs.glob(dir + "/**/*.c").len == 2 && Fs.glob(dir + "/x/*.c").len == 1;
+    asr Fs.copy_all(dir + "/x", dir + "/w") && Fs.is_file(dir + "/w/y/k.c") && Fs.rename(dir + "/w", dir + "/v") && !Fs.exists(dir + "/w");
+    asr !Fs.remove(dir + "/v") && Fs.why() != "" && Fs.remove_all(dir + "/v") && Fs.remove_all(dir + "/v");
+    asr Fs.read(dir + "/none") == nul && Fs.why() != "" && Fs.list(dir + "/none") == nul && !Fs.write(dir + "/no/no", "");
+    let f = Fs.create(dir + "/f")!;
+    asr f.write("hello\nworld") && f.seek(0) && f.line() == "hello" && f.at() == 6 && f.read(100) == "world" && f.read(1) == nul && f.line() == nul;
+    asr f.seek(-3) && f.read(2) == "rl" && f.close() && f.close();
+    asr Fs.remove_all(dir) && !Fs.exists(dir);
+}
+tst "other programs" {
+    let r = Os.sh("echo hello");
+    asr r.ok() && r.out.trim() == "hello" && Os.sh("exit 3").code == 3;
+    asr Os.start(["o5s-no-such-program"]) == nul || Os.name() != "linux";
+    Os.set_env("O5S_TEST", "한 1");
+    asr Io.env("O5S_TEST") == "한 1" && Os.envs()["O5S_TEST"] == "한 1";
+    Os.set_env("O5S_TEST", nul);
+    asr Io.env("O5S_TEST") == nul && Os.pid() > 0 && Os.cores() > 0 && Os.name() != "" && Os.cpu() != "" && Fs.exists(Os.self());
+    if Os.name() == "windows" { ret; }
+    lop |s| ["a b", "it's", "$HOME `x` \"q\" \\", ""] { asr Os.sh("printf %s {Os.quote(s)}").out == s, s; }
+    let p = Os.start(["sleep", "30"])!;
+    asr p.running() && p.stop() && p.wait() == 143 && !p.running();
+    asr Os.start(["sh", "-c", "exit 7"])!.wait() == 7;
+}
+tst "the terminal" {
+    Ter.colors(tru);
+    asr Ter.red("x") == "\x1b[31mx\x1b[0m" && Ter.red("") == "" && Ter.plain(Ter.bold(Ter.rgb(1, 2, 3, "한")) + "y") == "한y";
+    Ter.colors(fls);
+    asr Ter.red("x") == "x" && Ter.bar(0.33, 10) == "███▎      " && Ter.bar(2, 3) == "███" && Ter.bar(-1, 3) == "   " && Ter.size().cols > 0;
+}
+enm Mode { Fast = "fast", Slow = "slow" }
+stu Flags { output: str = "a.out", level: int = 3, quiet: bool, color: bool = tru, mode: Mode, inc: []str, max_size: ?int, rest: []str }
+stu Few { verbose: bool }
+tst "arguments" {
+    let f = Flags { };
+    asr Arg.parse(f, ["-o", "x", "--level=5", "-q", "a", "-", "--no-color", "--mode", "slow", "-i", "1", "--inc=2", "--max-size", "9", "-7", "--", "-q"]) == "";
+    asr "{f}" == "Flags \{ output: x, level: 5, quiet: tru, color: fls, mode: slow, inc: [1, 2], max_size: 9, rest: [a, -, -7, -q] \}";
+    asr Arg.parse(Flags { }, ["--level", "x"]) == "`x` is no whole number for `--level`" && Arg.parse(Flags { }, ["-o"]) == "`-o` needs a value";
+    asr Arg.parse(Flags { }, ["--levle", "3"]) == "there is no flag `--levle`, did you mean `--level`?" && Arg.parse(Flags { }, ["--mode=x"]).has("fast, slow");
+    asr Arg.parse(Few { }, ["x"]) == "`x` is not expected here" && Arg.usage(Flags { }, "Packs.", { "output": "where to" }).has("-o, --output <text>     where to (usually a.out)");
+}
+tst "messages" {
+    let dir = Fs.temp_dir("o5s-test")!;
+    Log.level(.Warn);
+    asr Log.to(dir + "/log");
+    Log.info("no");
+    Log.warn("yes");
+    Log.error([1, 2]);
+    let l = Fs.lines(dir + "/log")!;
+    asr l.len == 2 && l[0].ends(" WARN  yes") && l[1].ends(" ERROR [1, 2]");
+    Log.level(.Info);
+    asr !Log.shows(.Debug) && Log.shows(.Info);
+    Fs.remove_all(dir);
+}
+tst "time" {
+    let w = Tim.watch();
+    Tim.sleep(0.02);
+    asr w.time() >= 0.02 && w.lap() >= 0.02 && w.lap() < 0.02 && Tim.now() > 1700000000 && Tim.today().year >= 2024;
+}
+tst "connections" {
+    let s = Net.listen("localhost", 0) ?? panic(Net.why());
+    asr !Net.called(s, 0);
+    let a = Net.dial("localhost", s.port)!;
+    asr Net.called(s, 5);
+    let b = s.accept()!;
+    asr a.write("one\r\ntwo\nthree") && b.line() == "one" && b.line() == "two" && b.take(3) == "thr" && Net.ready([b], 0).len == 1;
+    asr b.write("ok") && a.read() == "ok" && Net.ready([a], 0).len == 0;
+    a.limit(0.05);
+    asr a.read() == nul && a.bad != "";
+    a.close();
+    asr b.all() == "ee" && b.read() == nul && b.bad == "" && !a.write("x");
+    b.close();
+    s.close();
+    asr s.accept() == nul && Net.dial("localhost", s.port) == nul && Net.why() != "";
+    let x = Net.packets("localhost", 0)!;
+    let y = Net.packets("localhost", 0)!;
+    asr y.send("localhost", x.port, "ping");
+    let p = x.read()!;
+    asr p.text == "ping" && p.port == y.port && Net.lookup("localhost").len > 0;
+    x.close();
+    y.close();
+}
+// Tasks share nothing but such things.
+con Hits = Tsk.Count { };
+fun answer(r: Web.Request): Web.Reply {
+    Hits.add(1);
+    if r.path().starts("/files/") { ret Web.file("tests", r.path()[7..]); }
+    ret jmp r.path() {
+        "/" => Web.page("<h1>Hello</h1>"),
+        "/echo" => Web.text("{r.method} {r.body.len} {r.query()} {r.headers.get("x-a")}"),
+        "/form" => Web.json(r.form()),
+        "/go" => Web.go("/echo?gone=1"),
+        "/loop" => Web.go("/loop"),
+        "/inject" => Web.text("x").with("X-Q", r.query()["v"]).cookie("a", "b"),
+        "/hits" => Web.json({ "hits": Hits.get() }),
+        "/broken" => Web.text("{r.headers["not there"]}"),
+        "/slow" => { Tim.sleep(0.05); Web.text("slow") }
+        _ => Web.fail(404),
+    };
+}
+tst "a web server and its visitor" {
+    let s = Web.listen("localhost", 0) ?? panic(Web.why());
+    let t = asy s.run(answer);
+    let p = Os.start([Io.env("O5S") ?? "bin/o5s", "run", "tests/web_client.o5s", str(s.port)]) ?? panic(Os.why());
+    asr p.wait() == 0 && Hits.get() > 115;
+    t.stop();
+    s.close();
+    asr Web.type_of("a/B.PNG") == "image/png" && Web.type_of("x") == "application/octet-stream" && Web.fail(404).body == "404 Not Found\n";
+}

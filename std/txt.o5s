@@ -1,0 +1,199 @@
+// Text for people to read: lines, columns and tables, names and numbers. Widths
+// count the columns of a terminal, where '한' takes two.
+con Chr = @("std.chr");
+
+pub fun width(s: str): int {
+    let n = 0;
+    let i = 0;
+    lop i < s.len {
+        if s[i] == 27 && i + 1 < s.len && s[i + 1] == '[' {
+            // A colour takes no room.
+            i += 2;
+            lop i < s.len && (s[i] < '@' || s[i] > '~') { i += 1; }
+            i += 1;
+            skp;
+        }
+        if s[i] < 0x80 { n += s[i] >= ' ' && s[i] != 127 ? 1 : 0; i += 1; skp; }
+        let c = Chr.at(s, i);
+        n += Chr.width(c);
+        i += c == 0xFFFD ? 1 : Chr.size(c);
+    }
+    ret n;
+}
+// Spaces to `n` columns: behind the text, in front of it, or on both sides.
+pub fun left(s: str, n: int): str => s + " ".times((n - width(s)).max(0));
+pub fun right(s: str, n: int): str => " ".times((n - width(s)).max(0)) + s;
+pub fun center(s: str, n: int): str {
+    let gap = (n - width(s)).max(0);
+    ret " ".times(gap ~/ 2) + s + " ".times(gap - gap ~/ 2);
+}
+// At most `n` columns; what is cut off becomes "…".
+pub fun short(s: str, n: int): str {
+    if width(s) <= n { ret s; }
+    let to: []u8;
+    let left = n - 1;
+    lop |c| s.chars() {
+        left -= Chr.width(c);
+        if left < 0 { out; }
+        Chr.put(to, c);
+    }
+    ret n < 1 ? "" : str(to) + "…";
+}
+// New lines between words, so that no line has more than `n` columns.
+pub fun wrap(s: str, n: int): str {
+    let to: []str;
+    lop |par| s.split("\n") {
+        let line = "";
+        lop |w| par.words() {
+            if line != "" && width(line) + 1 + width(w) > n { to.push(line); line = w; }
+            el { line = line == "" ? w : "{line} {w}"; }
+        }
+        to.push(line);
+    }
+    ret to.join("\n");
+}
+// Puts `by` in front of every line that is not empty.
+pub fun indent(s: str, by: str = "  "): str => s.split("\n").map(fun(l) => l == "" ? l : by + l).join("\n");
+// Takes away the spaces that all lines start with.
+pub fun dedent(s: str): str {
+    let lines = s.split("\n");
+    let all = lines.keep(fun(l) => l.trim() != "").map(fun(l) => l.len - l.trim_start().len);
+    let n = all.len == 0 ? 0 : all.min();
+    ret lines.map(fun(l) => l.trim() == "" ? "" : l[n..]).join("\n");
+}
+// Rows as columns below each other. Columns of numbers go to the right.
+pub fun table(rows: [][]str): str {
+    let widths: []int;
+    let nums: []bool;
+    lop |r, i| rows {
+        lop |c, k| r {
+            if k == widths.len { widths.push(0); nums.push(tru); }
+            widths[k] = widths[k].max(width(c));
+            // The first row may be the names of the columns.
+            if i > 0 && c != "" && c.strip_end("%").replace(",", "").num() == nul { nums[k] = fls; }
+        }
+    }
+    if rows.len < 2 { nums.fill(fls); }
+    ret rows.map(fun(r) {
+        let line: []str;
+        lop |c, k| r { line.push(nums[k] ? right(c, widths[k]) : left(c, widths[k])); }
+        ret line.join("  ").trim_end();
+    }).join("\n");
+}
+
+// ---- Names ----
+
+// The words of a name in any style: "fooBar", "foo_bar", "Foo bar", "foo-bar".
+pub fun parts(name: str): []str {
+    let to: []str;
+    let from = 0;
+    lop |i| name.len + 1 {
+        let end = i == name.len || !Chr.is_word(name[i]) && name[i] < 0x80 || name[i] == '_';
+        // "HTTPServer" has two words: the S belongs to the second one.
+        let new = !end && i > from && Chr.is_upper(name[i]) && (!Chr.is_upper(name[i - 1]) || i + 1 < name.len && Chr.is_lower(name[i + 1]));
+        if !end && !new { skp; }
+        if i > from { to.push(name[from..i].lower()); }
+        from = end ? i + 1 : i;
+    }
+    ret to;
+}
+pub fun snake(name: str): str => parts(name).join("_");
+pub fun kebab(name: str): str => parts(name).join("-");
+pub fun camel(name: str): str { let s = pascal(name); ret s == "" ? s : s[..1].lower() + s[1..]; }
+pub fun pascal(name: str): str => parts(name).map(fun(w) => w.capital()).join("");
+pub fun title(name: str): str => parts(name).map(fun(w) => w.capital()).join(" ");
+
+// ---- Numbers ----
+
+// "1 file" and "2 files". Odd ones are written out: `count(2, "mouse", "mice")`.
+pub fun count(n: int, one: str, more: str = ""): str => "{n} {n == 1 ? one : more == "" ? one + "s" : more}";
+// 1234567 as "1,234,567".
+pub fun commas(n: int): str {
+    let s = str(n).strip_start("-");
+    let to: []u8;
+    lop |c, i| s { if i > 0 && (s.len - i) % 3 == 0 { to.push(','); } to.push(c); }
+    ret (n < 0 ? "-" : "") + str(to);
+}
+// A number of bytes: "512 B", "1.5 KB", "20 MB". 1 KB has 1024 bytes.
+pub fun size(bytes: int): str {
+    if bytes.abs() < 1024 { ret "{bytes} B"; }
+    let v = bytes / 1024;
+    let unit = 0;
+    lop v.abs() >= 1023.95 && unit < 5 { v /= 1024; unit += 1; }
+    let s = "{v:.1}";
+    ret "{s.strip_end(".0")} {["KB", "MB", "GB", "TB", "PB", "EB"][unit]}";
+}
+
+// ---- Comparing ----
+
+// How many letters have to be typed, left out or changed to get from one text
+// to the other. Two that changed places count as one.
+pub fun distance(a: str, b: str): int {
+    let x = a.chars();
+    let y = b.chars();
+    let old: []int;
+    let row: []int;
+    lop |i| y.len + 1 { row.push(i); }
+    lop |c, i| x {
+        let next = [i + 1];
+        lop |d, k| y {
+            let n = (row[k + 1] + 1).min(next[k] + 1).min(row[k] + (c == d ? 0 : 1));
+            if i > 0 && k > 0 && c == y[k - 1] && x[i - 1] == d { n = n.min(old[k - 1] + 1); }
+            next.push(n);
+        }
+        old = row;
+        row = next;
+    }
+    ret row.last();
+}
+// The word of the list that `word` was probably meant to be.
+pub fun nearest(word: str, list: []str): ?str {
+    if list.len == 0 { ret nul; }
+    let best = list.min_by(fun(w) => distance(word.lower(), w.lower()));
+    ret distance(word.lower(), best.lower()) <= (word.char_count() + 1) ~/ 3 ? best : nul;
+}
+// The lines of `a` and `b` below each other: "- " in front of those that only
+// `a` has, "+ " for `b`, and "  " for the rest.
+pub fun diff(a: str, b: str): []str {
+    let x = a.split("\n");
+    let y = b.split("\n");
+    let to: []str;
+    let i = 0;
+    let end = 0;
+    lop i < x.len.min(y.len) && x[i] == y[i] { to.push("  {x[i]}"); i += 1; }
+    lop end < x.len.min(y.len) - i && x[x.len - 1 - end] == y[y.len - 1 - end] { end += 1; }
+    // How many lines the rest from a place on has in common.
+    let n = x.len - i - end;
+    let m = y.len - i - end;
+    let same: []int;
+    same.resize((n + 1) * (m + 1), 0);
+    lop |p| n - 1..=0 by -1 {
+        lop |q| m - 1..=0 by -1 {
+            same[p * (m + 1) + q] = x[i + p] == y[i + q] ? same[(p + 1) * (m + 1) + q + 1] + 1 : same[(p + 1) * (m + 1) + q].max(same[p * (m + 1) + q + 1]);
+        }
+    }
+    let p = 0;
+    let q = 0;
+    lop p < n || q < m {
+        if p < n && q < m && x[i + p] == y[i + q] { to.push("  {x[i + p]}"); p += 1; q += 1; }
+        lf q == m || p < n && same[(p + 1) * (m + 1) + q] >= same[p * (m + 1) + q + 1] { to.push("- {x[i + p]}"); p += 1; }
+        el { to.push("+ {y[i + q]}"); q += 1; }
+    }
+    lop |l| x[x.len - end..] { to.push("  {l}"); }
+    ret to;
+}
+// Fills in a template: `fill("Hi [name]!", { "name": "Mia" })`. Names that are
+// not in the map stay as they are.
+pub fun fill(s: str, with: {str: str}): str {
+    let to: []u8;
+    let at = 0;
+    lop {
+        let a = s.find("[", at) ?? out;
+        let b = s.find("]", a) ?? out;
+        to.append(s[at..a]);
+        to.append(with.get(s[a + 1..b]) ?? s[a..b + 1]);
+        at = b + 1;
+    }
+    to.append(s[at..]);
+    ret str(to);
+}

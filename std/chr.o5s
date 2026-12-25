@@ -1,0 +1,82 @@
+// Characters as numbers: 'a', '한', and what `s.chars()` gives. What asks for
+// letters, digits and the like only knows ASCII.
+
+pub fun is_digit(c: int): bool => c >= '0' && c <= '9';
+pub fun is_lower(c: int): bool => c >= 'a' && c <= 'z';
+pub fun is_upper(c: int): bool => c >= 'A' && c <= 'Z';
+pub fun is_letter(c: int): bool => is_lower(c) || is_upper(c);
+pub fun is_word(c: int): bool => is_letter(c) || is_digit(c) || c == '_';
+pub fun is_space(c: int): bool => c == ' ' || c >= 9 && c <= 13;
+pub fun is_hex(c: int): bool => is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+// Neither a letter nor a digit, but something one can see.
+pub fun is_sign(c: int): bool => c > ' ' && c < 127 && !is_letter(c) && !is_digit(c);
+pub fun is_control(c: int): bool => c >= 0 && c < 32 || c == 127;
+// 7 for '7' and 10 for 'a'.
+pub fun digit(c: int): ?int {
+    if is_digit(c) { ret c - '0'; }
+    if is_letter(c) { ret (c | 32) - 'a' + 10; }
+    ret nul;
+}
+
+// Small and large letters, also Latin, Greek and Cyrillic ones.
+pub fun upper(c: int): int {
+    if is_lower(c) || c >= 0xE0 && c <= 0xFE && c != 0xF7 || c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2 || c >= 0x430 && c <= 0x44F { ret c - 32; }
+    if c >= 0x450 && c <= 0x45F { ret c - 80; }
+    ret pairs(c) && c & 1 == 1 ? c - 1 : c;
+}
+pub fun lower(c: int): int {
+    if is_upper(c) || c >= 0xC0 && c <= 0xDE && c != 0xD7 || c >= 0x391 && c <= 0x3A9 || c >= 0x410 && c <= 0x42F { ret c + 32; }
+    if c >= 0x400 && c <= 0x40F { ret c + 80; }
+    ret pairs(c) && c & 1 == 0 ? c + 1 : c;
+}
+// Where large letters have even numbers, and the small one comes right after.
+fun pairs(c: int): bool => c >= 0x100 && c <= 0x137 && c != 0x130 && c != 0x131 || c >= 0x14A && c <= 0x177 || c >= 0x460 && c <= 0x481 || c >= 0x48A && c <= 0x4BF || c >= 0x1E00 && c <= 0x1EFF;
+
+// Adds a character to bytes as UTF-8.
+pub fun put(to: []u8, c: int) {
+    if c < 0x80 { to.push(c); }
+    lf c < 0x800 { to.push(0xC0 | c >> 6); to.push(0x80 | c & 63); }
+    lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+    el { to.push(0xF0 | c >> 18); to.push(0x80 | c >> 12 & 63); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+}
+// A character, or a list of them, as text.
+pub fun text(c: int): str { let to: []u8; put(to, c); ret str(to); }
+pub fun join(list: []int): str {
+    let to: []u8;
+    lop |c| list { put(to, c); }
+    ret str(to);
+}
+// How many bytes a character takes, and the one that starts at byte `i`.
+pub fun size(c: int): int => c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+pub fun at(s: str, i: int): int {
+    let c = s[i];
+    ret c < 0x80 ? c : s[i..(i + 4).min(s.len)].chars()[0];
+}
+// Whether the bytes of a text are UTF-8.
+pub fun valid(s: str): bool {
+    let i = 0;
+    lop i < s.len {
+        let c = s[i];
+        if c < 0x80 { i += 1; skp; }
+        let n = c < 0xC2 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : c < 0xF5 ? 3 : 0;
+        if n == 0 || i + n >= s.len { ret fls; }
+        let v = c & 0x3F >> n;
+        lop |k| 1..=n {
+            if s[i + k] & 0xC0 != 0x80 { ret fls; }
+            v = v << 6 | s[i + k] & 63;
+        }
+        if size(v) != n + 1 || v >= 0xD800 && v < 0xE000 || v > 0x10FFFF { ret fls; }
+        i += n + 1;
+    }
+    ret tru;
+}
+// How many columns a terminal needs for it: 2 for '한' and most emoji, 0 for
+// accents that go on top of a letter.
+pub fun width(c: int): int {
+    if c < 32 || c == 127 || c >= 0x300 && c <= 0x36F || c >= 0x200B && c <= 0x200F || c >= 0xFE00 && c <= 0xFE0F || c >= 0x20D0 && c <= 0x20FF { ret 0; }
+    if c < 0x1100 { ret 1; }
+    let wide = c <= 0x115F || c >= 0x2E80 && c <= 0x303E || c >= 0x3041 && c <= 0xA4CF || c >= 0xAC00 && c <= 0xD7A3 || c >= 0xF900 && c <= 0xFAFF
+        || c >= 0xFE30 && c <= 0xFE6F || c >= 0xFF01 && c <= 0xFF60 || c >= 0xFFE0 && c <= 0xFFE6 || c >= 0x1F300 && c <= 0x1F64F || c >= 0x1F680 && c <= 0x1F6FF
+        || c >= 0x1F900 && c <= 0x1F9FF || c >= 0x20000 && c <= 0x3FFFD;
+    ret wide ? 2 : 1;
+}

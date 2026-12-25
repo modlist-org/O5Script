@@ -1,0 +1,120 @@
+// The program as written. The checker reads it and never changes it.
+con Lex = @("lex.o5s");
+con Hir = @("hir.o5s");
+con Tok = Lex.Tok;
+pub con Source = Lex.Source;
+
+pub stu Block { pos: int, end: int, sts: []St, tail: ?Ex }
+
+pub stu Ex { pos: int, k: ExK }
+
+pub enm ExK {
+    Int(v: int), Num(v: num), Str(v: str), Bool(v: bool), Nul,
+    Fmt(parts: []Part),
+    Name(n: str), Dot(e: Ex, n: str),
+    // `.Red`: a variant of whatever enum is expected here.
+    Variant(n: str),
+    Call(f: Ex, args: []Ex), Index(e: Ex, i: Ex), Slice(e: Ex, a: ?Ex, b: ?Ex),
+    Bin(op: Tok, l: Ex, r: Ex), Un(op: Tok, e: Ex), Unwrap(e: Ex), Copy(e: Ex),
+    // `cap` names the unwrapped value in `if |cap| c { }`.
+    If(c: Ex, cap: str, a: Block, b: ?Ex, ternary: bool),
+    Jmp(e: Ex, arms: []Arm), Do(b: Block), Mem(b: Block),
+    List(items: []Ex), Array(t: TyEx, items: []Ex), Map(keys: []Ex, vals: []Ex),
+    New(t: Ex, names: []str, vals: []Ex),
+    Import(path: str), Embed(path: str),
+    // `[]int` and `?int` where a value could be: `Queue[[]int] { }`.
+    Type(t: TyEx),
+    // `fun(x) => x * 2`.
+    Fun(d: FunD),
+    // These never yield a value: `x ?? ret;`.
+    Ret(e: ?Ex), Out(label: str), Skp(label: str),
+    // `asy f(x)` starts a task, `wat t` waits for it.
+    Asy(e: Ex), Wat(e: Ex),
+    Tuple(items: []Ex),
+    // An argument with the name of its parameter, and one that a parameter
+    // brings itself: `e` belongs to the module `m`.
+    Named(n: str, e: Ex), Own(e: Ex, m: Module),
+}
+
+// Part of an interpolated string. `spec` is what follows the colon.
+pub stu Part { e: Ex, spec: str }
+
+pub stu Arm { pos: int, pats: []Pat, body: Ex }
+pub stu Pat { pos: int, k: PatK }
+pub enm PatK {
+    Any, One(e: Ex), Range(a: Ex, b: Ex, incl: bool), Variant(ty: str, n: str, binds: []str),
+}
+
+pub stu St { pos: int, k: StK }
+
+pub enm StK {
+    Let(n: str, con_: bool, ty: ?TyEx, init: ?Ex), Sta(d: VarD),
+    // `let (a, b) = pair;`.
+    Lets(names: []Param, con_: bool, init: Ex),
+    // `fin f();` runs when the block around it is left, however that is.
+    Fin(e: Ex),
+    Expr(e: Ex), Assign(op: Tok, l: Ex, r: Ex),
+    Lop(l: LopD), Asr(e: Ex, msg: ?Ex, text: str),
+}
+
+pub enm LopK { While, Count, Range, RangeIncl, Each }
+pub stu LopD { label: str, k: LopK, v: str, v2: str, a: ?Ex, b: ?Ex, by: ?Ex, body: Block }
+
+pub stu TyEx { pos: int, k: TyK }
+pub enm TyK {
+    // `args` are the types in `Set[int]`.
+    Name(module: str, n: str, args: []TyEx), List(e: TyEx), Array(n: Ex, e: TyEx), Map(k: TyEx, v: TyEx), Opt(e: TyEx),
+    Fun(ps: []TyEx, r: ?TyEx), Tuple(list: []TyEx), Never, Slf,
+}
+
+// `init` is what it is when a call leaves it out. With `parts` it is taken apart
+// right away, as in `fun((a, b)) => a + b`.
+pub stu Param { pos: int, n: str, con_: bool, ty: ?TyEx, init: ?Ex, parts: []Param }
+
+pub stu FunD {
+    pos: int, n: str,
+    // The type a method belongs to, or "".
+    recv: str,
+    // Names for types, as in `fun first[T](xs: []T): T`.
+    types: []str,
+    ps: []Param, ret_: ?TyEx,
+    body: ?Block, arrow: ?Ex,
+    pub_: bool, ext_: bool,
+    // The body mentions `slf`; the body has a `ret` with a value.
+    slf_: bool, gives: bool,
+    m: Module,
+    // For `fun(x) => ...` as a value: every name in the body.
+    names: []str,
+    // The `sta`s of the function around it, which it can use directly.
+    seen: []Hir.Var,
+}
+pub stu FieldD { pos: int, n: str, ty: TyEx, init: ?Ex }
+pub stu StuD { pos: int, n: str, types: []str, fields: []FieldD, funs: []FunD, pub_: bool, m: Module }
+pub stu VariantD { pos: int, n: str, val: ?int, text: ?str, fields: []Param }
+pub stu EnmD { pos: int, n: str, types: []str, vars: []VariantD, pub_: bool, m: Module }
+// A global `sta`, `con` or `ext` value. `own`: `asy sta`, where each task may
+// change its own.
+pub stu VarD { pos: int, n: str, ty: ?TyEx, init: ?Ex, con_: bool, ext_: bool, own: bool, pub_: bool, m: Module }
+pub stu TestD { pos: int, n: str, body: Block }
+
+pub enm Decl { Fun(d: FunD), Stu(d: StuD), Enm(d: EnmD), Var(d: VarD) }
+
+// One file.
+pub stu Module {
+    id: int,
+    src: Source,
+    decls: {str: Decl},
+    // Globals in source order: that is the order they are initialized in.
+    vars: []VarD,
+    funs: []FunD,
+    // By "Type.name".
+    methods: {str: FunD},
+    main: Block,
+    tests: []TestD,
+    // `ext "file.c";`
+    cs: []Ex,
+    // What it imports, as far as the checker came across it.
+    needs: []Module,
+    // Names of declarations that something refers to.
+    used: {str: bool},
+}

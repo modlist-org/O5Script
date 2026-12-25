@@ -1,0 +1,136 @@
+// Runs a program right here, as machine code in memory.
+con Jit = @("jit.o5s");
+con Opt = @("opt.o5s");
+con Hir = @("hir.o5s");
+con Diag = @("diag.o5s");
+
+ext "tsk.c";
+ext "sys.c";
+ext "jit.c";
+ext fun j_abi(): int;
+ext fun j_known(name: str): int;
+ext fun j_open(size: int, heap: int, globals: int): int;
+ext fun j_tasks(h: int, globals: int);
+ext fun j_tests(h: int);
+ext fun j_finish(h: int, well: bool): int;
+ext fun j_add(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, files: []str, unwind: int, first: int): bool;
+ext fun j_run(h: int, at: int): bool;
+ext fun j_message(h: int): str;
+ext fun j_trace(h: int): []int;
+ext fun j_args(h: int, from: int);
+ext fun j_heap(h: int): int;
+
+pub fun library(): {str: str} => {
+    "std.core": @str("../std/core.o5s"),
+    "std": @str("../std/std.o5s"),
+    "std.io": @str("../std/io.o5s"),
+    "std.fs": @str("../std/fs.o5s"),
+    "std.pth": @str("../std/pth.o5s"),
+    "std.os": @str("../std/os.o5s"),
+    "std.tim": @str("../std/tim.o5s"),
+    "std.ter": @str("../std/ter.o5s"),
+    "std.arg": @str("../std/arg.o5s"),
+    "std.log": @str("../std/log.o5s"),
+    "std.net": @str("../std/net.o5s"),
+    "std.web": @str("../std/web.o5s"),
+    "std.url": @str("../std/url.o5s"),
+    "std.jsn": @str("../std/jsn.o5s"),
+    "std.csv": @str("../std/csv.o5s"),
+    "std.ini": @str("../std/ini.o5s"),
+    "std.enc": @str("../std/enc.o5s"),
+    "std.bin": @str("../std/bin.o5s"),
+    "std.txt": @str("../std/txt.o5s"),
+    "std.chr": @str("../std/chr.o5s"),
+    "std.rex": @str("../std/rex.o5s"),
+    "std.ver": @str("../std/ver.o5s"),
+    "std.hsh": @str("../std/hsh.o5s"),
+    "std.rng": @str("../std/rng.o5s"),
+    "std.mat": @str("../std/mat.o5s"),
+    "std.tsk": @str("../std/tsk.o5s"),
+    "std.big": @str("../std/big.o5s"),
+    "std.vec": @str("../std/vec.o5s"),
+    "std.bit": @str("../std/bit.o5s"),
+    "std.nos": @str("../std/nos.o5s"),
+    "std.col": @str("../std/col.o5s"),
+    "std.dbg": @str("../std/dbg.o5s"),
+};
+
+// Whether code for this machine can be made right here.
+pub fun jits(p: Hir.Program): bool {
+    if j_abi() == 0 || p.cs.len > 0 { ret fls; }
+    lop |f| p.fns { if f.ext_ && Jit.math_op(f.n) < 0 && j_known(f.n) == 0 { ret fls; } }
+    ret tru;
+}
+// Whether a function of the runtime reaches files, the console or the process.
+pub fun outside(n: str): bool => j_known(n) == 2;
+// The first function that nothing here provides, for a better message than the
+// one of a C compiler.
+pub fun missing(p: Hir.Program): ?Hir.Fn {
+    if p.cs.len > 0 { ret nul; }
+    lop |f| p.fns { if f.ext_ && j_known(f.n) == 0 && Jit.math_op(f.n) < 0 { ret f; } }
+    ret nul;
+}
+// The program as code in memory, or nul when the system does not let us.
+pub fun make(p: Hir.Program): ?Loaded {
+    Opt.run(p);
+    let im = Jit.emit(p, Jit.Opts { win: j_abi() == 2, tasks: p.tasks });
+    let h = j_open(im.code.len + im.data.len, 0, im.slots.len);
+    ret h != 0 && add(h, im, p) ? Loaded { h, im, p } : nul;
+}
+pub fun add(h: int, im: Jit.Image, p: Hir.Program): bool {
+    let files: []str;
+    lop |s| p.srcs { files.push(s.path); }
+    if im.slots.len > 0 || p.tasks { j_tasks(h, im.slots.len); }
+    ret j_add(h, im.code, im.data, im.names, im.relocs, im.types, files, im.unwind, im.init);
+}
+pub stu Loaded { h: int, im: Jit.Image, p: Hir.Program }
+pub fun steps(l: Loaded): []Diag.Step {
+    let list: []Diag.Step;
+    lop |pc| j_trace(l.h) {
+        // The function that starts last before `pc`.
+        let lo = 0;
+        let hi = l.im.starts.len;
+        lop lo < hi {
+            let mid = (lo + hi) ~/ 2;
+            if l.im.starts[mid] < pc { lo = mid + 1; } el { hi = mid; }
+        }
+        if lo == 0 { out; }
+        let pos = 1 << 62;
+        let a = 0;
+        let b = l.im.sites.len ~/ 2;
+        lop a < b {
+            let mid = (a + b) ~/ 2;
+            if l.im.sites[mid * 2] < pc { a = mid + 1; } el { b = mid; }
+        }
+        if a * 2 < l.im.sites.len && l.im.sites[a * 2] == pc { pos = l.im.sites[a * 2 + 1]; }
+        // Bodies that replaced calls did not make frames, but belong here.
+        lop pos < 1 << 62 && pos >> 48 > 0 {
+            let x = l.p.inlines[(pos >> 48) - 1];
+            list.push(Diag.Step { x.n, pos & 0xFFFFFFFFFFFF });
+            pos = x.pos;
+        }
+        let name = l.im.names_of[lo - 1];
+        if name != Hir.Way { list.push(Diag.Step { name == "" ? "globals" : name, pos }); }
+    }
+    ret list;
+}
+pub fun crashed(l: Loaded) { Diag.crash(l.p.srcs, j_message(l.h), steps(l)); }
+
+// Makes it ready for the first test.
+pub fun begin(l: Loaded): bool {
+    if !go(l, l.im.init) { ret fls; }
+    if l.p.tasks { j_tests(l.h); }
+    ret tru;
+}
+// Runs a part of it: `im.init`, `im.main` or one of the tests.
+pub fun go(l: Loaded, at: int): bool => j_run(l.h, at);
+// After a program or a test: waits for the tasks it has started, or stops them
+// if it failed. 0 is fine, 1 means that a task failed and has said so, and 2
+// that `crashed` can tell why one failed.
+pub fun finish(l: Loaded, well: bool): int => l.p.tasks ? j_finish(l.h, well) : 0;
+pub fun can(): bool => j_abi() != 0;
+pub fun windows(): bool => j_abi() == 2;
+pub fun args(l: Loaded, from: int) { j_args(l.h, from); }
+pub fun heap(l: Loaded): int => j_heap(l.h);
+// For the REPL: with room for as many globals as anyone will type.
+pub fun open(size: int): int => j_open(size, 0, 1 << 17);

@@ -1,0 +1,932 @@
+// Tokens to syntax tree: plain recursive descent.
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Tok = Lex.Tok;
+con Token = Lex.Token;
+con Source = Lex.Source;
+con Ex = Ast.Ex;
+con ExK = Ast.ExK;
+con St = Ast.St;
+con StK = Ast.StK;
+con Block = Ast.Block;
+con TyEx = Ast.TyEx;
+con TyK = Ast.TyK;
+con Pat = Ast.Pat;
+con PatK = Ast.PatK;
+con LopK = Ast.LopK;
+con Module = Ast.Module;
+con FunD = Ast.FunD;
+con Param = Ast.Param;
+con Decl = Ast.Decl;
+
+// Binary operators from loose to tight. Unlike C, `&`, `|` and `??` bind
+// tighter than comparisons: `x & 1 == 0` tests the bit.
+fun level(k: Tok): int => jmp k {
+    .OrOr => 1,
+    .AndAnd => 2,
+    .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge => 3,
+    .QQ => 4,
+    .Pipe => 5,
+    .Caret => 6,
+    .Amp => 7,
+    .Shl | .Shr => 8,
+    .Plus | .Minus | .PlusW | .MinusW => 9,
+    .Star | .Slash | .Percent | .IDiv | .StarW => 10,
+    _ => 0,
+};
+
+// `+=` is `+` and a store.
+pub fun compound(k: Tok): Tok => jmp k {
+    .PlusEq => Tok.Plus, .MinusEq => Tok.Minus, .StarEq => Tok.Star, .SlashEq => Tok.Slash,
+    .PercentEq => Tok.Percent, .IDivEq => Tok.IDiv, .AmpEq => Tok.Amp, .PipeEq => Tok.Pipe,
+    .CaretEq => Tok.Caret, .ShlEq => Tok.Shl, .ShrEq => Tok.Shr,
+    _ => Tok.Eof,
+};
+
+// Makes the parts of those that are taken apart, before anything else in `b`.
+fun spread(ps: []Param, b: Block) {
+    let sts: []St;
+    lop |p| ps { spread_into(p, sts); }
+    if sts.len == 0 { ret; }
+    sts.append(b.sts);
+    b.sts = sts;
+}
+fun spread_into(p: Param, to: []St) {
+    if p.parts.len == 0 { ret; }
+    to.push(St { p.pos, StK.Lets(p.parts, p.con_, Ex { p.pos, ExK.Name(p.n) }) });
+    lop |x| p.parts { x.con_ = p.con_; spread_into(x, to); }
+}
+fun spread_all(d: FunD) {
+    if !d.ps.any(fun(p) => p.parts.len > 0) { ret; }
+    if |e| d.arrow {
+        d.arrow = nul;
+        d.gives = tru;
+        d.body = Block { pos: e.pos, end: e.pos, tail: e };
+    }
+    spread(d.ps, d.body!);
+}
+
+stu Parser {
+    src: Source,
+    toks: []Token,
+    at: int,
+    t: Token,
+    m: Module,
+    // Set where `name {` starts a body, not a struct: `if x == y { }`.
+    no_new: bool,
+    // Inside `|x|`, where the next pipe ends the copy.
+    in_copy: bool,
+    // The current function mentions `slf`.
+    slf_: bool,
+    // The current function has a `ret` with a value.
+    gives: bool,
+    // The names in the current function, for one that is a value.
+    names: []str,
+    depth: int,
+
+    adv() {
+        slf.at += 1;
+        slf.t = slf.toks[slf.at];
+    }
+    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
+    is(k: Tok): bool => slf.t.k == k;
+    eat(k: Tok): bool {
+        if slf.t.k != k { ret fls; }
+        slf.adv();
+        ret tru;
+    }
+    fail(at: int, what: str, near: ?Lex.Spot = nul): ! { Lex.fail(slf.src, at, what, near); }
+    at_first(pos: int): Lex.Spot => Lex.Spot { slf.src, pos, "this is the first one" };
+    need(k: Tok) {
+        if slf.t.k == k { slf.adv(); ret; }
+        // A forgotten `;` belongs to the end of the line before.
+        let at = k == Tok.Semi && slf.at > 0 ? slf.toks[slf.at - 1].end : slf.t.pos;
+        slf.fail(at, "expected `{k}` but found {slf.found()}");
+    }
+    found(): str => jmp slf.t.k {
+        .Eof | .StrEnd => str(slf.t.k),
+        .Id | .Int | .Num => "`{slf.src.text[slf.t.pos..slf.t.end]}`",
+        .Str | .StrBeg | .StrMid => "a string",
+        _ => "`{slf.t.k}`",
+    };
+    name(): str {
+        if slf.t.k != Tok.Id { slf.fail(slf.t.pos, "expected a name but found {slf.found()}"); }
+        let s = slf.t.s;
+        slf.adv();
+        ret s;
+    }
+    // After a dot, keywords are names too: `Io.out(x)`.
+    member(): str {
+        if slf.t.s == "" || slf.t.k == Tok.Str { slf.fail(slf.t.pos, "expected a name after `.` but found {slf.found()}"); }
+        let s = slf.t.s;
+        slf.adv();
+        ret s;
+    }
+    deeper() {
+        slf.depth += 1;
+        if slf.depth > 200 { slf.fail(slf.t.pos, "this is nested too deeply"); }
+    }
+
+    // ---- Types ----
+
+    type(): TyEx {
+        let pos = slf.t.pos;
+        ret TyEx { pos: pos, k: slf.type_kind() };
+    }
+    type_kind(): TyK {
+        if slf.eat(Tok.Quest) { ret TyK.Opt(slf.type()); }
+        if slf.eat(Tok.Bang) { ret TyK.Never; }
+        if slf.eat(Tok.LBrack) {
+            if slf.eat(Tok.RBrack) { ret TyK.List(slf.type()); }
+            let n = slf.expr();
+            slf.need(Tok.RBrack);
+            ret TyK.Array(n, slf.type());
+        }
+        if slf.eat(Tok.LBrace) {
+            let k = slf.type();
+            slf.need(Tok.Colon);
+            let v = slf.type();
+            slf.need(Tok.RBrace);
+            ret TyK.Map(k, v);
+        }
+        if slf.eat(Tok.Fun) {
+            let ps: []TyEx;
+            slf.need(Tok.LParen);
+            lop !slf.is(Tok.RParen) { ps.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
+            slf.need(Tok.RParen);
+            ret TyK.Fun(ps, slf.eat(Tok.Colon) ? slf.type() : nul);
+        }
+        if slf.eat(Tok.LParen) {
+            let list: []TyEx;
+            lop !slf.is(Tok.RParen) { list.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
+            slf.need(Tok.RParen);
+            if list.len == 0 { slf.fail(slf.t.pos, "expected a type"); }
+            ret list.len == 1 ? list[0].k : TyK.Tuple(list);
+        }
+        let module = "";
+        let n = slf.name();
+        slf.names.push(n);
+        if n == "slf" { ret TyK.Slf; }
+        if slf.eat(Tok.Dot) { module = n; n = slf.name(); }
+        let args: []TyEx;
+        if slf.eat(Tok.LBrack) {
+            lop !slf.is(Tok.RBrack) { args.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
+            slf.need(Tok.RBrack);
+        }
+        ret TyK.Name(module, n, args);
+    }
+    // The `[K, V]` behind the name of something generic.
+    type_names(): []str {
+        let list: []str;
+        if !slf.eat(Tok.LBrack) { ret list; }
+        lop {
+            let pos = slf.t.pos;
+            let n = slf.type_name();
+            if list.has(n) { slf.fail(pos, "`{n}` is there twice"); }
+            list.push(n);
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RBrack);
+        ret list;
+    }
+
+    // ---- Expressions ----
+
+    ex(pos: int, k: ExK): Ex => Ex { pos: pos, k: k };
+
+    expr(): Ex {
+        slf.deeper();
+        let e = slf.ternary();
+        slf.depth -= 1;
+        ret e;
+    }
+    // An expression where `{` cannot be meant as part of it.
+    head(): Ex {
+        let saved = slf.no_new;
+        slf.no_new = tru;
+        let e = slf.expr();
+        slf.no_new = saved;
+        ret e;
+    }
+    // Inside brackets both restrictions are off.
+    inner(): Ex {
+        let saved = slf.no_new;
+        let copy = slf.in_copy;
+        slf.no_new = fls;
+        slf.in_copy = fls;
+        let e = slf.expr();
+        slf.no_new = saved;
+        slf.in_copy = copy;
+        ret e;
+    }
+    as_block(e: Ex): Block => Block { pos: e.pos, end: e.pos, tail: e };
+
+    ternary(): Ex {
+        let c = slf.binary(1);
+        if !slf.is(Tok.Quest) { ret c; }
+        slf.adv();
+        let a = slf.expr();
+        slf.need(Tok.Colon);
+        let b = slf.expr();
+        ret slf.ex(c.pos, ExK.If(c, "", slf.as_block(a), b, tru));
+    }
+    binary(min: int): Ex {
+        let l = slf.unary();
+        lop tru {
+            let op = slf.t.k;
+            let lv = level(op);
+            if lv < min || lv == 0 || op == Tok.Pipe && slf.in_copy { ret l; }
+            let pos = slf.t.pos;
+            slf.adv();
+            // `a ?? b ?? c` tries them in order.
+            let r = slf.binary(op == Tok.QQ ? lv : lv + 1);
+            if lv == 3 && level(slf.t.k) == 3 { slf.fail(slf.t.pos, "comparisons do not chain; join them with `&&`"); }
+            l = slf.ex(pos, ExK.Bin(op, l, r));
+        }
+        ret l;
+    }
+    unary(): Ex {
+        let pos = slf.t.pos;
+        let op = slf.t.k;
+        jmp op {
+            .Minus | .Bang | .Tilde => {
+                slf.deeper();
+                slf.adv();
+                let e = slf.unary();
+                slf.depth -= 1;
+                if op == Tok.Minus {
+                    jmp e.k {
+                        .Int(v) => { ret slf.ex(pos, ExK.Int(0 -% v)); }
+                        .Num(v) => { ret slf.ex(pos, ExK.Num(-v)); }
+                        _ => {}
+                    }
+                }
+                ret slf.ex(pos, ExK.Un(op, e));
+            }
+            .Pipe => {
+                slf.adv();
+                let saved = slf.in_copy;
+                slf.in_copy = tru;
+                let e = slf.expr();
+                slf.in_copy = saved;
+                slf.need(Tok.Pipe);
+                ret slf.postfix(slf.ex(pos, ExK.Copy(e)));
+            }
+            .Wat => {
+                slf.deeper();
+                slf.adv();
+                let e = slf.unary();
+                slf.depth -= 1;
+                ret slf.ex(pos, ExK.Wat(e));
+            }
+            .Asy => {
+                slf.adv();
+                // `asy { ... }` is a function without a name, called right away.
+                if slf.is(Tok.LBrace) { ret slf.ex(pos, ExK.Asy(slf.ex(pos, ExK.Call(slf.lambda(pos, FunD { pos: pos, n: "fun", m: slf.m }), [])))); }
+                ret slf.ex(pos, ExK.Asy(slf.unary()));
+            }
+            _ => { ret slf.postfix(slf.primary()); }
+        }
+    }
+    // The body of a function without a name.
+    lambda(pos: int, d: FunD): Ex {
+        let saved = slf.gives;
+        let names = slf.names;
+        slf.gives = fls;
+        slf.names = [];
+        if slf.eat(Tok.Arrow) { d.arrow = slf.expr(); } el { d.body = slf.block(); }
+        spread_all(d);
+        d.gives = slf.gives;
+        d.names = slf.names;
+        slf.gives = saved;
+        slf.names = names;
+        names.append(d.names);
+        ret slf.ex(pos, ExK.Fun(d));
+    }
+    args(): []Ex {
+        let list: []Ex;
+        slf.need(Tok.LParen);
+        lop !slf.is(Tok.RParen) {
+            if slf.is(Tok.Id) && slf.ahead(1) == Tok.Colon {
+                let pos = slf.t.pos;
+                let n = slf.name();
+                slf.adv();
+                list.push(slf.ex(pos, ExK.Named(n, slf.inner())));
+            } el { list.push(slf.inner()); }
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RParen);
+        ret list;
+    }
+    postfix(start: Ex): Ex {
+        let e = start;
+        lop tru {
+            let pos = slf.t.pos;
+            jmp slf.t.k {
+                .Dot => { slf.adv(); e = slf.ex(pos, ExK.Dot(e, slf.member())); }
+                .LParen => { e = slf.ex(e.pos, ExK.Call(e, slf.args())); }
+                .Bang => { slf.adv(); e = slf.ex(pos, ExK.Unwrap(e)); }
+                .LBrack => {
+                    slf.adv();
+                    let a: ?Ex;
+                    if !slf.is(Tok.DotDot) { a = slf.inner(); }
+                    if slf.is(Tok.Comma) {
+                        // `Pair[int, str] { }`
+                        let more = [a!];
+                        lop slf.eat(Tok.Comma) { more.push(slf.inner()); }
+                        a = slf.ex(a!.pos, ExK.List(more));
+                    }
+                    if slf.eat(Tok.DotDot) {
+                        let b: ?Ex;
+                        if !slf.is(Tok.RBrack) { b = slf.inner(); }
+                        e = slf.ex(pos, ExK.Slice(e, a, b));
+                    } el { e = slf.ex(pos, ExK.Index(e, a!)); }
+                    slf.need(Tok.RBrack);
+                }
+                .LBrace => {
+                    if slf.no_new || !slf.names_type(e) { ret e; }
+                    e = slf.new_(e);
+                }
+                _ => { ret e; }
+            }
+        }
+        ret e;
+    }
+    names_type(e: Ex): bool => jmp e.k {
+        .Name(n) => n[0] >= 'A' && n[0] <= 'Z',
+        .Dot(m, n) => n[0] >= 'A' && n[0] <= 'Z' && slf.names_type(m),
+        .Index(x, i) => slf.names_type(x),
+        _ => fls,
+    };
+    // `Name { x: 1, y: 2 }` or `Name { 1, 2 }`.
+    new_(t: Ex): Ex {
+        let names: []str;
+        let vals: []Ex;
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            // A field can have any word as its name.
+            if slf.t.s != "" && !slf.is(Tok.Str) && slf.ahead(1) == Tok.Colon { names.push(slf.member()); slf.adv(); } el { names.push(""); }
+            vals.push(slf.inner());
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RBrace);
+        ret slf.ex(t.pos, ExK.New(t, names, vals));
+    }
+
+    primary(): Ex {
+        let t = slf.t;
+        let pos = t.pos;
+        jmp t.k {
+            .Int => { slf.adv(); ret slf.ex(pos, ExK.Int(t.i)); }
+            .Num => { slf.adv(); ret slf.ex(pos, ExK.Num(t.f)); }
+            .Str => { slf.adv(); ret slf.ex(pos, ExK.Str(t.s)); }
+            .Tru => { slf.adv(); ret slf.ex(pos, ExK.Bool(tru)); }
+            .Fls => { slf.adv(); ret slf.ex(pos, ExK.Bool(fls)); }
+            .Nul => { slf.adv(); ret slf.ex(pos, ExK.Nul); }
+            .StrBeg => { ret slf.template(); }
+            .Id => {
+                slf.adv();
+                if t.s == "slf" { slf.slf_ = tru; }
+                slf.names.push(t.s);
+                ret slf.ex(pos, ExK.Name(t.s));
+            }
+            .Dot => { slf.adv(); ret slf.ex(pos, ExK.Variant(slf.member())); }
+            .LParen => {
+                slf.adv();
+                let e = slf.inner();
+                let items = [e];
+                lop slf.eat(Tok.Comma) && !slf.is(Tok.RParen) { items.push(slf.inner()); }
+                slf.need(Tok.RParen);
+                ret items.len == 1 ? e : slf.ex(pos, ExK.Tuple(items));
+            }
+            .LBrack => { ret slf.list(); }
+            .LBrace => {
+                if slf.starts_map() { ret slf.map(); }
+                ret slf.ex(pos, ExK.Do(slf.block()));
+            }
+            .If => { ret slf.if_(); }
+            .Jmp => { ret slf.jmp_(); }
+            .Mem => { slf.adv(); ret slf.ex(pos, ExK.Mem(slf.block())); }
+            .Fun => {
+                slf.adv();
+                ret slf.lambda(pos, slf.fun_head(pos, "", "fun", fls, fls));
+            }
+            .At => { ret slf.import(); }
+            .Quest => { ret slf.ex(pos, ExK.Type(slf.type())); }
+            .Ret => {
+                slf.adv();
+                if slf.ends_value() { ret slf.ex(pos, ExK.Ret(nul)); }
+                slf.gives = tru;
+                ret slf.ex(pos, ExK.Ret(slf.expr()));
+            }
+            .Out => { slf.adv(); ret slf.ex(pos, ExK.Out(slf.label())); }
+            .Skp => { slf.adv(); ret slf.ex(pos, ExK.Skp(slf.label())); }
+            _ => { slf.fail(pos, "expected an expression but found {slf.found()}"); }
+        }
+    }
+    ends_value(): bool => jmp slf.t.k {
+        .Semi | .RBrace | .RParen | .RBrack | .Comma | .Colon | .Eof => tru,
+        _ => fls,
+    };
+    label(): str {
+        if !slf.is(Tok.Label) { ret ""; }
+        let s = slf.t.s;
+        slf.adv();
+        ret s;
+    }
+    import(): Ex {
+        let pos = slf.t.pos;
+        slf.adv();
+        let embed = slf.is(Tok.Id);
+        if embed && slf.name() != "str" { slf.fail(pos, "write @(\"module\") or @str(\"file\")"); }
+        slf.need(Tok.LParen);
+        if !slf.is(Tok.Str) { slf.fail(slf.t.pos, "expected a path in quotes"); }
+        let path = slf.t.s;
+        slf.adv();
+        slf.need(Tok.RParen);
+        ret slf.ex(pos, embed ? ExK.Embed(path) : ExK.Import(path));
+    }
+    template(): Ex {
+        let pos = slf.t.pos;
+        let parts: []Ast.Part;
+        lop tru {
+            if slf.t.s != "" { parts.push(Ast.Part { slf.ex(slf.t.pos, ExK.Str(slf.t.s)), "" }); }
+            let last = slf.is(Tok.StrEnd);
+            slf.adv();
+            if last { ret slf.ex(pos, ExK.Fmt(parts)); }
+            let e = slf.inner();
+            let spec = "";
+            if slf.is(Tok.Colon) {
+                let from = slf.t.end;
+                lop !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) && !slf.is(Tok.Eof) { slf.adv(); }
+                spec = slf.src.text[from..slf.t.pos];
+            }
+            parts.push(Ast.Part { e, spec });
+            if !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) { slf.fail(slf.t.pos, "expected `\}` but found {slf.found()}"); }
+        }
+        ret slf.ex(pos, ExK.Nul);
+    }
+    // `[1, 2]` is a list, `[2]int{ 1, 2 }` a fixed array.
+    list(): Ex {
+        let pos = slf.t.pos;
+        if slf.typed_array() {
+            let t = slf.type();
+            let items: []Ex;
+            slf.need(Tok.LBrace);
+            lop !slf.is(Tok.RBrace) { items.push(slf.inner()); if !slf.eat(Tok.Comma) { out; } }
+            slf.need(Tok.RBrace);
+            ret slf.ex(pos, ExK.Array(t, items));
+        }
+        // Nothing but a type goes on after `[]` like this.
+        if slf.ahead(1) == Tok.RBrack && (slf.ahead(2) == Tok.Id || slf.ahead(2) == Tok.LBrack || slf.ahead(2) == Tok.Quest) { ret slf.ex(pos, ExK.Type(slf.type())); }
+        slf.adv();
+        let items: []Ex;
+        lop !slf.is(Tok.RBrack) { items.push(slf.inner()); if !slf.eat(Tok.Comma) { out; } }
+        slf.need(Tok.RBrack);
+        ret slf.ex(pos, ExK.List(items));
+    }
+    // Looks for a type and `{` after the matching bracket.
+    typed_array(): bool {
+        let n = 0;
+        lop slf.ahead(n) == Tok.LBrack {
+            let open = 0;
+            lop tru {
+                let k = slf.ahead(n);
+                n += 1;
+                if k == Tok.LBrack { open += 1; }
+                if k == Tok.RBrack { open -= 1; if open == 0 { out; } }
+                if k == Tok.Eof { ret fls; }
+            }
+        }
+        ret slf.ahead(n) == Tok.Id && slf.ahead(n + 1) == Tok.LBrace && !slf.no_new;
+    }
+    // Looks for `{ key:`, where the key is a literal or a dotted name.
+    starts_map(): bool {
+        let k = slf.ahead(1);
+        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
+        let n = 1;
+        lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
+        ret n > 1 && slf.ahead(n) == Tok.Colon;
+    }
+    map(): Ex {
+        let pos = slf.t.pos;
+        let keys: []Ex;
+        let vals: []Ex;
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            keys.push(slf.inner());
+            slf.need(Tok.Colon);
+            vals.push(slf.inner());
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RBrace);
+        ret slf.ex(pos, ExK.Map(keys, vals));
+    }
+
+    // A name, or several in parentheses for the parts of a value.
+    new_name(): Param {
+        let p = Param { pos: slf.t.pos };
+        if !slf.eat(Tok.LParen) { p.n = slf.name(); ret p; }
+        lop !slf.is(Tok.RParen) { p.parts.push(slf.new_name()); if !slf.eat(Tok.Comma) { out; } }
+        slf.need(Tok.RParen);
+        if p.parts.len == 0 { slf.fail(p.pos, "there is no name in here"); }
+        p.n = "({p.parts.map(fun(x) => x.n).join(", ")})";
+        ret p;
+    }
+    // `|a, b|` in front of what the names stand for.
+    caught(most: int): []Param {
+        let list: []Param;
+        if !slf.is(Tok.Pipe) { ret list; }
+        slf.adv();
+        lop { list.push(slf.new_name()); if list.len == most || !slf.eat(Tok.Comma) { out; } }
+        slf.need(Tok.Pipe);
+        ret list;
+    }
+    if_(): Ex {
+        let pos = slf.t.pos;
+        slf.adv();
+        let cap = slf.caught(1);
+        let c = slf.head();
+        let a = slf.block();
+        spread(cap, a);
+        let b: ?Ex;
+        if slf.is(Tok.Lf) { b = slf.if_(); }
+        lf slf.is(Tok.El) {
+            slf.adv();
+            if slf.is(Tok.If) { slf.fail(slf.t.pos, "else-if is one word: `lf`"); }
+            b = slf.ex(slf.t.pos, ExK.Do(slf.block()));
+        }
+        ret slf.ex(pos, ExK.If(c, cap.len > 0 ? cap[0].n : "", a, b, fls));
+    }
+    jmp_(): Ex {
+        let pos = slf.t.pos;
+        slf.adv();
+        let e = slf.head();
+        let arms: []Ast.Arm;
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            let at = slf.t.pos;
+            let pats: []Pat;
+            lop tru { pats.push(slf.pattern()); if !slf.eat(Tok.Pipe) { out; } }
+            slf.need(Tok.Arrow);
+            // A block ends the arm: the `.` after it starts the next pattern.
+            let is_block = slf.is(Tok.LBrace);
+            let body = is_block ? slf.primary() : slf.inner();
+            arms.push(Ast.Arm { at, pats, body });
+            if !slf.eat(Tok.Comma) && !is_block { out; }
+        }
+        slf.need(Tok.RBrace);
+        ret slf.ex(pos, ExK.Jmp(e, arms));
+    }
+    pattern(): Pat {
+        let pos = slf.t.pos;
+        if slf.is(Tok.Id) && slf.t.s == "_" { slf.adv(); ret Pat { pos, PatK.Any }; }
+        if slf.is(Tok.Dot) || slf.is(Tok.Id) && slf.ahead(1) == Tok.Dot {
+            let ty = slf.is(Tok.Id) ? slf.name() : "";
+            slf.adv();
+            let n = slf.member();
+            let binds: []str;
+            if slf.eat(Tok.LParen) {
+                lop !slf.is(Tok.RParen) { binds.push(slf.name()); if !slf.eat(Tok.Comma) { out; } }
+                slf.need(Tok.RParen);
+            }
+            ret Pat { pos, PatK.Variant(ty, n, binds) };
+        }
+        let a = slf.pattern_value();
+        if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) {
+            let incl = slf.is(Tok.DotDotEq);
+            slf.adv();
+            ret Pat { pos, PatK.Range(a, slf.pattern_value(), incl) };
+        }
+        ret Pat { pos, PatK.One(a) };
+    }
+    // No `|` here: it separates patterns.
+    pattern_value(): Ex => slf.binary(6);
+
+    // ---- Statements ----
+
+    block(): Block {
+        slf.deeper();
+        let saved = slf.no_new;
+        let copy = slf.in_copy;
+        slf.no_new = fls;
+        slf.in_copy = fls;
+        let b = Block { pos: slf.t.pos };
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) { slf.stmt(b); }
+        b.end = slf.t.pos;
+        slf.need(Tok.RBrace);
+        slf.no_new = saved;
+        slf.in_copy = copy;
+        slf.depth -= 1;
+        ret b;
+    }
+    // Adds one statement to `b`, or sets its value.
+    stmt(b: Block) {
+        let pos = slf.t.pos;
+        if b.tail != nul {
+            // `if c { 1 } el { 2 }` was not the end after all.
+            b.sts.push(St { b.tail!.pos, StK.Expr(b.tail!) });
+            b.tail = nul;
+        }
+        jmp slf.t.k {
+            .Semi => { slf.adv(); ret; }
+            .Let | .Con => {
+                let con_ = slf.is(Tok.Con);
+                slf.adv();
+                if slf.is(Tok.LParen) {
+                    let list = slf.new_name().parts;
+                    slf.need(Tok.Eq);
+                    b.sts.push(St { pos, StK.Lets(list, con_, slf.expr()) });
+                    lop |x| list { x.con_ = con_; spread_into(x, b.sts); }
+                    slf.need(Tok.Semi);
+                    ret;
+                }
+                let n = slf.name();
+                let ty = slf.eat(Tok.Colon) ? slf.type() : nul;
+                let init = slf.eat(Tok.Eq) ? slf.expr() : nul;
+                if con_ && init == nul { slf.fail(slf.t.pos, "a `con` needs a value"); }
+                slf.need(Tok.Semi);
+                b.sts.push(St { pos, StK.Let(n, con_, ty, init) });
+                ret;
+            }
+            .Sta => { b.sts.push(St { pos, StK.Sta(slf.global(fls)) }); ret; }
+            .Asy => { if slf.ahead(1) == Tok.Sta { b.sts.push(St { pos, StK.Sta(slf.global(fls)) }); ret; } }
+            .Fin => {
+                slf.adv();
+                let block = slf.is(Tok.LBrace);
+                b.sts.push(St { pos, StK.Fin(slf.statement()) });
+                if !block { slf.need(Tok.Semi); }
+                ret;
+            }
+            .Asr => {
+                slf.adv();
+                let from = slf.t.pos;
+                let e = slf.expr();
+                let text = slf.src.text[from..slf.toks[slf.at - 1].end];
+                let msg = slf.eat(Tok.Comma) ? slf.expr() : nul;
+                slf.need(Tok.Semi);
+                b.sts.push(St { pos, StK.Asr(e, msg, text) });
+                ret;
+            }
+            .Lop | .Label => { b.sts.push(St { pos, slf.lop_() }); ret; }
+            _ => {}
+        }
+        let blocky = slf.is(Tok.If) || slf.is(Tok.Jmp) || slf.is(Tok.LBrace) || slf.is(Tok.Mem);
+        // A statement ends at its brace: `if c { } (x).f();` is two of them.
+        let e = blocky ? slf.primary() : slf.expr();
+        let op = slf.t.k;
+        if op == Tok.Eq || compound(op) != Tok.Eof {
+            slf.adv();
+            let r = slf.expr();
+            slf.need(Tok.Semi);
+            b.sts.push(St { pos, StK.Assign(op, e, r) });
+            ret;
+        }
+        if slf.eat(Tok.Semi) { b.sts.push(St { pos, StK.Expr(e) }); ret; }
+        if !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) && !blocky { slf.need(Tok.Semi); }
+        b.tail = e;
+    }
+    // One statement as an expression, for `fin`.
+    statement(): Ex {
+        let pos = slf.t.pos;
+        if slf.is(Tok.LBrace) { ret slf.primary(); }
+        let e = slf.expr();
+        let op = slf.t.k;
+        if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
+        slf.adv();
+        let b = Block { pos: pos, end: pos };
+        b.sts.push(St { pos, StK.Assign(op, e, slf.expr()) });
+        ret slf.ex(pos, ExK.Do(b));
+    }
+    lop_(): StK {
+        let label = slf.label();
+        if label != "" { slf.need(Tok.Colon); }
+        slf.need(Tok.Lop);
+        let vs = slf.caught(2);
+        let k = LopK.While;
+        let a: ?Ex;
+        let b: ?Ex;
+        let by: ?Ex;
+        if !slf.is(Tok.LBrace) {
+            a = slf.head();
+            if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) {
+                k = slf.is(Tok.DotDot) ? LopK.Range : LopK.RangeIncl;
+                slf.adv();
+                b = slf.head();
+                if slf.is(Tok.Id) && slf.t.s == "by" { slf.adv(); by = slf.head(); }
+            }
+        }
+        let body = slf.block();
+        spread(vs, body);
+        ret StK.Lop(Ast.LopD { label, k, v: vs.len > 0 ? vs[0].n : "", v2: vs.len > 1 ? vs[1].n : "", a, b, by, body });
+    }
+
+    // ---- Declarations ----
+
+    params(types_only: bool): []Param {
+        let ps: []Param;
+        slf.need(Tok.LParen);
+        lop !slf.is(Tok.RParen) {
+            let pos = slf.t.pos;
+            let con_ = slf.eat(Tok.Con);
+            let what = types_only ? Param { n: slf.name() } : slf.new_name();
+            let n = what.n;
+            let ty = slf.eat(Tok.Colon) ? slf.type() : nul;
+            if types_only && ty == nul { slf.fail(pos, "`{n}` needs a type"); }
+            let init = slf.eat(Tok.Eq) ? slf.expr() : nul;
+            if init == nul && ps.len > 0 && ps.last().init != nul { slf.fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
+            ps.push(Param { pos, n, con_, ty, init, what.parts });
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RParen);
+        ret ps;
+    }
+    fun_head(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+        let d = FunD { pos: pos, n: n, recv: recv, m: slf.m, pub_: pub_, ext_: ext_, ps: slf.params(ext_) };
+        if slf.eat(Tok.Colon) { d.ret_ = slf.type(); }
+        ret d;
+    }
+    // From the parameter list on.
+    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+        let saved = slf.slf_;
+        slf.slf_ = fls;
+        slf.gives = fls;
+        slf.names = [];
+        let types = slf.type_names();
+        let d = slf.fun_head(pos, recv, n, pub_, ext_);
+        d.types = types;
+        // The functions behind std.tsk take values of any type as they are.
+        if ext_ && types.len > 0 && !slf.src.path.starts("std") { slf.fail(pos, "C code knows nothing of type names"); }
+        if ext_ { slf.need(Tok.Semi); }
+        lf slf.eat(Tok.Arrow) {
+            d.arrow = slf.expr();
+            if recv == "" || !slf.is(Tok.RBrace) { if !slf.eat(Tok.Comma) { slf.need(Tok.Semi); } }
+        } lf slf.is(Tok.LBrace) { d.body = slf.block(); }
+        el { slf.fail(slf.t.pos, "expected a body, `\{ \}` or `=> value;`, but found {slf.found()}"); }
+        spread_all(d);
+        d.slf_ = slf.slf_;
+        d.gives = slf.gives;
+        slf.slf_ = saved;
+        slf.m.funs.push(d);
+        if recv != "" {
+            if slf.m.methods.has("{recv}.{n}") { slf.fail(pos, "`{recv}.{n}` is already declared", slf.at_first(slf.m.methods["{recv}.{n}"].pos)); }
+            slf.m.methods["{recv}.{n}"] = d;
+        }
+        ret d;
+    }
+    stu_(pub_: bool): Ast.StuD {
+        slf.adv();
+        let d = Ast.StuD { pos: slf.t.pos, n: slf.type_name(), types: slf.type_names(), pub_: pub_, m: slf.m };
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            let pos = slf.t.pos;
+            if slf.ahead(1) != Tok.Colon && slf.eat(Tok.Fun) || slf.ahead(1) == Tok.LParen || slf.ahead(1) == Tok.LBrack {
+                pos = slf.t.pos;
+                let n = slf.member();
+                d.funs.push(slf.fun_rest(pos, d.n, n, tru, fls));
+                slf.eat(Tok.Comma);
+                skp;
+            }
+            let n = slf.member();
+            slf.need(Tok.Colon);
+            let ty = slf.type();
+            d.fields.push(Ast.FieldD { pos, n, ty, slf.eat(Tok.Eq) ? slf.expr() : nul });
+            if !slf.eat(Tok.Comma) && !slf.is(Tok.RBrace) { slf.need(Tok.Comma); }
+        }
+        slf.need(Tok.RBrace);
+        ret d;
+    }
+    // `Name {` builds a struct only because types start with a capital.
+    type_name(): str {
+        let pos = slf.t.pos;
+        let n = slf.name();
+        if n[0] < 'A' || n[0] > 'Z' { slf.fail(pos, "type names start with a capital letter"); }
+        ret n;
+    }
+    enm_(pub_: bool): Ast.EnmD {
+        slf.adv();
+        let d = Ast.EnmD { pos: slf.t.pos, n: slf.type_name(), types: slf.type_names(), pub_: pub_, m: slf.m };
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            let v = Ast.VariantD { pos: slf.t.pos, n: slf.member() };
+            if slf.is(Tok.LParen) { v.fields = slf.params(tru); }
+            lf slf.eat(Tok.Eq) {
+                if slf.is(Tok.Str) { v.text = slf.t.s; slf.adv(); }
+                el {
+                    let neg = slf.eat(Tok.Minus);
+                    if !slf.is(Tok.Int) { slf.fail(slf.t.pos, "an enum value is an integer or a string"); }
+                    v.val = neg ? -slf.t.i : slf.t.i;
+                    slf.adv();
+                }
+            }
+            d.vars.push(v);
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RBrace);
+        ret d;
+    }
+    // `sta`, `con` or `ext` at the top of a file, or `sta` in a function.
+    global(pub_: bool): Ast.VarD {
+        let own = slf.eat(Tok.Asy);
+        let con_ = slf.is(Tok.Con);
+        let ext_ = slf.is(Tok.Ext);
+        slf.adv();
+        let d = Ast.VarD { pos: slf.t.pos, n: slf.name(), con_: con_ || ext_, ext_: ext_, own: own, pub_: pub_, m: slf.m };
+        if slf.eat(Tok.Colon) { d.ty = slf.type(); }
+        if !ext_ && slf.eat(Tok.Eq) { d.init = slf.expr(); }
+        if con_ && d.init == nul { slf.fail(slf.t.pos, "a `con` needs a value"); }
+        if d.ty == nul && d.init == nul { slf.fail(d.pos, "`{d.n}` needs a type or a value"); }
+        slf.need(Tok.Semi);
+        ret d;
+    }
+    declare(pos: int, n: str, d: Decl) {
+        if slf.m.decls.has(n) { slf.fail(pos, "`{n}` is already declared in this file", slf.at_first(jmp slf.m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Var(x) => x.pos })); }
+        slf.m.decls[n] = d;
+    }
+
+    // After a mistake, goes on at the next line that starts with something new.
+    file() {
+        let failed = fls;
+        lop !slf.is(Tok.Eof) {
+            let start = slf.at;
+            if try_item(do_item, slf, nul, nul) { skp; }
+            failed = tru;
+            slf.depth = 0;
+            slf.no_new = fls;
+            slf.in_copy = fls;
+            if slf.at == start && !slf.is(Tok.Eof) { slf.adv(); }
+            lop !slf.is(Tok.Eof) && !slf.fresh() { slf.adv(); }
+        }
+        if failed { o5_fail(""); }
+    }
+    fresh(): bool {
+        if slf.t.pos > 0 && slf.src.text[slf.t.pos - 1] != '\n' { ret fls; }
+        ret jmp slf.t.k { .RBrace | .RParen | .RBrack | .El | .Lf => fls, _ => tru };
+    }
+    item() {
+        let m = slf.m;
+        {
+            let start = slf.t.pos;
+            let pub_ = slf.eat(Tok.Pub);
+            jmp slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta ? Tok.Sta : slf.t.k {
+                .Fun => {
+                    slf.adv();
+                    let pos = slf.t.pos;
+                    let n = slf.member();
+                    if slf.eat(Tok.Dot) { slf.fun_rest(pos, n, slf.member(), tru, fls); }
+                    el { slf.declare(pos, n, Decl.Fun(slf.fun_rest(pos, "", n, pub_, fls))); }
+                }
+                .Ext => {
+                    if slf.ahead(1) == Tok.Str {
+                        slf.adv();
+                        m.cs.push(slf.ex(slf.t.pos, ExK.Embed(slf.t.s)));
+                        slf.adv();
+                        slf.need(Tok.Semi);
+                    } lf slf.ahead(1) == Tok.Fun {
+                        slf.adv();
+                        slf.adv();
+                        let pos = slf.t.pos;
+                        let n = slf.name();
+                        slf.declare(pos, n, Decl.Fun(slf.fun_rest(pos, "", n, pub_, tru)));
+                    } el {
+                        let d = slf.global(pub_);
+                        m.vars.push(d);
+                        slf.declare(d.pos, d.n, Decl.Var(d));
+                    }
+                }
+                .Stu => { let d = slf.stu_(pub_); slf.declare(d.pos, d.n, Decl.Stu(d)); }
+                .Enm => { let d = slf.enm_(pub_); slf.declare(d.pos, d.n, Decl.Enm(d)); }
+                .Sta | .Con => {
+                    let d = slf.global(pub_);
+                    m.vars.push(d);
+                    slf.declare(d.pos, d.n, Decl.Var(d));
+                }
+                .Tst => {
+                    slf.adv();
+                    let n = slf.t.s;
+                    slf.need(Tok.Str);
+                    m.tests.push(Ast.TestD { start, n, slf.block() });
+                }
+                _ => {
+                    if pub_ { slf.fail(slf.t.pos, "`pub` goes before a declaration"); }
+                    if slf.is(Tok.RBrace) { slf.fail(start, "this `\}` closes nothing"); }
+                    slf.stmt(m.main);
+                }
+            }
+        }
+    }
+}
+
+ext "try.c";
+ext fun try_item(f: fun(Parser, ?int, ?int), p: Parser, x: ?int, y: ?int): bool;
+ext fun o5_fail(msg: str): !;
+fun do_item(p: Parser, x: ?int, y: ?int) { p.item(); }
+
+pub fun parse(src: Source): Module {
+    let toks = Lex.scan(src);
+    let m = Module { id: src.id, src: src, main: Block { pos: 0, end: src.text.len } };
+    let p = Parser { src: src, toks: toks, t: toks[0], m: m };
+    p.file();
+    ret m;
+}

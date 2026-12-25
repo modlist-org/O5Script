@@ -1,0 +1,440 @@
+// JSON, as values of any shape or straight from and to structs:
+//
+//   let c: ?Config = Jsn.read(text);
+//   Io.out(Jsn.text(c));
+con Chr = @("std.chr");
+
+pub enm Json {
+    Null, Bool(v: bool),
+    // Numbers with a point or an exponent are a `Num`.
+    Int(v: int), Num(v: num),
+    Str(v: str), List(v: []Json), Map(v: {str: Json}),
+}
+
+// ---- Reading ----
+
+asy sta reason = "";
+// What was wrong with the last text that gave nul.
+pub fun why(): str => reason;
+
+// Any JSON, or nul.
+pub fun parse(text: str): ?Json {
+    let r = Scan { s: text };
+    let v = r.value() ?? ret nul;
+    r.space();
+    if r.at < text.len { r.fail("something follows the value"); ret nul; }
+    ret v;
+}
+// JSON as a type: structs by the names of their fields, lists, maps, plain
+// enums by the text of their variants, optionals with `null` for nul. A field
+// that is not there keeps its default, and what has no field is left out.
+pub fun read[T](text: str): ?T {
+    let j = parse(text) ?? ret nul;
+    ret from(j);
+}
+pub fun from[T](j: Json): ?T {
+    let r = Reader { };
+    let x: T = get(r, j);
+    if r.bad == "" { ret x; }
+    reason = r.bad;
+    ret nul;
+}
+
+stu Scan {
+    s: str,
+    at: int,
+    deep: int,
+
+    fail(what: str) {
+        let line = slf.s[..slf.at].count("\n") + 1;
+        let start = (slf.s[..slf.at].rfind("\n") ?? -1) + 1;
+        reason = "line {line}, column {slf.at - start + 1}: {what}";
+    }
+    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
+    space() { lop slf.at < slf.s.len && (slf.s[slf.at] == ' ' || slf.s[slf.at] == '\n' || slf.s[slf.at] == '\r' || slf.s[slf.at] == '\t') { slf.at += 1; } }
+    word(w: str, v: Json): ?Json {
+        if !slf.s[slf.at..].starts(w) { slf.fail("expected a value"); ret nul; }
+        slf.at += w.len;
+        ret v;
+    }
+    value(): ?Json {
+        slf.space();
+        let c = slf.here();
+        jmp c {
+            '"' => { ret Json.Str(slf.text() ?? ret nul); }
+            '{' | '[' => {
+                slf.deep += 1;
+                if slf.deep > 1000 { slf.fail("this is nested too deeply"); ret nul; }
+                slf.at += 1;
+                let v = c == '[' ? slf.list() : slf.map();
+                slf.deep -= 1;
+                ret v;
+            }
+            't' => { ret slf.word("true", .Bool(tru)); }
+            'f' => { ret slf.word("false", .Bool(fls)); }
+            'n' => { ret slf.word("null", .Null); }
+            _ => { ret slf.number(); }
+        }
+    }
+    number(): ?Json {
+        let from = slf.at;
+        let real = fls;
+        if slf.here() == '-' { slf.at += 1; }
+        let first = slf.here();
+        let start = slf.at;
+        slf.digits();
+        if slf.at == start || first == '0' && slf.at > start + 1 { slf.at = from; slf.fail(from < slf.s.len ? "expected a value" : "the text ends too early"); ret nul; }
+        if slf.here() == '.' {
+            slf.at += 1;
+            real = tru;
+            if !slf.digits() { ret nul; }
+        }
+        if slf.here() | 32 == 'e' {
+            slf.at += 1;
+            real = tru;
+            if slf.here() == '+' || slf.here() == '-' { slf.at += 1; }
+            if !slf.digits() { ret nul; }
+        }
+        let s = slf.s[from..slf.at];
+        if !real { if |v| s.int() { ret Json.Int(v); } }
+        ret Json.Num(s.num() ?? 0);
+    }
+    digits(): bool {
+        let from = slf.at;
+        lop Chr.is_digit(slf.here()) { slf.at += 1; }
+        if slf.at == from { slf.fail("expected a digit"); }
+        ret slf.at > from;
+    }
+    list(): ?Json {
+        let l: []Json;
+        slf.space();
+        if slf.here() == ']' { slf.at += 1; ret Json.List(l); }
+        lop {
+            l.push(slf.value() ?? ret nul);
+            if !slf.more(']') { ret reason == "" ? Json.List(l) : nul; }
+        }
+    }
+    map(): ?Json {
+        let m: {str: Json};
+        slf.space();
+        if slf.here() == '}' { slf.at += 1; ret Json.Map(m); }
+        lop {
+            slf.space();
+            if slf.here() != '"' { slf.fail("expected a name in quotes"); ret nul; }
+            let k = slf.text() ?? ret nul;
+            slf.space();
+            if slf.here() != ':' { slf.fail("expected `:`"); ret nul; }
+            slf.at += 1;
+            m[k] = slf.value() ?? ret nul;
+            if !slf.more('}') { ret reason == "" ? Json.Map(m) : nul; }
+        }
+    }
+    // After an element: whether another one comes. Without a comma or the end
+    // there is a reason too.
+    more(end: int): bool {
+        slf.space();
+        let c = slf.here();
+        reason = "";
+        if c == ',' || c == end { slf.at += 1; ret c == ','; }
+        slf.fail(slf.at < slf.s.len ? "expected `,` or `{Chr.text(end)}`" : "the text ends too early");
+        ret fls;
+    }
+    text(): ?str {
+        slf.at += 1;
+        let from = slf.at;
+        lop slf.at < slf.s.len && slf.s[slf.at] != '"' && slf.s[slf.at] != '\\' && slf.s[slf.at] >= ' ' { slf.at += 1; }
+        // Most have nothing that needs more care.
+        if slf.here() == '"' { slf.at += 1; ret slf.s[from..slf.at - 1]; }
+        let to = slf.s[from..slf.at].bytes();
+        lop {
+            let c = slf.here();
+            if slf.at >= slf.s.len { slf.fail("this text is never closed"); ret nul; }
+            if c < ' ' { slf.fail("a line end or the like in a text has to be written as `\\n`"); ret nul; }
+            slf.at += 1;
+            if c == '"' { ret str(to); }
+            if c != '\\' { to.push(c); skp; }
+            let e = slf.here();
+            slf.at += 1;
+            jmp e {
+                'n' => to.push('\n'),
+                't' => to.push('\t'),
+                'r' => to.push('\r'),
+                'b' => to.push(8),
+                'f' => to.push(12),
+                '"' | '\\' | '/' => to.push(e),
+                'u' => {
+                    let v = slf.four() ?? ret nul;
+                    if v >= 0xD800 && v < 0xDC00 && slf.s[slf.at..].starts(`\u`) {
+                        // Large characters come in two halves.
+                        let back = slf.at;
+                        slf.at += 2;
+                        let w = slf.four() ?? ret nul;
+                        if w >= 0xDC00 && w < 0xE000 { v = 0x10000 + (v - 0xD800 << 10) + w - 0xDC00; } el { slf.at = back; }
+                    }
+                    Chr.put(to, v >= 0xD800 && v < 0xE000 ? 0xFFFD : v);
+                }
+                _ => { slf.at -= 2; slf.fail("unknown escape"); ret nul; }
+            }
+        }
+    }
+    four(): ?int {
+        let v = slf.at + 4 <= slf.s.len && slf.s[slf.at] != '-' ? slf.s[slf.at..slf.at + 4].int(16) : nul;
+        if v == nul { slf.fail(`\u needs four digits`); ret nul; }
+        slf.at += 4;
+        ret v;
+    }
+}
+
+// Where in the JSON the reader is, and the first thing that did not fit.
+pub stu Reader {
+    path: []str,
+    bad: str,
+    fail(want: str, j: Json) {
+        if slf.bad != "" { ret; }
+        let at = slf.path.join("").strip_start(".");
+        slf.bad = "{at == "" ? "" : "`{at}`: "}expected {want}, but found {jmp j { .List => "a list", .Map => "an object", _ => "{j}" }}";
+    }
+}
+// A type can say itself how it is read, with a function of this name.
+pub fun get[T](r: Reader, j: Json): T => T.get_json(r, j);
+fun some[T](r: Reader, j: Json): ?T { let x: T = get(r, j); ret x; }
+
+fun Json.get_json(r: Reader, j: Json): Json => j;
+fun int.get_json(r: Reader, j: Json): int {
+    jmp j {
+        .Int(v) => { ret v; }
+        .Num(v) => { if v % 1 == 0 && v.abs() < 9000000000000000000 { ret int(v); } }
+        _ => {}
+    }
+    r.fail("a whole number", j);
+    ret 0;
+}
+fun num.get_json(r: Reader, j: Json): num {
+    jmp j { .Int(v) => { ret v; } .Num(v) => { ret v; } _ => { r.fail("a number", j); ret 0; } }
+}
+fun bool.get_json(r: Reader, j: Json): bool {
+    jmp j { .Bool(v) => { ret v; } _ => { r.fail("true or false", j); ret fls; } }
+}
+fun str.get_json(r: Reader, j: Json): str {
+    jmp j { .Str(v) => { ret v; } _ => { r.fail("a text", j); ret ""; } }
+}
+fun opt.get_json(r: Reader, j: Json): slf {
+    if j == .Null { ret nul; }
+    ret some(r, j);
+}
+fun list.get_json(r: Reader, j: Json): slf {
+    let to: slf;
+    jmp j {
+        .List(l) => {
+            lop |x, i| l {
+                r.path.push("[{i}]");
+                to.push(get(r, x));
+                r.path.pop();
+            }
+        }
+        _ => r.fail("a list", j),
+    }
+    ret to;
+}
+fun arr.get_json(r: Reader, j: Json): slf {
+    let to: slf;
+    jmp j {
+        .List(l) => {
+            if l.len != to.len { r.fail("{to.len} values", .Int(l.len)); ret to; }
+            lop |x, i| l {
+                r.path.push("[{i}]");
+                to[i] = get(r, x);
+                r.path.pop();
+            }
+        }
+        _ => r.fail("a list", j),
+    }
+    ret to;
+}
+fun map.get_json(r: Reader, j: Json): slf {
+    let to: slf;
+    jmp j {
+        .Map(m) => {
+            lop |k, v| m {
+                r.path.push(".{k}");
+                to[key(r, k)] = get(r, v);
+                r.path.pop();
+            }
+        }
+        _ => r.fail("an object", j),
+    }
+    ret to;
+}
+fun key[K](r: Reader, k: str): K {
+    if |x| from_text[K](k) { ret x; }
+    r.fail("another name", .Str(k));
+    let x: K;
+    ret x;
+}
+fun from_text[K](k: str): ?K => K.from(k);
+fun stu.get_json(r: Reader, j: Json): slf {
+    let to: slf;
+    jmp j {
+        .Map(m) => {
+            lop |name, x| to {
+                if |v| m.get(name) {
+                    r.path.push(".{name}");
+                    x = get(r, v);
+                    r.path.pop();
+                }
+            }
+        }
+        _ => r.fail("an object", j),
+    }
+    ret to;
+}
+fun enm.get_json(r: Reader, j: Json): slf {
+    let all: []slf = options();
+    jmp j { .Str(s) => { lop |x| all { if "{x}" == s { ret x; } } } _ => {} }
+    r.fail("one of {all.map(fun(x) => "\"{x}\"").join(", ")}", j);
+    ret all[0];
+}
+fun options[T](): []T => T.all();
+
+// ---- Looking into a value of any shape ----
+
+// The entry of an object, or the element of a list.
+fun Json.get(name: str): ?Json => jmp slf { .Map(m) => m.get(name), _ => nul };
+fun Json.at(i: int): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
+// Several steps at once: `j.path("users.0.name")`.
+fun Json.path(names: str): ?Json {
+    let j = slf;
+    lop |n| names.split(".") { j = (jmp j { .List(l) => l.get(n.int() ?? -1), _ => j.get(n) }) ?? ret nul; }
+    ret j;
+}
+// The value as what it is; nul when it is something else.
+fun Json.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
+fun Json.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
+fun Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
+fun Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
+fun Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
+fun Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
+// As JSON, so `"\{j\}"` is a text that can be read again.
+fun Json.show(): str => text(slf);
+fun Json.same(other: Json): bool => text(slf) == text(other);
+
+// ---- Writing ----
+
+// Any value as JSON in one line, and with a line for each entry.
+pub fun text(x): str { let to: []u8; x.put_json(to); ret str(to); }
+pub fun pretty(x, by: str = "  "): str => indent(text(x), by);
+// A type can say itself how it is written: `fun Name.put_json(to: []u8)`, which
+// adds the JSON to `to`, for example with this.
+pub fun put(to: []u8, x) { x.put_json(to); }
+
+fun int.put_json(to: []u8) { to.append("{slf}"); }
+// JSON has no infinite numbers.
+fun num.put_json(to: []u8) { to.append(slf.is_finite() ? "{slf}" : "null"); }
+fun bool.put_json(to: []u8) { to.append(slf ? "true" : "false"); }
+fun str.put_json(to: []u8) {
+    to.push('"');
+    let from = 0;
+    lop |c, i| slf {
+        if c >= ' ' && c != '"' && c != '\\' { skp; }
+        to.append(slf[from..i]);
+        from = i + 1;
+        jmp c {
+            '\n' => to.append(`\n`),
+            '\r' => to.append(`\r`),
+            '\t' => to.append(`\t`),
+            '"' => to.append(`\"`),
+            '\\' => to.append(`\\`),
+            _ => to.append("\\u{c:04x}"),
+        }
+    }
+    to.append(from == 0 ? slf : slf[from..]);
+    to.push('"');
+}
+fun opt.put_json(to: []u8) { if |x| slf { x.put_json(to); } el { to.append("null"); } }
+fun list.put_json(to: []u8) {
+    to.push('[');
+    lop |x, i| slf {
+        if i > 0 { to.push(','); }
+        x.put_json(to);
+    }
+    to.push(']');
+}
+fun map.put_json(to: []u8) {
+    let first = tru;
+    to.push('{');
+    lop |k, v| slf {
+        if !first { to.push(','); }
+        first = fls;
+        "{k}".put_json(to);
+        to.push(':');
+        v.put_json(to);
+    }
+    to.push('}');
+}
+fun stu.put_json(to: []u8) {
+    let first = tru;
+    to.push('{');
+    lop |name, x| slf {
+        to.append(first ? "\"{name}\":" : ",\"{name}\":");
+        first = fls;
+        x.put_json(to);
+    }
+    to.push('}');
+}
+fun enm.put_json(to: []u8) { "{Plain { int(slf), "{slf}" }.text}".put_json(to); }
+stu Plain { n: int, text: str }
+fun Json.put_json(to: []u8) {
+    jmp slf {
+        .Null => to.append("null"),
+        .Bool(v) => v.put_json(to),
+        .Int(v) => v.put_json(to),
+        .Num(v) => { v.put_json(to); if v % 1 == 0 && v.abs() < 1e16 { to.append(".0"); } }
+        .Str(v) => v.put_json(to),
+        .List(v) => v.put_json(to),
+        .Map(v) => v.put_json(to),
+    }
+}
+
+// Writes JSON again with new lines, each level `by` further to the right.
+pub fun indent(text: str, by: str = "  "): str {
+    let to: []u8;
+    let deep = 0;
+    let quoted = fls;
+    lop |c, i| text {
+        if quoted {
+            to.push(c);
+            if c == '"' && !escaped(text, i) { quoted = fls; }
+            skp;
+        }
+        jmp c {
+            '"' => { quoted = tru; to.push(c); }
+            '{' | '[' => {
+                to.push(c);
+                deep += 1;
+                if !closes(text, i + 1) { line(to, by, deep); }
+            }
+            '}' | ']' => {
+                deep -= 1;
+                if to.len > 0 && to.last() != '{' && to.last() != '[' { line(to, by, deep); }
+                to.push(c);
+            }
+            ',' => { to.push(c); line(to, by, deep); }
+            ':' => to.append(": "),
+            ' ' | '\n' | '\r' | '\t' => {}
+            _ => to.push(c),
+        }
+    }
+    ret str(to);
+}
+fun line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
+// Whether the quote at `i` belongs to the text around it.
+fun escaped(s: str, i: int): bool {
+    let n = 0;
+    lop s[i - 1 - n] == '\\' { n += 1; }
+    ret n % 2 == 1;
+}
+fun closes(s: str, from: int): bool {
+    let i = from;
+    lop i < s.len && s[i] <= ' ' { i += 1; }
+    ret i < s.len && (s[i] == '}' || s[i] == ']');
+}

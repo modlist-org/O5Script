@@ -1,469 +1,406 @@
 # Examples
 
-[Index](README.md) · Previous: [Tags and hosts](tags-and-hosts.md) · Next: [Limits and errors](limits-and-errors.md)
+[Index](README.md) · Previous: [Embedding](embedding.md) · Next: [Limits and errors](limits-and-errors.md)
 
-Every program on this page is complete. Save it as `name.o5s` and run it with
-`o5s name.o5s`. The CLI passes `0` for every `#Tag`, so the results shown for
-programs with host tags need a host. The
-[notation](README.md#notation-in-code-blocks) is explained in the index.
+Complete programs. Save one as `name.o5s` and run it with `o5s name.o5s`. More
+are in [bench](../bench), and the compiler in [compiler](../compiler) is the
+largest one.
 
-**Math and loops:** [Fibonacci](#fibonacci) · [Mandelbrot](#mandelbrot) ·
-[Numeric integration](#numeric-integration)
-**Arrays and structs:** [Array statistics](#array-statistics) ·
-[Vectors](#vectors-with-chained-methods) · [Insertion sort](#insertion-sort)
-**State:** [Rolling average](#rolling-average) · [Smoothing](#smoothing) ·
-[Running deviation](#running-deviation-with-a-struct)
-**HUD text:** [Status line](#status-line) ·
-[Fixed decimals](#fixed-decimals-and-clock-text) · [Progress bar](#progress-bar) ·
-[Combo tracker](#combo-tracker) · [Stable color](#stable-color-and-wobble)
+[Most frequent words](#most-frequent-words) ·
+[Words in many files](#words-in-many-files) · [A web server](#a-web-server) ·
+[A tool with flags](#a-tool-with-flags) · [Mandelbrot](#mandelbrot) ·
+[A calculator](#a-calculator) · [A search tree](#a-search-tree) ·
+[Game of Life](#game-of-life) · [Text for a HUD](#text-for-a-hud)
 
-## Fibonacci
-
-Iterative. The time grows with `n`:
+## Most frequent words
 
 ```o5s
-fun fib(n: num): num {
-    let a = 0;
-    let b = 1;
-    lop n {
-        let next = a + b;
-        a = b;
-        b = next;
-    }
-    ret a;
-}
+con Io = @("std.io");
 
-fib(50) // => 12586269025
+let text = "the cat and the dog and the bird";
+let list = text.words().tally().pairs();
+// Equal counts keep the order in which the words came.
+list.sort_on(fun((_, n)) => -n);
+lop |(word, n)| list.take(3) { Io.out("{n:3} {word}"); }
 ```
 
-Recursive. The number of calls grows exponentially: `fib(20)` makes 21,891 calls,
-and `fib(23)` exceeds the 1,000,000 instruction limit:
+```text
+  3 the
+  2 and
+  1 cat
+```
+
+For a real file, replace the first `let` with
+
+```text
+let path = Io.args().get(0) ?? panic("name a file");
+let text = Io.read(path) ?? panic("{path}: {Io.why()}");
+```
+
+## Words in many files
+
+`Tsk.map` spreads the files over all processors. Each task reads and counts for
+itself, and only its map comes back.
 
 ```o5s
-fun fib(n: num): num {
-    if n < 2 { ret n; }
-    ret fib(n - 1) + fib(n - 2);
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Tsk = @("std.tsk");
+
+fun count(path: str): {str: int} {
+    let text = Fs.read(path) ?? panic("{path}: {Fs.why()}");
+    ret text.lower().words().map(fun(w) => w.trim_of(".,!?")).tally();
 }
 
-fib(20) // => 6765
-fib(23) // runtime error: StepLimitExceeded
+// Some files to read, in a directory that is gone at the end.
+let dir = Fs.temp_dir() ?? panic(Fs.why());
+fin Fs.remove_all(dir);
+lop |i| 200 { Fs.write("{dir}/{i}.txt", "Day {i}. The sun, the sea, and the wind!\n".times(50)); }
+
+let total: {str: int};
+lop |one| Tsk.map(Fs.glob("{dir}/*.txt"), count) {
+    lop |word, n| one { total.add(word, n); }
+}
+let list = total.pairs();
+list.sort_by(fun(a, b) => a.1 > b.1 || a.1 == b.1 && a.0 < b.0);
+lop |(word, n)| list.take(4) { Io.out("{n:6} {word}"); }
+```
+
+```text
+ 30000 the
+ 10000 and
+ 10000 day
+ 10000 sea
+```
+
+## A web server
+
+It keeps a list of scores. Every visitor has a task of its own, and all of them
+work on the list through a `Tsk.cell`. The lower half asks the server, so that the
+program shows something and ends.
+
+```o5s
+con Io = @("std.io");
+con Tsk = @("std.tsk");
+con Web = @("std.web");
+
+stu Score { name: str, points: int }
+sta scores = Tsk.cell([Score { "Ada", 70 }]);
+
+fun answer(r: Web.Request): Web.Reply {
+    if r.path() != "/scores" { ret Web.fail(404); }
+    // The best three.
+    if r.method == "GET" { ret Web.json(scores.get().take(3)); }
+    let form = r.form();
+    let name = form.get("name") ?? ret Web.fail(400);
+    let points = (form.get("points") ?? "").int() ?? ret Web.fail(400);
+    scores.with(fun(list) {
+        list.push(Score { name, points });
+        list.sort_on(fun(s) => -s.points);
+    });
+    ret Web.text("thanks", 201);
+}
+
+let server = Web.listen("localhost", 0) ?? panic(Web.why());
+let running = asy server.run(answer);
+
+// Twenty visitors at once, and one with a mistake.
+let at = "http://localhost:{server.port}/scores";
+let posts = [];
+lop |i| 20 { posts.push(asy Web.post(at, "name=user{i}&points={i * 4}")); }
+Io.out((wat posts).count(fun(r) => r!.status == 201));
+Io.out(Web.post(at, "name=Bob")!.status);
+Io.out(Web.get(at)!.body);
+running.stop();
+```
+
+```text
+20
+400
+[{"name":"user19","points":76},{"name":"user18","points":72},{"name":"Ada","points":70}]
+```
+
+For a real one, `Web.serve("localhost", 8080, answer);` takes the place of
+everything from `let server` on, and `curl` can ask it:
+
+```sh
+curl -d "name=Cy&points=99" localhost:8080/scores
+curl localhost:8080/scores
+```
+
+## A tool with flags
+
+The fields of `Flags` are the flags, with what they are when nobody sets them.
+
+```o5s
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Tim = @("std.tim");
+
+stu Flags { year: int = 2026, month: int = 12, sunday: bool }
+let f = Arg.read(Flags {}, "Shows a month.", { "sunday": "weeks begin on Sunday" });
+if f.month < 1 || f.month > 12 { panic("there is no month {f.month}"); }
+
+let first = Tim.date(f.year, f.month, 1);
+Io.out(first.text("%B %Y"));
+let days = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+let skip = first.weekday() - 1;
+if f.sunday { days.rotate(6); skip = (skip + 1) % 7; }
+let cells = days;
+lop skip { cells.push("  "); }
+lop |d| 1..=Tim.days_in(f.year, f.month) { cells.push("{d:2}"); }
+lop |week| cells.chunks(7) { Io.out(week.join(" ")); }
+```
+
+```text
+December 2026
+Mo Tu We Th Fr Sa Su
+    1  2  3  4  5  6
+ 7  8  9 10 11 12 13
+14 15 16 17 18 19 20
+21 22 23 24 25 26 27
+28 29 30 31
+```
+
+`o5s cal.o5s -m 2 --sunday` shows another month, and `o5s cal.o5s --help` this:
+
+```text
+Shows a month.
+
+Usage: cal.o5s [flags]
+
+Flags:
+  -y, --year <number>   (usually 2026)
+  -m, --month <number>  (usually 12)
+  -s, --sunday          weeks begin on Sunday
+  -h, --help            show this
 ```
 
 ## Mandelbrot
 
-`escape` counts the iterations until a point leaves the circle of radius 2. The
-main program draws a small picture. 9 rows of 27 characters plus newlines stay
-under the 256-byte string limit:
-
 ```o5s
-con Width = 27;
-con Height = 9;
-con MaxIter = 40;
+con Io = @("std.io");
 
-fun escape(cx: num, cy: num): num {
-    let zx = 0;
-    let zy = 0;
-    lop |i| MaxIter {
-        let xx = zx * zx;
-        let yy = zy * zy;
-        if xx + yy > 4 { ret i; }
-        zy = 2 * zx * zy + cy;
-        zx = xx - yy + cx;
+con Width = 48;
+con Height = 13;
+con Most = 60;
+
+fun escape(cx: num, cy: num): int {
+    let x = 0.0;
+    let y = 0.0;
+    lop |i| Most {
+        if x * x + y * y > 4 { ret i; }
+        let next = x * x - y * y + cx;
+        y = 2 * x * y + cy;
+        x = next;
     }
-    ret MaxIter;
+    ret Most;
 }
 
-let picture = "";
 lop |row| Height {
+    let line: []u8;
     lop |col| Width {
         let n = escape(col / (Width - 1) * 3 - 2.1, row / (Height - 1) * 2.4 - 1.2);
-        picture = picture + (jmp n {
-            0..3 => " ",
-            3..6 => ".",
-            6..40 => "+",
-            _ => "#"
-        });
+        line.push(jmp n { 0..4 => '.', 4..8 => '-', 8..Most => '+', _ => '#' });
     }
-    picture = picture + "\n";
-}
-picture
-```
-
-```text
-         ...........
-     ...........+++.....
-   .........++######+++...
-  .....+#+++##########+....
- ####################++....
-  .....+#+++##########+....
-   .........++######+++...
-     ...........+++.....
-         ...........
-```
-
-## Numeric Integration
-
-Simpson's rule for the area under `sin` from 0 to π, which is exactly 2:
-
-```o5s
-con Mat = @("std.mat");
-
-fun f(x: num): num => Mat.sin(x);
-
-fun integrate(from: num, to: num, steps: num): num {
-    let h = (to - from) / steps;
-    let sum = f(from) + f(to);
-    lop |i| 1..steps {
-        sum += f(from + i * h) * (i % 2 ? 4 : 2);
-    }
-    ret sum * h / 3;
-}
-
-let area = integrate(0, Mat.pi, 100);
-Mat.round(area * 1000000) / 1000000 // => 2
-```
-
-`steps` must be even.
-
-## Array Statistics
-
-```o5s
-con Mat = @("std.mat");
-
-let hits = [12, -4, 7, 0, -9, 3];
-
-let sum = 0;
-let low = hits[0];
-let high = hits[0];
-lop |v| hits {
-    sum += v;
-    low = Mat.min(low, v);
-    high = Mat.max(high, v);
-}
-
-"avg {sum / hits.len}, low {low}, high {high}" // => "avg 1.5, low -9, high 12"
-```
-
-## Vectors with Chained Methods
-
-Methods that return `: slf` can be chained. `add` takes another struct by
-reference:
-
-```o5s
-con Mat = @("std.mat");
-
-stu Vec {
-    x: num,
-    y: num,
-
-    add(o: Vec): slf {
-        slf.x += o.x;
-        slf.y += o.y;
-    },
-
-    scale(k: num): slf {
-        slf.x *= k;
-        slf.y *= k;
-    },
-
-    length(): num {
-        ret Mat.sqrt(slf.x * slf.x + slf.y * slf.y);
-    }
-}
-
-stu Body { pos: Vec, vel: Vec }
-
-let ball = Body { pos: Vec { 0, 0 }, vel: Vec { 3, 4 } };
-
-lop 10 {
-    let step = |ball.vel|;
-    step.scale(0.5);
-    ball.pos.add(step);
-}
-
-"{ball.pos.x}, {ball.pos.y}, distance {ball.pos.length()}" // => "15, 20, distance 25"
-```
-
-`|ball.vel|` copies the velocity, so `scale` does not change the original.
-
-## Insertion Sort
-
-Arrays cannot be passed to functions, so the loop works on the array in place:
-
-```o5s
-let a = [5, 2, 9, 1, 7];
-
-lop |i| 1..a.len {
-    let v = a[i];
-    let j = i;
-    lop tru {
-        if j == 0 { out; }
-        if a[j - 1] <= v { out; }
-        a[j] = a[j - 1];
-        j -= 1;
-    }
-    a[j] = v;
-}
-
-let text = "";
-lop |v, i| a {
-    text = text + (i > 0 ? ", " : "") + v;
-}
-text // => "1, 2, 5, 7, 9"
-```
-
-## Rolling Average
-
-A ring buffer keeps the last values. `sta` arrays start at zero and keep their
-content between frames. `filled` keeps the average correct until the buffer is
-full:
-
-```o5s
-sta buf: [4]num;
-sta at = 0;
-sta filled = 0;
-
-tag AvgFps => {
-    buf[at] = #Fps;
-    at = (at + 1) % buf.len;
-    if filled < buf.len { filled += 1; }
-
-    let sum = 0;
-    lop |v| buf { sum += v; }
-    sum / filled
+    Io.out(str(line));
 }
 ```
 
 ```text
-#Fps = 60 -> AvgFps = 60
-#Fps = 30 -> AvgFps = 45
-#Fps = 60 -> AvgFps = 50
-#Fps = 90 -> AvgFps = 60
-#Fps = 20 -> AvgFps = 50
+................................................
+.......................-------+++-----..........
+...................---------++###+------........
+...............--------++#+#########++++--......
+........-----+-------++################++--.....
+...----------++#####++#################+----....
+..###################################++-----....
+...----------++#####++#################+----....
+........-----+-------++################++--.....
+...............--------++#+#########++++--......
+...................---------++###+------........
+.......................-------+++-----..........
+................................................
 ```
 
-Change `[4]` to average more frames, up to 128 `sta` slots per program. Adding up
-60 values takes about 40 ns once the program is compiled.
+## A calculator
 
-## Smoothing
-
-Moves toward the target by a share of the remaining distance. Snapping at the end
-keeps the display from creeping:
+A parser that returns `nul` when the text is not a formula. `?? ret nul` hands a
+failure on to the caller.
 
 ```o5s
-con Mat = @("std.mat");
-sta shown = 0;
+con Io = @("std.io");
 
-tag SmoothScore => {
-    shown = Mat.lerp(shown, #Score, 0.5);
-    if Mat.abs(#Score - shown) < 1 { shown = #Score; }
-    Mat.round(shown)
+stu Parser {
+    text: str,
+    at: int,
+
+    // The next byte, without spaces, or 0 at the end.
+    peek(): int {
+        lop slf.at < slf.text.len && slf.text[slf.at] == ' ' { slf.at += 1; }
+        ret slf.at < slf.text.len ? slf.text[slf.at] : 0;
+    }
+    eat(c: int): bool {
+        if slf.peek() != c { ret fls; }
+        slf.at += 1;
+        ret tru;
+    }
+    sum(): ?num {
+        let v = slf.product() ?? ret nul;
+        lop {
+            if slf.eat('+') { v += slf.product() ?? ret nul; }
+            lf slf.eat('-') { v -= slf.product() ?? ret nul; }
+            el { ret v; }
+        }
+    }
+    product(): ?num {
+        let v = slf.value() ?? ret nul;
+        lop {
+            if slf.eat('*') { v *= slf.value() ?? ret nul; }
+            lf slf.eat('/') { v /= slf.value() ?? ret nul; }
+            el { ret v; }
+        }
+    }
+    value(): ?num {
+        if slf.eat('-') { ret -(slf.value() ?? ret nul); }
+        if slf.eat('(') {
+            let v = slf.sum() ?? ret nul;
+            ret slf.eat(')') ? v : nul;
+        }
+        slf.peek();
+        let from = slf.at;
+        lop slf.at < slf.text.len && (slf.text[slf.at] == '.' || slf.text[slf.at] >= '0' && slf.text[slf.at] <= '9') { slf.at += 1; }
+        ret slf.text[from..slf.at].num();
+    }
+}
+fun calc(text: str): ?num {
+    let p = Parser { text };
+    let v = p.sum() ?? ret nul;
+    ret p.peek() == 0 ? v : nul;
+}
+
+lop |s| ["1 + 2 * 3", "(1 + 2) * -3 / 4", "2 * (3", "7 7"] {
+    Io.out("{s} = {calc(s)}");
 }
 ```
 
 ```text
-#Score = 1000 -> SmoothScore = 500
-#Score = 1000 -> SmoothScore = 750
-#Score = 1000 -> SmoothScore = 875
+1 + 2 * 3 = 7
+(1 + 2) * -3 / 4 = -2.25
+2 * (3 = nul
+7 7 = nul
 ```
 
-The speed depends on the frame rate. With the frame time available as `#Dt` in
-seconds, use `1 - Mat.exp(-8 * #Dt)` in place of `0.5`.
-
-## Running Deviation with a Struct
-
-Mean and standard deviation of all hit errors without storing them (Welford's
-method). Methods receive a copy of a `sta` struct, so the tag works on a local
-copy and writes it back:
+## A search tree
 
 ```o5s
-con Mat = @("std.mat");
+con Io = @("std.io");
 
-stu Stats {
-    count: num,
-    mean: num,
-    m2: num,
+stu Node { key: str, val: int, l: ?Node, r: ?Node }
+stu Tree {
+    root: ?Node,
+    size: int,
 
-    push(v: num) {
-        slf.count += 1;
-        let d = v - slf.mean;
-        slf.mean += d / slf.count;
-        slf.m2 += d * (v - slf.mean);
-    },
-
-    deviation(): num {
-        ret slf.count > 0 ? Mat.sqrt(slf.m2 / slf.count) : 0;
+    set(key: str, val: int) {
+        let at = slf.root ?? { slf.root = Node { key, val }; slf.size = 1; ret; };
+        lop {
+            if key == at.key { at.val = val; ret; }
+            let next = key < at.key ? at.l : at.r;
+            if |n| next { at = n; skp; }
+            let made = Node { key, val };
+            if key < at.key { at.l = made; } el { at.r = made; }
+            slf.size += 1;
+            ret;
+        }
+    }
+    // Calls `f` for each entry, in the order of the keys.
+    each(f) { walk(slf.root, f); }
+}
+fun walk(n: ?Node, f) {
+    if |x| n {
+        walk(x.l, f);
+        f(x.key, x.val);
+        walk(x.r, f);
     }
 }
 
-sta stats: Stats;
-
-tag HitDeviation => {
-    let s = |stats|;
-    s.push(#HitError);
-    stats = |s|;
-    s.deviation()
-}
-
-tag HitMean => stats.mean;
+let t = Tree { };
+lop |w, i| "mercury venus earth mars venus".split(" ") { t.set(w, i); }
+t.each(fun(key, val) { Io.out("{key:<8}{val}"); });
+Io.out("{t.size} entries");
 ```
 
 ```text
-#HitError = 2 -> HitDeviation = 0, HitMean = 2
-#HitError = 6 -> HitDeviation = 2, HitMean = 4
-#HitError = 4 -> HitMean = 4
+earth   2
+mars    3
+mercury 0
+venus   4
+4 entries
 ```
 
-`HitDeviation` adds a sample every time it runs. `HitMean` only reads. In the last
-line, `HitDeviation` did not run.
+## Game of Life
 
-## Status Line
-
-Text, numbers and conditions in one tag:
+Every generation is a new board, and `mem` gives back the old ones.
 
 ```o5s
-con Mat = @("std.mat");
+con Io = @("std.io");
+con W = 8;
+con H = 6;
 
-fun grade(acc: num): str {
-    ret jmp acc {
-        100 => "PP",
-        95..100 => "S",
-        90..95 => "A",
-        80..90 => "B",
-        _ => "C"
-    };
+fun next(old: []bool): []bool {
+    let new: []bool;
+    lop |i| W * H {
+        let near = 0;
+        lop |dy| -1..=1 {
+            lop |dx| -1..=1 {
+                let x = (i + dx).mod(W);
+                let y = (i ~/ W + dy).mod(H);
+                if (dx != 0 || dy != 0) && old[y * W + x] { near += 1; }
+            }
+        }
+        new.push(near == 3 || near == 2 && old[i]);
+    }
+    ret new;
 }
 
-tag Status => {
-    let acc = Mat.round(#Accuracy * 100) / 100;
-    let combo = #Combo > 0 ? " x{#Combo}" : "";
-    "{#Title} | {#Bpm} BPM | {acc}% [{grade(acc)}]{combo}"
-}
+// A glider, which moves one step down and right every 4 generations.
+let start = ".#......" + "..#....." + "###....." + "........".times(3);
+let board = start.bytes().map(fun(c) => c == '#');
+lop 8 { mem { board = next(board); } }
+lop |row| board.chunks(W) { Io.out(row.map(fun(on) => on ? "#" : ".").join("")); }
+```
 
-tag GradeColor => jmp grade(#Accuracy) {
-    "PP" | "S" => "FFD700",
-    "A" => "7CFC00",
-    _ => "FFFFFF"
+```text
+........
+........
+...#....
+....#...
+..###...
+........
+```
+
+## Text for a HUD
+
+A script for a [host](embedding.md) that sets `Hits`, `Misses` and `Bpm` and asks
+for `Status` once per frame:
+
+```text
+ext Hits: int;
+ext Misses: int;
+ext Bpm: num;
+sta shown = 0.0;
+
+fun accuracy(): num => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
+
+pub fun Grade(): str => jmp accuracy() {
+    100 => "SS",
+    95..100 => "S",
+    90..95 => "A",
+    _ => "B",
 };
-```
-
-```text
-#Title = "Song", #Bpm = 180, #Accuracy = 97.5312, #Combo = 42 -> Status = "Song | 180 BPM | 97.53% [S] x42", GradeColor = "FFD700"
-#Title = "Song", #Bpm = 180, #Accuracy = 71, #Combo = 0 -> Status = "Song | 180 BPM | 71% [C]", GradeColor = "FFFFFF"
-```
-
-The host must declare `Title` as `str`. See
-[Typed host tags](tags-and-hosts.md#typed-host-tags).
-
-## Fixed Decimals and Clock Text
-
-Interpolation drops trailing zeros. These functions keep a fixed width:
-
-```o5s
-con Mat = @("std.mat");
-
-fun pad2(n: num): str => (n < 10 ? "0" : "") + n;
-
-fun fixed2(v: num): str {
-    let cents = Mat.round(Mat.abs(v) * 100);
-    let sign = v < 0 && cents > 0 ? "-" : "";
-    ret sign + Mat.floor(cents / 100) + "." + pad2(cents % 100);
+pub fun Status(): str {
+    // A quarter of the way to the new value in each frame.
+    shown += (Bpm - shown) * 0.25;
+    ret "{accuracy():.2}%  {Grade()}  {shown:.0} bpm";
 }
-
-fun clock(seconds: num): str {
-    let s = Mat.max(0, Mat.floor(seconds));
-    ret Mat.floor(s / 60) + ":" + pad2(s % 60);
-}
-
-tag Accuracy => "{fixed2(#Acc)}%";
-tag Time => "{clock(#Pos)} / {clock(#Length)}";
-```
-
-```text
-#Acc = 97.5, #Pos = 65.9, #Length = 183 -> Accuracy = "97.50%", Time = "1:05 / 3:03"
-#Acc = 100, #Pos = 0, #Length = 59 -> Accuracy = "100.00%", Time = "0:00 / 0:59"
-#Acc = -0.049 -> Accuracy = "-0.05%"
-```
-
-## Progress Bar
-
-```o5s
-con Mat = @("std.mat");
-
-fun bar(ratio: num, width: num): str {
-    let filled = Mat.round(Mat.clamp(ratio, 0, 1) * width);
-    let text = "";
-    lop |i| width {
-        text = text + (i < filled ? "=" : "-");
-    }
-    ret text;
-}
-
-tag Progress => {
-    if #Length <= 0 { ret "[no song]"; }
-    let ratio = #Pos / #Length;
-    "[{bar(ratio, 10)}] {Mat.floor(ratio * 100)}%"
-}
-```
-
-```text
-#Pos = 45, #Length = 180 -> Progress = "[===-------] 25%"
-#Pos = 180, #Length = 180 -> Progress = "[==========] 100%"
-#Pos = 0, #Length = 0 -> Progress = "[no song]"
-```
-
-## Combo Tracker
-
-Compares with the previous frame to detect a break. An enumeration names the
-states:
-
-```o5s
-enm Event { None, Up, Break }
-
-sta last = 0;
-sta best = 0;
-
-fun detect(combo: num): num {
-    let event = Event.None;
-    if combo > last { event = Event.Up; }
-    lf combo < last { event = Event.Break; }
-    last = combo;
-    if combo > best { best = combo; }
-    ret event;
-}
-
-tag Combo => {
-    let combo = #Combo;
-    jmp detect(combo) {
-        Event.Up => "x{combo}!",
-        Event.Break => "BREAK (best {best})",
-        _ => "x{combo}"
-    }
-}
-```
-
-```text
-#Combo = 1 -> Combo = "x1!"
-#Combo = 2 -> Combo = "x2!"
-#Combo = 2 -> Combo = "x2"
-#Combo = 0 -> Combo = "BREAK (best 2)"
-#Combo = 0 -> Combo = "x0"
-```
-
-## Stable Color and Wobble
-
-A hash gives every title its own hue. Noise moves a label smoothly:
-
-```o5s
-con Mat = @("std.mat");
-con Hsh = @("std.hsh");
-con Nos = @("std.nos");
-
-tag TitleHue => Hsh.fnv(#Title) % 360;
-tag OffsetX => Mat.round(Nos.per(#Time * 2) * 10 * 100) / 100;
-```
-
-```text
-#Title = "Song A", #Time = 0.25 -> TitleHue = 223, OffsetX = -5.19
-#Title = "Song B", #Time = 0.3 -> TitleHue = 42, OffsetX = -3.77
 ```

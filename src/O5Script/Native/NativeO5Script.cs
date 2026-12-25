@@ -7,30 +7,23 @@ using O5Script.Common;
 
 namespace O5Script.Native;
 
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct O5NativeResult {
-    public double Num;
-    public byte* StrPtr;
-    public uint StrLen;
-    public byte ValType;
-    private fixed byte _pad[3];
-
-    public static O5NativeResult FromNum(double num) => new() { Num = num };
-    public static O5NativeResult FromStr(byte* ptr, int length) =>
-        new() { StrPtr = ptr, StrLen = (uint)length, ValType = (byte)O5Type.Str };
-
-    public readonly O5Value ToValue() {
-        if (ValType != (byte)O5Type.Str) return O5Value.FromNum(Num);
-        // An empty string is still a string, not the number 0.
-        return O5Value.FromStr(StrLen == 0 ? string.Empty : Encoding.UTF8.GetString(StrPtr, (int)StrLen));
-    }
+/// <summary>o5s_value in include/o5script.h: 8 bytes that the type gives a meaning, and the length of a text.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 16)]
+internal unsafe struct O5NativeValue {
+    [FieldOffset(0)] public long Int;
+    [FieldOffset(0)] public double Num;
+    [FieldOffset(0)] public byte* Str;
+    [FieldOffset(8)] public long Length;
 }
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal unsafe delegate int O5NativeHostFunction(IntPtr user, O5NativeValue* args, O5NativeValue* result);
 
 internal static unsafe class NativeO5Script {
     // The "lib" prefix is for Windows too: o5script.dll and the managed
     // O5Script.dll are one file on a case-insensitive disk.
     private const string LibName = "libo5script";
-    private const uint AbiVersion = 3;
+    private const uint AbiVersion = 4;
     private static readonly bool Available;
 
     public static bool IsAvailable => Available;
@@ -58,7 +51,7 @@ internal static unsafe class NativeO5Script {
     // and an old binary lacks newer exports. Probe a real call instead.
     private static bool HasExpectedAbi() {
         try {
-            return o5s_abi_version() == AbiVersion;
+            return o5s_abi() == AbiVersion;
         } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
             return false;
         }
@@ -112,9 +105,6 @@ internal static unsafe class NativeO5Script {
             if (!string.IsNullOrEmpty(cwd)) {
                 foreach (string n in names) {
                     Add(Path.Combine(cwd, n));
-                    Add(Path.Combine(cwd, "native", "zig-out", "lib", n));
-                    Add(Path.Combine(cwd, "..", "native", "zig-out", "lib", n));
-                    Add(Path.Combine(cwd, "..", "..", "native", "zig-out", "lib", n));
                     Add(Path.Combine(cwd, "UserLibs", n));
                 }
             }
@@ -127,8 +117,6 @@ internal static unsafe class NativeO5Script {
                 foreach (string n in names) {
                     Add(Path.Combine(baseDir, n));
                     Add(Path.Combine(baseDir, "runtimes", n));
-                    Add(Path.Combine(baseDir, "native", "zig-out", "lib", n));
-                    Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "zig-out", "lib", n));
                     Add(Path.Combine(baseDir, "UserLibs", n));
                 }
             }
@@ -138,11 +126,8 @@ internal static unsafe class NativeO5Script {
         return paths;
     }
 
-    private static string[] FileNames() {
-        if (Path.DirectorySeparatorChar == '\\') return new[] { "libo5script.dll", "O5ScriptNative.win.dll" };
-        if (IsMac()) return new[] { "libo5script.dylib", "O5ScriptNative.mac.dylib" };
-        return new[] { "libo5script.so", "O5ScriptNative.linux.so" };
-    }
+    private static string[] FileNames() =>
+        new[] { Path.DirectorySeparatorChar == '\\' ? "libo5script.dll" : IsMac() ? "libo5script.dylib" : "libo5script.so" };
 
     private static bool IsMac() => File.Exists("/System/Library/CoreServices/SystemVersion.plist");
 
@@ -176,62 +161,55 @@ internal static unsafe class NativeO5Script {
     private static extern IntPtr LoadLibraryW(string lpFileName);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern uint o5s_abi_version();
-
+    private static extern uint o5s_abi();
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_last_error(byte* out_buf, nuint max_buf, out uint line);
-
+    public static extern IntPtr o5s_compile(byte* text, long len, byte* name);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern long o5s_compile(byte* src, nuint len, byte* host_types, nuint host_type_count);
-
+    public static extern void o5s_free(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void o5s_free(long h);
-
+    public static extern int o5s_errors(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run(long h, double* host_vars, nuint host_count, O5NativeResult* out_res);
-
+    public static extern int o5s_notes(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run_tag(long h, nuint tag_idx, double* host_vars, nuint host_count, O5NativeResult* out_res);
-
+    public static extern byte* o5s_note(IntPtr p, int note, out int line, out int col, out int isError);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run_values(long h, O5NativeResult* host_values, nuint host_count, O5NativeResult* out_res);
-
+    public static extern int o5s_functions(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_run_tag_values(long h, nuint tag_idx, O5NativeResult* host_values, nuint host_count, O5NativeResult* out_res);
-
+    public static extern byte* o5s_function(IntPtr p, int fun, out O5Type type, out int parameters);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void o5s_set_step_limit(long h, uint limit);
-
+    public static extern O5Type o5s_param(IntPtr p, int fun, int param);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_tag_type(long h, nuint tag_idx);
-
+    public static extern int o5s_inputs(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_tag_uses_host(long h, nuint tag_idx, nuint host_idx);
-
+    public static extern byte* o5s_input(IntPtr p, int input, out O5Type type);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_tag_count(long h);
-
+    public static extern O5NativeValue* o5s_input_values(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_tag_name(long h, nuint tag_idx, byte* out_buf, nuint max_buf);
-
+    public static extern int o5s_uses(IntPtr p, int fun, int input);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int o5s_tag_find(long h, byte* name_ptr, nuint name_len);
-
+    public static extern int o5s_hosts(IntPtr p);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_host_tag_count(long h);
-
+    public static extern byte* o5s_host(IntPtr p, int host, out O5Type type, out int parameters);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_host_tag_name(long h, nuint host_idx, byte* out_buf, nuint max_buf);
-
+    public static extern O5Type o5s_host_param(IntPtr p, int host, int param);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void o5s_reset_state(long h);
-
+    public static extern void o5s_bind(IntPtr p, int host, IntPtr fun, IntPtr user);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_dbg_take(byte* out_buf, nuint max_buf);
-
+    public static extern O5RunStatus o5s_call(IntPtr p, int fun, O5NativeValue* args, int count, O5NativeValue* result);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint o5s_dbg_feed(byte* in_ptr, nuint in_len);
-
+    public static extern byte* o5s_failure(IntPtr p, out int line, out int col);
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void o5s_rng_seed(ulong seed);
+    public static extern byte* o5s_output(IntPtr p, out long len);
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void o5s_limit(IntPtr p, long steps);
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void o5s_reset(IntPtr p);
+
+    /// <summary>Decodes a text that ends with a zero byte.</summary>
+    public static string Text(byte* p) {
+        if (p == null) return string.Empty;
+        int n = 0;
+        while (p[n] != 0) n++;
+        return n == 0 ? string.Empty : Encoding.UTF8.GetString(p, n);
+    }
 }

@@ -1,0 +1,97 @@
+// Tables as text, with commas between the cells (RFC 4180). Cells with commas,
+// quotes or line ends in them are in quotes.
+
+// The rows, each a list of cells. `by` is the character between these:
+// `parse(text, ';')`.
+pub fun parse(text: str, by: int = ','): [][]str {
+    let rows: [][]str;
+    let row: []str;
+    let i = 0;
+    lop i < text.len || row.len > 0 {
+        let cell: []u8;
+        if i < text.len && text[i] == '"' {
+            i += 1;
+            lop i < text.len && !(text[i] == '"' && (i + 1 == text.len || text[i + 1] != '"')) {
+                // Two quotes are one.
+                if text[i] == '"' { i += 1; }
+                cell.push(text[i]);
+                i += 1;
+            }
+            i += 1;
+        }
+        lop i < text.len && text[i] != by && text[i] != '\n' && text[i] != '\r' { cell.push(text[i]); i += 1; }
+        row.push(str(cell));
+        if i < text.len && text[i] == by { i += 1; skp; }
+        if i < text.len && text[i] == '\r' { i += 1; }
+        if i < text.len && text[i] == '\n' { i += 1; }
+        // An empty line has no cells.
+        if row.len > 1 || row[0] != "" { rows.push(row); }
+        row = [];
+    }
+    ret rows;
+}
+pub fun text(rows: [][]str, by: int = ','): str {
+    let to: []u8;
+    lop |r| rows {
+        lop |c, i| r {
+            if i > 0 { to.push(by); }
+            let plain = c.bytes().all(fun(b) => b != by && b != '"' && b != '\n' && b != '\r') && c.trim() == c && (c != "" || r.len > 1);
+            to.append(plain ? c : "\"{c.replace("\"", "\"\"")}\"");
+        }
+        to.push('\n');
+    }
+    ret str(to);
+}
+
+// The first row has the names: each other row by these.
+pub fun records(text: str, by: int = ','): []{str: str} {
+    let rows = parse(text, by);
+    if rows.len == 0 { ret []; }
+    ret rows[1..].map(fun(r) {
+        let m: {str: str};
+        lop |n, i| rows[0] { m[n] = r.get(i) ?? ""; }
+        ret m;
+    });
+}
+// The same as structs: `let list: ?[]Person = Csv.read(text);`. nul when a cell
+// does not fit its field, and `why` tells which.
+pub fun read[T](text: str, by: int = ','): ?[]T {
+    let to: []T;
+    lop |m, i| records(text, by) {
+        let x: T;
+        lop |name, f| x {
+            if |s| m.get(name) {
+                let v = like(f, s) ?? {
+                    // Nothing is no mistake: the default stays.
+                    if s.trim() == "" { skp; }
+                    reason = "row {i + 2}: `{s}` does not fit `{name}`";
+                    ret nul;
+                };
+                f = v;
+            }
+        }
+        to.push(x);
+    }
+    ret to;
+}
+asy sta reason = "";
+pub fun why(): str => reason;
+fun like[T](old: T, s: str): ?T => T.from(s.trim());
+// Structs as rows, with the names of the fields first.
+pub fun write(list, by: int = ','): str {
+    let rows: [][]str;
+    lop |x, i| list {
+        let names: []str;
+        let row: []str;
+        lop |name, f| x { names.push(name); row.push(f.cell()); }
+        if i == 0 { rows.push(names); }
+        rows.push(row);
+    }
+    ret text(rows, by);
+}
+fun int.cell(): str => "{slf}";
+fun num.cell(): str => "{slf}";
+fun str.cell(): str => slf;
+fun bool.cell(): str => slf ? "true" : "false";
+fun enm.cell(): str => "{slf}";
+fun opt.cell(): str { if |x| slf { ret x.cell(); } ret ""; }

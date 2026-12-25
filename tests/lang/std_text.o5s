@@ -1,0 +1,154 @@
+// Modules for text: chr, txt, enc, rex, ver, url, hsh, jsn, csv, ini.
+con Std = @("std");
+con Chr = Std.Chr;
+con Txt = Std.Txt;
+con Enc = Std.Enc;
+con Rex = Std.Rex;
+con Ver = Std.Ver;
+con Url = Std.Url;
+con Hsh = @("std.hsh");
+con Jsn = Std.Jsn;
+con Csv = Std.Csv;
+con Ini = Std.Ini;
+
+tst "characters" {
+    asr Chr.is_digit('7') && !Chr.is_digit('a') && Chr.is_word('_') && Chr.is_space('\t') && Chr.is_sign('!') && !Chr.is_sign(' ');
+    asr Chr.digit('f') == 15 && Chr.digit('7') == 7 && Chr.digit(' ') == nul;
+    asr Chr.text(Chr.upper('é')) == "É" && Chr.text(Chr.lower('Я')) == "я" && Chr.upper('ß') == 'ß' && Chr.upper('1') == '1';
+    asr Chr.join("한a".chars()) == "한a" && Chr.size('한') == 3 && Chr.width('한') == 2 && Chr.width('a') == 1 && Chr.at("a한", 1) == '한';
+    asr Chr.valid("aé한😀") && !Chr.valid("\xff") && !Chr.valid("\xc0\x80") && !Chr.valid("\xed\xa0\x80") && !Chr.valid("한"[..2]);
+}
+tst "columns" {
+    asr Txt.width("한글ab\x1b[31mc\x1b[0m") == 7;
+    asr "{Txt.left("한", 4)}|{Txt.right("ab", 4)}|{Txt.center("ab", 5)}|" == "한  |  ab| ab  |";
+    asr Txt.short("한글입니다", 5) == "한글…" && Txt.short("abc", 3) == "abc" && Txt.short("abc", 1) == "…";
+    asr Txt.wrap("the quick brown fox", 9) == "the quick\nbrown fox" && Txt.wrap("a\n\nb", 9) == "a\n\nb";
+    asr Txt.indent("a\n\nb", "  ") == "  a\n\n  b" && Txt.dedent("  a\n    b\n") == "a\n  b\n";
+    asr Txt.table([["name", "n"], ["한글", "12"], ["abc", "3,000"]]) == "name      n\n한글     12\nabc   3,000";
+}
+tst "names and numbers for people" {
+    asr Txt.snake("HTTPServerName") == "http_server_name" && Txt.kebab("fooBar") == "foo-bar" && Txt.camel("foo-bar baz") == "fooBarBaz";
+    asr Txt.pascal("foo_bar") == "FooBar" && Txt.title("some_name") == "Some Name" && Txt.camel("") == "";
+    asr Txt.count(1, "file") == "1 file" && Txt.count(0, "file") == "0 files" && Txt.count(2, "mouse", "mice") == "2 mice";
+    asr Txt.commas(-1234567) == "-1,234,567" && Txt.commas(999) == "999" && Txt.size(512) == "512 B" && Txt.size(1536) == "1.5 KB" && Txt.size(20971520) == "20 MB";
+}
+tst "likeness" {
+    asr Txt.distance("kitten", "sitting") == 3 && Txt.distance("ab", "ba") == 1 && Txt.distance("", "abc") == 3;
+    asr Txt.nearest("hlep", ["run", "help"]) == "help" && Txt.nearest("xyz", ["run", "help"]) == nul;
+    asr Txt.diff("a\nb\nc\nd", "a\nc\nx\nd").join("|") == "  a|- b|  c|+ x|  d";
+    asr Txt.fill("Hi [name] [x]", { "name": "Mia" }) == "Hi Mia [x]";
+}
+tst "bytes as text" {
+    asr Enc.hex("ab\xff") == "6162ff" && Enc.unhex("6162FF") == "ab\xff" && Enc.unhex("6") == nul && Enc.unhex("zz") == nul;
+    lop |s| ["", "h", "he", "hel", "hell", "\x00\xff\xfe"] { asr Enc.unbase64(Enc.base64(s)) == s && Enc.unbase64(Enc.base64_url(s)) == s; }
+    asr Enc.base64("hello") == "aGVsbG8=" && Enc.unbase64("aGVs\nbG8") == "hello" && Enc.unbase64("a!") == nul && Enc.unbase64("a") == nul;
+    asr Enc.percent("a b&한") == "a%20b%26%ED%95%9C" && Enc.unpercent("a%20b") == "a b" && Enc.unpercent("%2") == nul && Enc.unpercent("%zz") == nul;
+    asr Enc.html("<a href='x'>") == "&lt;a href=&#39;x&#39;&gt;" && Enc.quote("a\"\n\{") == `"a\"\n\{"`;
+}
+tst "patterns" {
+    let d = Rex.new(`(\d+)-(\d+)-(?<day>\d+)`);
+    let m = d.find("on 2026-12-25, ok")!;
+    asr m.text() == "2026-12-25" && m.group(1) == "2026" && m.name("day") == "25" && m.group(4) == nul && m.name("x") == nul;
+    asr m.start() == 3 && m.end() == 13 && m.before() == "on " && m.after() == ", ok" && "{m.groups()}" == "[2026, 12, 25]";
+    asr d.replace("2026-12-25, 1-2-3", `$3/$2/${day}$$`) == "25/12/25$, 3/2/3$" && d.replace("none", "x") == "none";
+    asr d.replace_by("1-2-3 4-5-6", fun(m) => str(m.text().len)) == "5 5";
+    asr Rex.new(`\s*,\s*`).split("a , b,c").same(["a", "b", "c"]) && Rex.new("").split("한b").same(["한", "b"]);
+    asr Rex.new(`a*`).all("baac").map(fun(m) => "{m.start()}-{m.end()}").same(["0-0", "1-3", "3-3", "4-4"]);
+    asr Rex.new(`(?i)héLLo`).has("say HÉllO") && !Rex.new(`(?i:a)b`).has("AB") && Rex.new(`(?i:a)b`).has("Ab");
+    asr Rex.new(`^\w+$`).fits("abc") && !Rex.new(`\w+`).fits("a b") && Rex.new(`(?m)^\w+$`).count("ab\ncd\n!") == 2;
+    asr Rex.new(`a.c`).has("a\nc") == fls && Rex.new(`(?s)a.c`).has("a\nc") && Rex.new(`[^a-c\d]+`).find("abc12한글x3")!.text() == "한글x";
+    asr Rex.new(`\bfoo\b`).count("foo food foo") == 2 && Rex.new(`x{2,3}?`).find("xxxx")!.text() == "xx" && Rex.new(`x{2,3}`).find("xxxx")!.text() == "xxx";
+    asr "{Rex.new(`(a|ab)(c|bcd)(d*)`).find("abcd")!.groups()}" == "[a, bcd, ]" && "{Rex.new(`(a)|(b)`).find("b")!.groups()}" == "[nul, b]";
+    asr Rex.new(Rex.quote("a.b*c_한")).fits("a.b*c_한") && Rex.new(`a{,3}`).fits("a\{,3\}") && Rex.new(`[\]\-\x41]+`).fits("]-A");
+    // Others need years for this.
+    asr !Rex.new(`(a+)+$`).has("a".times(3000) + "b");
+}
+tst "patterns with mistakes" {
+    lop |p| ["(", ")", "[a", "*a", `\q`, `a{3,1}`, "(?<a>x)(?<a>y)", "a**", `a{5000}`, "(?=x)", `((a{100}){100}){100}`, `\`, "[b-a]"] { asr Rex.parse(p) == nul && Rex.why() != ""; }
+}
+tst "versions" {
+    asr str(Ver.parse("v1.2")!) == "1.2.0" && str(Ver.parse("1.0.0-beta.2+x")!) == "1.0.0-beta.2+x";
+    lop |s| ["1.x", "1.2.3.4", "", "a", "1..2", "-1"] { asr Ver.parse(s) == nul, s; }
+    let l = ["1.10.0", "1.2.0", "1.2.0-beta.11", "1.2.0-beta.2", "1.2.0-beta", "1.2.0-1"].map(fun(s) => Ver.parse(s)!);
+    l.sort();
+    asr l.join(" ") == "1.2.0-1 1.2.0-beta 1.2.0-beta.2 1.2.0-beta.11 1.2.0 1.10.0";
+    let v = Ver.parse("1.4.2")!;
+    lop |r| ["^1.2", ">=1 <1.5", "1.x", "1", "1.4", "1.4.2", "*", "2.x || ^1.4", "~1.4.1", "!=".strip_start("!=")] { asr Ver.fits(v, r)!, r; }
+    lop |r| ["~1.2", "^0.1", "^2", "<1.4.2", ">1.4.2", "=1.4.1", "1.5.x"] { asr !Ver.fits(v, r)!, r; }
+    asr Ver.fits(v, "^a") == nul && v == Ver.parse("1.4.2+other")! && v < Ver.parse("1.10")!;
+    asr !Ver.fits(Ver.parse("2.0.0-rc.1")!, ">=1")! && Ver.fits(Ver.parse("2.0.0-rc.1")!, ">=2.0.0-beta")!;
+}
+tst "addresses" {
+    let t = "http://Me:pw@example.com:8080/a/b?x=1&y=a%20b#top";
+    let u = Url.parse(t)!;
+    asr str(u) == t && u.host == "example.com" && u.port == 8080 && u.user == "Me:pw" && u.path == "/a/b" && u.query["y"] == "a b" && u.hash == "top";
+    asr u.target() == "/a/b?x=1&y=a%20b" && Url.parse("https://X.org")!.dial_port() == 443 && Url.parse("https://X.org")!.host == "x.org";
+    let to = { "c": "/a/c", "../c": "/c", "../../../c": "/c", "/z": "/z", "./": "/a/", ".": "/a/" };
+    lop |link, path| to { asr Url.join(u, link)!.path == path, link; }
+    asr str(Url.join(u, "//other/x")!) == "http://other/x" && str(Url.join(u, "https://a.b/")!) == "https://a.b/" && Url.join(u, "?q=2")!.target() == "/a/b?q=2";
+    asr Url.parse("http://[::1]:80/")!.host == "[::1]" && Url.parse("mailto:a@b")!.path == "a@b";
+    lop |s| ["a b", "http://x:99999", "http://", "http://x:y/", "/?a=%zz"] { asr Url.parse(s) == nul, s; }
+}
+tst "hashes" {
+    asr Hsh.fnv("hello") == 1335831723 && Hsh.fnv("") == 2166136261 && Hsh.crc32("hello") == 0x3610a686 && Hsh.adler32("hello") == 0x062c0215;
+    asr Hsh.md5("hello") == "5d41402abc4b2a76b9719d911017c592" && Hsh.md5("") == "d41d8cd98f00b204e9800998ecf8427e";
+    asr Hsh.sha1("hello") == "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d";
+    asr Hsh.sha256("hello") == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    asr Hsh.sha256("a".times(1000)) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3";
+    asr Hsh.sha512("hello")[..32] == "9b71d224bd62f3785d96d46ad3ea3d73";
+    asr Hsh.hmac256("key", "The quick brown fox jumps over the lazy dog") == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8";
+    asr Hsh.equal("abc", "abc") && !Hsh.equal("abc", "abd") && !Hsh.equal("abc", "ab");
+}
+
+enm Color { Red, Green = "green" }
+stu Item { name: str, price: num, color: Color, tags: []str, note: ?str }
+stu Conf { title: str = "none", items: []Item, size: [2]int, by: {str: int}, deep: ?Item }
+
+tst "JSON for structs" {
+    let c = Conf { items: [Item { name: "a\"b\n\x01", price: 1.5, color: .Green, tags: ["x"] }], size: [2]int{ 1, 2 }, by: { "k": 3 } };
+    let t = Jsn.text(c);
+    asr t == `{"title":"none","items":[{"name":"a\"b\n\u0001","price":1.5,"color":"green","tags":["x"],"note":null}],"size":[1,2],"by":{"k":3},"deep":null}`;
+    let back: ?Conf = Jsn.read(t);
+    asr back!.same(c);
+    asr Jsn.pretty([1]) == "[\n  1\n]" && Jsn.pretty(["a", "b"]) == "[\n  \"a\",\n  \"b\"\n]";
+    // What is not there keeps its default, and what nobody knows is left out.
+    let few: ?Conf = Jsn.read(`{"title": "x", "more": [1]}`);
+    asr few!.title == "x" && few!.items.len == 0;
+}
+tst "JSON of any shape" {
+    let j = Jsn.parse(`{"a": [1, 2.0, -3e2, {"b": null}], "u": "\u00e9\ud83d\ude00\/", "t": true}`)!;
+    asr str(j) == `{"a":[1,2.0,-300.0,{"b":null}],"u":"é😀/","t":true}`;
+    asr j.path("a.0")!.int() == 1 && j.path("a.1")!.num() == 2 && j.path("a.3.b") == Jsn.Json.Null && j.path("a.9") == nul && j.get("t")!.bool() == tru;
+    asr j.get("a")!.at(1)!.int() == nul && j.get("a")!.list()!.len == 4 && j == Jsn.parse(str(j))!;
+}
+tst "JSON with mistakes" {
+    lop |s| [`{"a": 1,}`, `[1 2]`, `"abc`, `[1, 2`, `nope`, `{"a" 1}`, `01`, `1 2`, "", `[1.]`, `"\x"`, `[1,]`, "\"a\nb\"", `-`, `1e`, `"\u12"`, "[".times(2000)] {
+        asr Jsn.parse(s) == nul && Jsn.why() != "", s;
+    }
+    asr Jsn.parse(`[1,\n  2 3]`.replace(`\n`, "\n")) == nul && Jsn.why() == "line 2, column 5: expected `,` or `]`";
+    let a: ?Conf = Jsn.read(`{"items": [{"name": "a"}, {"name": 5}]}`);
+    asr a == nul && Jsn.why() == "`items[1].name`: expected a text, but found 5";
+    let b: ?Conf = Jsn.read(`{"size": [1]}`);
+    asr b == nul && Jsn.why() == "`size`: expected 2 values, but found 1";
+    let c: ?Conf = Jsn.read(`{"items": [{"color": "blue"}]}`);
+    asr c == nul && Jsn.why().has(`one of "Red", "green"`);
+}
+stu Person { name: str, age: ?int, color: Color }
+tst "tables with commas" {
+    asr "{Csv.parse("a,\"b\"\"c\nd\",\r\n\r\n1,2,3")}" == "[[a, b\"c\nd, ], [1, 2, 3]]" && Csv.parse("").len == 0;
+    let rows = [["a", "b,c"], ["", "x\"y\nz"], [" s", ""]];
+    asr "{Csv.parse(Csv.text(rows))}" == "{rows}" && Csv.parse("a;b", ';')[0].len == 2 && Csv.text([["a", "b;"]], ';') == "a;\"b;\"\n";
+    let l: ?[]Person = Csv.read("name,age,color\n\"Kim, A\",30,green\nLee,,Red\n");
+    asr l!.len == 2 && l![0].name == "Kim, A" && l![0].age == 30 && l![1].age == nul;
+    asr Csv.write(l!) == "name,age,color\n\"Kim, A\",30,green\nLee,,Red\n";
+    asr Csv.read[Person]("name,color\nx,blue") == nul && Csv.why() == "row 2: `blue` does not fit `color`";
+    asr Csv.records("a,b\n1,2")[0]["b"] == "2";
+}
+stu Window { width: int = 1, title: str, full: bool }
+tst "settings" {
+    let m = Ini.parse("x = 1\n[win]\nwidth = 800\ntitle = \" hi \"\n; c\n# d\nfull=yes\n[empty]\n");
+    asr m[""]["x"] == "1" && m["win"]["title"] == " hi " && m.has("empty") && Ini.parse(Ini.text(m)).same(m);
+    let w = Window { };
+    asr Ini.fill(w, m["win"]) == "" && w.width == 800 && w.title == " hi " && w.full;
+    asr Ini.fill(w, { "width": "x" }) == "`x` does not fit `width`";
+}

@@ -1,0 +1,32 @@
+// Compares with LuaJIT: `bin/o5s run bench/run.o5s [rounds]`.
+con Io = @("std.io");
+con Mat = @("std.mat");
+
+fun best(cmd: str, log: str, rounds: int): num {
+    let low = 1e9;
+    lop rounds {
+        let t = Io.clock();
+        if Io.run("{cmd} > {log}") != 0 { panic("failed: {cmd}"); }
+        low = low.min(Io.clock() - t);
+    }
+    ret low;
+}
+
+let args = Io.args();
+let rounds = args.len > 0 ? args[0].int() ?? 3 : 3;
+let names = ["calls", "sieve", "mandelbrot", "nbody", "spectral", "fannkuch", "matmul", "trees", "strings", "maps", "structs"];
+// Each file as a program made by `o5s build`, through `o5s run`, and in LuaJIT.
+let logs = [0.0, 0.0];
+Io.out("{"":12}{"build":>10}{"run":>10}{"LuaJIT":>10}{"build":>10}{"run":>8}");
+lop |name| names {
+    if Io.run("bin/o5s build bench/{name}.o5s -o /tmp/o5bench > /tmp/o5bench.log 2>&1") != 0 { panic(name); }
+    let a = best("/tmp/o5bench", "/tmp/o5bench.a", rounds);
+    let j = best("bin/o5s run bench/{name}.o5s", "/tmp/o5bench.j", rounds);
+    let b = best("luajit bench/{name}.lua", "/tmp/o5bench.b", rounds);
+    let want = Io.read("/tmp/o5bench.b")!;
+    if Io.read("/tmp/o5bench.a")! != want || Io.read("/tmp/o5bench.j")! != want { Io.out("{name}: the results differ"); }
+    logs[0] += Mat.log(b / a);
+    logs[1] += Mat.log(b / j);
+    Io.out("{name:<12}{a * 1000:8.0}ms{j * 1000:8.0}ms{b * 1000:8.0}ms{b / a:9.2}x{b / j:7.2}x");
+}
+Io.out("geometric mean{Mat.exp(logs[0] / names.len):38.2}x{Mat.exp(logs[1] / names.len):7.2}x");

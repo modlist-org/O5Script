@@ -1,0 +1,151 @@
+// How the command line looks: colours, widths, sizes and times.
+con Io = @("std.io");
+con Txt = @("std.txt");
+con Chr = @("std.chr");
+con Ter = @("std.ter");
+
+ext "cli.c";
+ext fun sys_tty(fd: int): bool;
+ext fun cli_spin(text: str);
+ext fun cli_spin_end();
+
+// Whether a person looks at the stream in use: only then things are laid out
+// for the eye. `color` can be off all the same, and `deep` means 16 million.
+pub sta rich: bool;
+pub sta color: bool;
+sta deep: bool;
+sta mode = "auto";
+
+// `how`: auto, always or never.
+pub fun setup(how: str) {
+    mode = how;
+    to(2);
+}
+// Text is for standard output (1) or the error stream (2) from now on.
+pub fun to(fd: int) {
+    let env = Io.env("COLORTERM") ?? "";
+    deep = env == "truecolor" || env == "24bit" || set("WT_SESSION");
+    let forced = mode == "always" || mode == "auto" && (set("CLICOLOR_FORCE") || set("FORCE_COLOR"));
+    rich = forced || sys_tty(fd) && (Io.env("TERM") ?? "") != "dumb";
+    color = forced || rich && mode == "auto" && !set("NO_COLOR");
+}
+pub fun colors(): str => !color ? "no colours" : deep ? "16 million colours" : "256 colours";
+fun set(name: str): bool => (Io.env(name) ?? "") != "";
+// How many columns there are to fill.
+pub fun cols(): int {
+    let n = Ter.size().cols;
+    ret (n > 0 ? n : 100).clamp(48, 120);
+}
+
+fun paint(code: str, s: str): str => color && s != "" ? "\x1b[{code}m{s}\x1b[0m" : s;
+pub fun bold(s: str): str => paint("1", s);
+pub fun dim(s: str): str => paint("38;5;244", s);
+// Lines that only hold things together.
+pub fun faint(s: str): str => paint("38;5;240", s);
+pub fun accent(s: str): str => paint("38;5;141", s);
+pub fun green(s: str): str => paint("38;5;114", s);
+pub fun red(s: str): str => paint("38;5;203", s);
+pub fun yellow(s: str): str => paint("38;5;221", s);
+pub fun blue(s: str): str => paint("38;5;75", s);
+pub fun cyan(s: str): str => paint("38;5;80", s);
+pub fun orange(s: str): str => paint("38;5;215", s);
+// What a message begins with.
+pub fun wrong(s: str): str => paint("1;38;5;203", s);
+pub fun warn(s: str): str => paint("1;38;5;221", s);
+// Text with `code` between backquotes, which stands out.
+pub fun prose(s: str, style: str = ""): str {
+    if !color { ret s; }
+    let to: []u8;
+    lop |part, i| s.split("`") { to.append(i % 2 == 0 ? (style == "" ? part : paint(style, part)) : paint(style == "" ? "38;5;117" : "{style};38;5;117", part)); }
+    ret str(to);
+}
+
+// ---- Colours that run into each other ----
+
+pub con Brand = [0xA78BFA, 0x22D3EE];
+pub con Good = [0x34D399, 0xA3E635];
+pub con Load = [0x4ADE80, 0xFACC15, 0xFB7185];
+
+// `s` in the colour at `k`, from 0 to 1, on the way through `stops`.
+pub fun tint(k: num, stops: []int, s: str, style: str = ""): str {
+    if !color { ret s; }
+    let at = k.clamp(0, 1) * (stops.len - 1);
+    let i = int(at).min(stops.len - 2);
+    let mix = [16, 8, 0].map(fun(by) => {
+        let a = stops[i] >> by & 255;
+        let b = stops[i + 1] >> by & 255;
+        int(a + (b - a) * (at - i))
+    });
+    if deep { ret paint("{style}38;2;{mix[0]};{mix[1]};{mix[2]}", s); }
+    // The nearest one of the 6 * 6 * 6 that every terminal has.
+    let near = mix.map(fun(c) => c < 48 ? 0 : c < 115 ? 1 : (c - 35) ~/ 40);
+    ret paint("{style}38;5;{16 + near[0] * 36 + near[1] * 6 + near[2]}", s);
+}
+// Letter by letter, from violet to cyan.
+pub fun shine(s: str): str {
+    let list = s.chars();
+    let to: []u8;
+    lop |c, i| list { to.append(tint(i / (list.len - 1).max(1), Brand, glyph(c), "1;")); }
+    ret str(to);
+}
+// A thin line that is filled up to `part`, from 0 to 1.
+pub fun meter(part: num, n: int, stops: []int): str {
+    let halves = int(part.clamp(0, 1) * n * 2 + 0.5);
+    if part > 0 { halves = halves.max(1); }
+    let to: []u8;
+    lop |i| n {
+        let left = halves - i * 2;
+        if left > 1 { to.append(tint(i / (n - 1).max(1), stops, "━")); }
+        lf left == 1 { to.append(tint(i / (n - 1).max(1), stops, "╸")); }
+        el { to.append(color ? paint("38;5;237", "━") : " "); }
+    }
+    ret str(to);
+}
+// The part from `a` to `b`, both from 0 to 1, of a line with `n` columns.
+pub fun stretch(a: num, b: num, n: int, k: num): str {
+    let from = int(a * n + 0.5).min(n - 1);
+    let long = (int(b * n + 0.5) - from).max(1);
+    ret " ".times(from) + tint(k, Brand, "━".times(long)) + " ".times((n - from - long).max(0));
+}
+// How often which value comes, from the smallest to the largest one, in `n`
+// columns.
+pub fun spread(list: []num, n: int): str {
+    let low = list.min();
+    let step = (list.max() - low) / n;
+    if step <= 0 { ret tint(1, Brand, "▁"); }
+    let bins: []int;
+    bins.resize(n, 0);
+    lop |x| list { bins[int((x - low) / step).min(n - 1)] += 1; }
+    let most = bins.max();
+    ret bins.map(fun(b) => b == 0 ? " " : tint(b / most, Brand, ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][(b * 8 - 1) ~/ most])).join("");
+}
+pub con glyph = Chr.text;
+pub con width = Txt.width;
+pub con pad = Txt.left;
+
+pub fun time(s: num): str {
+    if s < 0.001 { ret "{int(s * 1000000.0)}µs"; }
+    if s < 0.01 { ret "{s * 1000.0:.1}ms"; }
+    if s < 1.0 { ret "{s * 1000.0:.0}ms"; }
+    if s < 60.0 { ret "{s:.2}s"; }
+    ret "{int(s) ~/ 60}m {int(s) % 60}s";
+}
+pub fun size(n: int): str {
+    if n < 1000 { ret "{n} B"; }
+    if n < 1000000 { ret "{n / 1000:.1} KB"; }
+    if n < 1000000000 { ret "{n / 1000000:.1} MB"; }
+    ret "{n / 1000000000:.2} GB";
+}
+pub fun count(n: int, what: str): str => n == 1 ? "1 {what}" : "{n} {what}s";
+
+// A finished step: `✓ Built hello  38.2 KB  240ms`.
+pub fun done(verb: str, what: str, more: str, took: num) {
+    let tail = more == "" ? "" : "  {dim(more)}";
+    Io.err("  {green("✓")} {pad(bold(verb), 9)} {what}{tail}  {dim(time(took))}");
+}
+pub fun info(s: str) { Io.err("  {accent("◆")} {s}"); }
+pub fun bad(s: str) { Io.err("  {red("✗")} {s}"); }
+
+// Draws that something is going on until `rest`.
+pub fun busy(text: str) { if color && sys_tty(2) { cli_spin(text); } }
+pub fun rest() { cli_spin_end(); }

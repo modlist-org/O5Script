@@ -1,0 +1,446 @@
+// Makes the typed tree cheaper to run before jit.o5s turns it into code; for
+// C this is left to the C compiler. Two steps for each function: calls of
+// small functions are replaced by their bodies, then structs that are only
+// values fall apart into one variable per field, so they need no memory.
+con Hir = @("hir.o5s");
+con HE = Hir.HE;
+con HK = Hir.HK;
+con Var = Hir.Var;
+con Fn = Hir.Fn;
+con Type = Hir.Type;
+
+// Nodes a function may have to be put in place of a call, and nodes a function
+// may grow to that way.
+con Small = 48;
+con Large = 4000;
+
+fun node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
+
+// `h` with other nodes below it, in the order of `Hir.kids`.
+fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
+    .Int | .Num | .Bool | .Str | .Nul | .Empty | .Var | .FunRef | .Out | .Skp => h.k,
+    .Bin(op, l, r) => HK.Bin(op, ks[0], ks[1]),
+    .And(l, r) => HK.And(ks[0], ks[1]),
+    .Or(l, r) => HK.Or(ks[0], ks[1]),
+    .Not(e) => HK.Not(ks[0]),
+    .Neg(e) => HK.Neg(ks[0]),
+    .BitNot(e) => HK.BitNot(ks[0]),
+    .ToNum(e) => HK.ToNum(ks[0]),
+    .ToInt(e) => HK.ToInt(ks[0]),
+    .Fmt(parts) => {
+        let list: []Hir.FmtPart;
+        lop |p, i| parts { list.push(Hir.FmtPart { ks[i], p.spec }); }
+        HK.Fmt(list)
+    }
+    .Let(v, e) => HK.Let(v, ks[0]),
+    .Set(v, e) => HK.Set(v, ks[0]),
+    .SetField(o, f, e) => HK.SetField(ks[0], f, ks[1]),
+    .SetIndex(o, i, e) => HK.SetIndex(ks[0], ks[1], ks[2]),
+    .Field(o, f) => HK.Field(ks[0], f),
+    .Len(o) => HK.Len(ks[0]),
+    .Slice(o, a, b) => HK.Slice(ks[0], ks[1], ks[2]),
+    .Index(o, i) => HK.Index(ks[0], ks[1]),
+    .Check(i, n) => HK.Check(ks[0], n),
+    .Row(o, i) => HK.Row(ks[0], ks[1]),
+    .New(vals) => HK.New(ks),
+    .NewVariant(v, vals) => HK.NewVariant(v, ks),
+    .List(items) => HK.List(ks),
+    .Array(items) => HK.Array(ks),
+    .Map(keys, vals) => {
+        let a: []HE;
+        let b: []HE;
+        lop |k, i| ks { if i % 2 == 0 { a.push(k); } el { b.push(k); } }
+        HK.Map(a, b)
+    }
+    .Fill(n, e) => HK.Fill(n, ks[0]),
+    .Tag(e) => HK.Tag(ks[0]),
+    .Payload(e, v, f) => HK.Payload(ks[0], v, f),
+    .Some(e) => HK.Some(ks[0]),
+    .Unwrap(e, check) => HK.Unwrap(ks[0], check),
+    .IsNul(e) => HK.IsNul(ks[0]),
+    .Call(f, args) => HK.Call(f, ks),
+    .CallRef(f, args) => HK.CallRef(ks[0], ks[1..]),
+    .Op(op, args) => HK.Op(op, ks),
+    .Seq(sts, val) => val == nul ? HK.Seq(ks, nul) : HK.Seq(ks[0..ks.len - 1], ks[ks.len - 1]),
+    .If(c, a, b) => HK.If(ks[0], ks[1], b == nul ? nul : ks[2]),
+    .Loop(id, c, body, step) => {
+        let at = c == nul ? 0 : 1;
+        HK.Loop(id, c == nul ? nul : ks[0], ks[at], step == nul ? nul : ks[at + 1])
+    }
+    .Ret(e) => HK.Ret(e == nul ? nul : ks[0]),
+    .Switch(e, arms, other) => {
+        let list: []Hir.SwArm;
+        lop |a, i| arms { list.push(Hir.SwArm { a.vals, ks[i + 1] }); }
+        HK.Switch(ks[0], list, other == nul ? nul : ks[arms.len + 1])
+    }
+    .Mem(body, roots) => HK.Mem(ks[0], roots),
+    .Trap(msg) => HK.Trap(ks[0]),
+});
+
+// How a function looks once it stands in place of a call. `body` is nul when
+// it cannot.
+stu Shape { body: ?HE, size: int, busy: bool, assigned: {int: bool} }
+
+// Copies a body, with variables and loops of its own.
+stu Copier {
+    o: Opt,
+    // What parameters stand for.
+    args: {int: HE},
+    vars: {int: Var},
+    loops: {int: int},
+    // The number of this copy, in the high bits of every position.
+    tag: int,
+
+    go(h: HE): HE {
+        jmp h.k {
+            .Var(v) => {
+                if |a| slf.args.get(v.id) { ret node(a.ty, a.pos, a.k); }
+                if |w| slf.vars.get(v.id) { ret node(h.ty, slf.at(h), HK.Var(w)); }
+                ret node(h.ty, slf.at(h), h.k);
+            }
+            .Loop(id) => { slf.loops[id] = slf.o.id(); }
+            _ => {}
+        }
+        let ks: []HE;
+        lop |k| Hir.kids(h) { ks.push(slf.go(k)); }
+        let r = rebuild(h, ks);
+        r.pos = slf.at(h);
+        jmp r.k {
+            .Let(v, e) => { r.k = HK.Let(slf.fresh(v), e); }
+            .Set(v, e) => { r.k = HK.Set(slf.vars.get(v.id) ?? v, e); }
+            .Loop(id, c, b, s) => { r.k = HK.Loop(slf.loops[id], c, b, s); }
+            .Out(id) => { r.k = HK.Out(slf.loops[id]); }
+            .Skp(id) => { r.k = HK.Skp(slf.loops[id]); }
+            _ => {}
+        }
+        ret r;
+    }
+    fresh(v: Var): Var {
+        let w = slf.o.copy(v);
+        slf.vars[v.id] = w;
+        ret w;
+    }
+    // A copy of a copy hangs below its own place in the list.
+    at(h: HE): int => h.pos >> 48 == 0 ? h.pos | slf.tag << 48 : slf.o.again(h.pos, slf.tag);
+}
+
+stu Opt {
+    p: Hir.Program,
+    ids: int,
+    shapes: {int: Shape},
+    moved: {int: int},
+    size: int,
+
+    id(): int { slf.ids += 1; ret slf.ids; }
+    copy(v: Var): Var => Var { id: slf.id(), n: v.n, ty: v.ty, k: v.k, con_: v.con_, region: v.region, assigned: v.assigned };
+    temp(ty: Type, n: str): Var => Var { id: slf.id(), n: n, ty: ty, k: Hir.VarKind.Local };
+    // The place `pos` inside copy `outer`, where it was a copy already.
+    again(pos: int, outer: int): int {
+        let key = pos >> 48 << 24 | outer;
+        let tag = slf.moved.get(key) ?? {
+            let old = slf.p.inlines[(pos >> 48) - 1];
+            let call = old.pos >> 48 == 0 ? old.pos | outer << 48 : slf.again(old.pos, outer);
+            slf.p.inlines.push(Hir.Inline { old.n, call });
+            slf.moved[key] = slf.p.inlines.len;
+            slf.p.inlines.len
+        };
+        ret pos & 0xFFFFFFFFFFFF | tag << 48;
+    }
+
+    // ---- Calls ----
+
+    shape(f: Fn): Shape {
+        if |s| slf.shapes.get(f.id) { ret s; }
+        let s = Shape { busy: tru };
+        slf.shapes[f.id] = s;
+        slf.do_fn(f);
+        s.busy = fls;
+        let b = f.body!;
+        // Only a `ret` at the very end can turn into the value.
+        let e: ?HE = jmp b.k {
+            .Ret(e) => e,
+            .Seq(sts, val) => {
+                let last = val ?? (sts.len > 0 ? sts[sts.len - 1] : b);
+                let rest = val == nul && sts.len > 0 ? sts[0..sts.len - 1] : sts;
+                jmp last.k {
+                    .Ret(x) => x == nul ? (f.ret_ == Hir.Void ? node(Hir.Void, b.pos, HK.Seq(rest, nul)) : nul) : node(x!.ty, b.pos, HK.Seq(rest, x)),
+                    _ => f.ret_ == Hir.Void && last.ty != Hir.Never ? b : nul,
+                }
+            }
+            _ => f.ret_ == Hir.Void && b.ty != Hir.Never ? b : nul,
+        };
+        if e == nul { ret s; }
+        s.size = count(e!, s);
+        if s.size <= Small && e!.ty == f.ret_ { s.body = e; }
+        ret s;
+    }
+    call(h: HE, f: Fn, args: []HE): HE {
+        if f.ext_ || slf.size > Large || slf.p.inlines.len > 16000 { ret h; }
+        let s = slf.shape(f);
+        if s.busy || s.body == nul { ret h; }
+        slf.size += s.size;
+        slf.p.inlines.push(Hir.Inline { f.n, h.pos });
+        let c = Copier { o: slf, tag: slf.p.inlines.len };
+        let sts: []HE;
+        lop |a, i| args {
+            let p = f.ps[i];
+            // A value that nothing changes meanwhile needs no variable.
+            let still = Hir.fixed(a);
+            if !still {
+                still = jmp a.k { .Var(v) => v.k == Hir.VarKind.Local, _ => fls };
+                lop |k| i + 1..args.len { if Hir.fx(args[k]) { still = fls; } }
+            }
+            if still && !s.assigned.has(p.id) { c.args[p.id] = a; } el { sts.push(node(Hir.Void, h.pos, HK.Let(c.fresh(p), a))); }
+        }
+        let b = c.go(s.body!);
+        if f.ret_ == Hir.Void { sts.push(b); ret node(h.ty, h.pos, HK.Seq(sts, nul)); }
+        ret sts.len == 0 ? b : node(h.ty, h.pos, HK.Seq(sts, b));
+    }
+    inline(h: HE): HE {
+        let ks: []HE;
+        lop |k| Hir.kids(h) { ks.push(slf.inline(k)); }
+        slf.size += 1;
+        let r = ks.len == 0 ? h : rebuild(h, ks);
+        ret jmp r.k { .Call(f, args) => slf.call(r, f, args), _ => r };
+    }
+
+    do_fn(f: Fn) {
+        let size = slf.size;
+        slf.size = 0;
+        let b = slf.inline(f.body!);
+        lop 3 {
+            let s = Split { o: slf };
+            s.look(b, 1);
+            if !s.choose() { out; }
+            b = s.go(b);
+        }
+        f.body = b;
+        slf.size = size;
+    }
+}
+
+// Counts the nodes; anything that cannot be moved counts as too many.
+fun count(h: HE, s: Shape): int {
+    let n = jmp h.k { .Ret | .Loop | .Mem | .Trap => 1 << 20, .Seq => 0, _ => 1 };
+    jmp h.k { .Set(v) => { s.assigned[v.id] = tru; } _ => {} }
+    lop |k| Hir.kids(h) { n += count(k, s); }
+    ret n;
+}
+fun mentions(h: HE, v: Var): bool {
+    let here = jmp h.k { .Var(w) => w == v, _ => fls };
+    ret here || Hir.kids(h).any_mention(v);
+}
+fun list.any_mention(v: Var): bool {
+    lop |h| slf { if mentions(h, v) { ret tru; } }
+    ret fls;
+}
+
+// ---- Structs into variables ----
+
+// A variable with a struct: how often it is made anew, how often it is needed
+// as a whole, and where it is copied to.
+stu Whole { v: Var, made: int, needed: int, to: []Var, parts: []Var, off: bool }
+
+stu Split {
+    o: Opt,
+    all: {int: Whole},
+
+    known(h: HE): ?Whole => jmp h.k { .Var(v) => slf.all.get(v.id), _ => nul };
+    // `weight` grows inside loops.
+    look(h: HE, weight: int) {
+        jmp h.k {
+            .Let(v, e) => { if Hir.val_words(v.ty) > 0 { slf.all[v.id] = Whole { v: v }; slf.value(e, v, weight); ret; } }
+            .Set(v, e) => { if slf.all.has(v.id) { slf.value(e, v, weight); ret; } }
+            .Field(o, f) => { if slf.known(o) != nul { ret; } slf.tail(o, weight); ret; }
+            .Var(v) => { if |w| slf.all.get(v.id) { w.needed += weight; } }
+            _ => {}
+        }
+        let inner = jmp h.k { .Loop => (weight * 8).min(1 << 30), _ => weight };
+        lop |k| Hir.kids(h) { slf.look(k, inner); }
+    }
+    // The statements before a value, when only one field of that is used.
+    tail(h: HE, weight: int) {
+        jmp h.k {
+            .Seq(sts, val) => {
+                lop |s| sts { slf.look(s, weight); }
+                if |v| val { if slf.known(v) == nul { slf.tail(v, weight); } }
+            }
+            _ => slf.look(h, weight),
+        }
+    }
+    // What a variable gets.
+    value(h: HE, to: Var, weight: int) {
+        if |w| slf.known(h) { w.to.push(to); ret; }
+        jmp h.k {
+            .New(vals) => { slf.all[to.id].made += weight; lop |x| vals { slf.look(x, weight); } }
+            .Seq(sts, val) => { lop |s| sts { slf.look(s, weight); } if |v| val { slf.value(v, to, weight); } }
+            .If(c, a, b) => { slf.look(c, weight); slf.value(a, to, weight); if |x| b { slf.value(x, to, weight); } }
+            _ => slf.look(h, weight),
+        }
+    }
+    // Keeps those together that would only be put together again.
+    choose(): bool {
+        let again = tru;
+        lop again {
+            again = fls;
+            lop |id, w| slf.all {
+                if w.off { skp; }
+                let whole = w.needed > w.made;
+                lop |t| w.to { if |x| slf.all.get(t.id) { if x.off { whole = tru; } } }
+                if whole { w.off = tru; again = tru; }
+            }
+        }
+        let any = fls;
+        lop |id, w| slf.all {
+            if w.off { skp; }
+            any = tru;
+            lop |f| fields(w.v.ty) { w.parts.push(slf.o.temp(f.ty, "{w.v.n}.{f.n}")); }
+        }
+        ret any;
+    }
+    split(v: Var): ?Whole {
+        let w = slf.all.get(v.id) ?? ret nul;
+        ret w.off ? nul : w;
+    }
+
+    go(h: HE): HE {
+        jmp h.k {
+            .Var(v) => {
+                if |w| slf.split(v) { ret node(h.ty, h.pos, HK.New(w.parts.map_read(h.pos))); }
+                ret h;
+            }
+            .Field(o, f) => { ret slf.pick(slf.go_inner(o), f, h); }
+            .Seq(sts, val) => {
+                let list: []HE;
+                lop |s| sts { slf.st(s, list); }
+                ret node(h.ty, h.pos, HK.Seq(list, val == nul ? nul : slf.go(val!)));
+            }
+            .Let(v) => {
+                if slf.split(v) != nul { let list: []HE; slf.st(h, list); ret node(Hir.Void, h.pos, HK.Seq(list, nul)); }
+            }
+            .Set(v, e) => { if |w| slf.split(v) { ret slf.fill(w, e, h.pos); } }
+            .Mem(b, roots) => {
+                let left: []Var;
+                lop |r| roots { if slf.split(r) == nul { left.push(r); } }
+                ret node(h.ty, h.pos, HK.Mem(slf.go(b), left));
+            }
+            _ => {}
+        }
+        let ks: []HE;
+        lop |k| Hir.kids(h) { ks.push(slf.go(k)); }
+        ret ks.len == 0 ? h : rebuild(h, ks);
+    }
+    // Leaves a whole variable for `pick` to take apart.
+    go_inner(h: HE): HE => jmp h.k { .Var => h, _ => slf.go(h) };
+    // One field of a struct.
+    pick(o: HE, f: int, h: HE): HE {
+        jmp o.k {
+            .Var(v) => { if |w| slf.split(v) { ret node(h.ty, h.pos, HK.Var(w.parts[f])); } }
+            .New(vals) => {
+                lop |x, i| vals { if i != f && !plain(x) { ret node(h.ty, h.pos, HK.Field(o, f)); } }
+                ret vals[f];
+            }
+            .Seq(sts, val) => { if |v| val { ret node(h.ty, h.pos, HK.Seq(sts, slf.pick(v, f, h))); } }
+            _ => {}
+        }
+        ret node(h.ty, h.pos, HK.Field(o, f));
+    }
+    st(s: HE, to: []HE) {
+        jmp s.k {
+            .Let(v, e) => {
+                if |w| slf.split(v) {
+                    jmp e.k {
+                        // Nothing in it can mean the new variable.
+                        .New(vals) => {
+                            lop |x, i| vals { to.push(node(Hir.Void, s.pos, HK.Let(w.parts[i], slf.go(x)))); }
+                            ret;
+                        }
+                        _ => {}
+                    }
+                    if |old| slf.whole(e) {
+                        lop |p, i| w.parts { to.push(node(Hir.Void, s.pos, HK.Let(p, read(old.parts[i], s.pos)))); }
+                        ret;
+                    }
+                    lop |p| w.parts { to.push(node(Hir.Void, s.pos, HK.Let(p, zero(p.ty, s.pos)))); }
+                    to.push(slf.fill(w, e, s.pos));
+                    ret;
+                }
+            }
+            _ => {}
+        }
+        to.push(slf.go(s));
+    }
+    whole(e: HE): ?Whole => jmp e.k { .Var(v) => slf.split(v), _ => nul };
+    // Stores the struct `e` in the parts of `w`.
+    fill(w: Whole, e: HE, pos: int): HE {
+        let sts: []HE;
+        if |old| slf.whole(e) {
+            if old != w { lop |p, i| w.parts { sts.push(set(p, read(old.parts[i], pos), pos)); } }
+            ret node(Hir.Void, pos, HK.Seq(sts, nul));
+        }
+        jmp e.k {
+            .New(vals) => {
+                let news: []HE;
+                lop |x| vals { news.push(slf.go(x)); }
+                let after: []HE;
+                lop |x, i| news {
+                    // A later value may still need what is here now.
+                    let used = fls;
+                    lop |k| i + 1..news.len { if mentions(news[k], w.parts[i]) { used = tru; } }
+                    if !used { sts.push(set(w.parts[i], x, pos)); skp; }
+                    let t = slf.o.temp(x.ty, "t");
+                    sts.push(node(Hir.Void, pos, HK.Let(t, x)));
+                    after.push(set(w.parts[i], read(t, pos), pos));
+                }
+                sts.append(after);
+            }
+            .Seq(list, val) => {
+                lop |s| list { slf.st(s, sts); }
+                if |v| val { sts.push(slf.fill(w, v, pos)); }
+            }
+            .If(c, a, b) => {
+                sts.push(node(Hir.Void, pos, HK.If(slf.go(c), slf.fill(w, a, pos), slf.fill(w, b!, pos))));
+            }
+            _ => {
+                if e.ty == Hir.Never { ret slf.go(e); }
+                let t = slf.o.temp(w.v.ty, "t");
+                sts.push(node(Hir.Void, pos, HK.Let(t, slf.go(e))));
+                lop |p, i| w.parts { sts.push(set(p, node(p.ty, pos, HK.Field(read(t, pos), i)), pos)); }
+            }
+        }
+        ret node(Hir.Void, pos, HK.Seq(sts, nul));
+    }
+}
+fun fields(t: Type): []Hir.FieldT => jmp t.k { .Stu(s) => s.fields, _ => [] };
+fun read(v: Var, pos: int): HE => node(v.ty, pos, HK.Var(v));
+fun set(v: Var, e: HE, pos: int): HE { v.assigned = tru; ret node(Hir.Void, pos, HK.Set(v, e)); }
+fun list.map_read(pos: int): []HE {
+    let to: []HE;
+    lop |v| slf { to.push(read(v, pos)); }
+    ret to;
+}
+fun zero(t: Type, pos: int): HE {
+    if Hir.val_words(t) > 0 {
+        let vals: []HE;
+        lop |f| fields(t) { vals.push(zero(f.ty, pos)); }
+        ret node(t, pos, HK.New(vals));
+    }
+    ret node(t, pos, t == Hir.Num ? HK.Num(0.0) : t == Hir.Bool ? HK.Bool(fls) : HK.Int(0));
+}
+// Cannot fail and does nothing, so it may be left out.
+fun plain(h: HE): bool {
+    let ok = jmp h.k {
+        .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef | .ToNum | .Field | .New | .Not | .And | .Or => tru,
+        .Bin(op, l, r) => l.ty == Hir.Num,
+        .Neg(e) => h.ty == Hir.Num,
+        _ => fls,
+    };
+    ret ok && Hir.kids(h).all(fun(k) => plain(k));
+}
+
+pub fun run(p: Hir.Program) {
+    let o = Opt { p: p, ids: 1 << 40 };
+    o.do_fn(p.main);
+    lop |f| p.fns { if !f.ext_ { o.shape(f); } }
+    lop |h, i| p.init { p.init[i] = o.inline(h); }
+}

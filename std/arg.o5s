@@ -1,0 +1,147 @@
+// The arguments of a program as a struct. Its fields are the flags:
+//
+//   stu Flags { output: str = "a.out", level: int = 3, quiet: bool, rest: []str }
+//   let f = Arg.read(Flags { }, "Packs files into one.", {
+//       "output": "where to write",
+//   });
+//
+// takes `-o x --level 5 --quiet a.txt b.txt`. `output` is `--output x`,
+// `--output=x` or `-o x`; the short form belongs to the first field with that
+// letter. A `bool` takes no value, and `--no-quiet` sets it to `fls`. Lists
+// collect what comes more than once. The field `rest` gets everything that is
+// no flag. `--help` shows a text made from all this.
+con Io = @("std.io");
+con Pth = @("std.pth");
+con Txt = @("std.txt");
+con Ter = @("std.ter");
+
+// Reads the arguments of this program into `into` and gives that back. After a
+// mistake it says so and ends the program.
+pub fun read(into, about: str = "", help: {str: str} = {}) {
+    let args = Io.args();
+    if args.has("--help") || args.has("-h") {
+        Io.out(usage(into, about, help));
+        Io.exit(0);
+    }
+    let bad = parse(into, args);
+    if bad != "" {
+        Io.err("{Ter.style("1;31", "error:")} {bad}; `--help` shows what there is");
+        Io.exit(2);
+    }
+    ret into;
+}
+// The same for any arguments. Gives what was wrong, or "".
+pub fun parse(into, args: []str): str {
+    let short = letters(into);
+    let rest: []str;
+    let i = 0;
+    let open = tru;
+    lop i < args.len {
+        let a = args[i];
+        i += 1;
+        if a == "--" && open { open = fls; skp; }
+        // A dash alone and numbers are no flags.
+        if !open || a.len < 2 || a[0] != '-' || a.num() != nul { rest.push(a); skp; }
+        let kv = a.split_once("=");
+        let name = kv == nul ? a : kv!.0;
+        let field = name.starts("--") ? name[2..].replace("-", "_") : short.get(name[1..]) ?? "";
+        let hit = fls;
+        lop |n, x| into {
+            if n == "rest" { skp; }
+            if hit { skp; }
+            if field == "no_" + n && !x.needs_value() { hit = tru; x = x.switched(fls); }
+            if field != n { skp; }
+            hit = tru;
+            if !x.needs_value() && kv == nul { x = x.switched(tru); skp; }
+            if kv == nul && i == args.len { ret "`{a}` needs a value"; }
+            let text = kv == nul ? args[i] : kv!.1;
+            if kv == nul { i += 1; }
+            x = x.with_arg(text) ?? ret "`{text}` is no {x.what()} for `{name}`";
+        }
+        if !hit {
+            let all: []str;
+            lop |n, x| into { if n != "rest" { all.push(flag(n)); } }
+            let near = Txt.nearest(name, all);
+            ret "there is no flag `{name}`{near == nul ? "" : ", did you mean `{near!}`?"}";
+        }
+    }
+    let taken = rest.len == 0;
+    lop |n, x| into { if n == "rest" { x = rest; taken = tru; } }
+    ret taken ? "" : "`{rest[0]}` is not expected here";
+}
+fun like[T](old: T, s: str): ?T => T.from(s);
+fun flag(name: str): str => "--" + name.replace("_", "-");
+fun letters(into): {str: str} {
+    let to: {str: str} = { "h": "help" };
+    lop |n, x| into { if n != "rest" && !to.has(n[..1]) { to[n[..1]] = n; } }
+    ret to;
+}
+
+fun bool.switched(on: bool): bool => on;
+fun int.switched(on: bool): int => slf;
+fun num.switched(on: bool): num => slf;
+fun str.switched(on: bool): str => slf;
+fun enm.switched(on: bool): slf => slf;
+fun opt.switched(on: bool): slf => slf;
+fun list.switched(on: bool): slf => slf;
+
+fun bool.needs_value(): bool => fls;
+fun int.needs_value(): bool => tru;
+fun num.needs_value(): bool => tru;
+fun str.needs_value(): bool => tru;
+fun enm.needs_value(): bool => tru;
+fun opt.needs_value(): bool => tru;
+fun list.needs_value(): bool => tru;
+
+fun bool.with_arg(s: str): ?bool => like(slf, s);
+fun int.with_arg(s: str): ?int => like(slf, s);
+fun num.with_arg(s: str): ?num => like(slf, s);
+fun str.with_arg(s: str): ?str => s;
+fun enm.with_arg(s: str): ?slf => like(slf, s);
+fun opt.with_arg(s: str): slf => like(slf, s);
+fun list.with_arg(s: str): ?slf {
+    let to = slf[..];
+    to.push(elem(slf, s) ?? ret nul);
+    ret to;
+}
+fun elem[T](list: []T, s: str): ?T => T.from(s);
+
+fun bool.what(): str => "yes or no";
+fun int.what(): str => "whole number";
+fun num.what(): str => "number";
+fun str.what(): str => "text";
+fun enm.what(): str => "value (there are {variants(slf).join(", ")})";
+fun opt.what(): str => "value";
+fun list.what(): str => "value";
+fun variants[T](x: T): []str => T.all().map(fun(v) => "{v}");
+
+// The text for `--help`.
+pub fun usage(into, about: str = "", help: {str: str} = {}): str {
+    let short = letters(into);
+    let rows: [][]str;
+    let more = "";
+    lop |n, x| into {
+        if n == "rest" { more = " [{help.get("rest") ?? "arguments"}]..."; skp; }
+        let sign = short.get(n[..1]) ?? "";
+        let usual = x.usual();
+        let left = "  {sign == n ? "-{n[..1]}, " : "    "}{flag(n)}{x.needs_value() ? " <{x.hint()}>" : ""}";
+        rows.push([left, "{help.get(n) ?? ""}{usual == "" ? "" : " ({usual})"}".trim()]);
+    }
+    rows.push(["  -h, --help", "show this"]);
+    ret "{about}\n\n{Ter.bold("Usage:")} {Pth.name(Pth.clean(o5_arg(0)))} [flags]{more}\n\n{Ter.bold("Flags:")}\n{Txt.table(rows)}";
+}
+ext fun o5_arg(i: int): str;
+fun bool.usual(): str => slf ? "on, `--no-...` turns it off" : "";
+fun int.usual(): str => "usually {slf}";
+fun num.usual(): str => "usually {slf}";
+fun str.usual(): str => slf == "" ? "" : "usually {slf}";
+fun enm.usual(): str => "usually {slf}";
+fun opt.usual(): str => "";
+fun list.usual(): str => "may come more than once";
+fun bool.hint(): str => "";
+fun int.hint(): str => "number";
+fun num.hint(): str => "number";
+fun str.hint(): str => "text";
+fun enm.hint(): str => variants(slf).join("|");
+fun opt.hint(): str => "value";
+fun list.hint(): str => "value";

@@ -1,0 +1,185 @@
+// `o5s fmt`: one way to write a file. Where lines end is up to the author; how
+// they are indented and what is between the words is not.
+con Lex = @("lex.o5s");
+con Parse = @("parse.o5s");
+con Tok = Lex.Tok;
+
+// A token, a whole string with all that is in it, or a comment.
+stu Piece {
+    k: Tok,
+    text: str,
+    note: bool,
+    // Lines that ended since the piece before, and the spaces in front of it.
+    lines: int,
+    gap: int,
+}
+
+fun cut(src: Lex.Source): []Piece {
+    let to: []Piece;
+    let text = src.text;
+    let at = 0;
+    let lines = 0;
+    let gap = 0;
+    let deep = 0;
+    let from = 0;
+    lop |t| Lex.scan(src) {
+        // Inside of a string everything stays as it is.
+        if deep == 0 {
+            lop at < t.pos {
+                let c = text[at];
+                if c != '/' { if c == '\n' { lines += 1; gap = 0; } lf c != '\r' { gap += 1; } at += 1; skp; }
+                let end = text[at + 1] == '/' ? text.find("\n", at) ?? text.len : text.find("*/", at)! + 2;
+                to.push(Piece { Tok.Eof, text[at..end].trim_end(), tru, lines, gap });
+                (at, lines, gap) = (end, 0, 0);
+            }
+            from = t.pos;
+        }
+        if t.k == Tok.StrBeg { deep += 1; } lf t.k == Tok.StrEnd { deep -= 1; }
+        if deep > 0 { skp; }
+        if t.k == Tok.Eof { out; }
+        // After a dot and in front of a colon every word is a name.
+        let k = t.k == Tok.StrEnd ? Tok.Str : t.s != "" && to.len > 0 && to.last().k == Tok.Dot && t.k != Tok.Str ? Tok.Id : t.k;
+        to.push(Piece { k, text[from..t.end], fls, lines, gap });
+        (at, lines, gap) = (t.end, 0, 0);
+    }
+    ret to;
+}
+
+fun opens(k: Tok): bool => k == Tok.LParen || k == Tok.LBrack || k == Tok.LBrace;
+fun closes(k: Tok): bool => k == Tok.RParen || k == Tok.RBrack || k == Tok.RBrace;
+// Whether an expression can end with it.
+fun is_value(k: Tok): bool => jmp k { .Id | .Int | .Num | .Str | .Tru | .Fls | .Nul | .RParen | .RBrack | .RBrace => tru, _ => fls };
+// Always between two things.
+fun joins(k: Tok): bool => jmp k {
+    .Plus | .Star | .Slash | .Percent | .IDiv | .PlusW | .MinusW | .StarW | .Amp | .Caret | .Shl | .Shr | .AndAnd | .OrOr
+        | .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge | .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .IDivEq
+        | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq | .Arrow => tru,
+    _ => fls,
+};
+
+// What an open bracket, or the whole file, knows about what is in it.
+stu Frame {
+    k: Tok,
+    // How far the line with the bracket is indented.
+    indent: int,
+    // No spaces inside: `{str: int}`.
+    tight: bool,
+    // Questions that still wait for their `:`.
+    asks: int,
+    // Between the bars of `|x|`.
+    bars: bool,
+}
+// What the last piece was, apart from its kind.
+enm Role { Plain, Sign, Ask, Type, Else, Bar, Bars }
+
+pub fun format(src: Lex.Source): str {
+    let to: []u8;
+    let open = [Frame { Tok.LBrace, -4 }];
+    let indent = 0;
+    // The last piece that was no comment, and whether a value could end there.
+    let last = Tok.Eof;
+    let value = fls;
+    let role = Role.Plain;
+    let before = Tok.Eof;
+    let all = cut(src);
+    lop |p, i| all {
+        let f = open.last();
+        let k = p.k;
+        // Which of its meanings a sign has here.
+        let now = Role.Plain;
+        jmp k {
+            .Minus | .Tilde | .Bang => { if !value { now = Role.Sign; } }
+            .Quest => {
+                now = value && (p.gap > 0 || last != Tok.RBrack) ? Role.Ask : Role.Type;
+                if now == Role.Ask { f.asks += 1; }
+            }
+            .QQ => { if !value { now = Role.Type; } }
+            .Colon => { if f.asks > 0 { f.asks -= 1; now = Role.Else; } }
+            .Pipe => {
+                if f.bars { f.bars = fls; now = Role.Bars; } lf !value { f.bars = tru; now = Role.Bar; }
+            }
+            _ => {}
+        }
+        if p.note { now = Role.Plain; }
+        // A `{` behind `[2]str` or `[]` goes on with that.
+        let typed = i > 1 && all[i - 1].gap == 0 && (all[i - 2].k == Tok.RBrack || last == Tok.RBrack && all[i - 2].k == Tok.LBrack);
+        if p.lines > 0 || i == 0 {
+            if i > 0 { to.push('\n'); }
+            if p.lines > 1 && i > 0 && !opens(before) && !closes(k) { to.push('\n'); }
+            indent = f.indent + (closes(k) ? 0 : 4);
+            if f.k == Tok.LBrace && !p.note && !closes(k) && !starts(last, k) { indent += 4; }
+            to.append(" ".times(indent.max(0)));
+        } lf p.note { to.append(" ".times(p.gap.max(1))); }
+        lf before == Tok.Eof ? p.gap > 0 : space(last, value, role, now, f, p, typed) { to.push(' '); }
+        to.append(p.text);
+        before = p.note ? Tok.Eof : k;
+        if p.note { skp; }
+        if opens(k) {
+            let next = i + 1 < all.len ? all[i + 1] : p;
+            let block = value && !typed || is_word(last) && !value || last == Tok.Arrow || last == Tok.Bang;
+            open.push(Frame { k: k, indent: indent, tight: next.lines == 0 && next.gap == 0 && !(block && next.k != Tok.RBrace) });
+        } lf closes(k) && open.len > 1 { open.pop(); }
+        value = is_value(k) || k == Tok.Bang && now == Role.Plain || now == Role.Bars;
+        // The step of `0..9 by -1`, unless `by` is a variable.
+        if p.text == "by" && i + 2 < all.len && all[i + 1].gap > 0 && all[i + 2].gap == 0 { value = fls; }
+        role = now;
+        last = k;
+    }
+    to.push('\n');
+    ret str(to);
+}
+fun is_word(k: Tok): bool => int(k) >= int(Tok.Id) && int(k) <= int(Tok.Fin);
+// Whether a line that begins with `k` is something new, or goes on with what
+// ended with `last`.
+fun starts(last: Tok, k: Tok): bool => jmp last {
+    .RBrace => !joins(k) && k != Tok.QQ && k != Tok.Quest && k != Tok.Colon,
+    .Eof | .Semi | .Comma | .LBrace => tru,
+    _ => fls,
+};
+// Whether there is a space in front of `p`, which has the role `now`. `role`
+// and `value` are about the piece before it, and `typed` says that this was a
+// type. What nothing tells stays the way it was.
+fun space(last: Tok, value: bool, role: Role, now: Role, f: Frame, p: Piece, typed: bool): bool {
+    let k = p.k;
+    let was = p.gap > 0;
+    if k == Tok.Comma || k == Tok.Semi || k == Tok.RParen || k == Tok.RBrack || last == Tok.LParen || last == Tok.LBrack { ret fls; }
+    if last == Tok.LBrace || k == Tok.RBrace { ret last == Tok.LBrace && k == Tok.RBrace ? was : !f.tight; }
+    if last == Tok.Comma || last == Tok.Semi { ret tru; }
+    if last == Tok.Dot || last == Tok.At || last == Tok.DotDot || last == Tok.DotDotEq || k == Tok.DotDot || k == Tok.DotDotEq { ret fls; }
+    jmp role {
+        .Sign => { ret k == Tok.LBrace || joins(k); }
+        .Type | .Bar => { ret fls; }
+        .Ask | .Else => { ret tru; }
+        // The bars behind `if` and `lop`, or a copy.
+        .Bars => { ret k == Tok.Dot ? fls : k == Tok.LBrack || k == Tok.LParen ? was : tru; }
+        _ => {}
+    }
+    jmp now {
+        .Ask | .Else => { ret tru; }
+        .Bars => { ret fls; }
+        .Bar | .Sign | .Type => { ret was || is_word(last) || joins(last) || last == Tok.Colon; }
+        _ => {}
+    }
+    if k == Tok.Colon || k == Tok.Bang { ret fls; }
+    if joins(k) || joins(last) || k == Tok.Minus || last == Tok.Minus || k == Tok.QQ || last == Tok.QQ || k == Tok.Pipe || last == Tok.Pipe || last == Tok.Colon { ret tru; }
+    if k == Tok.Dot { ret value && last != Tok.RBrace ? fls : was; }
+    if k == Tok.LBrace { ret was || !typed && (value || is_word(last)); }
+    ret was || is_word(k) && (last == Tok.RParen || last == Tok.RBrace);
+}
+
+stu Job { src: Lex.Source, text: str }
+ext fun try_format(f: fun(Job, ?int, ?int), j: Job, x: ?int, y: ?int): bool;
+fun do_format(j: Job, x: ?int, y: ?int) {
+    Parse.parse(j.src);
+    j.text = format(j.src);
+}
+// The text of a file in good order, or nul after a mistake, which is in
+// `Lex.diags` then.
+pub fun run(path: str, text: str): ?str {
+    let j = Job { Lex.Source { path, text }, "" };
+    if !try_format(do_format, j, nul, nul) { ret nul; }
+    let a = Lex.scan(j.src);
+    let b = Lex.scan(Lex.Source { path, j.text });
+    lop |t, i| a { if i >= b.len || b[i].k != t.k || j.text[b[i].pos..b[i].end] != text[t.pos..t.end] { panic("compiler bug: `o5s fmt` would change what `{path}` means"); } }
+    ret j.text;
+}

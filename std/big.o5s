@@ -1,0 +1,277 @@
+// Whole numbers of any size: `Big.of(2).pow(200) + 1`. They never change; each
+// operation gives a new one. The other side may be an `int`.
+
+// Nine digits in each element, the lowest first and none above that is 0.
+con Base = 1000000000;
+
+pub stu Int {
+    d: []int,
+    minus: bool,
+
+    show(): str {
+        if slf.d.len == 0 { ret "0"; }
+        let to: []str;
+        if slf.minus { to.push("-"); }
+        to.push(str(slf.d.last()));
+        lop |i| slf.d.len - 2..=0 by -1 { to.push("{slf.d[i]:09}"); }
+        ret to.join("");
+    }
+    // Less than 0 when it is smaller than `o`, 0 when both are the same.
+    cmp(o): int => compare(slf, o.big()),
+    same(o): bool => compare(slf, o.big()) == 0,
+    sign(): int => slf.d.len == 0 ? 0 : slf.minus ? -1 : 1,
+    is_odd(): bool => slf.d.len > 0 && slf.d[0] & 1 == 1,
+
+    neg(): Int => made(slf.d, !slf.minus),
+    abs(): Int => slf.minus ? made(slf.d, fls) : slf,
+    add(o): Int => sum(slf, o.big(), fls),
+    sub(o): Int => sum(slf, o.big(), tru),
+    mul(o): Int { let b = o.big(); ret made(product(slf.d, b.d), slf.minus != b.minus); }
+    // Whole division, rounded towards zero, and what is left. Dividing by zero
+    // fails.
+    div(o): Int => slf.div_rem(o).0,
+    rem(o): Int => slf.div_rem(o).1,
+    div_rem(o): (Int, Int) {
+        let b = o.big();
+        if b.d.len == 0 { panic("division by zero"); }
+        let r = divide(slf.d, b.d);
+        ret (made(r[0], slf.minus != b.minus), made(r[1], slf.minus));
+    }
+    // The remainder that is never negative.
+    mod(o): Int { let b = o.big(); let r = slf.rem(b); ret r.minus ? r + b.abs() : r; }
+
+    pow(n: int): Int {
+        if n < 0 { panic("a whole number to the power of {n}"); }
+        let v = of(1);
+        let x = slf;
+        let left = n;
+        lop left > 0 {
+            if left & 1 == 1 { v *= x; }
+            left = left >> 1;
+            if left > 0 { x *= x; }
+        }
+        ret v;
+    }
+    // The power divided by `m`: what is left.
+    pow_mod(n, m): Int {
+        let by = m.big();
+        let left = n.big();
+        if left.minus { panic("a whole number to the power of {left}"); }
+        let v = of(1).mod(by);
+        let x = slf.mod(by);
+        lop left.d.len > 0 {
+            if left.is_odd() { v = (v * x).mod(by); }
+            left = left / 2;
+            if left.d.len > 0 { x = (x * x).mod(by); }
+        }
+        ret v;
+    }
+    // The whole part of the square root.
+    sqrt(): Int {
+        if slf.minus { panic("the square root of {slf}"); }
+        if slf.d.len == 0 { ret slf; }
+        // From above, each step has twice as many digits right.
+        let x = of(10).pow((slf.show().len + 1) ~/ 2);
+        lop {
+            let y = (x + slf / x) / 2;
+            if y >= x { ret x; }
+            x = y;
+        }
+    }
+    gcd(o): Int {
+        let a = slf.abs();
+        let b = o.big().abs();
+        lop b.d.len > 0 { let r = a % b; a = b; b = r; }
+        ret a;
+    }
+
+    // As an `int`, or nul when it does not fit.
+    int(): ?int => slf.show().int(),
+    num(): num {
+        let v = 0.0;
+        lop |i| slf.d.len - 1..=0 by -1 { v = v * Base + slf.d[i]; }
+        ret slf.minus ? -v : v;
+    }
+    digits(): int => slf.abs().show().len
+}
+
+pub fun of(x: int): Int {
+    let d: []int;
+    let left = x;
+    // The smallest `int` has no positive one.
+    lop left != 0 { d.push((left % Base).abs()); left = left ~/ Base; }
+    ret Int { d, x < 0 };
+}
+// nul when the text is no whole number. `_` may stand between the digits.
+pub fun parse(text: str): ?Int {
+    let s = text.trim().replace("_", "");
+    let minus = s.starts("-");
+    if minus || s.starts("+") { s = s[1..]; }
+    if s == "" || !s.bytes().all(fun(c) => c >= '0' && c <= '9') { ret nul; }
+    let d: []int;
+    let to = s.len;
+    lop to > 0 {
+        d.push(s[(to - 9).max(0)..to].int()!);
+        to -= 9;
+    }
+    ret made(d, minus);
+}
+// 1 * 2 * ... * n.
+pub fun factorial(n: int): Int => range(2, n);
+fun range(a: int, b: int): Int {
+    if a > b { ret of(1); }
+    if a == b { ret of(a); }
+    // Factors of the same size are faster than one that grows.
+    let mid = (a + b) ~/ 2;
+    ret range(a, mid) * range(mid + 1, b);
+}
+
+fun int.big(): Int => of(slf);
+fun Int.big(): Int => slf;
+// JSON has no limit for its numbers.
+fun Int.put_json(to: []u8) { to.append(slf.show()); }
+
+// ---- The work ----
+
+fun made(d: []int, minus: bool): Int {
+    lop d.len > 0 && d.last() == 0 { d.pop(); }
+    ret Int { d, minus && d.len > 0 };
+}
+fun compare(a: Int, b: Int): int {
+    if a.minus != b.minus { ret a.minus ? -1 : 1; }
+    let c = compare_digits(a.d, b.d);
+    ret a.minus ? -c : c;
+}
+fun compare_digits(a: []int, b: []int): int {
+    if a.len != b.len { ret (a.len - b.len).sign(); }
+    lop |i| a.len - 1..=0 by -1 { if a[i] != b[i] { ret (a[i] - b[i]).sign(); } }
+    ret 0;
+}
+fun sum(a: Int, b: Int, flip: bool): Int {
+    let minus = b.minus != flip;
+    if a.minus == minus { ret made(more(a.d, b.d), minus); }
+    ret compare_digits(a.d, b.d) >= 0 ? made(less(a.d, b.d), a.minus) : made(less(b.d, a.d), minus);
+}
+fun more(a: []int, b: []int): []int {
+    let to: []int;
+    let c = 0;
+    lop |i| a.len.max(b.len) {
+        c += (i < a.len ? a[i] : 0) + (i < b.len ? b[i] : 0);
+        to.push(c % Base);
+        c = c ~/ Base;
+    }
+    if c > 0 { to.push(c); }
+    ret to;
+}
+// `a` has to be the larger one.
+fun less(a: []int, b: []int): []int {
+    let to = a[..];
+    let c = 0;
+    lop |x, i| a {
+        if i >= b.len && c == 0 { out; }
+        let v = x - c - (i < b.len ? b[i] : 0);
+        c = v < 0 ? 1 : 0;
+        to[i] = v < 0 ? v + Base : v;
+    }
+    ret to;
+}
+fun product(a: []int, b: []int): []int {
+    let to: []int;
+    if a.len == 0 || b.len == 0 { ret to; }
+    if a.len.min(b.len) >= 48 { ret halves(a, b); }
+    to.resize(a.len + b.len, 0);
+    lop |x, i| a {
+        let c = 0;
+        lop |y, k| b {
+            let v = to[i + k] + x * y + c;
+            c = v ~/ Base;
+            to[i + k] = v - c * Base;
+        }
+        to[i + b.len] = c;
+    }
+    ret to;
+}
+// Karatsuba: three products of half the size instead of four.
+fun halves(a: []int, b: []int): []int {
+    let n = (a.len.max(b.len) + 1) ~/ 2;
+    let al = trimmed(a.take(n));
+    let ah = a.drop(n);
+    let bl = trimmed(b.take(n));
+    let bh = b.drop(n);
+    let low = product(al, bl);
+    let high = product(ah, bh);
+    let both = product(more(al, ah), more(bl, bh));
+    let to: []int;
+    to.resize(a.len + b.len + 1, 0);
+    put(to, low, 0, 1);
+    put(to, high, 2 * n, 1);
+    put(to, both, n, 1);
+    put(to, low, n, -1);
+    put(to, high, n, -1);
+    // Only now each element gets back to nine digits.
+    let c = 0;
+    lop |x, i| to {
+        let v = x + c;
+        let r = v.mod(Base);
+        c = (v - r) ~/ Base;
+        to[i] = r;
+    }
+    ret trimmed(to);
+}
+fun put(to: []int, x: []int, at: int, times: int) { lop |v, i| x { to[at + i] += v * times; } }
+fun trimmed(d: []int): []int { lop d.len > 0 && d.last() == 0 { d.pop(); } ret d; }
+
+// Division as on paper, with nine digits at a time.
+fun divide(a: []int, b: []int): [][]int {
+    if compare_digits(a, b) < 0 { ret [[], a]; }
+    let q: []int;
+    q.resize(a.len, 0);
+    if b.len == 1 {
+        let r = 0;
+        lop |i| a.len - 1..=0 by -1 {
+            let v = r * Base + a[i];
+            q[i] = v ~/ b[0];
+            r = v % b[0];
+        }
+        ret [q, [r]];
+    }
+    // With a large first digit the guess below is wrong by at most 2.
+    let k = Base ~/ (b.last() + 1);
+    let r = product(a, [k]);
+    let d = trimmed(product(b, [k]));
+    lop r.len < a.len + 1 { r.push(0); }
+    let top = d.last();
+    let next = d[d.len - 2];
+    lop |i| a.len - b.len..=0 by -1 {
+        let v = r[i + d.len] * Base + r[i + d.len - 1];
+        let g = v ~/ top;
+        let rest = v % top;
+        lop g >= Base || g * next > rest * Base + r[i + d.len - 2] {
+            g -= 1;
+            rest += top;
+            if rest >= Base { out; }
+        }
+        if g == 0 { skp; }
+        let c = 0;
+        lop |x, j| d {
+            let w = r[i + j] - g * x + c;
+            let u = w.mod(Base);
+            c = (w - u) ~/ Base;
+            r[i + j] = u;
+        }
+        r[i + d.len] += c;
+        if r[i + d.len] < 0 {
+            // One too much: give it back.
+            g -= 1;
+            c = 0;
+            lop |x, j| d {
+                let w = r[i + j] + x + c;
+                c = w >= Base ? 1 : 0;
+                r[i + j] = w >= Base ? w - Base : w;
+            }
+            r[i + d.len] += c;
+        }
+        q[i] = g;
+    }
+    ret [q, divide(trimmed(r), [k])[0]];
+}

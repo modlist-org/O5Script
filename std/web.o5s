@@ -1,0 +1,430 @@
+// The web: asking servers, and being one.
+//
+//   let r = Web.get("https://example.com/") ?? panic(Web.why());
+//   Io.out("{r.status} {r.body.len}");
+//
+//   Web.serve("localhost", 8080, fun(r) => jmp r.path() {
+//       "/" => Web.page("<h1>Hello</h1>"),
+//       "/time" => Web.json(Tim.now()),
+//       _ => Web.fail(404),
+//   });
+//
+// `http://` works by itself. For `https://` the program `curl` does the work,
+// which every current system has.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Pth = @("std.pth");
+con Net = @("std.net");
+con Url = @("std.url");
+con Enc = @("std.enc");
+con Jsn = @("std.jsn");
+con Tim = @("std.tim");
+con Tsk = @("std.tsk");
+
+// ---- What goes there and back ----
+
+pub stu Request {
+    method: str = "GET",
+    // The whole address. In a server it starts with the path.
+    url: str,
+    // The names are in small letters: "content-type".
+    headers: {str: str},
+    body: str,
+    // In a server, the address of the one who asks.
+    peer: str,
+    // For asking: how long to wait for an answer, how large it may be, and how
+    // often it may point somewhere else.
+    seconds: num = 30.0,
+    most: int = 1000000000,
+    jumps: int = 10,
+
+    // The path without what follows a `?`, and with `%20` as a space.
+    path(): str {
+        let (p, _) = slf.url.split_once("?") ?? (slf.url, "");
+        ret Enc.unpercent(p) ?? "/";
+    }
+    // What follows the `?`: "a=1&b=2" as a map.
+    query(): {str: str} => pairs((slf.url.split_once("?") ?? ret {}).1),
+    // The fields of a form that was sent.
+    form(): {str: str} => pairs(slf.body),
+    cookies(): {str: str} {
+        let to: {str: str};
+        lop |c| (slf.headers.get("cookie") ?? "").split(";") {
+            let (k, v) = c.split_once("=") ?? skp;
+            to[k.trim()] = v.trim();
+        }
+        ret to;
+    }
+}
+fun pairs(s: str): {str: str} => Url.read_query(s) ?? {};
+
+pub stu Reply {
+    status: int = 200,
+    headers: {str: str},
+    body: str,
+    // Each as the server sent it: "name=value; Path=/".
+    cookies: []str,
+
+    ok(): bool => slf.status >= 200 && slf.status < 300,
+    // Sets a header, or a cookie that only the server gets to see, and gives
+    // the reply back.
+    with(name: str, value: str): Reply { slf.headers[name.lower()] = value; ret slf; }
+    cookie(name: str, value: str): Reply { slf.cookies.push("{name}={value}; Path=/; HttpOnly; SameSite=Lax"); ret slf; }
+}
+
+asy sta reason = "";
+// Why the last thing that failed did.
+pub fun why(): str => reason;
+fun none[T](what: str): ?T { reason = what; ret nul; }
+
+con Names = {
+    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content",
+    301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect",
+    400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout",
+    409: "Conflict", 410: "Gone", 411: "Length Required", 413: "Content Too Large", 415: "Unsupported Media Type", 418: "I'm a teapot",
+    422: "Unprocessable Content", 429: "Too Many Requests", 431: "Request Header Fields Too Large",
+    500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
+};
+pub fun status_name(status: int): str => Names.get(status) ?? "Status";
+
+// Letters, digits and what else a name in a header may have.
+fun is_name(s: str): bool => s != "" && s.bytes().all(fun(c) => c > ' ' && c < 127 && !"()<>@,;:\\\"/[]?=\{\}".has(str([c])));
+fun one_line(s: str): bool => s.bytes().all(fun(c) => c >= ' ' && c != 127 || c == '\t');
+
+// "Name: value" into the headers. `fls` when it is something else.
+fun add_header(l: str, to: {str: str}, cookies: []str): bool {
+    let (k, v) = l.split_once(":") ?? ret fls;
+    if !is_name(k) { ret fls; }
+    k = k.lower();
+    v = v.trim();
+    if k == "set-cookie" { cookies.push(v); }
+    lf |old| to.get(k) { to[k] = "{old}, {v}"; }
+    el { to[k] = v; }
+    ret tru;
+}
+// The number of bytes, or -1.
+fun size_of(s: str, base: int): int => s == "" || s.len > 15 || s[0] == '-' || s[0] == '+' ? -1 : s.int(base) ?? -1;
+
+// ---- Asking ----
+
+// Whatever the server answers is a reply, a 404 too. nul when none came. Many
+// at once: `wat urls.map(fun(u) => asy Web.get(u))`.
+pub fun get(url: str, headers: {str: str} = {}, seconds: num = 30.0): ?Reply => send(Request { url: url, headers: headers, seconds: seconds });
+// Sends something: `post(url, Jsn.text(x), "application/json")`.
+pub fun post(url: str, body: str, type: str = "text/plain; charset=utf-8", headers: {str: str} = {}, seconds: num = 30.0): ?Reply {
+    let all = { "content-type": type };
+    all.merge(headers);
+    ret send(Request { method: "POST", url: url, headers: all, body: body, seconds: seconds });
+}
+pub fun send(r: Request): ?Reply {
+    let u = Url.parse(r.url) ?? ret none("`{r.url}` is no address");
+    let ask = Request { method: r.method, body: r.body, seconds: r.seconds, most: r.most };
+    lop |k, v| r.headers { ask.headers[k.lower()] = v; }
+    if !ask.headers.has("user-agent") { ask.headers["user-agent"] = "o5s"; }
+    lop |k, v| ask.headers { if !is_name(k) || !one_line(v) { ret none("the header `{k}` has signs that are not allowed"); } }
+    if !is_name(ask.method) { ret none("`{ask.method}` is no method"); }
+    let left = r.jumps;
+    lop {
+        ask.url = u.target();
+        if u.user != "" && !ask.headers.has("authorization") {
+            ask.headers["authorization"] = "Basic " + Enc.base64(Enc.unpercent(u.user) ?? u.user);
+        }
+        let got: ?Reply = jmp u.scheme {
+            "http" => by_socket(ask, u),
+            "https" => by_curl(ask, u),
+            _ => none("`{r.url}` starts with neither http:// nor https://"),
+        };
+        let a = got ?? ret nul;
+        let link = a.headers.get("location") ?? ret a;
+        if left == 0 || ![301, 302, 303, 307, 308].has(a.status) { ret a; }
+        left -= 1;
+        let to = Url.join(u, link) ?? ret a;
+        if to.scheme != u.scheme || to.host != u.host || to.dial_port() != u.dial_port() {
+            // Secrets are only for the server they were meant for.
+            ask.headers.del("authorization");
+            ask.headers.del("cookie");
+        }
+        if a.status == 303 && ask.method != "HEAD" || a.status < 303 && ask.method == "POST" {
+            ask.method = "GET";
+            ask.body = "";
+            ask.headers.del("content-type");
+        }
+        u = to;
+    }
+}
+
+fun by_socket(r: Request, u: Url.Url): ?Reply {
+    let host = u.host.strip_start("[").strip_end("]");
+    let c = Net.dial(host, u.dial_port(), r.seconds) ?? ret none("no connection to `{u.host}`: {Net.why()}");
+    c.limit(r.seconds);
+    let to: []u8;
+    to.append("{r.method} {r.url} HTTP/1.1\r\nhost: {u.host}{u.port == 0 ? "" : ":{u.port}"}\r\nconnection: close\r\n");
+    lop |k, v| r.headers { if k != "host" && k != "connection" && k != "content-length" { to.append("{k}: {v}\r\n"); } }
+    if r.body != "" || r.method == "POST" || r.method == "PUT" { to.append("content-length: {r.body.len}\r\n"); }
+    to.append("\r\n");
+    to.append(r.body);
+    // A server may refuse before it has everything, and say why.
+    let sent = c.write(str(to));
+    let bad = Net.why();
+    let a = answer(c, r);
+    c.close();
+    ret a != nul || sent ? a : none("sending to `{u.host}` failed: {bad}");
+}
+fun early[T](c: Net.Conn): ?T => none(c.bad == "" ? "the answer ended too early" : "the answer did not arrive: {c.bad}");
+fun answer(c: Net.Conn, r: Request): ?Reply {
+    let a = Reply { };
+    lop {
+        let l = c.line() ?? ret early(c);
+        a.status = l.starts("HTTP/") ? status_of(l) : 0;
+        if a.status < 100 { ret none("this is no web server"); }
+        let n = 0;
+        lop {
+            let h = c.line() ?? ret early(c);
+            if h == "" { out; }
+            n += 1;
+            if n > 1000 { ret none("the answer has too many headers"); }
+            add_header(h, a.headers, a.cookies);
+        }
+        // 100 to 199 only say that more will come.
+        if a.status >= 200 { out; }
+        a.headers.clear();
+    }
+    if r.method == "HEAD" || a.status == 204 || a.status == 304 { ret a; }
+    let long = a.headers.get("content-length");
+    let in_parts = (a.headers.get("transfer-encoding") ?? "").lower().ends("chunked");
+    if in_parts || long != nul {
+        let (body, bad) = in_parts ? parts(c, r.most) : whole(c, size_of(long!, 10), r.most);
+        if bad == Gone { ret early(c); }
+        if bad != 0 { ret none(bad == 413 ? "the answer is too large" : "the answer is damaged"); }
+        a.body = body;
+        ret a;
+    }
+    let to: []u8;
+    lop {
+        to.append(c.read() ?? out);
+        if to.len > r.most { ret none("the answer is too large"); }
+    }
+    if c.bad != "" { ret early(c); }
+    a.body = str(to);
+    ret a;
+}
+// A body of `n` bytes, and what is wrong with it: 0, the status that a server
+// has for that, or that the other side is gone.
+con Gone = 1;
+fun whole(c: Net.Conn, n: int, most: int): (str, int) {
+    if n < 0 || n > most { ret ("", n < 0 ? 400 : 413); }
+    if |s| c.take(n) { ret (s, 0); }
+    ret ("", Gone);
+}
+// The same for one that comes in parts, each after a line with its length.
+fun parts(c: Net.Conn, most: int): (str, int) {
+    let to: []u8;
+    lop {
+        let l = c.line(1000) ?? ret ("", c.bad.has("bytes") ? 400 : Gone);
+        let n = size_of((l.split_once(";") ?? (l, "")).0.trim(), 16);
+        if n < 0 { ret ("", 400); }
+        if to.len + n > most { ret ("", 413); }
+        if n == 0 { out; }
+        to.append(c.take(n) ?? ret ("", Gone));
+        if (c.line(1000) ?? "?") != "" { ret ("", 400); }
+    }
+    // More headers may follow, up to an empty line.
+    lop 100 { if (c.line(10000) ?? ret ("", Gone)) == "" { ret (str(to), 0); } }
+    ret ("", 400);
+}
+// The number in "HTTP/1.1 200 OK", or 0.
+fun status_of(l: str): int => (l.words().get(1) ?? "").int() ?? 0;
+
+// What to do is in a file, so that neither a shell nor the list of processes
+// gets to see it.
+fun by_curl(r: Request, u: Url.Url): ?Reply {
+    let dir = Fs.temp_dir("o5s-web") ?? ret none("no place for the answer: {Fs.why()}");
+    let a = curl(r, u, dir);
+    Fs.remove_all(dir);
+    ret a;
+}
+fun curl(r: Request, u: Url.Url, dir: str): ?Reply {
+    let to = ["silent", "show-error", "globoff", "proto = \"=https\"", "max-time = {r.seconds}", "max-filesize = {r.most}"];
+    let at = "https://{u.host}{u.port == 0 ? "" : ":{u.port}"}{r.url}";
+    lop |(k, v)| [("url", at), ("output", dir + "/body"), ("dump-header", dir + "/head"), ("stderr", dir + "/bad")] { to.push("{k} = {quoted(v)}"); }
+    if r.method == "HEAD" { to.push("head"); } el { to.push("request = {quoted(r.method)}"); }
+    lop |k, v| r.headers { if k != "content-length" { to.push("header = {quoted(v == "" ? "{k};" : "{k}: {v}")}"); } }
+    if r.body != "" {
+        if !r.headers.has("content-type") { to.push("header = \"content-type: application/octet-stream\""); }
+        to.push("data-binary = {quoted("@{dir}/data")}");
+        if !Fs.write(dir + "/data", r.body) { ret none("no place for the question: {Fs.why()}"); }
+    }
+    if !Fs.write(dir + "/ask", to.join("\n") + "\n") { ret none("no place for the question: {Fs.why()}"); }
+    let p = Os.start(["curl", "-q", "-K", dir + "/ask"]) ?? ret none("https:// needs the program `curl`: {Os.why()}");
+    let code = p.wait();
+    let head = Fs.read(dir + "/head") ?? "";
+    if code != 0 || head == "" {
+        let text = (Fs.read(dir + "/bad") ?? "").trim();
+        // The first line says it; more explains it at length.
+        text = text.split("\n")[0];
+        ret none(text == "" ? (code == 127 ? "https:// needs the program `curl`" : "curl failed with the code {code}") : (text.split_once(") ") ?? ("", text)).1);
+    }
+    // The last block counts: a proxy or "100 Continue" may come first.
+    let lines = head.replace("\r", "").trim().split("\n\n").last().split("\n");
+    let a = Reply { status: status_of(lines[0]), body: Fs.read(dir + "/body") ?? "" };
+    lop |l| lines[1..] { add_header(l, a.headers, a.cookies); }
+    ret a;
+}
+fun quoted(s: str): str => "\"{s.replace("\\", "\\\\").replace("\"", "\\\"")}\"";
+
+// ---- Answering ----
+
+pub fun text(s: str, status: int = 200): Reply => typed("text/plain; charset=utf-8", s, status);
+pub fun page(html: str, status: int = 200): Reply => typed("text/html; charset=utf-8", html, status);
+// Any value as JSON.
+pub fun json(x, status: int = 200): Reply => typed("application/json", Jsn.text(x), status);
+pub fun typed(type: str, body: str, status: int = 200): Reply => Reply { status: status, headers: { "content-type": type }, body: body };
+// Only a status with its name: `fail(404)`.
+pub fun fail(status: int): Reply => text("{status} {status_name(status)}\n", status);
+// Sends the browser to another address.
+pub fun go(url: str): Reply => Reply { status: 303, headers: { "location": url } };
+
+con Types = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".md": "text/markdown; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8", ".xml": "application/xml", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".ico": "image/x-icon", ".wasm": "application/wasm", ".pdf": "application/pdf",
+    ".zip": "application/zip", ".gz": "application/gzip", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".mp4": "video/mp4",
+    ".webm": "video/webm", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+};
+// The type for the name of a file.
+pub fun type_of(name: str): str => Types.get(Pth.ext(name).lower()) ?? "application/octet-stream";
+// A file of a directory, by the path that was asked for: `file("www", r.path())`.
+// For a directory that is its `index.html`. Nothing outside of `dir` can be
+// reached this way, nor names that start with a dot.
+pub fun file(dir: str, path: str): Reply {
+    let p = Pth.clean("/" + path);
+    if path.has("\0") || p.has("/.") || p.has(":") { ret fail(404); }
+    let at = Pth.clean("{dir}/{p}");
+    if Fs.is_dir(at) { at += "/index.html"; }
+    if !Fs.is_file(at) { ret fail(404); }
+    ret typed(type_of(at), Fs.read(at) ?? ret fail(403));
+}
+
+pub stu Server {
+    s: Net.Server,
+    // The port where it can be found.
+    port: int,
+    // The largest body of a request, and after how many quiet seconds a
+    // connection ends.
+    most: int = 10000000,
+    idle: num = 60.0,
+
+    // Answers everyone with what `f` makes of the request, for ever. Each
+    // visitor has a task, so a slow one holds up nobody. `f` gets copies of the
+    // globals and of what it took along; what all visitors share goes into a
+    // `Tsk.cell` or a `Tsk.Count`. When `f` fails, that visitor gets a 500 and
+    // the reason is written to stderr.
+    //
+    // To end it: `let t = asy s.run(f); ... t.stop();`.
+    run(f: fun(Request): Reply): ! {
+        lop {
+            // There may be too many visitors at the moment.
+            let c = slf.s.accept() ?? { Tim.sleep(0.1); skp; };
+            asy visit(c, f, slf.most, slf.idle);
+        }
+    }
+    close() { slf.s.close(); }
+}
+fun visit(c: Net.Conn, f: fun(Request): Reply, most: int, idle: num) {
+    let t = asy talk(c, f, most, idle);
+    if !t.ok() {
+        Io.err("web: {t.why()}");
+        write(c, "GET", fail(500), fls);
+    }
+    // Closing at once could take the answer away again while the other side is
+    // still sending.
+    c.done();
+    c.limit(2);
+    let until = Io.clock() + 5;
+    lop Io.clock() < until { mem { if c.read() == nul { out; } } }
+    c.close();
+}
+// Answers one visitor after the other request, as long as there are any.
+fun talk(c: Net.Conn, f: fun(Request): Reply, most: int, idle: num) {
+    c.limit(idle);
+    let more = tru;
+    lop more {
+        mem {
+            let r = Request { };
+            let (bad, keep) = hear(c, r, most);
+            more = keep && bad == 0;
+            if bad != Gone { more = write(c, r.method, bad == 0 ? f(r) : fail(bad), more) && more; }
+        }
+    }
+}
+// Reads a request into `r`. Gives 0 or what is wrong with it, and whether
+// another one may follow.
+fun hear(c: Net.Conn, r: Request, most: int): (int, bool) {
+    let lines: []str;
+    let room = 65536;
+    lop {
+        let l = c.line(room) ?? ret (c.bad.has("bytes") ? 431 : Gone, fls);
+        room -= l.len + 1;
+        // Some send an empty line after a body.
+        if l != "" { lines.push(l); } lf lines.len > 0 { out; }
+    }
+    let w = lines[0].split(" ");
+    if w.len != 3 || !is_name(w[0]) || !w[2].starts("HTTP/1.") || !one_line(w[1]) { ret (400, fls); }
+    r.method = w[0];
+    r.url = w[1];
+    r.peer = c.peer();
+    // Only a proxy needs the name of the server in there.
+    if !r.url.starts("/") && r.url != "*" {
+        let u = Url.parse(r.url) ?? ret (400, fls);
+        if u.host == "" { ret (400, fls); }
+        r.url = u.target();
+    }
+    lop |l| lines[1..] { if !one_line(l) || !add_header(l, r.headers, []) { ret (400, fls); } }
+    let long = r.headers.get("content-length");
+    let how = r.headers.get("transfer-encoding");
+    // Both at once is how one request hides in another.
+    if long != nul && how != nul { ret (400, fls); }
+    if how != nul && how!.lower() != "chunked" { ret (501, fls); }
+    if long != nul || how != nul {
+        if (r.headers.get("expect") ?? "").alike("100-continue") { c.write("HTTP/1.1 100 Continue\r\n\r\n"); }
+        let (body, bad) = how != nul ? parts(c, most) : whole(c, size_of(long!, 10), most);
+        if bad != 0 { ret (bad, fls); }
+        r.body = body;
+    }
+    let after = (r.headers.get("connection") ?? "").lower();
+    ret (0, w[2] == "HTTP/1.0" ? after.has("keep-alive") : !after.has("close"));
+}
+fun write(c: Net.Conn, method: str, r: Reply, keep: bool): bool {
+    let to: []u8;
+    to.append("HTTP/1.1 {r.status} {status_name(r.status)}\r\ndate: {Tim.utc(Tim.now()).text("%a, %d %b %Y %T GMT")}\r\n");
+    lop |n, v| r.headers {
+        // What a visitor sent may end up in here, so it stays one line.
+        if n != "content-length" && n != "connection" && is_name(n) { to.append("{n}: {flat(v)}\r\n"); }
+    }
+    lop |x| r.cookies { to.append("set-cookie: {flat(x)}\r\n"); }
+    let none = r.status < 200 || r.status == 204 || r.status == 304;
+    if !none { to.append("content-length: {r.body.len}\r\n"); }
+    to.append(keep ? "connection: keep-alive\r\n\r\n" : "connection: close\r\n\r\n");
+    if method != "HEAD" && !none { to.append(r.body); }
+    ret c.write(str(to));
+}
+fun flat(s: str): str {
+    if one_line(s) { ret s; }
+    let to = s.bytes();
+    lop |c, i| s { if c < ' ' || c == 127 { to[i] = ' '; } }
+    ret str(to);
+}
+
+// A server at a port, or nul when that is taken; 0 is any free port. With the
+// host "localhost" only this machine can reach it, with "" everyone.
+pub fun listen(host: str, port: int): ?Server {
+    let s = Net.listen(host, port) ?? ret none(Net.why());
+    ret Server { s, s.port };
+}
+// The same, and answers for ever. It only returns when that did not work.
+pub fun serve(host: str, port: int, f: fun(Request): Reply): bool {
+    let s = listen(host, port) ?? ret fls;
+    s.run(f);
+}

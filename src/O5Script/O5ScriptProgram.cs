@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,340 +9,362 @@ using O5Script.Native;
 
 namespace O5Script;
 
+/// <summary>What an `ext fun` of a script does. An exception fails the script.</summary>
+public delegate O5Value O5HostFunction(ReadOnlySpan<O5Value> args);
+
 /// <summary>
-/// A compiled script and its persistent state. Runs are serialized per program,
-/// so it is safe to share between threads.
+/// A compiled script with its globals. Every member is safe to use from any
+/// thread. Inputs belong to the program: threads that set different ones have
+/// to hold a lock from the first <see cref="SetInput(int, O5Value)"/> to the end of the call.
 /// </summary>
 public sealed unsafe class O5ScriptProgram : IDisposable {
-    // 1 while a thread is inside. See Enter.
+    // 1 while a thread is inside, and which. See Enter.
     private int _busy;
-    private long _handle;
-    private readonly string[] _hostTags;
-    private readonly string[] _tags;
-    private readonly Dictionary<string, int> _tagLookup;
-    // Last result per entry point (tags, then the main program). HUD scripts
-    // mostly return the same value every frame, so reuse its decoded text.
-    private readonly ResultMemo[] _memos;
-    private readonly O5StaticType[] _hostTypes;
-    private readonly O5StaticType[] _tagTypes;
-    // Per entry point (tags, then the main program), then per host tag.
-    private readonly bool[] _hostUse;
-    // Per entry point: the host tags a run may read. Only those are passed on.
-    private readonly int[][] _reads;
-    // Host values as the native side reads them, then 256 bytes of text per tag.
-    // Unmanaged, so nothing is pinned or copied again for an unchanged string.
-    // Allocated by the first run that needs them.
-    private O5NativeResult* _hostValues;
-    private byte* _hostText;
-    private string?[]? _hostTexts;
+    private int _owner;
+    private IntPtr _handle;
+    private readonly string _name;
+    private readonly O5Function[] _functions;
+    private readonly O5Input[] _inputs;
+    private readonly O5Function[] _hosts;
+    private readonly Dictionary<string, int> _byName = new(StringComparer.Ordinal);
+    private readonly bool[] _uses;
+    // Scripts mostly return the same value every frame, so its text is kept.
+    private readonly Memo[] _memos;
+    private readonly O5NativeValue* _values;
+    private readonly string?[] _inputTexts;
+    private readonly Buffer[] _inputBytes;
+    private Buffer _argBytes, _resultBytes;
+    // Keeps what native code points to alive.
+    private readonly O5NativeHostFunction?[] _bound;
+    private Exception? _hostError;
+    private string _error = string.Empty;
+    private int _line, _column;
 
-    private const int MaxStringBytes = 256;
-
-    private struct ResultMemo {
+    private struct Memo {
         public string? Text;
-        // The UTF-8 form of Text, or null when it came from NumBits.
+        // The UTF-8 form of Text, or null when it came from Bits.
         public byte[]? Bytes;
         public int Length;
-        public long NumBits;
+        public long Bits;
+    }
+    // Memory that native code may read: nothing has to be pinned.
+    private struct Buffer {
+        public byte* At;
+        public int Size;
+        public void Reserve(int size) {
+            if (size <= Size) return;
+            At = (byte*)(At == null ? Marshal.AllocHGlobal((IntPtr)(size * 2L)) : Marshal.ReAllocHGlobal((IntPtr)At, (IntPtr)(size * 2L)));
+            Size = size * 2;
+        }
+        public void Free() {
+            Marshal.FreeHGlobal((IntPtr)At);
+            At = null;
+            Size = 0;
+        }
     }
 
-    public IReadOnlyList<string> HostTags => _hostTags;
-    public IReadOnlyList<string> Tags => _tags;
-    /// <summary>Declared type of each host tag, by index.</summary>
-    public IReadOnlyList<O5StaticType> HostTagTypes => _hostTypes;
-    /// <summary>Result type of each tag, by index. A run that breaks it fails with <see cref="O5RunStatus.InvalidType"/>.</summary>
-    public IReadOnlyList<O5StaticType> TagTypes => _tagTypes;
-    public bool IsValid => _handle != 0;
-    /// <summary>
-    /// Outcome of the most recent run. A failed run returns NaN, "" or
-    /// <see cref="O5Value.Zero"/>, which a script can also return on success.
-    /// </summary>
+    /// <summary>The main program: what stands outside of functions. Its value is the last expression.</summary>
+    public O5Function Main => _functions[0];
+    /// <summary>The main program at 0, then every `pub fun` in the order of the script.</summary>
+    public IReadOnlyList<O5Function> Functions => _functions;
+    public IReadOnlyList<O5Input> Inputs => _inputs;
+    /// <summary>What <see cref="Bind"/> has to provide before the script calls it.</summary>
+    public IReadOnlyList<O5Function> HostFunctions => _hosts;
+    public IReadOnlyList<O5Note> Warnings { get; }
+    public bool IsValid => _handle != IntPtr.Zero;
+    /// <summary>How the last call ended.</summary>
     public O5RunStatus LastStatus { get; private set; }
+    /// <summary>Why the last failed call failed, with the place in the script.</summary>
+    public O5RunException LastError => new(_name, LastStatus, _error, _line, _column, _hostError);
 
-    internal O5ScriptProgram(long handle, ReadOnlySpan<O5StaticType> hostTypes) {
+    internal O5ScriptProgram(IntPtr handle, string name, IReadOnlyList<O5Note> warnings) {
         _handle = handle;
-
-        nuint hostCount = NativeO5Script.o5s_host_tag_count(handle);
-        _hostTags = new string[hostCount];
-        byte[] buf = new byte[256];
-        fixed (byte* pBuf = buf) {
-            for (nuint i = 0; i < hostCount; i++) {
-                nuint len = NativeO5Script.o5s_host_tag_name(handle, i, pBuf, (nuint)buf.Length);
-                _hostTags[i] = Encoding.UTF8.GetString(pBuf, (int)len);
-            }
+        _name = name;
+        Warnings = warnings;
+        _functions = new O5Function[NativeO5Script.o5s_functions(handle)];
+        for (int i = 0; i < _functions.Length; i++) {
+            string n = NativeO5Script.Text(NativeO5Script.o5s_function(handle, i, out var type, out int count));
+            var types = new O5Type[count];
+            for (int k = 0; k < count; k++) types[k] = NativeO5Script.o5s_param(handle, i, k);
+            _functions[i] = new O5Function(n, type, types);
+            _byName[n] = i;
         }
-
-        nuint tagCount = NativeO5Script.o5s_tag_count(handle);
-        _tags = new string[tagCount];
-        _tagLookup = new Dictionary<string, int>((int)tagCount, StringComparer.Ordinal);
-        fixed (byte* pBuf = buf) {
-            for (nuint i = 0; i < tagCount; i++) {
-                nuint len = NativeO5Script.o5s_tag_name(handle, i, pBuf, (nuint)buf.Length);
-                string name = Encoding.UTF8.GetString(pBuf, (int)len);
-                _tags[i] = name;
-                _tagLookup[name] = (int)i;
-            }
+        _hosts = new O5Function[NativeO5Script.o5s_hosts(handle)];
+        for (int i = 0; i < _hosts.Length; i++) {
+            string n = NativeO5Script.Text(NativeO5Script.o5s_host(handle, i, out var type, out int count));
+            var types = new O5Type[count];
+            for (int k = 0; k < count; k++) types[k] = NativeO5Script.o5s_host_param(handle, i, k);
+            _hosts[i] = new O5Function(n, type, types);
         }
-        _memos = new ResultMemo[tagCount + 1];
-
-        // Tags without a declared type are numbers.
-        _hostTypes = new O5StaticType[hostCount];
-        hostTypes.Slice(0, Math.Min(hostTypes.Length, _hostTypes.Length)).CopyTo(_hostTypes);
-        _tagTypes = new O5StaticType[tagCount];
-        for (int i = 0; i < _tagTypes.Length; i++) {
-            _tagTypes[i] = (O5StaticType)NativeO5Script.o5s_tag_type(handle, (nuint)i);
+        _bound = new O5NativeHostFunction?[_hosts.Length];
+        _inputs = new O5Input[NativeO5Script.o5s_inputs(handle)];
+        for (int i = 0; i < _inputs.Length; i++) {
+            string n = NativeO5Script.Text(NativeO5Script.o5s_input(handle, i, out var type));
+            _inputs[i] = new O5Input(n, type);
         }
-        _hostUse = new bool[(_tags.Length + 1) * _hostTags.Length];
-        for (int i = 0; i < _hostUse.Length; i++) {
-            _hostUse[i] = NativeO5Script.o5s_tag_uses_host(handle, (nuint)(i / _hostTags.Length), (nuint)(i % _hostTags.Length)) != 0;
-        }
-        _reads = new int[_tags.Length + 1][];
-        var reads = new List<int>();
-        for (int slot = 0; slot < _reads.Length; slot++) {
-            reads.Clear();
-            for (int i = 0; i < _hostTags.Length; i++) {
-                if (UsesHost(slot, i)) reads.Add(i);
-            }
-            _reads[slot] = reads.ToArray();
-        }
+        _uses = new bool[_functions.Length * _inputs.Length];
+        for (int i = 0; i < _uses.Length; i++) _uses[i] = NativeO5Script.o5s_uses(handle, i / _inputs.Length, i % _inputs.Length) != 0;
+        _values = NativeO5Script.o5s_input_values(handle);
+        _inputTexts = new string?[_inputs.Length];
+        _inputBytes = new Buffer[_inputs.Length];
+        _memos = new Memo[_functions.Length];
     }
 
-    /// <summary>Whether running the tag may read the host tag. Values of the others can be left at their default.</summary>
-    public bool TagUsesHost(int tagIndex, int hostIndex) =>
-        (uint)tagIndex < (uint)_tags.Length && UsesHost(tagIndex, hostIndex);
+    // ---- What there is ----
 
-    /// <summary>Whether running the main program may read the host tag.</summary>
-    public bool MainUsesHost(int hostIndex) => UsesHost(MainSlot, hostIndex);
+    /// <summary>The index of a `pub fun`, or -1.</summary>
+    public int FindFunction(string name) => _byName.TryGetValue(name, out int i) ? i : -1;
+    /// <summary>The index of an input, or -1.</summary>
+    public int FindInput(string name) => Array.FindIndex(_inputs, x => x.Name == name);
+    /// <summary>Whether calling the function may read the input. If not, there is no need to work it out.</summary>
+    public bool UsesInput(int function, int input) =>
+        (uint)function < (uint)_functions.Length && (uint)input < (uint)_inputs.Length && _uses[function * _inputs.Length + input];
 
-    private bool UsesHost(int slot, int hostIndex) =>
-        (uint)hostIndex < (uint)_hostTags.Length && _hostUse[slot * _hostTags.Length + hostIndex];
+    // ---- One at a time ----
 
-    /// <summary>Instructions each later run may execute. 0 selects the built-in limit of 1,000,000, which is also the maximum.</summary>
-    public void SetStepLimit(int limit) {
-        Enter();
-        try {
-            if (_handle != 0) NativeO5Script.o5s_set_step_limit(_handle, (uint)Math.Max(0, limit));
-        } finally {
-            Exit();
-        }
-    }
-
-    // A run takes nanoseconds and never calls back into managed code, so this
-    // costs half of what Monitor does and never waits long.
+    // A run takes nanoseconds, so this costs half of what Monitor does and never
+    // waits long.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Enter() {
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) EnterContended();
+        _owner = Environment.CurrentManagedThreadId;
     }
-
     private void EnterContended() {
+        // Only this thread itself could have written its own number.
+        if (Volatile.Read(ref _owner) == Environment.CurrentManagedThreadId)
+            throw new InvalidOperationException("A host function cannot use the program that called it.");
         var wait = new SpinWait();
         do wait.SpinOnce(); while (Interlocked.CompareExchange(ref _busy, 1, 0) != 0);
     }
-
     // Reads `this` after the native call, which also holds off the finalizer: it
     // would free the program under a running call.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Exit() => Volatile.Write(ref _busy, 0);
-
-    private int MainSlot => _tags.Length;
-
-    private static bool IsString(in O5NativeResult res) => res.ValType == (byte)O5Type.Str;
-
-    private string StringOf(int slot, in O5NativeResult res) {
-        int length = (int)res.StrLen;
-        if (length == 0) return string.Empty;
-        var bytes = new ReadOnlySpan<byte>(res.StrPtr, length);
-        ref var memo = ref _memos[slot];
-        if (memo.Bytes != null && memo.Length == length && bytes.SequenceEqual(memo.Bytes.AsSpan(0, length))) return memo.Text!;
-        if (memo.Bytes == null || memo.Bytes.Length < length) memo.Bytes = new byte[Math.Min(MaxStringBytes, length * 2)];
-        bytes.CopyTo(memo.Bytes);
-        memo.Length = length;
-        return memo.Text = Encoding.UTF8.GetString(res.StrPtr, length);
+    private void Exit() {
+        _owner = 0;
+        Volatile.Write(ref _busy, 0);
     }
 
-    private string TextOf(int slot, in O5NativeResult res) {
-        if (IsString(res)) return StringOf(slot, res);
-        long bits = BitConverter.DoubleToInt64Bits(res.Num);
-        ref var memo = ref _memos[slot];
-        if (memo.Text != null && memo.Bytes == null && memo.NumBits == bits) return memo.Text;
-        memo.Bytes = null;
-        memo.NumBits = bits;
-        return memo.Text = res.Num.ToString(CultureInfo.InvariantCulture);
+    // ---- Values ----
+
+    private static void Convert(O5Type type, in O5Value value, O5NativeValue* to, string what) {
+        switch (type) {
+            case O5Type.Num when value.Type is O5Type.Num or O5Type.Int or O5Type.Bool: to->Num = value.Num; return;
+            case O5Type.Int when value.Type is O5Type.Int or O5Type.Bool: to->Int = value.Int; return;
+            // Hosts often have nothing but doubles.
+            case O5Type.Int when value.Type == O5Type.Num && value.Num == Math.Floor(value.Num) && Math.Abs(value.Num) < 9.2e18: to->Int = value.Int; return;
+            case O5Type.Bool when value.Type != O5Type.Str && value.Type != O5Type.None: to->Int = value.Bool ? 1 : 0; return;
+        }
+        throw new ArgumentException($"`{what}` is {type}, but the value is {value.Type}{(value.Type == O5Type.Num ? " " + value : "")}.");
+    }
+    private static void Encode(string text, ref Buffer buffer, int at, O5NativeValue* to) {
+        int most = text.Length * 3 + 1;
+        buffer.Reserve(at + most);
+        fixed (char* p = text) to->Length = text.Length == 0 ? 0 : Encoding.UTF8.GetBytes(p, text.Length, buffer.At + at, most);
+        to->Str = buffer.At + at;
     }
 
-    // Callers stay inside the gate until they have decoded the result: its
-    // string points into native memory that the next run overwrites.
-    private bool Run(int slot, ReadOnlySpan<double> hostVars, O5NativeResult* res) {
-        if (!CanRun(slot)) return false;
-        fixed (double* p = hostVars) {
-            return Done(slot == _tags.Length
-                ? NativeO5Script.o5s_run(_handle, p, (nuint)hostVars.Length, res)
-                : NativeO5Script.o5s_run_tag(_handle, (nuint)slot, p, (nuint)hostVars.Length, res));
+    /// <summary>Sets an input. It keeps the value until it is set again; before that it is 0, false or empty.</summary>
+    /// <exception cref="ArgumentException">The value has the wrong type.</exception>
+    public void SetInput(int index, O5Value value) {
+        if ((uint)index >= (uint)_inputs.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        var input = _inputs[index];
+        Enter();
+        try {
+            if (_handle == IntPtr.Zero) return;
+            if (input.Type == O5Type.Str && value.Str is { } text) {
+                // Most texts stay the same between frames.
+                if (_inputTexts[index] == text) return;
+                Encode(text, ref _inputBytes[index], 0, _values + index);
+                _inputTexts[index] = text;
+            } else Convert(input.Type, value, _values + index, input.Name);
+        } finally {
+            Exit();
         }
     }
-
-    private bool Run(int slot, ReadOnlySpan<O5Value> hostValues, O5NativeResult* res) {
-        if (!CanRun(slot)) return false;
-        int count = Math.Min(hostValues.Length, _hostTags.Length);
-        if (_hostValues == null) _hostValues = (O5NativeResult*)Allocate(_hostTags.Length * sizeof(O5NativeResult));
-        foreach (int i in _reads[slot]) {
-            if (i >= count) break;
-            ref readonly var value = ref hostValues[i];
-            if (value.Type == O5Type.Str) {
-                SetHostText(i, value.Str ?? string.Empty);
-            } else {
-                _hostValues[i].Num = value.Num;
-                _hostValues[i].ValType = (byte)O5Type.Num;
-            }
-        }
-        return Done(slot == _tags.Length
-            ? NativeO5Script.o5s_run_values(_handle, _hostValues, (nuint)count, res)
-            : NativeO5Script.o5s_run_tag_values(_handle, (nuint)slot, _hostValues, (nuint)count, res));
+    /// <summary>Sets an input by its name. Returns false when the script has none like that.</summary>
+    public bool SetInput(string name, O5Value value) {
+        int i = FindInput(name);
+        if (i < 0) return false;
+        SetInput(i, value);
+        return true;
     }
 
-    private bool CanRun(int slot) {
-        if (_handle != 0 && (uint)slot < (uint)_memos.Length) return true;
-        LastStatus = O5RunStatus.Invalid;
+    // ---- Calls ----
+
+    // Callers stay inside until they have decoded the result: its text is gone
+    // with the next run.
+    private bool Go(int function, ReadOnlySpan<O5Value> args, O5NativeValue* result) {
+        _hostError = null;
+        if (_handle == IntPtr.Zero || (uint)function >= (uint)_functions.Length) {
+            LastStatus = O5RunStatus.Invalid;
+            _error = _handle == IntPtr.Zero ? "the program is disposed" : "there is no such function";
+            _line = _column = 0;
+            return false;
+        }
+        var types = _functions[function].Parameters;
+        int count = types.Count;
+        if (args.Length != count) throw new ArgumentException($"`{_functions[function].Name}` takes {count} arguments, but there are {args.Length}.");
+        O5NativeValue* native = stackalloc O5NativeValue[count];
+        if (count > 0) Pass(function, args, native);
+        LastStatus = NativeO5Script.o5s_call(_handle, function, native, count, result);
+        if (LastStatus == O5RunStatus.Ok) return true;
+        _error = NativeO5Script.Text(NativeO5Script.o5s_failure(_handle, out _line, out _column));
         return false;
     }
-
-    private bool Done(int status) {
-        LastStatus = (O5RunStatus)status;
-        return status == 0;
-    }
-
-    private static void* Allocate(int bytes) {
-        // At least one byte: the pointer doubles as "allocated".
-        void* p = (void*)Marshal.AllocHGlobal(Math.Max(1, bytes));
-        new Span<byte>(p, bytes).Clear();
-        return p;
-    }
-
-    // HUD text rarely changes between frames, so an unchanged string keeps its bytes.
-    private void SetHostText(int index, string text) {
-        ref var native = ref _hostValues[index];
-        _hostTexts ??= new string?[_hostTags.Length];
-        if (!string.Equals(_hostTexts[index], text)) {
-            if (_hostText == null) _hostText = (byte*)Allocate(_hostTags.Length * MaxStringBytes);
-            byte* bytes = _hostText + index * MaxStringBytes;
-            int chars = text.Length;
-            // At least one byte per char: anything past that cannot fit.
-            if (chars > MaxStringBytes) chars = CharBoundary(text, MaxStringBytes);
-            while (Utf8Length(text, chars) > MaxStringBytes) chars = CharBoundary(text, chars - 1);
-            fixed (char* p = text) native.StrLen = chars == 0 ? 0 : (uint)Encoding.UTF8.GetBytes(p, chars, bytes, MaxStringBytes);
-            native.StrPtr = bytes;
-            _hostTexts[index] = text;
+    private void Pass(int function, ReadOnlySpan<O5Value> args, O5NativeValue* native) {
+        var types = _functions[function].Parameters;
+        // First all the room, so that no text moves afterwards.
+        int size = 0;
+        foreach (ref readonly var a in args) if (a.Str is { } s) size += s.Length * 3 + 1;
+        _argBytes.Reserve(size);
+        int at = 0;
+        for (int i = 0; i < args.Length; i++) {
+            if (types[i] == O5Type.Str && args[i].Str is { } text) {
+                Encode(text, ref _argBytes, at, native + i);
+                at += text.Length * 3 + 1;
+            } else Convert(types[i], args[i], native + i, $"{_functions[function].Name}, argument {i + 1}");
         }
-        native.ValType = (byte)O5Type.Str;
     }
 
-    private static int CharBoundary(string text, int chars) =>
-        chars > 0 && char.IsHighSurrogate(text[chars - 1]) ? chars - 1 : chars;
-
-    private static int Utf8Length(string text, int chars) {
-        fixed (char* p = text) return Encoding.UTF8.GetByteCount(p, chars);
+    private O5Value Decode(int function, in O5NativeValue v) => _functions[function].Result switch {
+        O5Type.Int => new O5Value(v.Int),
+        O5Type.Num => new O5Value(v.Num),
+        O5Type.Bool => new O5Value(v.Int != 0),
+        O5Type.Str => new O5Value(TextOf(function, v)),
+        _ => default
+    };
+    private string TextOf(int function, in O5NativeValue v) {
+        ref var memo = ref _memos[function];
+        var type = _functions[function].Result;
+        if (type != O5Type.Str) {
+            if (memo.Text != null && memo.Bits == v.Int) return memo.Text;
+            memo.Bits = v.Int;
+            return memo.Text = (type == O5Type.Num ? new O5Value(v.Num) : type == O5Type.Int ? new O5Value(v.Int) : type == O5Type.Bool ? new O5Value(v.Int != 0) : default).ToString();
+        }
+        int length = checked((int)v.Length);
+        if (length == 0) return string.Empty;
+        var bytes = new ReadOnlySpan<byte>(v.Str, length);
+        if (memo.Bytes != null && memo.Length == length && bytes.SequenceEqual(memo.Bytes.AsSpan(0, length))) return memo.Text!;
+        if (memo.Bytes == null || memo.Bytes.Length < length) memo.Bytes = new byte[length * 2];
+        bytes.CopyTo(memo.Bytes);
+        memo.Length = length;
+        return memo.Text = Encoding.UTF8.GetString(v.Str, length);
     }
 
-    private double NumAt(int slot, ReadOnlySpan<double> hostVars) {
-        O5NativeResult res;
+    /// <summary>Calls a function. Returns false when it failed; then <see cref="LastError"/> says why.</summary>
+    /// <exception cref="ArgumentException">The arguments do not fit the function.</exception>
+    public bool TryCall(int function, ReadOnlySpan<O5Value> args, out O5Value result) {
+        O5NativeValue native;
         Enter();
         try {
-            return Run(slot, hostVars, &res) ? res.Num : double.NaN;
+            bool ok = Go(function, args, &native);
+            result = ok ? Decode(function, native) : default;
+            return ok;
         } finally {
             Exit();
         }
     }
-
-    private string TextAt(int slot, ReadOnlySpan<double> hostVars) {
-        O5NativeResult res;
+    /// <summary>The same for a function without parameters.</summary>
+    public bool TryCall(int function, out O5Value result) => TryCall(function, default, out result);
+    /// <summary>Calls a function and gives its result as text, whatever its type. Does not allocate while the result stays the same.</summary>
+    public bool TryCallText(int function, ReadOnlySpan<O5Value> args, out string text) {
+        O5NativeValue native;
         Enter();
         try {
-            return Run(slot, hostVars, &res) ? TextOf(slot, res) : string.Empty;
+            bool ok = Go(function, args, &native);
+            text = ok ? TextOf(function, native) : string.Empty;
+            return ok;
         } finally {
             Exit();
         }
     }
+    public bool TryCallText(int function, out string text) => TryCallText(function, default, out text);
 
-    private O5Value ValueAt(int slot, ReadOnlySpan<double> hostVars) {
-        O5NativeResult res;
+    /// <exception cref="O5RunException">The script failed, or there is no such function.</exception>
+    /// <exception cref="ArgumentException">The arguments do not fit the function.</exception>
+    public O5Value Call(int function, ReadOnlySpan<O5Value> args = default) {
+        O5NativeValue native;
         Enter();
         try {
-            return Run(slot, hostVars, &res) ? ToValue(slot, res) : O5Value.Zero;
+            return Go(function, args, &native) ? Decode(function, native) : throw LastError;
         } finally {
             Exit();
         }
     }
+    /// <inheritdoc cref="Call(int, ReadOnlySpan{O5Value})"/>
+    public O5Value Call(string function, params O5Value[] args) {
+        int i = FindFunction(function);
+        return i >= 0 ? Call(i, args) : throw new ArgumentException($"The script has no `pub fun {function}`.");
+    }
+    /// <summary>Runs the main program.</summary>
+    /// <exception cref="O5RunException">The script failed.</exception>
+    public O5Value Run() => Call(0);
 
-    private double NumAt(int slot, ReadOnlySpan<O5Value> hostValues) {
-        O5NativeResult res;
+    // ---- Around it ----
+
+    /// <summary>Provides an `ext fun`. Returns false when the script has none like that.</summary>
+    public bool Bind(string name, O5HostFunction function) {
+        if (function == null) throw new ArgumentNullException(nameof(function));
+        int i = Array.FindIndex(_hosts, x => x.Name == name);
+        if (i < 0) return false;
+        O5NativeHostFunction native = (_, args, result) => CallHost(_hosts[i], function, args, result);
         Enter();
         try {
-            return Run(slot, hostValues, &res) ? res.Num : double.NaN;
+            if (_handle == IntPtr.Zero) return false;
+            NativeO5Script.o5s_bind(_handle, i, Marshal.GetFunctionPointerForDelegate(native), IntPtr.Zero);
+            _bound[i] = native;
+        } finally {
+            Exit();
+        }
+        return true;
+    }
+    // No exception may leave this: there is native code around it.
+    private int CallHost(O5Function f, O5HostFunction function, O5NativeValue* args, O5NativeValue* result) {
+        try {
+            var values = new O5Value[f.Parameters.Count];
+            for (int i = 0; i < values.Length; i++) {
+                values[i] = f.Parameters[i] switch {
+                    O5Type.Int => new O5Value(args[i].Int),
+                    O5Type.Num => new O5Value(args[i].Num),
+                    O5Type.Bool => new O5Value(args[i].Int != 0),
+                    _ => new O5Value(Encoding.UTF8.GetString(args[i].Str, checked((int)args[i].Length)))
+                };
+            }
+            var value = function(values);
+            if (f.Result == O5Type.Str && value.Str is { } text) Encode(text, ref _resultBytes, 0, result);
+            else if (f.Result != O5Type.None) Convert(f.Result, value, result, f.Name);
+            return 0;
+        } catch (Exception e) {
+            _hostError = e;
+            return 1;
+        }
+    }
+
+    /// <summary>How many loop rounds and calls one call may take. 100 million unless set, 0 for no limit.</summary>
+    public void SetLimit(long steps) {
+        Enter();
+        try {
+            if (_handle != IntPtr.Zero) NativeO5Script.o5s_limit(_handle, steps);
         } finally {
             Exit();
         }
     }
-
-    private string TextAt(int slot, ReadOnlySpan<O5Value> hostValues) {
-        O5NativeResult res;
+    /// <summary>The globals start over with the next call.</summary>
+    public void Reset() {
         Enter();
         try {
-            return Run(slot, hostValues, &res) ? TextOf(slot, res) : string.Empty;
+            if (_handle != IntPtr.Zero) NativeO5Script.o5s_reset(_handle);
         } finally {
             Exit();
         }
     }
-
-    private O5Value ValueAt(int slot, ReadOnlySpan<O5Value> hostValues, out O5RunStatus status) {
-        O5NativeResult res;
+    /// <summary>What the script printed since the last time, up to 64 KB.</summary>
+    public string TakeOutput() {
         Enter();
         try {
-            bool ok = Run(slot, hostValues, &res);
-            status = LastStatus;
-            return ok ? ToValue(slot, res) : O5Value.Zero;
-        } finally {
-            Exit();
-        }
-    }
-
-    private O5Value ToValue(int slot, in O5NativeResult res) =>
-        IsString(res) ? O5Value.FromStr(StringOf(slot, res)) : O5Value.FromNum(res.Num);
-
-    private int SlotOf(string tagName) => _tagLookup.TryGetValue(tagName, out int idx) ? idx : -1;
-
-    // MainSlot is a valid Run slot but not a valid tag index.
-    private int CheckTag(int tagIndex) => tagIndex < _tags.Length ? tagIndex : -1;
-
-    public double ExecuteNum(ReadOnlySpan<double> hostVars = default) => NumAt(MainSlot, hostVars);
-    public string ExecuteString(ReadOnlySpan<double> hostVars = default) => TextAt(MainSlot, hostVars);
-    public O5Value Execute(ReadOnlySpan<double> hostVars = default) => ValueAt(MainSlot, hostVars);
-
-    public double EvalTagNum(int tagIndex, ReadOnlySpan<double> hostVars = default) => NumAt(CheckTag(tagIndex), hostVars);
-    public string EvalTagString(int tagIndex, ReadOnlySpan<double> hostVars = default) => TextAt(CheckTag(tagIndex), hostVars);
-    public O5Value EvalTag(int tagIndex, ReadOnlySpan<double> hostVars = default) => ValueAt(CheckTag(tagIndex), hostVars);
-
-    public double EvalTagNum(string tagName, ReadOnlySpan<double> hostVars = default) => NumAt(SlotOf(tagName), hostVars);
-    public string EvalTagString(string tagName, ReadOnlySpan<double> hostVars = default) => TextAt(SlotOf(tagName), hostVars);
-    public O5Value EvalTag(string tagName, ReadOnlySpan<double> hostVars = default) => ValueAt(SlotOf(tagName), hostVars);
-
-    // Overloads for programs with string host tags. Strings over 256 UTF-8 bytes
-    // are cut at a character boundary.
-    public double ExecuteNum(ReadOnlySpan<O5Value> hostValues) => NumAt(MainSlot, hostValues);
-    public string ExecuteString(ReadOnlySpan<O5Value> hostValues) => TextAt(MainSlot, hostValues);
-    public O5Value Execute(ReadOnlySpan<O5Value> hostValues) => ValueAt(MainSlot, hostValues, out _);
-    /// <summary>Also returns this run's own status, which <see cref="LastStatus"/> cannot promise when threads share the program.</summary>
-    public O5Value Execute(ReadOnlySpan<O5Value> hostValues, out O5RunStatus status) => ValueAt(MainSlot, hostValues, out status);
-
-    public double EvalTagNum(int tagIndex, ReadOnlySpan<O5Value> hostValues) => NumAt(CheckTag(tagIndex), hostValues);
-    public string EvalTagString(int tagIndex, ReadOnlySpan<O5Value> hostValues) => TextAt(CheckTag(tagIndex), hostValues);
-    public O5Value EvalTag(int tagIndex, ReadOnlySpan<O5Value> hostValues) => ValueAt(CheckTag(tagIndex), hostValues, out _);
-    /// <inheritdoc cref="Execute(ReadOnlySpan{O5Value}, out O5RunStatus)"/>
-    public O5Value EvalTag(int tagIndex, ReadOnlySpan<O5Value> hostValues, out O5RunStatus status) => ValueAt(CheckTag(tagIndex), hostValues, out status);
-
-    public void ResetState() {
-        Enter();
-        try {
-            if (_handle != 0) NativeO5Script.o5s_reset_state(_handle);
+            if (_handle == IntPtr.Zero) return string.Empty;
+            byte* text = NativeO5Script.o5s_output(_handle, out long length);
+            return length == 0 ? string.Empty : Encoding.UTF8.GetString(text, (int)length);
         } finally {
             Exit();
         }
@@ -358,16 +379,14 @@ public sealed unsafe class O5ScriptProgram : IDisposable {
         }
         GC.SuppressFinalize(this);
     }
-
     ~O5ScriptProgram() => Free();
-
     private void Free() {
-        if (_handle == 0) return;
+        if (_handle == IntPtr.Zero) return;
         NativeO5Script.o5s_free(_handle);
-        _handle = 0;
-        Marshal.FreeHGlobal((IntPtr)_hostValues);
-        Marshal.FreeHGlobal((IntPtr)_hostText);
-        _hostValues = null;
-        _hostText = null;
+        _handle = IntPtr.Zero;
+        // Null when the constructor did not get that far.
+        if (_inputBytes != null) for (int i = 0; i < _inputBytes.Length; i++) _inputBytes[i].Free();
+        _argBytes.Free();
+        _resultBytes.Free();
     }
 }

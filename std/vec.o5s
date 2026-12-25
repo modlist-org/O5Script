@@ -1,0 +1,84 @@
+// Vectors with two and three parts, for places, directions and colours:
+//
+//   let p = Vec.V2 { 1, 2 } + Vec.V2 { 3, 0 } * 0.5;
+//
+// They never change; `p += v` puts a new one into `p`.
+con Mat = @("std.mat");
+
+pub stu V2 {
+    x: num, y: num,
+
+    add(o: V2): V2 => V2 { slf.x + o.x, slf.y + o.y },
+    sub(o: V2): V2 => V2 { slf.x - o.x, slf.y - o.y },
+    mul(k: num): V2 => V2 { slf.x * k, slf.y * k },
+    div(k: num): V2 => V2 { slf.x / k, slf.y / k },
+    neg(): V2 => V2 { -slf.x, -slf.y },
+    same(o: V2): bool => slf.x == o.x && slf.y == o.y,
+    // Whether both are at most `off` apart in each direction.
+    near(o: V2, off: num = 1e-9): bool => slf.x.near(o.x, off) && slf.y.near(o.y, off),
+    // Each part with its own factor.
+    scale(o: V2): V2 => V2 { slf.x * o.x, slf.y * o.y },
+
+    dot(o: V2): num => slf.x * o.x + slf.y * o.y,
+    // More than 0 when `o` is to the left, seen in the direction of this one
+    // with y going up.
+    cross(o: V2): num => slf.x * o.y - slf.y * o.x,
+    len(): num => Mat.sqrt(slf.dot(slf)),
+    // The square of the length, which is faster and enough to compare.
+    len2(): num => slf.dot(slf),
+    dist(o: V2): num => (slf - o).len(),
+    // The same direction with the length 1; a zero stays one.
+    unit(): V2 { let l = slf.len(); ret l == 0 ? slf : slf / l; }
+    lerp(o: V2, t: num): V2 => slf + (o - slf) * t,
+    // The angle from the x axis, from -pi to pi.
+    angle(): num => Mat.atan2(slf.y, slf.x),
+    turn(by: num): V2 {
+        let s = Mat.sin(by);
+        let c = Mat.cos(by);
+        ret V2 { slf.x * c - slf.y * s, slf.x * s + slf.y * c };
+    }
+    // A quarter turn.
+    side(): V2 => V2 { -slf.y, slf.x },
+    // Bounces off something that faces the direction `n`, which has length 1.
+    reflect(n: V2): V2 => slf - n * (2 * slf.dot(n)),
+    floor(): V2 => V2 { Mat.floor(slf.x), Mat.floor(slf.y) },
+    min(o: V2): V2 => V2 { slf.x.min(o.x), slf.y.min(o.y) },
+    max(o: V2): V2 => V2 { slf.x.max(o.x), slf.y.max(o.y) },
+    show(): str => "({slf.x}, {slf.y})"
+}
+
+pub stu V3 {
+    x: num, y: num, z: num,
+
+    add(o: V3): V3 => V3 { slf.x + o.x, slf.y + o.y, slf.z + o.z },
+    sub(o: V3): V3 => V3 { slf.x - o.x, slf.y - o.y, slf.z - o.z },
+    mul(k: num): V3 => V3 { slf.x * k, slf.y * k, slf.z * k },
+    div(k: num): V3 => V3 { slf.x / k, slf.y / k, slf.z / k },
+    neg(): V3 => V3 { -slf.x, -slf.y, -slf.z },
+    same(o: V3): bool => slf.x == o.x && slf.y == o.y && slf.z == o.z,
+    near(o: V3, off: num = 1e-9): bool => slf.x.near(o.x, off) && slf.y.near(o.y, off) && slf.z.near(o.z, off),
+    scale(o: V3): V3 => V3 { slf.x * o.x, slf.y * o.y, slf.z * o.z },
+
+    dot(o: V3): num => slf.x * o.x + slf.y * o.y + slf.z * o.z,
+    // What stands upright on both.
+    cross(o: V3): V3 => V3 { slf.y * o.z - slf.z * o.y, slf.z * o.x - slf.x * o.z, slf.x * o.y - slf.y * o.x },
+    len(): num => Mat.sqrt(slf.dot(slf)),
+    len2(): num => slf.dot(slf),
+    dist(o: V3): num => (slf - o).len(),
+    unit(): V3 { let l = slf.len(); ret l == 0 ? slf : slf / l; }
+    lerp(o: V3, t: num): V3 => slf + (o - slf) * t,
+    // Turned around `axis`, which has length 1.
+    turn(axis: V3, by: num): V3 {
+        let c = Mat.cos(by);
+        ret slf * c + axis.cross(slf) * Mat.sin(by) + axis * (axis.dot(slf) * (1 - c));
+    }
+    reflect(n: V3): V3 => slf - n * (2 * slf.dot(n)),
+    floor(): V3 => V3 { Mat.floor(slf.x), Mat.floor(slf.y), Mat.floor(slf.z) },
+    min(o: V3): V3 => V3 { slf.x.min(o.x), slf.y.min(o.y), slf.z.min(o.z) },
+    max(o: V3): V3 => V3 { slf.x.max(o.x), slf.y.max(o.y), slf.z.max(o.z) },
+    xy(): V2 => V2 { slf.x, slf.y },
+    show(): str => "({slf.x}, {slf.y}, {slf.z})"
+}
+
+// Of length 1 (or `len`) in the direction of an angle.
+pub fun polar(angle: num, len: num): V2 => V2 { Mat.cos(angle) * len, Mat.sin(angle) * len };

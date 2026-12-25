@@ -1,0 +1,146 @@
+// Compiles a script for a program around it and hands over everything that
+// program can ask for. Nothing here stays in memory afterwards.
+con Lex = @("lex.o5s");
+con Hir = @("hir.o5s");
+con Check = @("check.o5s");
+con Jit = @("jit.o5s");
+con Opt = @("opt.o5s");
+con Exec = @("exec.o5s");
+con HE = Hir.HE;
+con Fn = Hir.Fn;
+con Type = Hir.Type;
+
+ext "../include/o5script.h";
+ext "host.c";
+ext fun h_note(h: int, line: int, col: int, what: str, warn: bool);
+// `list` is 0 for functions of the script and 1 for those of the host. Both
+// get their parameters one by one.
+ext fun h_fun(h: int, list: int, name: str, type: int);
+ext fun h_param(h: int, list: int, type: int);
+ext fun h_input(h: int, name: str, type: int);
+ext fun h_uses(h: int, f: int, input: int);
+ext fun h_code(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, unwind: int, first: int): bool;
+// Code offsets of the functions, data offsets of the inputs and of all
+// references, and where return addresses belong in the source.
+ext fun h_places(h: int, init: int, funs: []int, inputs: []int, roots: []int, sites: []int);
+
+// As in o5script.h.
+fun type_no(t: Type): int => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
+fun fits(t: Type): bool => Check.plain(t) || t == Hir.Void || t == Hir.Never;
+
+pub fun compile(h: int, name: str, text: str): bool {
+    let p = Check.check_in_host(name, text, Exec.library());
+    if p != nul { outside(p!); }
+    let at = 0;
+    if p != nul {
+        let keep: []Fn;
+        lop |f, i| p!.exports {
+            let bad = fits(f.ret_) ? nul : f.ret_;
+            lop |v| f.ps { if !fits(v.ty) { bad = v.ty; } }
+            if bad == nul { keep.push(f); skp; }
+            if i == 0 { tell(p!, f, "the value of the program is a `{bad!.name}`, but a host can only take `int`, `num`, `bool` or `str`", fls); }
+            el { tell(p!, f, "a host cannot call `{f.n}`: `{bad!.name}` is not `int`, `num`, `bool` or `str`", tru); }
+        }
+        p!.exports = keep;
+        lop |f| p!.fns {
+            if !f.host { skp; }
+            f.at = at;
+            at += 1;
+            if !fits(f.ret_) { tell(p!, f, "`{f.n}` can only return `int`, `num`, `bool` or `str`", fls); }
+            lop |v| f.ps { if !fits(v.ty) { tell(p!, f, "`{f.n}` can only take `int`, `num`, `bool` and `str`", fls); } }
+            if f.ps.len > 32 { tell(p!, f, "`{f.n}` has more than 32 parameters", fls); }
+        }
+    }
+    if !Exec.can() { h_note(h, 0, 0, "there is no support for this processor", fls); ret fls; }
+    let ok = p != nul;
+    lop |d| Lex.diags {
+        if !d.warn { ok = fls; }
+        h_note(h, d.src.line(d.at), d.src.col(d.at), d.what, d.warn);
+    }
+    if ok { make(h, p!); }
+    ret ok;
+}
+fun tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, what, warn); }
+
+fun make(h: int, p: Hir.Program) {
+    let inputs = p.globals.keep(fun(v) => v.k == Hir.VarKind.Input);
+    lop |v| inputs { h_input(h, v.n, type_no(v.ty)); }
+    let list = [p.exports, p.fns.keep(fun(f) => f.host)];
+    lop |fs, k| list {
+        lop |f, i| fs {
+            h_fun(h, k, k == 0 && i == 0 ? "" : f.n, type_no(f.ret_));
+            lop |v| f.ps { h_param(h, k, type_no(v.ty)); }
+        }
+    }
+    // What the globals start with may need inputs too, and any call may be
+    // the first one.
+    let first: {int: bool};
+    lop |x| p.init { reads(p, x, first); }
+    lop |f, i| p.exports {
+        let seen: {int: bool};
+        lop |k, v| first { seen[k] = tru; }
+        if |b| f.body { reads(p, b, seen); }
+        lop |v, k| inputs { if seen.has(v.id) { h_uses(h, i, k); } }
+    }
+
+    Opt.run(p);
+    let im = Jit.emit(p, Jit.Opts { win: Exec.windows(), fuel: tru, embedded: tru });
+    let sites: []int;
+    lop |i| 0..im.sites.len by 2 { sites.push(im.sites[i]); sites.push(place(p, im.sites[i + 1])); }
+    if !h_code(h, im.code, im.data, im.names, im.relocs, im.types, im.unwind, im.init) { panic("the system gives no memory for code"); }
+    h_places(h, im.init, im.exports, im.inputs, im.roots, sites);
+}
+
+// Collects the ids of the inputs and functions that running `x` may touch.
+fun reads(p: Hir.Program, x: HE, to: {int: bool}) {
+    jmp x.k {
+        .Var(v) => { if v.k == Hir.VarKind.Input { to[v.id] = tru; } }
+        .Call(f, args) => through(p, f, to),
+        // It may be any function.
+        .CallRef => { lop |v| p.globals { if v.k == Hir.VarKind.Input { to[v.id] = tru; } } }
+        _ => {}
+    }
+    lop |k| Hir.kids(x) { reads(p, k, to); }
+}
+fun through(p: Hir.Program, f: Fn, to: {int: bool}) {
+    if to.has(f.id) { ret; }
+    to[f.id] = tru;
+    if |b| f.body { reads(p, b, to); }
+}
+
+// Line and column in the script, or 0 for code of the standard library.
+fun place(p: Hir.Program, at: int): int {
+    let pos = at;
+    lop pos < 1 << 62 {
+        let src = p.srcs[Hir.file_of(pos)];
+        if !src.path.starts("std.") { ret src.place(pos & 0xFFFFFFFF); }
+        if pos >> 48 == 0 { ret 0; }
+        pos = p.inlines[(pos >> 48) - 1].pos;
+    }
+    ret 0;
+}
+
+// ---- What a host does not allow ----
+
+stu Walk { p: Hir.Program, bad: {int: bool} }
+// Finds calls that reach files, the console or the process.
+fun outside(p: Hir.Program) {
+    let w = Walk { p: p };
+    lop |f| p.fns { w.bad[f.id] = f.ext_ && !f.host && Exec.outside(f.n); }
+    let more = tru;
+    lop more {
+        more = fls;
+        lop |f| p.fns {
+            if !w.bad[f.id] && f.body != nul && p.srcs[f.pos >> 32].path.starts("std.") && w.calls(f.body!, fls) { w.bad[f.id] = tru; more = tru; }
+        }
+    }
+    lop |f| p.fns { if f.body != nul && !p.srcs[f.pos >> 32].path.starts("std.") { w.calls(f.body!, tru); } }
+    lop |x| p.init { w.calls(x, tru); }
+}
+fun Walk.calls(h: HE, say: bool): bool {
+    let f: ?Fn = jmp h.k { .Call(f, args) => f, .FunRef(f) => f, _ => nul };
+    let found = f != nul && slf.bad[f!.id];
+    if found && say { Lex.note(slf.p.srcs[Hir.file_of(h.pos)], h.pos & 0xFFFFFFFF, "`{f!.n}` reaches outside of the script, which a host does not allow", fls); }
+    lop |k| Hir.kids(h) { if slf.calls(k, say) { found = tru; } }
+    ret found;
+}

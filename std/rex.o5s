@@ -1,0 +1,648 @@
+// Patterns for text (regular expressions):
+//
+//   let date = Rex.new(`(\d+)-(\d+)-(\d+)`);
+//   if |m| date.find(line) { Io.out("year {m.group(1)}"); }
+//
+// The time a search takes only grows with the length of the text, whatever the
+// pattern: nothing here tries the same place twice. That leaves out patterns
+// that refer back to a group (`\1`) or look around (`(?=x)`).
+//
+//   .  [a-z]  [^a-z]  \d \w \s  \D \W \S     one character; `.` is no line end
+//   x*  x+  x?  x{2}  x{2,}  x{2,5}          as many as possible
+//   x*? x+? x??                              as few as possible
+//   xy  x|y  (x)  (?:x)  (?<name>x)          and, or, groups
+//   ^  $  \b  \B                             start, end, edge of a word
+//   (?i)  (?m)  (?s)                         any case, `^` and `$` at each
+//                                            line, `.` also for line ends
+con Chr = @("std.chr");
+
+// ---- What a pattern consists of ----
+
+enm Node {
+    Empty, Char(c: int), Any, Class(c: Class),
+    Cat(l: []Node), Alt(l: []Node),
+    // `most` is -1 without a limit.
+    Repeat(x: Node, least: int, most: int, lazy: bool),
+    Group(x: Node, n: int), Edge(k: Op),
+}
+// Characters from `r[0]` to `r[1]`, from `r[2]` to `r[3]`...
+stu Class {
+    r: []int, not: bool, fold: bool,
+    // The first 128 as bits.
+    low: int, high: int,
+
+    add(a: int, b: int) { slf.r.push(a); slf.r.push(b); }
+    ready(): Class {
+        lop |c| 128 {
+            if !slf.look(c) { skp; }
+            if c < 64 { slf.low = slf.low | 1 << c; } el { slf.high = slf.high | 1 << c - 64; }
+        }
+        ret slf;
+    }
+    in(c: int): bool {
+        lop |i| 0..slf.r.len by 2 { if c >= slf.r[i] && c <= slf.r[i + 1] { ret tru; } }
+        ret fls;
+    }
+    look(c: int): bool => (slf.in(c) || slf.fold && (slf.in(Chr.lower(c)) || slf.in(Chr.upper(c)))) != slf.not,
+    has(c: int): bool => c < 128 ? (c < 64 ? slf.low >> c : slf.high >> c - 64) & 1 == 1 : slf.look(c)
+}
+
+stu Reader {
+    s: []int,
+    at: int,
+    groups: int = 1,
+    names: {str: int},
+    fold: bool, lines: bool, dot_all: bool,
+    bad: str,
+
+    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : -1,
+    eat(c: int): bool { if slf.here() != c { ret fls; } slf.at += 1; ret tru; }
+    fail(what: str): Node {
+        if slf.bad == "" { slf.bad = "{what} (character {(slf.at + 1).min(slf.s.len.max(1))} of the pattern)"; }
+        slf.at = slf.s.len;
+        ret Node.Empty;
+    }
+    either(): Node {
+        // What `(?i)` turns on holds until the end of the group.
+        let fold = slf.fold;
+        let lines = slf.lines;
+        let dot_all = slf.dot_all;
+        let l = [slf.row()];
+        lop slf.eat('|') { l.push(slf.row()); }
+        slf.fold = fold;
+        slf.lines = lines;
+        slf.dot_all = dot_all;
+        ret l.len == 1 ? l[0] : Node.Alt(l);
+    }
+    row(): Node {
+        let l: []Node;
+        lop slf.at < slf.s.len && slf.here() != '|' && slf.here() != ')' { l.push(slf.times(slf.one())); }
+        ret l.len == 0 ? Node.Empty : l.len == 1 ? l[0] : Node.Cat(l);
+    }
+    times(x: Node): Node {
+        let v = x;
+        lop {
+            let least = 0;
+            let most = -1;
+            let from = slf.at;
+            jmp slf.here() {
+                '*' => { slf.at += 1; }
+                '+' => { slf.at += 1; least = 1; }
+                '?' => { slf.at += 1; most = 1; }
+                '{' => {
+                    slf.at += 1;
+                    let a = slf.number();
+                    let b = a;
+                    if a >= 0 && slf.eat(',') { b = slf.number(); }
+                    // Without a number it is an ordinary character.
+                    if a < 0 || !slf.eat('}') { slf.at = from; ret v; }
+                    if a > 1000 || b > 1000 { ret slf.fail("more than 1000 times"); }
+                    if b >= 0 && b < a { ret slf.fail("`\{{a},{b}\}` ends before it starts"); }
+                    least = a;
+                    most = b;
+                }
+                _ => { ret v; }
+            }
+            v = Node.Repeat(v, least, most, slf.eat('?'));
+            if slf.here() == '*' || slf.here() == '+' || slf.here() == '?' { ret slf.fail("nothing to repeat"); }
+        }
+    }
+    number(): int {
+        let n = -1;
+        lop Chr.is_digit(slf.here()) { n = (n.max(0) * 10 + slf.here() - '0').min(100000); slf.at += 1; }
+        ret n;
+    }
+    one(): Node {
+        let c = slf.here();
+        slf.at += 1;
+        ret jmp c {
+            '(' => slf.group(),
+            '[' => slf.class(),
+            '.' => slf.dot_all ? Node.Any : slf.but(['\n', '\n']),
+            '^' => Node.Edge(slf.lines ? .LineStart : .Start),
+            '$' => Node.Edge(slf.lines ? .LineEnd : .End),
+            '*' | '+' | '?' => { slf.at -= 1; slf.fail("nothing to repeat") }
+            '\\' => slf.escape(),
+            _ => slf.char(c),
+        };
+    }
+    char(c: int): Node => slf.fold && Chr.lower(c) != Chr.upper(c) ? Node.Class(Class { r: [c, c], fold: tru }.ready()) : Node.Char(c),
+    but(r: []int): Node => Node.Class(Class { r: r, not: tru }.ready()),
+    group(): Node {
+        let n = -1;
+        if slf.eat('?') {
+            let c = slf.here();
+            slf.at += 1;
+            if c == 'P' && slf.here() == '<' { slf.at += 1; c = '<'; }
+            jmp c {
+                ':' => {}
+                '<' => {
+                    let name: []u8;
+                    lop Chr.is_word(slf.here()) { name.push(slf.here()); slf.at += 1; }
+                    if name.len == 0 || !slf.eat('>') { ret slf.fail("the name of this group is no word"); }
+                    if slf.names.has(str(name)) { ret slf.fail("there are two groups `{str(name)}`"); }
+                    n = slf.groups;
+                    slf.names[str(name)] = n;
+                }
+                _ => {
+                    slf.at -= 1;
+                    let on = tru;
+                    let old = [slf.fold, slf.lines, slf.dot_all];
+                    lop slf.here() != ')' && slf.here() != ':' {
+                        jmp slf.here() {
+                            'i' => { slf.fold = on; }
+                            'm' => { slf.lines = on; }
+                            's' => { slf.dot_all = on; }
+                            '-' => { on = fls; }
+                            _ => { ret slf.fail("this kind of group is not known"); }
+                        }
+                        slf.at += 1;
+                    }
+                    // `(?i)` alone holds for what follows.
+                    if slf.eat(')') { ret Node.Empty; }
+                    slf.at += 1;
+                    let x = slf.either();
+                    slf.fold = old[0];
+                    slf.lines = old[1];
+                    slf.dot_all = old[2];
+                    ret slf.eat(')') ? x : slf.fail("a `(` is never closed");
+                }
+            }
+        } el { n = slf.groups; }
+        if n > 0 { slf.groups += 1; }
+        let x = slf.either();
+        if !slf.eat(')') { ret slf.fail("a `(` is never closed"); }
+        ret n > 0 ? Node.Group(x, n) : x;
+    }
+    // The ranges of `\d` and the like; none when `c` is no such letter.
+    kind(c: int): []int => jmp c | 32 {
+        'd' => ['0', '9'],
+        'w' => ['a', 'z', 'A', 'Z', '0', '9', '_', '_'],
+        's' => [' ', ' ', 9, 13],
+        _ => [],
+    };
+    escape(): Node {
+        let c = slf.here();
+        let r = slf.kind(c);
+        if r.len > 0 { slf.at += 1; ret Node.Class(Class { r: r, not: Chr.is_upper(c) }.ready()); }
+        jmp c {
+            'b' => { slf.at += 1; ret Node.Edge(.Word); }
+            'B' => { slf.at += 1; ret Node.Edge(.NoWord); }
+            'A' => { slf.at += 1; ret Node.Edge(.Start); }
+            'z' => { slf.at += 1; ret Node.Edge(.End); }
+            _ => {}
+        }
+        let v = slf.sign();
+        ret v < 0 ? Node.Empty : slf.char(v);
+    }
+    // The character after a backslash, or -1 after a mistake.
+    sign(): int {
+        let c = slf.here();
+        slf.at += 1;
+        jmp c {
+            -1 => { slf.fail("nothing follows the `\\`"); ret -1; }
+            'n' => { ret '\n'; }
+            'r' => { ret '\r'; }
+            't' => { ret '\t'; }
+            'f' => { ret 12; }
+            'v' => { ret 11; }
+            'x' | 'u' => {
+                let long = slf.eat('{');
+                let n = 0;
+                let v = 0;
+                lop (long ? n < 6 : n < (c == 'x' ? 2 : 4)) && Chr.is_hex(slf.here()) {
+                    v = v * 16 + Chr.digit(slf.here())!;
+                    slf.at += 1;
+                    n += 1;
+                }
+                if n == 0 || long && !slf.eat('}') || v > 0x10FFFF { slf.fail("`\\{Chr.text(c)}` needs the number of a character"); ret -1; }
+                ret v;
+            }
+            _ => {}
+        }
+        if Chr.is_letter(c) || Chr.is_digit(c) { slf.at -= 1; slf.fail("`\\{Chr.text(c)}` has no meaning here"); ret -1; }
+        ret c;
+    }
+    class(): Node {
+        let to = Class { not: slf.eat('^'), fold: slf.fold };
+        let first = tru;
+        lop {
+            let c = slf.here();
+            if c < 0 { ret slf.fail("a `[` is never closed"); }
+            slf.at += 1;
+            if c == ']' && !first { out; }
+            first = fls;
+            if c == '\\' {
+                let r = slf.kind(slf.here());
+                if r.len > 0 {
+                    let not = Chr.is_upper(slf.here());
+                    slf.at += 1;
+                    if not { r = others(r); }
+                    lop |i| 0..r.len by 2 { to.add(r[i], r[i + 1]); }
+                    skp;
+                }
+                c = slf.here() == 'b' ? 8 : -1;
+                if c == 8 { slf.at += 1; } el { c = slf.sign(); }
+                if c < 0 { ret Node.Empty; }
+            }
+            let end = c;
+            if slf.here() == '-' && slf.at + 1 < slf.s.len && slf.s[slf.at + 1] != ']' {
+                slf.at += 1;
+                end = slf.here();
+                slf.at += 1;
+                if end == '\\' { end = slf.sign(); if end < 0 { ret Node.Empty; } }
+                if end < c { ret slf.fail("this range ends before it starts"); }
+            }
+            to.add(c, end);
+        }
+        ret Node.Class(to.ready());
+    }
+}
+// Everything between the ranges.
+fun others(r: []int): []int {
+    let l = r.chunks(2);
+    l.sort_by(fun(a, b) => a[0] < b[0]);
+    let to: []int;
+    let from = 0;
+    lop |x| l {
+        if x[0] > from { to.push(from); to.push(x[0] - 1); }
+        from = x[1] + 1;
+    }
+    to.push(from);
+    to.push(0x10FFFF);
+    ret to;
+}
+
+// ---- The pattern as steps ----
+
+// `Split` goes on at `a` and, if that leads nowhere, at `b`; `Save` notes the
+// place in the text as number `a`.
+enm Op { Char, Any, Class, Split, Go, Save, Start, End, LineStart, LineEnd, Word, NoWord, Done }
+stu Step { op: Op, a: int, b: int }
+
+stu Maker {
+    steps: []Step,
+    classes: []Class,
+    big: bool,
+
+    put(op: Op, a: int, b: int): int {
+        if slf.steps.len > 50000 { slf.big = tru; ret 0; }
+        slf.steps.push(Step { op, a, b });
+        ret slf.steps.len - 1;
+    }
+    split(lazy: bool): int => slf.put(.Split, lazy ? -1 : slf.steps.len + 1, lazy ? slf.steps.len + 1 : -1),
+    // The way out of a split, which was not known before.
+    land(at: int) {
+        let s = slf.steps[at];
+        if s.a == -1 { s.a = slf.steps.len; } el { s.b = slf.steps.len; }
+    }
+    make(n: Node) {
+        if slf.big { ret; }
+        jmp n {
+            .Empty => {}
+            .Char(c) => { slf.put(.Char, c, 0); }
+            .Any => { slf.put(.Any, 0, 0); }
+            .Class(c) => { slf.classes.push(c); slf.put(.Class, slf.classes.len - 1, 0); }
+            .Edge(k) => { slf.put(k, 0, 0); }
+            .Cat(l) => { lop |x| l { slf.make(x); } }
+            .Alt(l) => {
+                let ends: []int;
+                lop |x, i| l {
+                    if i == l.len - 1 { slf.make(x); skp; }
+                    let s = slf.split(fls);
+                    slf.make(x);
+                    ends.push(slf.put(.Go, 0, 0));
+                    slf.land(s);
+                }
+                lop |e| ends { slf.steps[e].a = slf.steps.len; }
+            }
+            .Group(x, i) => {
+                slf.put(.Save, i * 2, 0);
+                slf.make(x);
+                slf.put(.Save, i * 2 + 1, 0);
+            }
+            .Repeat(x, least, most, lazy) => {
+                let from = slf.steps.len;
+                lop least { from = slf.steps.len; slf.make(x); }
+                if most < 0 {
+                    let skip = least == 0 ? slf.split(lazy) : -1;
+                    if least == 0 { from = slf.steps.len; slf.make(x); }
+                    let s = slf.split(lazy);
+                    if lazy { slf.steps[s].b = from; } el { slf.steps[s].a = from; }
+                    slf.land(s);
+                    if skip >= 0 { slf.land(skip); }
+                    ret;
+                }
+                let ends: []int;
+                lop most - least { if slf.big { out; } ends.push(slf.split(lazy)); slf.make(x); }
+                lop |s| ends { slf.land(s); }
+            }
+        }
+    }
+}
+
+// ---- Using it ----
+
+asy sta reason = "";
+// What is wrong with the last pattern that gave nul.
+pub fun why(): str => reason;
+
+// A pattern that a program got from somewhere; nul when it makes no sense.
+pub fun parse(pattern: str): ?Regex {
+    let r = Reader { s: pattern.chars() };
+    let n = r.either();
+    if r.bad == "" && r.at < r.s.len { r.fail("a `)` closes nothing"); }
+    let m = Maker { };
+    m.make(Node.Group(n, 0));
+    m.put(.Done, 0, 0);
+    if r.bad == "" && m.big { r.bad = "the pattern is too large"; }
+    if r.bad != "" { reason = r.bad; ret nul; }
+    let x = Regex { pattern, m.steps, m.classes, r.names, r.groups };
+    x.start();
+    ret x;
+}
+// A pattern that is part of the program; a mistake in it ends the program.
+pub fun new(pattern: str): Regex => parse(pattern) ?? panic("the pattern `{pattern}`: {reason}");
+// A pattern for exactly this text, whatever is in it.
+pub fun quote(s: str): str {
+    let to: []u8;
+    lop |c| s { if Chr.is_sign(c) && c != '_' { to.push('\\'); } to.push(c); }
+    ret str(to);
+}
+
+pub stu Match {
+    // The whole text, and where in it each group starts and ends, or -1.
+    from: str,
+    at: []int,
+    names: {str: int},
+
+    start(): int => slf.at[0],
+    end(): int => slf.at[1],
+    text(): str => slf.from[slf.at[0]..slf.at[1]],
+    // What a group stands for: 1 is the first `(`, 0 everything. nul when the
+    // group had no part in it.
+    group(i: int): ?str => i >= 0 && i * 2 < slf.at.len && slf.at[i * 2] >= 0 ? slf.from[slf.at[i * 2]..slf.at[i * 2 + 1]] : nul,
+    // The same for `(?<name>x)`.
+    name(n: str): ?str => slf.group(slf.names.get(n) ?? ret nul),
+    // All groups but the whole.
+    groups(): []?str {
+        let to: []?str;
+        lop |i| 1..slf.at.len ~/ 2 { to.push(slf.group(i)); }
+        ret to;
+    }
+    before(): str => slf.from[..slf.at[0]],
+    after(): str => slf.from[slf.at[1]..],
+    show(): str => slf.text()
+}
+
+// The places in the pattern that the search is at, the best one first.
+stu Places {
+    l: []int,
+    // In which round a step came into the list.
+    seen: []int,
+    // What the groups are for each of them.
+    at: []int,
+}
+
+pub stu Regex {
+    pattern: str,
+    steps: []Step,
+    classes: []Class,
+    names: {str: int},
+    groups: int,
+    // Text that everything starts with.
+    lead: str,
+    // Bytes that can come first; empty when that says nothing.
+    first: []bool,
+    // It can only be at the start of the text.
+    fixed: bool,
+    now: Places,
+    next: Places,
+    round: int,
+    cur: []int,
+    todo: []int,
+
+    show(): str => slf.pattern,
+
+    start() {
+        lop |p| [slf.now, slf.next] {
+            p.seen.resize(slf.steps.len, 0);
+            p.at.resize(slf.steps.len * slf.groups * 2, -1);
+        }
+        slf.cur.resize(slf.groups * 2, -1);
+        let to: []u8;
+        lop |s| slf.steps {
+            jmp s.op { .Char => Chr.put(to, s.a), .Save => {} _ => { out; } }
+        }
+        slf.lead = str(to);
+        slf.fixed = slf.steps[1].op == .Start;
+        let bytes: []bool;
+        bytes.resize(256, fls);
+        slf.round += 1;
+        if slf.reach(0, bytes) { slf.first = bytes; }
+    }
+    // Which bytes can come first from this step on. `fls` when none has to.
+    reach(from: int, to: []bool): bool {
+        let left = [from];
+        lop left.len > 0 {
+            let i = left.pop();
+            if slf.now.seen[i] == slf.round { skp; }
+            slf.now.seen[i] = slf.round;
+            let s = slf.steps[i];
+            jmp s.op {
+                .Done => { ret fls; }
+                .Char => { to[Chr.text(s.a)[0]] = tru; }
+                .Any => { lop |c| 256 { to[c] = tru; } }
+                .Class => {
+                    let c = slf.classes[s.a];
+                    lop |b| 128 { if c.has(b) { to[b] = tru; } }
+                    // Anything beyond ASCII may be in it.
+                    lop |b| 128..256 { to[b] = tru; }
+                }
+                .Split => { left.push(s.a); left.push(s.b); }
+                .Go => left.push(s.a),
+                _ => left.push(i + 1),
+            }
+        }
+        ret tru;
+    }
+
+    // Goes from step `from` to all that need a character, without one.
+    follow(p: Places, from: int, s: str, at: int, notes: int) {
+        slf.todo.push(from);
+        slf.todo.push(-1);
+        lop slf.todo.len > 0 {
+            let old = slf.todo.pop();
+            let i = slf.todo.pop();
+            // A note to put back what a group was before.
+            if i < 0 { slf.cur[-1 - i] = old - 2; skp; }
+            lop p.seen[i] != slf.round {
+                p.seen[i] = slf.round;
+                let x = slf.steps[i];
+                jmp x.op {
+                    .Split => { slf.todo.push(x.b); slf.todo.push(-1); i = x.a; }
+                    .Go => { i = x.a; }
+                    .Save => {
+                        if x.a < notes {
+                            slf.todo.push(-1 - x.a);
+                            slf.todo.push(slf.cur[x.a] + 2);
+                            slf.cur[x.a] = at;
+                        }
+                        i += 1;
+                    }
+                    .Start => { if at != 0 { out; } i += 1; }
+                    .End => { if at != s.len { out; } i += 1; }
+                    .LineStart => { if at != 0 && s[at - 1] != '\n' { out; } i += 1; }
+                    .LineEnd => { if at != s.len && s[at] != '\n' { out; } i += 1; }
+                    .Word => { if !edge(s, at) { out; } i += 1; }
+                    .NoWord => { if edge(s, at) { out; } i += 1; }
+                    _ => {
+                        p.l.push(i);
+                        lop |k| notes { p.at[i * notes + k] = slf.cur[k]; }
+                        out;
+                    }
+                }
+            }
+        }
+    }
+    // Where the first place at or after `from` is, as pairs for the groups.
+    // With `whole` only one that begins at `from` and ends with the text. With
+    // no `notes` nobody wants to know where, and the first hint is enough.
+    search(s: str, from: int, whole: bool, notes: int): ?[]int {
+        let found: ?[]int;
+        let at = from;
+        let now = slf.now;
+        let next = slf.next;
+        now.l.clear();
+        slf.round += 1;
+        lop {
+            if now.l.len == 0 {
+                if found != nul || slf.fixed && at > 0 || whole && at > from { out; }
+                if !whole {
+                    // Nothing has begun: skip to where something can.
+                    if slf.lead != "" { at = s.find(slf.lead, at) ?? out; }
+                    lf slf.first.len > 0 {
+                        lop at < s.len && !slf.first[s[at]] { at += 1; }
+                        if at == s.len { out; }
+                    }
+                }
+            }
+            if found == nul && (!whole || at == from) {
+                slf.cur.fill(-1);
+                slf.follow(now, 0, s, at, notes);
+            }
+            let end = at >= s.len;
+            let c = end ? -1 : s[at];
+            let size = 1;
+            if c >= 0x80 { c = Chr.at(s, at); size = c == 0xFFFD && s[at] != 0xEF ? 1 : Chr.size(c); }
+            slf.round += 1;
+            next.l.clear();
+            lop |i| now.l {
+                let x = slf.steps[i];
+                let hit = jmp x.op {
+                    .Char => c == x.a,
+                    .Class => !end && slf.classes[x.a].has(c),
+                    .Any => !end,
+                    _ => {
+                        if whole && !end { skp; }
+                        found = now.at[i * notes..(i + 1) * notes];
+                        // Those that follow are worse.
+                        out;
+                    }
+                };
+                if !hit { skp; }
+                lop |k| notes { slf.cur[k] = now.at[i * notes + k]; }
+                slf.follow(next, i + 1, s, at + size, notes);
+            }
+            if end || found != nul && notes == 0 { out; }
+            let old = now;
+            now = next;
+            next = old;
+            at += size;
+        }
+        ret found;
+    }
+
+    // Whether the pattern is somewhere in the text, and whether it is all of it.
+    has(text: str): bool => slf.search(text, 0, fls, 0) != nul,
+    fits(text: str): bool => slf.search(text, 0, tru, 0) != nul,
+    // The first place, from byte `from` on.
+    find(text: str, from: int = 0): ?Match {
+        let at = slf.search(text, from, fls, slf.groups * 2) ?? ret nul;
+        ret Match { text, at, slf.names };
+    }
+    // The match when the pattern is all of the text.
+    match(text: str): ?Match {
+        let at = slf.search(text, 0, tru, slf.groups * 2) ?? ret nul;
+        ret Match { text, at, slf.names };
+    }
+    // All places, from left to right, none inside of another.
+    all(text: str): []Match {
+        let to: []Match;
+        let at = 0;
+        lop at <= text.len {
+            let m = slf.find(text, at) ?? out;
+            to.push(m);
+            at = m.end() > m.start() ? m.end() : past(text, m.end());
+        }
+        ret to;
+    }
+    count(text: str): int => slf.all(text).len,
+    // What is between the places.
+    split(text: str): []str {
+        let to: []str;
+        let from = 0;
+        lop |m| slf.all(text) {
+            // Nothing at either end is no border.
+            if m.end() == m.start() && (m.end() == 0 || m.end() == text.len) { skp; }
+            to.push(text[from..m.start()]);
+            from = m.end();
+        }
+        to.push(text[from..]);
+        ret to;
+    }
+    // Puts `by` in all places. `$1` or `${name}` in it is a group, `$0` the
+    // whole, `$$` a dollar.
+    replace(text: str, by: str): str {
+        let plain = !by.has("$");
+        ret slf.replace_by(text, fun(m) => plain ? by : filled(by, m));
+    }
+    // Puts `f(m)` in the place of each match `m`.
+    replace_by(text: str, f: fun(Match): str): str {
+        let to: []u8;
+        let from = 0;
+        lop |m| slf.all(text) {
+            to.append(text[from..m.start()]);
+            to.append(f(m));
+            from = m.end();
+        }
+        ret from == 0 && to.len == 0 ? text : str(to) + text[from..];
+    }
+}
+
+// The byte after the character at `at`.
+fun past(s: str, at: int): int {
+    let i = at + 1;
+    lop i < s.len && s[i] & 0xC0 == 0x80 { i += 1; }
+    ret i;
+}
+fun edge(s: str, at: int): bool => (at > 0 && Chr.is_word(s[at - 1])) != (at < s.len && Chr.is_word(s[at]));
+fun filled(by: str, m: Match): str {
+    let to: []u8;
+    let i = 0;
+    lop i < by.len {
+        let c = by[i];
+        i += 1;
+        if c != '$' || i == by.len { to.push(c); skp; }
+        if by[i] == '$' { to.push('$'); i += 1; skp; }
+        let braced = by[i] == '{';
+        if braced { i += 1; }
+        let from = i;
+        lop i < by.len && (braced ? by[i] != '}' : Chr.is_digit(by[i])) { i += 1; }
+        let name = by[from..i];
+        if braced { i += 1; }
+        if name == "" { to.push('$'); skp; }
+        to.append((name.int() == nul ? m.name(name) : m.group(name.int()!)) ?? "");
+    }
+    ret str(to);
+}

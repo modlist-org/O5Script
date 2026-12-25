@@ -1,0 +1,110 @@
+// The methods of text, lists, maps, numbers, optionals, structs and enums.
+stu P { x: int, name: str }
+stu Deep { list: []P, map: {str: num}, more: ?P }
+enm Color { Red, Green = "green" }
+
+tst "raw text" {
+    asr `a\d{2}"` == "a\\d\{2\}\"" && `` == "";
+    asr `one
+two`.lines().len == 2;
+}
+tst "looking into text" {
+    asr "abcabc".rfind("bc")! == 4 && "abc".rfind("x") == nul && "abc".rfind("abcd") == nul;
+    asr "abcabc".find("a", 1)! == 3 && "abc".find("a", 9) == nul;
+    asr "a,b,,c".count(",") == 3 && "aaaa".count("aa") == 2 && "abc".count("") == 0;
+    let (k, v) = "key=a=b".split_once("=")!;
+    asr k == "key" && v == "a=b";
+    asr "key=a=b".rsplit_once("=")!.0 == "key=a" && "key".split_once("=") == nul;
+    asr "  two  words\n".words().same(["two", "words"]) && "  ".words().len == 0;
+}
+tst "changing text" {
+    asr "  x ".trim_start() == "x " && "  x ".trim_end() == "  x" && "--x-".trim_of("-") == "x" && "--".trim_of("-") == "";
+    asr "file.txt".strip_end(".txt") == "file" && "file".strip_end(".txt") == "file" && "--x".strip_start("--") == "x";
+    asr "7".pad_start(3, "0") == "007" && "한".pad_end(3, ".") == "한.." && "long".pad_start(2, " ") == "long";
+    asr "word".capital() == "Word" && "".capital() == "";
+    asr "ABC".alike("abc") && !"abd".alike("abc") && "a".cmp("b") < 0 && "b".cmp("b") == 0;
+    asr "한글a".char_count() == 3;
+    asr "ff".int(16)! == 255 && "-101".int(2)! == -5 && "12".int(2) == nul && "".int(10) == nul && "zz".int(36)! == 1295;
+}
+tst "finding in lists" {
+    let l = [3, 1, 4, 1, 5];
+    asr l.rfind(1)! == 3 && l.rfind(9) == nul;
+    asr l.find_by(fun(x) => x > 3)! == 2 && l.first_by(fun(x) => x > 3)! == 4 && l.first_by(fun(x) => x > 9) == nul;
+    asr l.first() == 3 && l.last() == 5 && l.get(1)! == 1 && l.get(5) == nul && l.get(-1) == nul;
+    asr l.min_by(fun(x) => -x) == 5 && l.max_by(fun(x) => x % 4) == 3;
+    asr l.count(fun(x) => x == 1) == 2 && l.sum_by(fun(x) => x * 2) == 28 && l.product() == 60;
+    let s = l.sorted();
+    asr s.same([1, 1, 3, 4, 5]) && l.same([3, 1, 4, 1, 5]);
+    asr s.search(4)! == 3 && s.search(2) == nul && s.search(9) == nul && s.place(2) == 2 && s.place(9) == 5;
+}
+tst "parts of lists" {
+    let l = [1, 2, 3, 4, 5];
+    asr l.take(2).same([1, 2]) && l.take(9).len == 5 && l.take(-1).len == 0 && l.drop(3).same([4, 5]) && l.drop(9).len == 0;
+    asr "{l.chunks(2)}" == "[[1, 2], [3, 4], [5]]" && "{l.windows(4)}" == "[[1, 2, 3, 4], [2, 3, 4, 5]]" && l.windows(6).len == 0;
+    asr "{l.part(fun(x) => x > 3)}" == "([4, 5], [1, 2, 3])";
+    asr "{l.group_by(fun(x) => x % 2 == 0 ? "even" : "odd")}" == "\{odd: [1, 3, 5], even: [2, 4]\}";
+    asr "{["a", "b", "a"].tally()}" == "\{a: 2, b: 1\}" && [3, 1, 3, 1].uniq().same([3, 1]);
+    asr [[1], [], [2, 3]].flat().same([1, 2, 3]) && [1, 2].flat_map(fun(x) => [x, x]).same([1, 1, 2, 2]);
+    asr l.zip(["a", "b"], fun(a, b) => "{a}{b}").same(["1a", "2b"]) && l.zip("ab".bytes()).last() == (2, 98);
+    let ps = { "x": 3, "y": 1 }.pairs();
+    ps.sort_on(fun((_, n)) => n);
+    asr ps.to_map().keys().same(["y", "x"]);
+    asr ["1", "x", "3"].map_some(fun(s) => s.int()).same([1, 3]);
+}
+tst "changing lists" {
+    let l = [1, 2, 3, 4, 5];
+    asr l.swap_remove(1) == 2 && l.same([1, 5, 3, 4]);
+    asr l.remove_by(fun(x) => x % 2 == 1) == 3 && l.same([4]);
+    l = [1, 2, 3, 4, 5];
+    l.rotate(2);
+    asr l.same([3, 4, 5, 1, 2]);
+    l.rotate(-2);
+    asr l.same([1, 2, 3, 4, 5]) && l.reversed().same([5, 4, 3, 2, 1]);
+    l.swap(0, 4);
+    asr l.first() == 5;
+    l.fill(7);
+    asr l.same([7, 7, 7, 7, 7]);
+    let words = ["ccc", "a", "bb"];
+    words.sort_on(fun(w) => w.len);
+    asr words.same(["a", "bb", "ccc"]);
+}
+tst "maps" {
+    let m: {str: int};
+    m.add("a", 2);
+    m.add("a", 3);
+    m.add("b", 1);
+    asr "{m}" == "\{a: 5, b: 1\}" && m.find(1)! == "b" && m.find(9) == nul;
+    let lists: {int: []str};
+    lists.get_or_set(1, []).push("x");
+    lists.get_or_set(1, []).push("y");
+    asr lists[1].same(["x", "y"]);
+    asr m.pop("a")! == 5 && m.pop("a") == nul && m.len == 1;
+    m.merge({ "b": 2, "0": 3 });
+    asr "{m.sorted()} {m.flip()} {m.map(fun(v) => v * 0.5)}" == "\{0: 3, b: 2\} \{2: b, 3: 0\} \{b: 1, 0: 1.5\}";
+    asr m.keep(fun(k, v) => v > 2).keys().same(["0"]) && m.any(fun(k, v) => v == 2) && !m.all(fun(k, v) => v == 2);
+    asr m.same({ "0": 3, "b": 2 }) && !m.same({ "0": 3, "c": 2 });
+}
+tst "numbers" {
+    asr (2).pow(10) == 1024 && (-3).pow(3) == -27 && (7).pow(0) == 1;
+    asr (-1).mod(7) == 6 && (8).mod(7) == 1 && (-1.5).mod(1) == 0.5;
+    asr (255).in(16) == "ff" && (-5).in(2) == "-101" && (0).in(3) == "0";
+    asr (-9223372036854775807 - 1).in(16) == "-8000000000000000";
+    asr (-4).sign() == -1 && (0.5).sign() == 1 && (1.0).near(1.001, 0.01) && !(1 / 0).is_finite() && !(0 / 0).is_finite();
+}
+tst "optionals" {
+    asr "5".int().map(fun(x) => x * 2)! == 10 && "x".int().map(fun(x) => x * 2) == nul;
+    asr "5".int().keep(fun(x) => x > 5) == nul && "5".int().has(5) && !"x".int().has(5);
+    asr "5".int().same("5".int()) && !"5".int().same("x".int()) && "y".int().same("x".int());
+}
+tst "the same all the way down" {
+    let a = Deep { list: [P { 1, "a" }], map: { "k": 1.5 } };
+    let b = |a|;
+    asr a.same(b) && a != b;
+    b.list[0].name = "b";
+    asr !a.same(b);
+    b = |a|;
+    b.more = P { 2, "c" };
+    asr !a.same(b);
+    asr [[1, 2], [3]].same([[1, 2], [3]]) && ![[1, 2], [3]].same([[1, 2], [4]]);
+    asr Color.from("green")! == Color.Green && Color.from("blue") == nul && Color.Red.same(.Red);
+}

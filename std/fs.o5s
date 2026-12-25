@@ -1,0 +1,201 @@
+// Files and directories. What can fail gives nul or `fls`, and `why` tells the
+// reason. Paths use `/`, on Windows too; `std.pth` takes them apart.
+con Io = @("std.io");
+con Pth = @("std.pth");
+ext fun sys_stat(path: str, follow: bool): ?[]int;
+ext fun sys_dir(path: str): ?[]str;
+ext fun sys_mkdir(path: str, own: bool): bool;
+ext fun sys_rmdir(path: str): bool;
+ext fun sys_rename(from: str, to: str): bool;
+ext fun sys_copy(from: str, to: str): bool;
+ext fun sys_link(to: str, path: str): bool;
+ext fun sys_chmod(path: str, mode: int): bool;
+ext fun sys_full(path: str): ?str;
+ext fun sys_cwd(): ?str;
+ext fun sys_cd(path: str): bool;
+ext fun sys_open(path: str, mode: str): int;
+ext fun sys_read(h: int, n: int): ?str;
+ext fun sys_line(h: int): ?str;
+ext fun sys_write(h: int, text: str): bool;
+ext fun sys_seek(h: int, at: int, from: int): int;
+ext fun sys_flush(h: int): bool;
+ext fun sys_close(h: int): bool;
+ext fun sys_random(n: int): str;
+
+pub con read = Io.read;
+pub con write = Io.write;
+pub con append = Io.append;
+pub con why = Io.why;
+
+pub enm Kind { File = 1, Dir, Link, Other }
+// `time`: when it changed last, in seconds since 1970. `mode`: who may do
+// what, as in "644".
+pub stu Info { kind: Kind, size: int, time: num, mode: str }
+
+pub fun info(path: str): ?Info => info_of(path, tru);
+// The same, but a link tells about itself instead of what it leads to.
+pub fun link_info(path: str): ?Info => info_of(path, fls);
+fun info_of(path: str, follow: bool): ?Info {
+    let v = sys_stat(path, follow) ?? ret nul;
+    ret Info { Kind(v[0]), v[1], v[2] / 1000000000, v[3].in(8) };
+}
+pub fun exists(path: str): bool => sys_stat(path, tru) != nul;
+pub fun is_file(path: str): bool => is(path, .File);
+pub fun is_dir(path: str): bool => is(path, .Dir);
+fun is(path: str, kind: Kind): bool {
+    let i = info(path) ?? ret fls;
+    ret i.kind == kind;
+}
+pub fun size(path: str): ?int => info(path).map(fun(i) => i.size);
+
+// The lines of a file, without their ends.
+pub fun lines(path: str): ?[]str => read(path).map(fun(s) => s.lines());
+// Writes a file so that nobody ever finds half of it: first under another
+// name, which then takes the place of the old one.
+pub fun replace(path: str, text: str): bool {
+    let tmp = "{path}.{token()}.tmp";
+    if !write(tmp, text) { ret fls; }
+    if |old| info(path) { chmod(tmp, old.mode); }
+    if rename(tmp, path) { ret tru; }
+    let reason = why();
+    Io.remove(tmp);
+    ret fls;
+}
+fun token(): str {
+    let s = "";
+    lop |c| sys_random(6) { s += "{c:02x}"; }
+    ret s;
+}
+
+// The names in a directory, sorted.
+pub fun list(path: str): ?[]str {
+    let names = sys_dir(path) ?? ret nul;
+    names.sort();
+    ret names;
+}
+// The paths of all files below a directory, sorted. Links to directories are
+// files here, so this always ends.
+pub fun walk(path: str): []str {
+    let to: []str;
+    walk_into(path, to);
+    ret to;
+}
+fun walk_into(path: str, to: []str) {
+    lop |n| list(path) ?? [] {
+        let p = Pth.join(path, n);
+        let i = link_info(p) ?? skp;
+        if i.kind == .Dir { walk_into(p, to); } el { to.push(p); }
+    }
+}
+// The files and directories that fit a pattern: `glob("src/**/*.c")`, see
+// `Pth.fits`. Names that start with a dot only fit a pattern that says so.
+pub fun glob(pattern: str): []str {
+    let to: []str;
+    lop |p| Pth.choices(pattern) {
+        // The directories without any sign need no search.
+        let parts = Pth.parts(p);
+        let n = 0;
+        lop n < parts.len - 1 && !["*", "?", "["].any(fun(c) => parts[n].has(c)) { n += 1; }
+        let base = parts[..n].join("/").replace("//", "/");
+        glob_into(base, base == "" ? "" : base.strip_end("/") + "/", p, to);
+    }
+    to.sort();
+    ret to.uniq();
+}
+fun glob_into(dir: str, start: str, pattern: str, to: []str) {
+    lop |n| sys_dir(dir == "" ? "." : dir) ?? [] {
+        if n[0] == '.' && !pattern.has("/.") && !pattern.starts(".") { skp; }
+        let p = start + n;
+        if Pth.fits(p, pattern) { to.push(p); }
+        if pattern.has("**") || p.count("/") < pattern.count("/") {
+            let i = link_info(p) ?? skp;
+            if i.kind == .Dir { glob_into(p, p + "/", pattern, to); }
+        }
+    }
+}
+
+// Makes a directory and those around it. Fine when it is there already.
+pub fun make_dir(path: str): bool {
+    if is_dir(path) || path == "" { ret tru; }
+    let up = Pth.dir(path);
+    if up != path && !make_dir(up) { ret fls; }
+    ret sys_mkdir(path, fls) || is_dir(path);
+}
+// Removes a file, a link or an empty directory.
+pub fun remove(path: str): bool {
+    let i = link_info(path) ?? ret fls;
+    ret i.kind == .Dir ? sys_rmdir(path) : Io.remove(path);
+}
+// The same with everything that is in a directory. Links are not followed.
+// Fine when there is nothing.
+pub fun remove_all(path: str): bool {
+    let i = link_info(path) ?? ret tru;
+    if i.kind == .Dir { lop |n| sys_dir(path) ?? [] { if !remove_all(Pth.join(path, n)) { ret fls; } } }
+    ret remove(path);
+}
+// Takes the place of a file that is there already.
+pub fun rename(from: str, to: str): bool => sys_rename(from, to);
+pub fun copy(from: str, to: str): bool => sys_copy(from, to);
+// A directory with everything that is in it.
+pub fun copy_all(from: str, to: str): bool {
+    if !is_dir(from) { ret copy(from, to); }
+    // The list first: `to` may be inside of `from`.
+    let names = sys_dir(from) ?? ret fls;
+    if !make_dir(to) { ret fls; }
+    lop |n| names { if !copy_all(Pth.join(from, n), Pth.join(to, n)) { ret fls; } }
+    ret tru;
+}
+// Makes `path` a link to `to`.
+pub fun link(to: str, path: str): bool => sys_link(to, path);
+// Sets who may do what: `chmod("run.sh", "755")`.
+pub fun chmod(path: str, mode: str): bool => sys_chmod(path, mode.int(8) ?? panic("the mode `{mode}` is no number in base 8"));
+
+// The whole path of something that exists, without links.
+pub fun full(path: str): ?str => sys_full(path).map(fun(p) => Pth.clean(p));
+// The directory in which relative paths start, and how to change it.
+pub fun cwd(): str => Pth.clean(sys_cwd() ?? ".");
+pub fun cd(path: str): bool => sys_cd(path);
+// Where files belong that nobody needs for long.
+pub fun temp(): str => Pth.clean(Io.env("TMPDIR") ?? Io.env("TEMP") ?? "/tmp");
+// Makes a new directory there that only this user can look into; the name
+// starts with `name`.
+pub fun temp_dir(name: str = "o5s"): ?str {
+    let path = Pth.join(temp(), "{name}-{token()}");
+    ret make_dir(temp()) && sys_mkdir(path, tru) ? path : nul;
+}
+
+// ---- Files piece by piece ----
+
+pub stu File {
+    h: int,
+
+    handle(): int => slf.h != 0 ? slf.h : panic("this file is closed"),
+    // At most `n` bytes, or nul at the end.
+    read(n: int): ?str => sys_read(slf.handle(), n),
+    // The next line without its end, or nul after the last.
+    line(): ?str => sys_line(slf.handle()),
+    write(text: str): bool => sys_write(slf.handle(), text),
+    // The next `read` or `write` happens at byte `at`; below 0 it counts from
+    // the end.
+    seek(at: int): bool => sys_seek(slf.handle(), at, at < 0 ? 2 : 0) >= 0,
+    at(): int => sys_seek(slf.handle(), 0, 1),
+    // Hands everything written so far to the system.
+    flush(): bool => sys_flush(slf.handle()),
+    // `fls` when something that was written did not arrive.
+    close(): bool {
+        if slf.h == 0 { ret tru; }
+        let h = slf.h;
+        slf.h = 0;
+        ret sys_close(h);
+    }
+}
+fun opened(path: str, mode: str): ?File {
+    let h = sys_open(path, mode);
+    ret h == 0 ? nul : File { h };
+}
+// To read; to write a new file or empty an old one; to write behind its end;
+// to read and change what is there.
+pub fun open(path: str): ?File => opened(path, "rb");
+pub fun create(path: str): ?File => opened(path, "w+b");
+pub fun extend(path: str): ?File => opened(path, "a+b");
+pub fun edit(path: str): ?File => opened(path, "r+b");

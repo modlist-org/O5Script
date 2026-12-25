@@ -1,10 +1,36 @@
-// Declaration stub for @("std.nos").
-// Not executed. Kept in sync with the compiler by test
-// "std declaration stubs compile".
-// Click-through anchor for future editor support:
-// `@("std.nos")` maps to this file.
+// Smooth noise from -1 to 1. The same input always gives the same value, and
+// the pattern repeats every 1024 units.
+con Mat = @("std.mat");
 
-con Nos = @("std.nos");
+fun low(x: int, n: int): int => x >> n & (1 << 64 - n) - 1;
+// The value at a whole coordinate.
+fun corner(x: int, y: int): num {
+    let h = x *% -7046029254386353131 +% y;
+    h = (h ^ low(h, 30)) *% -4658895280553007687;
+    h = (h ^ low(h, 27)) *% -7723592293110705685;
+    h = h ^ low(h, 31);
+    ret (h & 0xFFFFFFFF) / 4294967296.0 * 2.0 - 1.0;
+}
+fun fade(x: num): num => x * x * (3.0 - 2.0 * x);
+fun usable(x: num): bool => x - x == 0.0;
+fun wrap(x: num): int { let r = x % 1024.0; ret int(r < 0.0 ? r + 1024.0 : r) & 1023; }
 
-fun Nos.per(x: num): num => 0;
-fun Nos.per2(x: num, y: num): num => 0;
+pub fun per(x: num): num {
+    if !usable(x) { ret 0.0 / 0.0; }
+    let at = Mat.floor(x);
+    let i = wrap(at);
+    let t = fade(x - at);
+    ret corner(i, 0) * (1.0 - t) + corner(i + 1 & 1023, 0) * t;
+}
+pub fun per2(x: num, y: num): num {
+    if !usable(x) || !usable(y) { ret 0.0 / 0.0; }
+    let ax = Mat.floor(x);
+    let ay = Mat.floor(y);
+    let i = wrap(ax);
+    let j = wrap(ay);
+    let u = fade(x - ax);
+    let v = fade(y - ay);
+    let a = corner(i, j) * (1.0 - u) + corner(i + 1 & 1023, j) * u;
+    let b = corner(i, j + 1 & 1023) * (1.0 - u) + corner(i + 1 & 1023, j + 1 & 1023) * u;
+    ret a * (1.0 - v) + b * v;
+}

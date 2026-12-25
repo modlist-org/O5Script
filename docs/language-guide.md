@@ -1,687 +1,805 @@
-# Language Guide
+# Language guide
 
 [Index](README.md) · Previous: [Overview](overview.md) · Next: [Standard library](standard-library.md)
 
-- [Basics](#basics)
-- [Variables](#variables)
-- [Types](#types)
-- [Operators](#operators)
-- [Conditions](#conditions)
-- [Loops](#loops)
-- [Pattern Matching](#pattern-matching-jmp)
-- [Functions](#functions)
-- [Strings](#strings)
-- [Arrays](#arrays)
-- [Structs](#structs)
-- [Enumerations](#enumerations)
-- [Labels](#labels)
-- [Modules](#modules)
+[Variables](#variables) · [Numbers](#numbers) · [Text](#text) ·
+[Conditions](#conditions) · [Loops](#loops) · [Pattern matching](#pattern-matching) ·
+[Functions](#functions) · [Functions as values](#functions-as-values) ·
+[Lists](#lists) · [Arrays](#arrays) · [Maps](#maps) · [Tuples](#tuples) ·
+[Structs](#structs) · [Enums](#enums) · [Types for any type](#types-for-any-type) ·
+[Values that may be missing](#values-that-may-be-missing) ·
+[Cleaning up](#cleaning-up) · [References and copies](#references-and-copies) ·
+[Memory](#memory) · [Tasks](#tasks) · [Modules](#modules) · [Tests](#tests)
 
-## Basics
-
-A program is a list of statements. The value of the last expression is the
-result. Without one, the result is `0`.
-
-```o5s
-// Line comment
-/* Block
-   comment */
-let width = 16;
-let height = 9;
-width / height * 9 // => 16
-```
-
-End statements with `;`. A newline does not end a statement, so a missing `;`
-before a line that starts with an operator, `(` or `[` joins the two lines.
-
-Names use ASCII letters, digits and `_`, and do not start with a digit.
-Declarations must come before their use, except functions, which can be called
-before they are declared.
+The examples leave out `con Io = @("std.io");`, which the file needs at its top.
 
 ## Variables
 
-| Declaration | Lifetime | Can change |
-| :--- | :--- | :--- |
-| `let x = 1;` | Current block, current run | Yes |
-| `sta x = 1;` | All runs of the program | Yes |
-| `con x = 1;` | Constant | No |
-
 ```o5s
-let speed = 10;
-speed += 5;
-speed -= 1;
-speed *= 2;
-speed /= 4;
-speed // => 7
-```
-
-`+=`, `-=`, `*=` and `/=` exist. `%=`, `++` and `--` do not.
-
-A block opens a scope. An inner `let` with the same name hides the outer one:
-
-```o5s
-let x = 1;
-{
-    let x = 2;
-}
-x // => 1
-```
-
-### State (`sta`)
-
-The initializer runs once. Later runs keep the value.
-
-```o5s
-sta frames = 0;
-frames += 1;
-frames // => 1, then 2, then 3
-```
-
-`sta` holds numbers, strings, arrays and structs. Inside a function it works
-like a C `static` variable. All callers share it:
-
-```o5s
-fun next(): num {
-    sta id = 0;
-    id += 1;
-    ret id;
-}
-next() * 10 + next() // => 12, then 34
-```
-
-A computed initializer such as `sta start = #Time;` is evaluated the first time
-the declaration is reached. When it stands at the top level, that is the first
-run of the main program. A tag that runs earlier reads `0`.
-
-### Constants (`con`)
-
-A constant expression is computed at compile time and is visible in functions
-and tags:
-
-```o5s
-con Mat = @("std.mat");
-con HalfTurn = Mat.pi;
-con Degrees = 180 / HalfTurn;
-
-fun toDegrees(rad: num) => Mat.round(rad * Degrees);
-toDegrees(Mat.pi / 2) // => 90
-```
-
-A `con` that depends on a run (`con b = #Bpm;`) is a read-only local. Functions
-and tags cannot see it. A `con` array is also local to its frame. Structs cannot
-be `con`.
-
-```o5s
-con Max = 100;
-Max = 200; // compile error: CannotAssignToConstant
-```
-
-## Types
-
-| Type | Values |
-| :--- | :--- |
-| `num` | 64-bit floating point. Also used for true (`1`) and false (`0`) |
-| `str` | UTF-8 text of up to 256 bytes |
-| `[N]num`, `[N]str`, `[N][M]num` | Fixed-size array |
-| A `stu` name | Struct |
-| An `enm` name | Same as `num` or `str`, documents intent |
-
-Annotations are optional. A variable keeps the type of its first value:
-
-```o5s
-let count: num = 3;
-let title: str = "Song";
 let level = 5;
-level = "high"; // compile error: TypeMismatch
+level += 1;
+con Name = "Ada";
+let best: num;
+Io.out("{Name} {level} {best}"); // => Ada 6 0
 ```
 
-Unannotated function parameters are *dynamic*: they accept a number or a string,
-and are checked at run time only where it matters.
-
-Number literals are decimal: `42`, `3.14`, `.5`. There is no exponent or
-hexadecimal form.
-
-> **Initialize strings.** `let s: str;` starts as the number `0`, and so do
-> `str` array elements and struct fields that are not set. Write
-> `let s = "";`.
-
-### Truth
-
-`0`, `NaN` and `""` are false. Everything else is true.
+- `let` declares a variable, `con` something that never changes. Both live until
+  the end of the block.
+- The type comes from the first value. Write it down as in `best: num` when there
+  is no value; the variable then starts as `0`, `fls`, `""`, `nul` or an empty
+  list or map.
+- A variable keeps its type:
 
 ```o5s
-0 ? "yes" : "no" // => "no"
-"" ? "yes" : "no" // => "no"
-"0" ? "yes" : "no" // => "yes"
+let level = 5;
+level = "high"; // error: expected `int`, but this is `str`
 ```
 
-## Operators
-
-From loosest to tightest:
-
-| Level | Operators | Notes |
-| ---: | :--- | :--- |
-| 1 | `a ? b : c` | Evaluates one branch only |
-| 2 | `\|\|` | Returns the first true operand, else the last |
-| 3 | `&&` | Returns the first false operand, else the last |
-| 4 | `\|` | Bitwise or |
-| 5 | `^` | Bitwise xor, not power |
-| 6 | `&` | Bitwise and |
-| 7 | `==` `!=` | Work on both types. Values of different types are never equal |
-| 8 | `<` `<=` `>` `>=` | Numbers only |
-| 9 | `<<` `>>` | Shifts |
-| 10 | `+` `-` | `+` also joins strings |
-| 11 | `*` `/` `%` | `%` keeps the sign of the left operand |
-| 12 | `-x` `!x` `~x` | Negate, not, bitwise not |
+A whole number is the one exception: a variable that starts as a plain integer
+becomes a `num` when a fraction is stored in it later.
 
 ```o5s
-1 + 2 * 3 // => 7
--7 % 3 // => -1
-2 ^ 3 // => 1
-"" || "untitled" // => "untitled"
-"3" == 3 // => 0
-1 / 0 // => Infinity
-5 % 0 // => NaN
+let sum = 0;
+lop |x| [0.5, 0.25] { sum += x; }
+Io.out(sum); // => 0.75
 ```
 
-As in C, `==` binds tighter than `&`. Use parentheses around bit tests:
+A second `let` with the same name hides the first one, also in the same block:
 
 ```o5s
-6 & 3 == 3 // => 0
-(6 & 2) == 2 // => 1
+let input = " 42 ";
+let input = input.trim().int()!;
+Io.out(input + 1); // => 43
 ```
 
-Bitwise operators truncate their operands to 64-bit integers.
+`sta` declares a global. Functions see globals, but not the `let`s of the main
+program. A `sta` inside of a function keeps its value between calls:
+
+```o5s
+sta score = 0;
+fun add(n: int) { score += n; }
+fun next_id(): int { sta id = 0; id += 1; ret id; }
+add(5);
+add(2);
+next_id();
+Io.out("{score} {next_id()}"); // => 7 2
+```
+
+## Numbers
+
+| Type | |
+| :--- | :--- |
+| `int` | Whole numbers with 64 bits |
+| `num` | Floating point with 64 bits |
+| `bool` | `tru` or `fls` |
+
+```o5s
+Io.out(7 / 2); // => 3.5
+Io.out(7 ~/ 2); // => 3
+Io.out(-7 % 3); // => -1
+Io.out(0xFF + 0b11 + 1_000); // => 1258
+Io.out(6 & 3 | 8); // => 10
+Io.out(1 << 10); // => 1024
+```
+
+- `/` always gives a `num`. `~/` divides whole numbers and drops the rest.
+- An `int` turns into a `num` where one is needed. The other way round is written
+  down: `int(x)` drops the fraction.
+- Overflow, division by zero and `int(1e300)` stop the program. `+%`, `-%` and
+  `*%` wrap around instead, for hashes and the like.
+
+```o5s
+let big = 9223372036854775807;
+Io.out(big +% 1); // => -9223372036854775808
+Io.out(big + 1); // error: integer overflow
+```
+
+`'a'` is an `int` too: the number of a character.
+
+## Text
+
+A `str` is UTF-8 text that never changes. Braces insert any value:
+
+```o5s
+let name = "Ada";
+let hp = 7;
+Io.out("{name} has {hp * 10}%"); // => Ada has 70%
+Io.out("{3.14159:.2}|{hp:3}|{hp:<3}|{hp:03}|{255:x}"); // => 3.14|  7|7  |007|ff
+Io.out("a \{brace\} and a \"quote\""); // => a {brace} and a "quote"
+```
+
+| Format | Meaning |
+| :--- | :--- |
+| `{x:8}` | At least 8 characters wide, to the right |
+| `{x:<8}` | The same, to the left |
+| `{x:08}` | Filled with zeros |
+| `{x:.2}` | Two decimals |
+| `{x:8.2}` | Both |
+| `{x:x}` | Hexadecimal |
+
+Escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\{`, `\}`, `\x41` and `\u{1F600}`.
+`{{` and `}}` also stand for single braces. A text may go over several lines.
+
+Between backticks everything stays as it is, which is good for paths, patterns
+and other languages:
+
+```o5s
+Io.out(`C:\new\{x} "as it is"`); // => C:\new\{x} "as it is"
+```
+
+Lengths, indexes and slices count bytes. `chars()` gives the characters:
+
+```o5s
+let s = "hello";
+Io.out("{s.len} {s[1..3]} {s[2..]} {s[0] == 'h'}"); // => 5 el llo tru
+Io.out("{"é".len} {"é".chars().len}"); // => 2 1
+Io.out("a,b,c".split(",").join(" + ")); // => a + b + c
+```
+
+`+` joins two texts. To build a long one, collect the pieces in a list and
+`join` them, or `append` them to a `[]u8` and turn that into text with
+`str(bytes)`.
 
 ## Conditions
 
 ```o5s
-let accuracy = 97.5;
-if accuracy >= 100 {
-    "perfect"
-} lf accuracy >= 95 {
-    "great"
-} el {
-    "good"
-} // => "great"
-```
-
-Braces are required, parentheses are not. An `if` is a value only when it is the
-last item of a block, has an `el`, and every branch ends in a value. It cannot
-stand directly inside an expression. Use the ternary operator, or a block:
-
-```o5s
 let hp = 20;
-let color = hp < 25 ? "red" : hp < 50 ? "yellow" : "green";
-let bonus = { if hp > 10 { 5 } el { 0 } };
-"{color} {bonus}" // => "red 5"
+if hp < 25 { Io.out("low"); } // => low
+lf hp < 50 { Io.out("half"); }
+el { Io.out("fine"); }
+
+let color = if hp < 25 { "red" } el { "green" };
+Io.out(color); // => red
+Io.out(hp > 0 ? "alive" : "dead"); // => alive
 ```
+
+Else-if is `lf`. The last expression of a block without `;` is its value, so `if`
+can stand wherever a value is wanted. A condition is a `bool`; numbers and texts
+are not true or false by themselves.
+
+`&&`, `||` and `!` are and, or and not. Comparisons do not chain: write
+`0 < x && x < 9`.
 
 ## Loops
 
-There is one loop keyword, `lop`:
+There is one loop word, `lop`:
+
+```o5s
+lop 2 { Io.put("hi "); }
+lop |i| 3 { Io.put("{i} "); }
+lop |i| 1..=3 { Io.put("{i} "); }
+lop |i| 10..0 by -5 { Io.put("{i} "); }
+lop |x| ["a", "b"] { Io.put("{x} "); }
+lop |x, i| ["a", "b"] { Io.put("{x}{i} "); }
+let ages = { "Ada": 36 };
+lop |k, v| ages { Io.put("{k}={v} "); }
+let n = 100;
+lop n > 1 { n ~/= 10; }
+Io.out(n); // => hi hi 0 1 2 1 2 3 10 5 a b a0 b1 Ada=36 1
+```
 
 | Form | Runs |
 | :--- | :--- |
-| `lop 10 { }` | 10 times |
-| `lop \|i\| 10 { }` | `i` from 0 to 9 |
-| `lop \|i\| 2..5 { }` | `i` = 2, 3, 4 |
-| `lop \|i\| 2..=5 { }` | `i` = 2, 3, 4, 5 |
-| `lop \|v\| array { }` | Each element |
-| `lop \|v, i\| array { }` | Each element with its index |
-| `lop tru { }` or `lop 1 { }` | Until `out` or `ret` |
+| `lop { }` | Until something leaves it |
+| `lop n { }` | `n` times |
+| `lop cond { }` | While the condition is true |
+| `lop \|i\| n { }` | `i` from 0 to `n - 1` |
+| `lop \|i\| a..b { }`, `a..=b` | Without and with the end |
+| `lop \|i\| a..b by k { }` | In steps of `k` |
+| `lop \|x\| list { }`, `\|x, i\|` | Over a list, an array or the bytes of a text |
+| `lop \|k\| map { }`, `\|k, v\|` | Over a map, in the order the keys came in |
 
-> **`lop 1 { }` is endless.** The literal `1` means "true", not "once".
-> `lop n { }` with a variable that equals 1 runs once.
-
-```o5s
-let sum = 0;
-lop |i| 1..=10 {
-    if i % 2 { skp; }
-    if i > 8 { out; }
-    sum += i;
-}
-sum // => 20
-```
-
-`skp` continues with the next iteration and `out` leaves the innermost loop.
-Loops count upward by 1. A range whose start is past its end runs zero times.
-To count down or in larger steps, compute the value from the index:
+`out` leaves a loop, `skp` goes on with the next round. A label names the loop
+that is meant:
 
 ```o5s
-let text = "";
-lop |i| 5 {
-    let countdown = 5 - i;
-    text = text + countdown + " ";
-}
-text // => "5 4 3 2 1 "
-```
-
-A loop variable can end at a fraction: `0..2.5` gives 0, 1, 2. The limit is
-evaluated once, before the first iteration.
-
-There is no `while`. Use an endless loop with `out`:
-
-```o5s
-let n = 27;
-let steps = 0;
-lop tru {
-    if n == 1 { out; }
-    n = n % 2 ? n * 3 + 1 : n / 2;
-    steps += 1;
-}
-steps // => 111
-```
-
-## Pattern Matching (`jmp`)
-
-`jmp` compares one value with a list of patterns and takes the first match.
-
-| Pattern | Matches |
-| :--- | :--- |
-| `5`, `-1`, `"text"` | That value |
-| `1 \| 2 \| 3` | Any of up to 8 patterns |
-| `80..90` | 80 or more, less than 90 |
-| `90..=100` | 90 to 100, both included |
-| `Color.Red` | An enumeration member |
-| `_` | Anything else |
-
-```o5s
-fun grade(acc: num): str {
-    ret jmp acc {
-        100 => "PP",
-        95..100 => "S",
-        90..95 => "A",
-        _ => "B"
-    };
-}
-grade(100) + grade(97.2) + grade(90) + grade(12) // => "PPSAB"
-```
-
-Patterns are literals or enumeration members. Variables and `con` names are not
-allowed. Without `_`, an unmatched value gives `0`.
-
-An arm can be a block, and `jmp` can stand alone as a statement:
-
-```o5s
-let combo = 0;
-let misses = 0;
-let judgement = "miss";
-jmp judgement {
-    "perfect" | "great" => { combo += 1; }
-    "miss" => {
-        combo = 0;
-        misses += 1;
+$rows: lop |y| 5 {
+    lop |x| 5 {
+        if x == 3 { skp $rows; }
+        if y == 2 { out $rows; }
+        Io.put("{y}{x} ");
     }
-    _ => { }
 }
-misses // => 1
+Io.out(""); // => 00 01 02 10 11 12 
 ```
 
-**Jump tables.** `jmp` goes straight to the arm when every label is a whole
-number, all labels lie within 64 consecutive values, and none is below -128.
-With ranges, strings or wider gaps, the patterns are compared in order.
-
-> **`skp` inside `jmp`.** In an arm, `skp` leaves the `jmp`. It does not
-> continue the surrounding loop. `out` does leave the surrounding loop.
+A struct with a method `next` that gives an optional can be looped over too, until
+that is `nul`:
 
 ```o5s
-let visited = 0;
-lop |i| 5 {
-    jmp i {
-        1 => { skp; }
-        3 => { out; }
-        _ => { }
-    }
-    visited += 1;
+stu Countdown {
+    n: int,
+    next(): ?int { slf.n -= 1; ret slf.n < 0 ? nul : slf.n; }
 }
-visited // => 3
+lop |x| (Countdown { 3 }) { Io.put("{x} "); }
+Io.out("go"); // => 2 1 0 go
 ```
 
-To continue the loop, test with `if` before the `jmp`.
-
-### Fallthrough Form
-
-Labels written with `:` behave like a C `switch`: execution continues into the
-next label until `skp`. This form is a statement and has no value.
+And `lop |name, x| s` goes through the fields of a struct. Each round is compiled
+for itself, so every `x` has the type of its field. The standard library reads
+JSON and command lines that way.
 
 ```o5s
-let r = 0;
-jmp 2 {
-    1:
-        r = 10;
-        skp;
-    2:
-    3:
-        r = 20;
-        skp;
-    _:
-        r = 99;
-}
-r // => 20
+stu Player { name: str, hp: int }
+let p = Player { "Ada", 7 };
+lop |name, x| p { Io.put("{name}: {x}; "); }
+Io.out(p.hp); // => name: Ada; hp: 7; 7
 ```
+
+## Pattern matching
+
+`jmp` picks the first arm that fits. It works on numbers, text, `bool` and enums:
+
+```o5s
+fun grade(acc: num): str => jmp acc {
+    100 => "PP",
+    95..100 => "S",
+    90..95 => "A",
+    _ => "B",
+};
+Io.out(grade(100) + grade(97.5) + grade(12)); // => PPSB
+
+let key = "up";
+jmp key {
+    "up" | "w" => Io.out("forward"), // => forward
+    "down" | "s" => Io.out("back"),
+    _ => {}
+}
+```
+
+- `a..b` is a range without its end, `a..=b` with it. `|` joins patterns.
+- The arms have to cover every value, and none may be out of reach. `_` takes the
+  rest.
+- After an arm with a block the comma may be left out.
 
 ## Functions
 
 ```o5s
-fun area(w: num, h: num): num {
-    ret w * h;
+fun area(w: num, h: num): num { ret w * h; }
+fun square(x: int): int => x * x;
+fun hello(name: str) { Io.out("hello {name}"); }
+hello("you"); // => hello you
+Io.out(area(2, 1.5) + square(3)); // => 12
+```
+
+The result type may be left out where the compiler can tell it. A function that
+calls itself needs it.
+
+Parameters without a type take anything that fits what the function does. The
+compiler makes one version for each combination of types, so this costs nothing
+while running:
+
+```o5s
+fun largest(list) {
+    let best = list[0];
+    lop |x| list { if x > best { best = x; } }
+    ret best;
 }
-fun double(x) => x * 2;
-
-double(area(3, 4)) // => 24
+Io.out(largest([3, 9, 4])); // => 9
+Io.out(largest(["pear", "fig"])); // => pear
 ```
 
-- A function takes up to 8 parameters.
-- A `{ }` body must end every path with `ret`. A path that can reach the end is
-  `MissingReturn`.
-- An arrow body is a single expression.
-- Functions can be called before their declaration and can call themselves.
-- `con` in front of a parameter makes it read-only.
+Where it matters that two types are the same, or which one comes back, give the
+type a name: `fun first[T](list: []T): ?T`.
+
+A parameter with a value of its own can be left out. In a call, arguments can have
+the name of their parameter:
 
 ```o5s
-fun factorial(con n: num): num {
-    if n <= 1 { ret 1; }
-    ret n * factorial(n - 1);
-}
-factorial(10) // => 3628800
+fun box(text: str, width: int = 10, fill: str = "."): str => text.pad_end(width, fill);
+Io.out(box("a")); // => a.........
+Io.out(box("a", 4)); // => a...
+Io.out(box("a", fill: "-")); // => a---------
 ```
 
-At most 64 calls can be active at once, fewer when functions have many locals.
-Deeper recursion fails with `StackOverflow`:
+The value is worked out anew in each call, so `list: []int = []` is a new list
+every time.
+
+A parameter is a variable of the function. `con` before the name keeps it from
+changing.
+
+## Functions as values
+
+`fun(x) => ...` is a function without a name. It can use the variables around it:
 
 ```o5s
-fun depth(n: num): num {
-    if n == 0 { ret 0; }
-    ret 1 + depth(n - 1);
-}
-depth(63) // => 63
-depth(64) // runtime error: StackOverflow
+let least = 3;
+let xs = [1, 5, 2, 7];
+Io.out(xs.keep(fun(x) => x >= least)); // => [5, 7]
+Io.out(xs.map(fun(x) => x * 0.5)); // => [0.5, 2.5, 1, 3.5]
+Io.out(xs.fold(0, fun(sum, x) => sum + x)); // => 15
 ```
 
-Numbers and strings are passed by value: assigning to such a parameter does not
-affect the caller. Structs are passed [by reference](#references-and-copies).
-Arrays cannot be passed or returned, so keep a shared array in a top-level
-`sta`.
-
-## Strings
-
-`+` joins a string with a string or number. `{ }` inserts any expression:
+It copies those variables when it is made. Later changes do not reach it, and it
+cannot assign to them. Lists, maps and structs are references, so the copy means
+the same object:
 
 ```o5s
-let bpm = 180;
-let title = "Song";
-"{title} @ {bpm} BPM, x2 = {bpm * 2}" // => "Song @ 180 BPM, x2 = 360"
-"a" + 1 + 2 // => "a12"
-1 + 2 + "a" // => "3a"
+let step = 1;
+let add = fun(x: int) => x + step;
+step = 100;
+Io.out(add(1)); // => 2
+
+let seen: []int;
+let note = fun(x: int) { seen.push(x); };
+note(4);
+note(5);
+Io.out(seen); // => [4, 5]
 ```
 
-| Write | To get |
-| :--- | :--- |
-| `{{` `}}` | A literal `{` `}` |
-| `\"` `\\` | A quote, a backslash |
-| `\n` `\r` `\t` | Newline, carriage return, tab |
-
-A string inside an inserted expression needs escaped quotes:
+The type of a function is written `fun(int): int`. A value of that type can hold
+any function with these parameters and this result:
 
 ```o5s
-let missCount = 0;
-"{missCount == 0 ? \"FC\" : \"clear\"} {{raw}}" // => "FC {raw}"
+fun adder(k: int): fun(int): int => fun(x) => x + k;
+fun twice(x: int): int => x * 2;
+stu Button { label: str, press: fun() }
+
+let steps: []fun(int): int = [adder(1), twice, fun(x) => x * x];
+let x = 3;
+lop |f| steps { x = f(x); }
+Io.out(x); // => 64
+
+let b = Button { "ok", fun() { Io.out("pressed"); } };
+b.press(); // => pressed
 ```
 
-Numbers are written in their shortest exact form: `1.5`, `3`,
-`0.30000000000000004`. There is no format suffix such as `{x:0.00}`. Round the
-value first:
+A parameter without a type takes functions too, and then the call costs no more
+than that of a named function. That is how `map` and `sort_by` do it.
+
+## Lists
+
+`[]int` is a list that grows. All elements have one type.
 
 ```o5s
-con Mat = @("std.mat");
-let acc = 97.53186;
-"{Mat.round(acc * 100) / 100}%" // => "97.53%"
+let xs = [3, 1, 2];
+xs.push(9);
+xs.sort();
+Io.out("{xs} {xs.len} {xs[0]} {xs.last()}"); // => [1, 2, 3, 9] 4 1 9
+Io.out("{xs[1..3]} {xs.sum()} {xs.has(2)} {xs.find(9)}"); // => [2, 3] 15 tru 3
+xs[0] += 10;
+Io.out(xs.pop()); // => 9
+let words: []str;
+Io.out(words.len); // => 0
 ```
 
-Rounding drops trailing zeros (`97.5`). The
-[fixed-decimal example](examples.md#fixed-decimals-and-clock-text) keeps them.
+- A slice such as `xs[1..3]` is a new list.
+- `let xs = [];` is fine as well: the first `push` decides the type.
+- An index out of range stops the program and names the place.
+- `==` does not work on lists. `a.same(b)` compares the elements.
 
-`+=` between two strings works. To append a number, use the long form:
-
-```o5s
-let s = "x";
-s += "y";
-s = s + 1;
-s += 1; // compile error: TypeMismatch
-s // => "xy1"
-```
-
-**Limits.** One string holds 256 bytes, not characters: `"한"` takes 3. One run
-can build 64 KB in total, and every `+` counts the length of its result. Slices,
-searches and lengths are in [`std.str`](standard-library.md#stdstr-text).
-
-A string local from an inner block cannot be assigned directly to an outer
-variable. Copy it with `|...|`:
-
-```o5s
-let label = "none";
-{
-    let inner = "ready";
-    label = |inner|;
-}
-label // => "ready"
-```
+[Standard library](standard-library.md#lists-and-arrays) has all methods.
 
 ## Arrays
 
-Arrays have a fixed size and hold numbers or strings.
+`[3]int` has a fixed length, a constant. Its elements lie side by side, also in
+several dimensions:
 
 ```o5s
-let scores = [10, 20, 30];
-let zeros: [4]num;
-let typed = [3]num{ 1, 2, 3 };
-
-scores[1] = 25;
-scores[1] += 5;
-scores[1] + zeros[0] + typed.len // => 33
+con Size = 3;
+let a: [Size]int;
+a[1] = 5;
+let grid = [2][3]num{ 1, 2, 3, 4, 5, 6 };
+grid[1][2] *= 10;
+Io.out("{a} {a.len} {grid[1][2]}"); // => [0, 5, 0] 3 60
+let ones = [4]int{ 1 };
+Io.out(ones.sum()); // => 4
 ```
+
+One value in the braces fills the whole array. Arrays have the methods of lists,
+except for those that change the length. An index that is known to be wrong is
+found while compiling.
+
+`u8` and `bool` elements take one byte: `[]u8` is a buffer of bytes. Reading one
+gives an `int`; writing keeps the lowest 8 bits.
+
+## Maps
 
 ```o5s
-let values = [4, 8, 15];
-let weighted = 0;
-lop |v, i| values {
-    weighted += v * i;
-}
-weighted // => 38
+let ages = { "Ada": 36, "Alan": 41 };
+ages["Grace"] = 85;
+ages["Ada"] += 1;
+Io.out("{ages["Ada"]} {ages.len} {ages.has("Bob")}"); // => 37 3 fls
+Io.out(ages.get("Bob") ?? 0); // => 0
+ages.del("Alan");
+Io.out(ages); // => {Ada: 37, Grace: 85}
+
+let count: {str: int};
+lop |w| "a b a".split(" ") { count[w] = (count.get(w) ?? 0) + 1; }
+Io.out(count); // => {a: 2, b: 1}
 ```
 
-Changing `v` does not change the array. Assign to `values[i]` instead.
+Keys are `str`, `int`, `bool` or a plain enum. `m[k]` stops the program when the
+key is missing; `m.get(k)` gives `nul` instead. A map keeps the order in which its
+keys came in.
 
-Up to four dimensions are supported. `lop` over an array needs a single
-dimension, so nest loops over `.len` for the others:
+## Tuples
+
+Parentheses put a few values together that do not need a name. This is how a
+function gives back more than one:
 
 ```o5s
-let grid: [2][3]num;
-lop |r| grid.len {
-    lop |c| grid[0].len {
-        grid[r][c] = r * 10 + c;
-    }
-}
-grid[1][2] // => 12
+fun min_max(list: []int): (int, int) => (list.min(), list.max());
+
+let r = min_max([3, 9, 4]);
+Io.out("{r} {r.0} {r.1}"); // => (3, 9) 3 9
+let (low, high) = min_max([3, 9, 4]);
+Io.out(high - low); // => 6
+let a = 1;
+let b = 2;
+(a, b) = (b, a);
+Io.out("{a} {b}"); // => 2 1
+Io.out((1, "x") == (1, "x")); // => tru
 ```
 
-An index must be a whole number inside the array:
+The parts can get names wherever a variable begins: in `let` and `con`, in loops,
+in `if |...|` and in parameters. `_` leaves one out.
 
 ```o5s
-let a = [1, 2, 3];
-let i = 3;
-a[3] // compile error: IndexOutOfBounds
-a[i] // runtime error: OutOfBounds
+let ages = { "Ada": 36, "Alan": 41 };
+lop |(name, age), i| ages.pairs() { Io.put("{i}: {name} {age}; "); }
+if |(host, _)| "localhost:80".split_once(":") { Io.put(host); }
+Io.out(ages.pairs().map(fun((name, _)) => name)); // => 0: Ada 36; 1: Alan 41; localhost[Ada, Alan]
 ```
 
-An array is not a value. It cannot be assigned to another variable, passed,
-returned, compared or resized, and it cannot hold structs. Array sizes in
-annotations are number literals, not `con` names.
+With more than two or three parts, or when it is not clear which is which, a struct
+is better.
 
 ## Structs
 
 ```o5s
 stu Vec {
     x: num,
-    y: num,
+    y: num = 1,
 
-    lenSq(): num {
-        ret slf.x * slf.x + slf.y * slf.y;
-    },
-
-    scale(k: num): slf {
-        slf.x *= k;
-        slf.y *= k;
-    }
+    len2(): num => slf.x * slf.x + slf.y * slf.y,
+    add(o: Vec): Vec => Vec { slf.x + o.x, slf.y + o.y },
+    grow(k: num): slf { slf.x *= k; slf.y *= k; ret slf; }
+    unit(): slf => Vec { x: 1, y: 0 },
 }
+fun Vec.dot(o: Vec): num => slf.x * o.x + slf.y * o.y;
 
-let v = Vec { x: 3, y: 4 };
-let w = Vec { 1, 2 };
-v.x += w.x;
-v.scale(2).lenSq() // => 128
+let v = Vec { x: 3 };
+Io.out("{v} {v.len2()}"); // => Vec { x: 3, y: 1 } 10
+Io.out(v.add(Vec { 1, 1 }).grow(2)); // => Vec { x: 8, y: 4 }
+Io.out(Vec.unit().dot(v)); // => 3
 ```
 
-- Fields are `num`, `str` or another struct declared earlier. Arrays are not
-  allowed as fields.
-- Values can be named or in order. Numeric fields that are left out are `0`.
-- `let v: Vec;` creates a zeroed struct.
+- Type names start with a capital letter.
+- Fields come by name or in order. One that is left out gets its default, or the
+  empty value of its type.
+- Methods stand in the struct or outside as `fun Vec.dot(...)`. `slf` is the value
+  before the dot. A method that never mentions `slf` is called on the type:
+  `Vec.unit()`.
+- `==` asks whether two variables mean the same object, and `a.same(b)` whether
+  everything in them is equal.
 
-### Methods and `slf`
-
-`slf` is the struct the method was called on. There is no parameter for it: a
-method that mentions `slf` receives it automatically. A method without `slf` is
-a plain helper and can be called on the type:
+Some methods have a meaning for the language: `add` `sub` `mul` `div` `rem` `neg`
+for the operators, `cmp` for `<` and sorting, `same` for `==`, `show` for text,
+`next` for loops and `wait` for `wat`.
 
 ```o5s
-stu Angle {
-    rad: num,
-    fromDegrees(deg: num): num { ret deg * 3.141592653589793 / 180; },
-    turn(by: num) { slf.rad += by; }
+stu Money {
+    cents: int,
+    add(o: Money): Money => Money { slf.cents + o.cents },
+    mul(k: int): Money => Money { slf.cents * k },
+    cmp(o: Money): int => slf.cents - o.cents,
+    same(o: Money): bool => slf.cents == o.cents,
+    show(): str => "${slf.cents ~/ 100}.{slf.cents % 100:02}",
 }
-
-// Methods can be added after the declaration.
-fun Angle.isZero(): num => slf.rad == 0;
-
-let a = Angle { Angle.fromDegrees(180) };
-a.turn(-a.rad);
-a.isZero() // => 1
+let price = Money { 250 };
+Io.out(price * 2 + Money { 5 }); // => $5.05
+Io.out([price * 3, price].min()); // => $2.50
+Io.out(price + price == price * 2); // => tru
 ```
 
-A method may omit `ret`. It then returns `0`, even when its last line is an
-expression. A method declared `: slf` returns the struct itself, which allows
-chaining (`v.scale(2).lenSq()`).
-
-### References and Copies
-
-Assigning or passing a struct refers to the same struct. `|...|` copies it:
+Methods can be added to built-in types the same way:
 
 ```o5s
-stu Point { x: num, y: num }
+fun str.shout(): str => slf.upper() + "!";
+fun list.second() => slf[1];
+Io.out("hey".shout() + ["a", "b"].second()); // => HEY!b
+```
 
-fun moveRef(p: Point) { p.x += 10; ret 0; }
-fun moveCopy(p: |Point|) { p.x += 10; ret p.x; }
+Inside of `if`, `lop` and `jmp` heads, a struct needs parentheses, because `{`
+starts the block there: `if v == (Vec { 1, 2 }) { }`.
 
-let a = Point { 1, 2 };
+## Enums
+
+```o5s
+enm Color { Red, Green = 5, Blue }
+let c = Color.Blue;
+Io.out("{c} {int(c)} {Color(5)}"); // => Blue 6 Green
+Io.out(c == .Blue); // => tru
+```
+
+Where the type is known, `.Blue` is enough. An enum can also stand for text:
+`enm Op { Add = "+", Sub = "-" }` shows `Op.Add` as `+`.
+
+Variants may carry fields, and `jmp` takes them out:
+
+```o5s
+enm Shape { Dot, Circle(r: num), Rect(w: num, h: num) }
+fun Shape.area(): num => jmp slf {
+    .Dot => 0,
+    .Circle(r) => 3.14 * r * r,
+    .Rect(w, h) => w * h,
+};
+let shapes: []Shape = [.Circle(1), .Rect(2, 3), .Dot];
+Io.out(shapes.map(fun(s) => s.area())); // => [3.14, 6, 0]
+Io.out(shapes[1]); // => Rect(2, 3)
+```
+
+A `jmp` that forgets a variant does not compile, so a new variant shows every
+place that has to know about it.
+
+## Types for any type
+
+A struct or enum can leave a type open. Every combination that is used becomes a
+type of its own:
+
+```o5s
+stu Stack[T] {
+    items: []T,
+    push(x: T) { slf.items.push(x); }
+    pop(): ?T => slf.items.len == 0 ? nul : slf.items.pop(),
+}
+enm Result[T] { Ok(v: T), Bad(why: str) }
+
+fun port(text: str): Result[int] {
+    let n = text.int() ?? ret .Bad("`{text}` is no number");
+    ret n < 65536 ? .Ok(n) : .Bad("{n} is too large");
+}
+
+let s: Stack[str];
+s.push("a");
+Io.out("{s.pop()} {s.pop()}"); // => a nul
+Io.out([port("80"), port("x")]); // => [Ok(80), Bad(`x` is no number)]
+```
+
+[`std.col`](standard-library.md#stdcol) has sets, queues, heaps and sorted maps
+made like this.
+
+## Values that may be missing
+
+`?int` is an `int` or `nul`. Every other type is never `nul`.
+
+```o5s
+fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+
+Io.out(half(8) ?? 0); // => 4
+if |h| half(6) { Io.out("half is {h}"); } // => half is 3
+Io.out(half(3) == nul); // => tru
+Io.out(half(4)! + 1); // => 3
+```
+
+| | |
+| :--- | :--- |
+| `x ?? other` | `x`, or `other` if it is `nul` |
+| `if \|v\| x { }` | Runs with `v` as the value, if there is one |
+| `x!` | The value; stops the program if there is none |
+| `x == nul` | Asks |
+
+The right side of `??` may leave the function or go on with the loop:
+
+```o5s
+fun sum(text: str): ?int {
+    let total = 0;
+    lop |part| text.split("+") { total += part.trim().int() ?? ret nul; }
+    ret total;
+}
+Io.out("{sum("1 + 2 + 3")} {sum("1 + x")}"); // => 6 nul
+
+let whole = 0;
+lop |s| ["1", "x", "2"] { whole += s.int() ?? skp; }
+Io.out(whole); // => 3
+```
+
+There are no exceptions. A function that can fail returns an optional or an enum
+with the reason. `panic("why")` is for mistakes in the program itself and ends it.
+Only a [task](#tasks) can fail without the rest of the program.
+
+## Cleaning up
+
+`fin` runs something when the block around it is left, whichever way that
+happens. Write it right after what it undoes:
+
+```o5s
+fun work(n: int): str {
+    Io.put("open ");
+    fin Io.put("close ");
+    if n == 0 { ret "nothing"; }
+    Io.put("work ");
+    ret "done";
+}
+Io.out(work(1)); // => open work close done
+Io.out(work(0)); // => open close nothing
+```
+
+Several run in reverse order. It also takes a block, `fin { ... }`. After a
+failure it does not run: that ends the program, and the system takes everything
+back.
+
+## References and copies
+
+Numbers, `bool`, plain enums and `str` are values. Lists, maps, arrays, structs
+and enums with fields are references: two variables can mean the same object, and
+a function can change what it is given. `|x|` makes a copy, with everything in it:
+
+```o5s
+let a = [1, 2];
 let same = a;
 let copy = |a|;
-same.x = 5;
-moveRef(a);
-moveCopy(a);
-"{a.x} {copy.x}" // => "15 1"
+same.push(3);
+Io.out("{a} {copy}"); // => [1, 2, 3] [1, 2]
 ```
 
-A reference cannot outlive the struct it points to:
+## Memory
+
+Memory comes from one heap and is given back when the program ends. Most programs
+need nothing else. For those that run long, `mem { }` gives back whatever its
+block used:
 
 ```o5s
-stu Point { x: num, y: num }
-let outer = Point { 0, 0 };
-{
-    let inner = Point { 1, 2 };
-    outer = inner; // compile error: LifetimeError
+let longest = "";
+lop |i| 100000 {
+    mem {
+        let line = "line {i} ".times(3);
+        if line.len > longest.len { longest = line; }
+    }
 }
+Io.out("{longest}"); // => line 10000 line 10000 line 10000 
+Io.out(Io.mem() < 10000); // => tru
 ```
 
-`outer = |inner|;` is allowed there.
+What the block stores in variables or objects from outside survives, and so does
+its value: `let n = mem { ... };`. There is no way to keep something that is gone,
+so a `mem` block can change how much memory a program needs, but never what it
+does. Good places are the body of a long loop and one frame, one request or one
+file.
 
-Structs are passed to functions by name. A literal (`f(Point { 1, 2 })`) is not
-accepted, and a function cannot return a struct. Let the function fill a struct
-the caller owns instead.
+## Tasks
 
-### Structs in `sta`
-
-Fields of a `sta` struct can be read and assigned directly. Methods and
-functions receive a temporary **copy** of it, so changes they make are lost:
+`asy` in front of a call starts a task and goes on at once; `wat` waits for its
+end and is what the function gave:
 
 ```o5s
-stu Counter { n: num, add() { slf.n += 1; } }
-sta c = Counter { 0 };
-c.add();
-c.n // => 0, then 0
+fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+
+let a = asy fib(20);
+let b = asy { ret fib(21) + 1; };
+Io.out(wat a + wat b); // => 17712
 ```
 
-Change a local copy and write it back:
+Tasks run at the same time, on all processors. They are cheap: a program can have
+hundreds of thousands. Any function can be a task and any function can wait, there
+is no second kind of function for that. Whoever waits for time, for the network
+or for another task takes nothing away from the others:
 
 ```o5s
-stu Counter { n: num, add() { slf.n += 1; } }
-sta c = Counter { 0 };
-let work = |c|;
-work.add();
-c = |work|;
-c.n // => 1, then 2
+con Tim = @("std.tim");
+fun load(name: str): str { Tim.sleep(0.05); ret "<{name}>"; }
+
+let from = Tim.clock();
+let pages = wat ["a", "b", "c"].map(fun(n) => asy load(n));
+Io.out(pages); // => [<a>, <b>, <c>]
+Io.out(Tim.clock() - from < 0.14); // => tru
 ```
 
-## Enumerations
+`wat` also takes a list of tasks, as here. To do the same work for a long list,
+`Tsk.map(list, f)` spreads it over the processors.
+
+### Nothing is shared
+
+A task gets copies of its arguments and of the variables its block uses, and what
+it gives is copied back. So two tasks never change the same thing, and there are
+no data races and no locks to forget. Where a change would be lost, the compiler says
+so:
 
 ```o5s
-enm Judge {
-    Miss,
-    Good = 10,
-    Great,
+sta hits = 0;
+fun visit() { hits += 1; } // error: a task has its own copy of `hits`
+wat asy visit();
+```
+
+What several tasks work on goes into something that is made for it, all in
+[`std.tsk`](standard-library.md#stdtsk):
+
+```o5s
+con Tsk = @("std.tsk");
+let hits = Tsk.Count {};
+let names = Tsk.cell(["Ada"]);
+wat [1, 2, 3].map(fun(i) => asy {
+    hits.add(i);
+    names.with(fun(list) { list.push("user {i}"); });
+});
+Io.out("{hits.get()} {names.get().len}"); // => 6 4
+```
+
+`asy sta` declares a global that each task has for itself.
+
+### Channels
+
+Values go from task to task through a channel. A loop over it ends when it is
+closed and empty:
+
+```o5s
+con Tsk = @("std.tsk");
+let jobs: Tsk.Chan[int];
+let results: Tsk.Chan[(int, int)];
+lop 4 {
+    asy { lop |n| jobs { results.send((n, n * n)); } };
 }
-enm Mode { Easy = "easy", Hard = "hard" }
-
-fun points(j: Judge): num {
-    ret jmp j {
-        Judge.Great => 300,
-        Judge.Good => 100,
-        _ => 0
-    };
-}
-"{Judge.Great} {points(Judge.Great)} {Mode.Hard}" // => "11 300 hard"
+asy { lop |n| 1..=5 { jobs.send(n); } jobs.close(); };
+let sum = 0;
+lop 5 { let (_, square) = results.next()!; sum += square; }
+Io.out(sum); // => 55
 ```
 
-Members count up from `0` or from the last explicit value. Explicit values are
-whole numbers or strings, not both in one `enm`. Members are always written with
-the name of the enumeration. The annotation is checked as `num` or `str` only: a
-`Judge` variable accepts any number.
+A plain `Chan` hands a value over when both sides are there. `Tsk.chan[int](100)`
+has room for 100, so that the sender can go on.
 
-## Labels
+### When it ends, and when it fails
 
-`go $name` jumps to `$name` in the same function, tag or main program. Loops and
-`jmp` cover most needs. Labels help with state machines:
+A task that is at its end closes its channels and waits for the tasks it has
+started, and the program does the same. So nothing goes on behind your back.
+
+A failure ends the task, and those it has started. `wat` passes it on to whoever
+waits; `t.ok()` looks at it instead:
 
 ```o5s
-let tries = 0;
-$again
-tries += 1;
-if tries < 3 { go $again; }
-tries // => 3
+fun risky(n: int): int { if n > 2 { panic("{n} is too much"); } ret n; }
+
+let t = asy risky(5);
+if t.ok() { Io.out(wat t); } el { Io.out("failed: {t.why()}"); } // => failed: 5 is too much
 ```
+
+- `t.within(2.5)` waits that many seconds at most, and `t.stop()` ends a task.
+- A task that nobody waits for, `asy save(x);` as a statement, tells about its
+  failure on the error stream, and the program has the exit code 1 at its end.
+  When the task has a name, but nobody looked at it, the one that started it
+  fails.
+- When all wait for each other, the program says so instead of standing still.
 
 ## Modules
 
-There are no built-in global functions. Import what the script uses:
+Every file is a module. `pub` makes a name visible outside:
 
-```o5s
-con Mat = @("std.mat");
-con Std = @("std");
-con Str = Std.Str;
+```text
+// shop.o5s
+pub con Max = 3;
+pub stu Item { name: str, price: num }
+pub fun cheap(i: Item): bool => i.price < 10;
 
-Mat.max(3, 7) + Str.len("abc") // => 10
+// main.o5s
+con Shop = @("shop.o5s");
+con Item = Shop.Item;
+let tea = Item { "tea", 4.5 };
+Shop.cheap(tea);
 ```
 
-Imports are resolved at compile time and add no instructions. The path must be a
-standard module. A script cannot import another file. An unknown path is not
-reported at the import, only where the name is used. The functions are listed in
-[Standard library](standard-library.md).
+- Paths are relative to the file. `@("std.mat")` is part of the
+  [standard library](standard-library.md).
+- An imported file only declares things. Statements belong to the main file.
+- `@str("logo.txt")` is the contents of a file, taken in while compiling.
+- `o5s fmt` brings spaces and indentation of a file into one form.
+
+## Tests
+
+```o5s
+fun double(x: int): int => x * 2;
+
+tst "double" {
+    asr double(4) == 8;
+    asr double(-1) < 0, "negative numbers stay negative";
+}
+```
+
+`o5s test` runs the `tst` blocks, `o5s run` skips them. `asr` also works in normal
+code. When it fails it shows both sides. Tests run one after the other, and a
+failed one does not hold up the next.
+
+```o5s
+let hp = 120;
+asr hp <= 100; // error: assertion failed: hp <= 100 (120 <= 100 is false)
+```

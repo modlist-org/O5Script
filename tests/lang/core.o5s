@@ -1,0 +1,284 @@
+// Variables, numbers, control flow, functions.
+con Io = @("std.io");
+con Mat = @("std.mat");
+
+tst "integers are exact and checked" {
+    asr 7 ~/ 2 == 3;
+    asr -7 ~/ 2 == -3;
+    asr -7 % 3 == -1;
+    asr 7 / 2 == 3.5;
+    asr 9007199254740993 + 1 == 9007199254740994;
+    asr 0xFF == 255 && 0b101 == 5 && 1_000_000 == 1000000;
+    asr 9223372036854775807 +% 1 == -9223372036854775807 - 1;
+    asr 1 << 4 == 16 && -16 >> 2 == -4 && 1 << 64 == 0;
+    asr ~5 == -6 && 6 & 3 == 2 && 6 | 1 == 7 && 6 ^ 3 == 5;
+    // Bit operators bind tighter than comparisons.
+    asr 6 & 2 == 2;
+}
+
+tst "numbers" {
+    asr 0.1 + 0.2 != 0.3;
+    asr 5.5 % 2.0 == 1.5;
+    asr 1e3 == 1000.0;
+    asr int(3.99) == 3 && int(-3.99) == -3;
+    asr num(3) / 2.0 == 1.5;
+    asr 1 < 1.5 && 2 > 1.5;
+    let nan = 0.0 / 0.0;
+    asr nan != nan && !(nan == nan) && !(nan < 1.0) && !(nan >= 1.0);
+}
+
+tst "numbers as text" {
+    asr "{0.1 + 0.2}" == "0.30000000000000004";
+    asr "{1.0}" == "1" && "{2.5}" == "2.5" && "{-0.0}" == "0";
+    asr "{1.0 / 0.0} {-1.0 / 0.0} {0.0 / 0.0}" == "Infinity -Infinity NaN";
+    asr "{3.14159:.2}|{5:4}|{5:<4}|{5:04}|{-5:04}|{255:x}" == "3.14|   5|5   |0005|-005|ff";
+    asr "{2:.2}" == "2.00" && "{-0.001:.2}" == "0.00";
+    asr "{"é":3}|" == "  é|";
+}
+
+tst "a variable that starts as 0 may become a num" {
+    let sum = 0;
+    lop |x| [0.5, 0.25] { sum += x; }
+    asr sum == 0.75;
+    // Two that depend on each other.
+    let a = 0;
+    let b = a;
+    a += 0.5;
+    b = a;
+    asr b == 0.5;
+}
+
+sta total = 0;
+fun add_total(x: num) { total += x; }
+tst "so may a global" {
+    add_total(1.5);
+    add_total(2);
+    asr total == 3.5;
+}
+
+tst "shadowing" {
+    let x = 1;
+    { let x = "inner"; asr x == "inner"; }
+    asr x == 1;
+    let x = x + 1;
+    asr x == 2;
+    // An array hidden by a number of the same name.
+    let a = [3]int{ 1, 2, 3 };
+    let a = 5;
+    let n = 0;
+    lop |i| a { n += 1; }
+    asr n == 5;
+}
+
+tst "if, el and ternaries are values" {
+    let hp = 20;
+    let color = if hp < 25 { "red" } lf hp < 50 { "yellow" } el { "green" };
+    asr color == "red";
+    asr (hp > 10 ? 1 : 2) == 1;
+    let v = { let t = hp * 2; t + 1 };
+    asr v == 41;
+    let mixed = hp > 10 ? 1 : 2.5;
+    asr mixed / 2 == 0.5;
+}
+
+tst "loops" {
+    let out_ = "";
+    lop |i| 3 { out_ += "{i}"; }
+    lop |i| 2..5 { out_ += "{i}"; }
+    lop |i| 2..=5 { out_ += "{i}"; }
+    lop |i| 10..0 by -3 { out_ += "{i},"; }
+    lop |i| 0..=6 by 3 { out_ += "{i},"; }
+    lop |i| 5..2 { out_ += "never"; }
+    let k = -2;
+    lop |i| 5..=1 by k { out_ += "{i}"; }
+    asr out_ == "012234234510,7,4,1,0,3,6,531";
+    let n = 27;
+    let steps = 0;
+    lop n != 1 { n = n % 2 == 1 ? n * 3 + 1 : n ~/ 2; steps += 1; }
+    asr steps == 111;
+    let limit = 3;
+    let rounds = 0;
+    // The limit is read once.
+    lop limit { limit = 100; rounds += 1; }
+    asr rounds == 3;
+}
+
+tst "out, skp and labels" {
+    let sum = 0;
+    lop |i| 1..=10 {
+        if i % 2 == 1 { skp; }
+        if i > 8 { out; }
+        sum += i;
+    }
+    asr sum == 20;
+    let hits = 0;
+    $outer: lop |i| 10 {
+        lop |j| 10 {
+            if j == 5 { skp $outer; }
+            if i == 3 { out $outer; }
+            hits += 1;
+        }
+    }
+    asr hits == 15;
+    // In a jmp arm, skp belongs to the loop.
+    let seen = 0;
+    lop |i| 5 {
+        jmp i { 1 => { skp; } 3 => { out; } _ => {} }
+        seen += 1;
+    }
+    asr seen == 2;
+    let k = 0;
+    let found = { lop { k += 1; if k * k > 50 { out; } } k };
+    asr found == 8;
+}
+
+fun grade(acc: num): str => jmp acc {
+    100 => "PP",
+    95..100 => "S",
+    90..95 => "A",
+    _ => "B",
+};
+fun size(n: int): str => jmp n {
+    0 => "none",
+    1 | 2 | 3 => "few",
+    4..=9 => "some",
+    -5..0 => "debt",
+    'a' => "letter",
+    _ => "many",
+};
+tst "jmp" {
+    asr grade(100) + grade(97.2) + grade(90) + grade(12) == "PPSAB";
+    asr size(0) + size(2) + size(9) + size(10) + size(-5) + size(97) == "nonefewsomemanydebtletter";
+    let combo = 0;
+    jmp "miss" {
+        "perfect" | "great" => { combo += 1; }
+        "miss" => { combo = -1; }
+        _ => {}
+    }
+    asr combo == -1;
+    asr jmp 3 > 2 { tru => "yes", fls => "no" } == "yes";
+}
+
+fun fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
+fun area(w, h) => w * h;
+fun even(n: int): bool => n == 0 ? tru : odd(n - 1);
+fun odd(n: int): bool => n == 0 ? fls : even(n - 1);
+fun next(): int { sta id = 0; id += 1; ret id; }
+fun early(n) { if n > 5 { ret "big"; } "small" }
+fun walk(n: int, to: []int) { if n == 0 { ret; } walk(n - 1, to); to.push(n); }
+fun depth(n: int): int { if n == 0 { ret 0; } ret 1 + depth(n - 1); }
+tst "functions" {
+    asr fact(10) == 3628800;
+    asr area(3, 4) == 12 && area(1.5, 2) == 3.0;
+    asr even(10) && !even(7);
+    asr next() * 10 + next() == 12;
+    asr early(9) + early(1) == "bigsmall";
+    let list: []int;
+    walk(3, list);
+    asr list.same([1, 2, 3]);
+    asr depth(10000) == 10000;
+}
+
+fun fold(n: int, f: fun(int, int): int): int { let v = 0; lop |i| n { v = f(v, i); } ret v; }
+fun plus(a: int, b: int): int => a + b;
+fun twice(f, x) => f(f(x));
+tst "functions as values" {
+    asr fold(5, plus) == 10;
+    asr fold(5, fun(a, b) => a * 2 + b) == 26;
+    asr twice(fun(x) => x * 3, 2) == 18;
+    let f = plus;
+    asr f(1, 2) == 3;
+    let g: fun(int, int): int = plus;
+    g = fun(a, b) => a - b;
+    asr g(5, 3) == 2;
+}
+
+sta order = "";
+fun note(s: str, v: int): int { order += s; ret v; }
+fun three(a: int, b: int, c: int): int => a * 100 + b * 10 + c;
+sta shared = 1;
+fun bump(): int { shared += 1; ret shared; }
+tst "operands run from left to right" {
+    asr three(note("a", 1), note("b", 2), note("c", 3)) == 123;
+    asr note("d", 4) - note("e", 1) == 3;
+    asr order == "abcde";
+    shared = 1;
+    asr shared + bump() * shared == 5;
+    asr (note("f", 0) == 1 && note("g", 1) == 1) == fls;
+    asr order == "abcdef";
+}
+
+tst "std.mat" {
+    asr Mat.abs(-3) == 3 && Mat.abs(-3.5) == 3.5;
+    asr Mat.max(2, 7) == 7 && Mat.min(2.5, 7) == 2.5 && Mat.clamp(12, 0, 10) == 10;
+    asr Mat.sqrt(16) == 4.0 && Mat.floor(-1.5) == -2.0 && Mat.round(2.5) == 3.0;
+    asr Mat.abs(Mat.sin(Mat.pi)) < 1e-9;
+    asr Mat.lerp(0, 10, 0.5) == 5.0 && Mat.pow(2, 10) == 1024.0;
+    asr Mat.sign(-2.5) == -1 && (-2.5).abs() == 2.5 && (-2).abs() == 2;
+}
+
+tst "a range may cover what earlier arms took" {
+    let names = ["", "", ""];
+    lop |k, i| [3, 7, 40] { names[i] = jmp k { 7 | 9 => "seven", 0..32 => "low", _ => "high" }; }
+    asr names[0] == "low" && names[1] == "seven" && names[2] == "high";
+}
+
+fun picked(xs: []str): int {
+    let r = xs.len > 0 ? xs[0].int() ?? 3 : 5;
+    let q = r + 1;
+    let z = r * 2;
+    ret q * 100 + z;
+}
+tst "a value made where a branch wants it stays there" {
+    asr picked(["7"]) == 814 && picked([]) == 610 && picked(["x"]) == 406;
+}
+
+fun adder(k: int): fun(int): int => fun(x) => x + k;
+fun compose(f, g) => fun(x) => f(g(x));
+fun each(xs, f) { lop |x| xs { f(x); } }
+stu Button { name: str, press: fun(int): str, next: ?fun() }
+stu Bag { items: []int, over(n: int): []int => slf.items.keep(fun(x) => x > n + slf.items.len) }
+tst "functions use what is around them" {
+    let limit = 3;
+    let name = "n";
+    let xs = [1, 5, 2, 7];
+    asr xs.keep(fun(x) => x > limit).same([5, 7]);
+    asr xs.map(fun(x) => "{name}{x + limit}").join(" ") == "n4 n8 n5 n10";
+    // It keeps the values from when it was made.
+    let add = fun(x: int) => x + limit;
+    limit = 100;
+    asr add(1) == 4;
+    asr compose(add, fun(x) => x * limit)(2) == 203;
+    asr Bag { [1, 9, 3, 8] }.over(2).same([9, 8]);
+    // A list is the same list.
+    let seen = [];
+    each(xs, fun(x) { seen.push(x * 2); });
+    asr seen.same([2, 10, 4, 14]);
+    let count: {str: int};
+    each("a b a".split(" "), fun(w) { count[w] = (count.get(w) ?? 0) + 1; });
+    asr count["a"] == 2;
+    let fs = [];
+    lop |i| 3 { fs.push(fun(x: int) => (fun(y: int) => y * i)(x) + i); }
+    asr fs[0](10) + fs[2](10) == 22;
+    asr jmp 2 { 1 => name, _ => { let name = "inner"; (fun() => name)() } } == "inner";
+}
+sta taps = 0;
+tst "functions as values that use what is around them" {
+    let k = 7;
+    asr fold(3, fun(a, b) => a * 2 + b + k) == 53;
+    asr adder(1)(5) + adder(10)(5) == 21;
+    let word = "w".times(2);
+    let b = Button { "b", fun(i) => "{word}{i + k}", fun() { taps += k; } };
+    asr b.press(3) == "ww10";
+    b.next!();
+    asr taps == 7;
+    let fs: []fun(int): int = [adder(1), fun(x) => x * k, fact];
+    asr fs.map(fun(f) => f(5)).same([6, 35, 120]);
+    let table: {str: fun(num): num} = { "half": fun(x) => x / 2, "same": fun(x) => x };
+    table["k"] = k > 3 ? fun(x) => x * k : fun(x) => 0;
+    asr table["k"](0.5) == 3.5 && table["half"](3) == 1.5;
+    let kept: ?fun(int): int;
+    lop |i| 5 { mem { let junk = "j".times(i); if i == 3 { kept = fun(x) => x + junk.len; } } }
+    let more = "z".times(100);
+    asr kept!(1) == 4 && more.len == 100 && (|kept|)!(2) == 5;
+}

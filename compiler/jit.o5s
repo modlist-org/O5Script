@@ -1,0 +1,1940 @@
+// Typed tree to x86-64 machine code, for running a program without a C
+// compiler. One pass over the tree; variables that are used most live in
+// registers, everything the runtime does goes through the table in jit.c.
+//
+//   r15              the O5 context
+//   rbx r12 r13 r14  int variables, kept by every function
+//   xmm8-xmm15       num variables, saved by the caller around calls
+//   rsi rdi r8-r11   intermediate values, and xmm2-xmm7
+//   rax rcx rdx      free for the use of one step, and xmm0 xmm1
+//
+// Arguments are passed at the bottom of the caller's frame, results come back
+// in rax or xmm0.
+con Hir = @("hir.o5s");
+con Tok = @("lex.o5s").Tok;
+con Type = Hir.Type;
+con HE = Hir.HE;
+con HK = Hir.HK;
+con Rt = Hir.Rt;
+con Var = Hir.Var;
+con Fn = Hir.Fn;
+
+// Where a value is. Registers in the pool belong to whoever holds the operand.
+enm Opd {
+    I(v: int), R(r: int), X(r: int),
+    // [base + disp], [base + index * scale + disp], [data + off]
+    M(b: int, d: int), MX(b: int, i: int, s: int, d: int), D(off: int),
+    // A slot of the frame that is free again after use.
+    S(d: int),
+    // The address of a place in the frame or in the data.
+    LM(b: int, d: int), LD(off: int),
+}
+
+con Rax = 0;
+con Rcx = 1;
+con Rdx = 2;
+con Rsp = 4;
+con Rbp = 5;
+con Ctx = 15;
+con Pool = 0xFC0;
+con XPool = 0xFC;
+
+// Where the globals start behind the context, as in jit.c.
+con Globals = 1024;
+// Fields of O5 that code reads directly.
+con CTop = 0;
+con CLim = 8;
+con CMark = 16;
+con CFuel = 24;
+con CStack = 32;
+con CSp = 40;
+con CRet = 48;
+con CRetNum = 56;
+con CFp = 64;
+
+enm Alu { Add = 0x03, Or = 0x0B, And = 0x23, Sub = 0x2B, Xor = 0x33, Cmp = 0x3B }
+// Condition codes.
+enm Cc { O = 0, B = 2, Ae = 3, E = 4, Ne = 5, Be = 6, A = 7, S = 8, P = 10, Np = 11, L = 12, Ge = 13, Le = 14, G = 15 }
+fun Cc.flip(): Cc => Cc(int(slf) ^ 1);
+
+stu Fix { at: int, to: int, tail: int }
+// Code that a check jumps to when it fails.
+stu Stub { label: int, what: str, pos: int, a: Opd, b: Opd, back: int, raw: int }
+stu LoopJ { id: int, out_: int, skp_: int, mems: int, xs: int }
+// What is known about a variable before code is made.
+stu Info { v: Var, from: int, to: int, uses: int, reg: int }
+stu Hot { at: int, weight: int }
+
+pub stu Opts {
+    // Windows passes arguments in other registers.
+    win: bool,
+    // Count loop rounds and calls, so that a host can stop a run.
+    fuel: bool,
+    // Every run is a region.
+    embedded: bool,
+    // Each task has globals of its own, behind the context.
+    tasks: bool,
+    // For the REPL: the places of these globals by the variable's id, and the
+    // object types of earlier lines.
+    slots: {int: int},
+    rts: {str: int},
+    types: []int,
+}
+pub stu Image {
+    code: []u8,
+    data: []u8,
+    // "name offset": words in the data that get the address of a runtime function.
+    names: []str,
+    // Words in the data that hold offsets into it and have to become addresses.
+    relocs: []int,
+    // Strides and bitmaps of the types after the built-in ones.
+    types: []int,
+    unwind: int,
+    // Code offsets: the setup of the globals, the main program, then the
+    // tests and exported functions.
+    init: int,
+    main: int,
+    tests: []int,
+    exports: []int,
+    // For the stack trace: the functions with where their code starts, and
+    // pairs of a return address and a place in the source.
+    names_of: []str,
+    starts: []int,
+    sites: []int,
+    // Data offsets of host inputs.
+    inputs: []int,
+    // Data offsets of the globals that are references.
+    roots: []int,
+    // The places of globals behind the context, when there are tasks.
+    slots: {int: int},
+}
+
+fun global(o: Opd): bool => jmp o { .D => tru, .M(b, d) => b == Ctx, _ => fls };
+fun is_num(t: Type): bool => t == Hir.Num;
+fun is_byte(t: Type): bool => t == Hir.U8 || t == Hir.Bool;
+fun elem(t: Type): Type => jmp t.k {
+    .List(e) => e,
+    .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
+    .Map(k, v) => v,
+    .Opt(e) => e,
+    _ => Hir.Int,
+};
+// 0: eight bytes, 1: a reference, 2: one byte.
+fun class(t: Type): int => is_byte(t) ? 2 : Hir.is_ref(t) ? 1 : 0;
+fun map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
+// `x / d` is the upper half of `x * mul`, shifted by `by` (Hacker's Delight,
+// chapter 10). All in unsigned arithmetic.
+stu Magic { mul: int, by: int }
+fun below(a: int, b: int): bool => a ^ 1 << 63 < b ^ 1 << 63;
+fun udiv(a: int, b: int): int {
+    // `b` is positive here.
+    if a >= 0 { ret a ~/ b; }
+    let q = (a >> 1 & 0x7FFFFFFFFFFFFFFF) ~/ b << 1;
+    ret below(a -% q *% b, b) ? q : q + 1;
+}
+fun magic(d: int): Magic {
+    let two63 = 1 << 63;
+    let anc = two63 -% 1 -% (two63 -% udiv(two63, d) *% d);
+    let p = 63;
+    let q1 = udiv(two63, anc);
+    let r1 = two63 -% q1 *% anc;
+    let q2 = udiv(two63, d);
+    let r2 = two63 -% q2 *% d;
+    lop {
+        p += 1;
+        q1 = q1 *% 2;
+        r1 = r1 *% 2;
+        if !below(r1, anc) { q1 = q1 +% 1; r1 = r1 -% anc; }
+        q2 = q2 *% 2;
+        r2 = r2 *% 2;
+        if !below(r2, d) { q2 = q2 +% 1; r2 = r2 -% d; }
+        let delta = d -% r2;
+        if !(below(q1, delta) || q1 == delta && r1 == 0) { out; }
+    }
+    ret Magic { q2 +% 1, p - 64 };
+}
+fun fits32(v: int): bool => v >= -0x80000000 && v <= 0x7FFFFFFF;
+// The register number of a place, or -1.
+fun home_of(o: Opd): int => jmp o { .R(r) => r, .X(x) => x, _ => -1 };
+fun uses(o: Opd, r: int): bool => jmp o { .R(x) => x == r, .M(b, d) => b == r, .MX(b, i, s, d) => b == r || i == r, _ => fls };
+// Steps that need neither rax nor xmm0 for themselves.
+fun cheap(h: HE): bool => jmp h.k {
+    .Bin(op, l, r) => jmp op {
+        .Plus | .Minus | .PlusW | .MinusW | .Amp | .Pipe | .Caret => jmp r.k { .Int(v) => fits32(v), .Str => fls, _ => h.ty != Hir.Str },
+        .Star | .Slash => is_num(h.ty),
+        _ => fls,
+    },
+    .Call(f, args) => !f.ext_ || math_of(f) >= 0 && f.n != "o5_fabs",
+    _ => fls,
+};
+fun in_pool(r: int): bool => Pool >> r & 1 == 1;
+
+// Math that is one instruction: rounding modes for roundsd, or sqrtsd.
+pub fun math_op(n: str): int => jmp n {
+    "o5_floor" => 9, "o5_ceil" => 10, "o5_trunc" => 11, "o5_sqrt" => 100, "o5_fabs" => 101, _ => -1,
+};
+// A host may use any name.
+fun math_of(f: Fn): int => f.host ? -1 : math_op(f.n);
+
+// Whether code for `h` calls something that does not keep the pool.
+fun calls(h: HE): bool {
+    if h.call == 0 {
+        let any = jmp h.k {
+            .Call(f, args) => !f.ext_ || math_of(f) < 0,
+            .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Trap | .Op => tru,
+            // Leaving a `mem` block calls the runtime.
+            .Out | .Skp | .Ret => tru,
+            .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && l.ty == Hir.Num,
+            _ => fls,
+        };
+        if !any { lop |k| Hir.kids(h) { if calls(k) { any = tru; out; } } }
+        h.call = any ? 2 : 1;
+    }
+    ret h.call == 2;
+}
+
+stu Jit {
+    p: Hir.Program,
+    win: bool,
+    fuel: bool,
+    // Stores of references may have to be noted.
+    regions: bool,
+    im: Image,
+
+    c: []u8,
+    labels: []int,
+    jumps: []Fix,
+    datas: []Fix,
+    o: Opts,
+    fn_labels: {int: int},
+    lits: {str: int},
+    nums: {int: int},
+    names: {str: int},
+    rts: {str: int},
+    tables: {int: int},
+    singles: {str: int},
+    globals: {int: int},
+    save_all: int,
+
+    // The function being made.
+    infos: []Info,
+    info_of: {int: int},
+    places: {int: Opd},
+    at: int,
+    hot: []Hot,
+    open: []int,
+    ifree: int,
+    xfree: int,
+    frame: int,
+    slots: []int,
+    // Number variables in registers that hold something now.
+    xlive: []Var,
+    homes: {int: int},
+    stubs: []Stub,
+    loops: []LoopJ,
+    mems: [][]Var,
+    done: int,
+    f: ?Fn,
+    // The statement being made.
+    now: int,
+    // The register that the next expression should end up in, or -1. It may be
+    // written once the operands have been read, and `goal` holds it then.
+    want: int,
+    goal: int,
+
+    // ---- Encoding ----
+
+    b(v: int) { slf.c.push(v); }
+    i32(v: int) { slf.b(v); slf.b(v >> 8); slf.b(v >> 16); slf.b(v >> 24); }
+    label(): int { slf.labels.push(-1); ret slf.labels.len - 1; }
+    here(l: int) { slf.labels[l] = slf.c.len; }
+
+    // One instruction with a register and a register-or-memory operand.
+    // `esc`: 0 for one-byte opcodes, 1 after 0F, 2 after 0F 3A. `tail`: how
+    // many immediate bytes follow.
+    op(pre: int, w: int, esc: int, code: int, reg: int, o: Opd, tail: int) {
+        if pre != 0 { slf.b(pre); }
+        let rex = w << 3 | reg >> 3 << 2;
+        jmp o {
+            .R(r) => { rex |= r >> 3; }
+            .X(r) => { rex |= r >> 3; }
+            .M(b, d) => { rex |= b >> 3; }
+            .MX(b, i, s, d) => { rex |= b >> 3 | i >> 3 << 1; }
+            _ => {}
+        }
+        // Without it, the byte forms of rsi and rdi would mean dh and bh.
+        if rex != 0 || esc == 0 && code == 0x88 { slf.b(0x40 | rex); }
+        if esc > 0 { slf.b(0x0F); }
+        if esc == 2 { slf.b(0x3A); }
+        slf.b(code);
+        let g = (reg & 7) << 3;
+        jmp o {
+            .R(r) => { slf.b(0xC0 | g | r & 7); }
+            .X(r) => { slf.b(0xC0 | g | r & 7); }
+            .M(b, d) => { slf.mem(g, b, -1, 0, d); }
+            .S(d) => { slf.mem(g, Rbp, -1, 0, d); }
+            .MX(b, i, s, d) => { slf.mem(g, b, i, s, d); }
+            .D(off) => { slf.b(g | 5); slf.datas.push(Fix { slf.c.len, off, tail }); slf.i32(0); }
+            _ => panic("jit: operand"),
+        }
+    }
+    mem(g: int, b: int, i: int, s: int, d: int) {
+        let mode = d == 0 && b & 7 != 5 ? 0 : d >= -128 && d <= 127 ? 0x40 : 0x80;
+        if i >= 0 || b & 7 == 4 {
+            slf.b(mode | g | 4);
+            let scale = jmp s { 8 => 3, 4 => 2, 2 => 1, _ => 0 };
+            slf.b(scale << 6 | (i < 0 ? 4 : i & 7) << 3 | b & 7);
+        } el { slf.b(mode | g | b & 7); }
+        if mode == 0x40 { slf.b(d); }
+        lf mode == 0x80 { slf.i32(d); }
+    }
+    jump(l: int) { slf.b(0xE9); slf.jumps.push(Fix { slf.c.len, l, 0 }); slf.i32(0); }
+    jcc(cc: Cc, l: int) { slf.b(0x0F); slf.b(0x80 | int(cc)); slf.jumps.push(Fix { slf.c.len, l, 0 }); slf.i32(0); }
+
+    // Puts a word-sized operand in an int register.
+    mov(r: int, o: Opd) {
+        jmp o {
+            .R(s) => { if s != r { slf.op(0, 1, 0, 0x8B, r, o, 0); } }
+            .X(x) => { slf.op(0x66, 1, 1, 0x7E, x, Opd.R(r), 0); }
+            .I(v) => {
+                if v == 0 { slf.op(0, 0, 0, 0x33, r, Opd.R(r), 0); }
+                lf v > 0 && v <= 0xFFFFFFFF { if r >= 8 { slf.b(0x41); } slf.b(0xB8 | r & 7); slf.i32(v); }
+                lf fits32(v) { slf.op(0, 1, 0, 0xC7, 0, Opd.R(r), 4); slf.i32(v); }
+                el { slf.b(r >= 8 ? 0x49 : 0x48); slf.b(0xB8 | r & 7); slf.i32(v); slf.i32(v >> 32); }
+            }
+            .LM(b, d) => { slf.op(0, 1, 0, 0x8D, r, Opd.M(b, d), 0); }
+            .LD(off) => { slf.op(0, 1, 0, 0x8D, r, Opd.D(off), 0); }
+            _ => { slf.op(0, 1, 0, 0x8B, r, o, 0); }
+        }
+    }
+    store(to: Opd, r: int) { slf.op(0, 1, 0, 0x89, r, to, 0); }
+    // The immediate may not need more than 32 bits.
+    store_int(to: Opd, v: int) { slf.op(0, 1, 0, 0xC7, 0, to, 4); slf.i32(v); }
+    movx(x: int, o: Opd) {
+        jmp o {
+            .X(s) => { if s != x { slf.op(0x66, 0, 1, 0x28, x, o, 0); } }
+            .R(r) => { slf.op(0x66, 1, 1, 0x6E, x, o, 0); }
+            .I => { slf.op(0x66, 0, 1, 0x57, x, Opd.X(x), 0); }
+            _ => { slf.op(0xF2, 0, 1, 0x10, x, o, 0); }
+        }
+    }
+    storex(to: Opd, x: int) { slf.op(0xF2, 0, 1, 0x11, x, to, 0); }
+    alu(a: Alu, r: int, o: Opd) {
+        jmp o {
+            .I(v) => {
+                if fits32(v) {
+                    let small = v >= -128 && v <= 127;
+                    slf.op(0, 1, 0, small ? 0x83 : 0x81, int(a) >> 3, Opd.R(r), small ? 1 : 4);
+                    if small { slf.b(v); } el { slf.i32(v); }
+                } el { slf.mov(Rdx, o); slf.op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
+            }
+            .LM | .LD => { slf.mov(Rdx, o); slf.op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
+            _ => { slf.op(0, 1, 0, int(a), r, o, 0); }
+        }
+    }
+    // shl 4, shr 5, sar 7
+    shift(kind: int, r: int, by: int) { slf.op(0, 1, 0, 0xC1, kind, Opd.R(r), 1); slf.b(by); }
+
+    // ---- Registers and slots ----
+
+    take(): int {
+        lop |r| 6..12 { if slf.ifree >> r & 1 == 1 { slf.ifree ^= 1 << r; ret r; } }
+        panic("jit: out of registers in {slf.f!.n}")
+    }
+    takex(): int {
+        lop |r| 2..8 { if slf.xfree >> r & 1 == 1 { slf.xfree ^= 1 << r; ret r; } }
+        panic("jit: out of number registers in {slf.f!.n}")
+    }
+    give(r: int) { if in_pool(r) { slf.ifree |= 1 << r; } }
+    free(o: Opd) {
+        jmp o {
+            .R(r) => slf.give(r),
+            .X(r) => { if r < 8 { slf.xfree |= 1 << r & XPool; } }
+            .M(b, d) => slf.give(b),
+            .MX(b, i, s, d) => { slf.give(b); slf.give(i); }
+            .S(d) => slf.slots.push(d),
+            _ => {}
+        }
+    }
+    slot(): int {
+        if slf.slots.len > 0 { ret slf.slots.pop(); }
+        slf.frame += 8;
+        ret -slf.frame;
+    }
+    // Uses up `o`; the register may be a variable's, so it is only for reading.
+    ireg(o: Opd): int {
+        jmp o { .R(r) => { ret r; } _ => {} }
+        slf.free(o);
+        let r = slf.take();
+        slf.mov(r, o);
+        ret r;
+    }
+    // One that may be changed.
+    wreg(o: Opd): int {
+        jmp o { .R(r) => { if in_pool(r) { ret r; } } _ => {} }
+        slf.free(o);
+        let r = slf.take();
+        slf.mov(r, o);
+        ret r;
+    }
+    // The first operand in a register that takes the result; `b` comes later.
+    dst(a: Opd, b: Opd): int {
+        let to = slf.goal;
+        slf.goal = -1;
+        if to < 0 || uses(b, to) { ret slf.wreg(a); }
+        slf.mov(to, a);
+        slf.free(a);
+        ret to;
+    }
+    dstx(a: Opd, b: Opd): int {
+        let to = slf.goal;
+        slf.goal = -1;
+        let same = jmp b { .X(x) => x == to, _ => fls };
+        if to < 0 || same { ret slf.wxreg(a); }
+        slf.movx(to, a);
+        slf.free(a);
+        ret to;
+    }
+    // The value of `h`, made in register `r` if that is no detour.
+    ex_in(h: HE, r: int): Opd {
+        slf.want = r;
+        let o = slf.ex(h);
+        slf.goal = -1;
+        ret o;
+    }
+    xreg(o: Opd): int {
+        jmp o { .X(r) => { ret r; } _ => {} }
+        slf.free(o);
+        let r = slf.takex();
+        slf.movx(r, o);
+        ret r;
+    }
+    wxreg(o: Opd): int {
+        jmp o { .X(r) => { if r < 8 { ret r; } } _ => {} }
+        slf.free(o);
+        let r = slf.takex();
+        slf.movx(r, o);
+        ret r;
+    }
+    in_mem(o: Opd): bool => jmp o { .M | .MX | .D | .S => tru, _ => fls };
+    // Moves any operand to memory; rax and xmm0 are free for that.
+    put(to: Opd, o: Opd) {
+        jmp o {
+            .R(r) => slf.store(to, r),
+            .X(r) => slf.storex(to, r),
+            .I(v) => { if fits32(v) { slf.store_int(to, v); } el { slf.mov(Rax, o); slf.store(to, Rax); } }
+            _ => { slf.mov(Rax, o); slf.store(to, Rax); }
+        }
+    }
+    spill(o: Opd): Opd {
+        jmp o { .S | .I => { ret o; } _ => {} }
+        let s = Opd.S(slf.slot());
+        slf.put(s, o);
+        slf.free(o);
+        ret s;
+    }
+    low(): bool {
+        let n = 0;
+        let x = 0;
+        lop |r| 6..12 { n += slf.ifree >> r & 1; }
+        lop |r| 2..8 { x += slf.xfree >> r & 1; }
+        ret n < 4 || x < 3;
+    }
+    // Operands from left to right, each safe from what the later ones do.
+    args(hs: []HE): []Opd {
+        let list: []Opd;
+        lop |h, i| hs {
+            let o = slf.ex(h);
+            let call = fls;
+            let fx = fls;
+            lop |j| i + 1..hs.len {
+                if calls(hs[j]) { call = tru; }
+                if Hir.fx(hs[j]) { fx = tru; }
+            }
+            let still = jmp h.k { .Int | .Bool | .Nul | .Num => tru, .Var => Hir.fixed(h), _ => fls };
+            if !still && i + 1 < hs.len {
+                if call || slf.low() { o = slf.spill(o); }
+                lf fx {
+                    if is_num(h.ty) { o = Opd.X(slf.wxreg(o)); } el { o = Opd.R(slf.wreg(o)); }
+                }
+            }
+            list.push(o);
+        }
+        ret list;
+    }
+
+    // ---- Data ----
+
+    word(v: int): int {
+        let at = slf.im.data.len;
+        lop |i| 8 { slf.im.data.push(v >> i * 8); }
+        ret at;
+    }
+    num_at(v: num): int {
+        let bits = o5_num_bits(v);
+        ret slf.nums.get(bits) ?? { let at = slf.word(bits); slf.nums[bits] = at; at };
+    }
+    // The offset of a text object.
+    lit(s: str): int => slf.lits.get(s) ?? {
+        let size = (s.len + 16) ~/ 8 * 8;
+        slf.word(1 << 48 | size);
+        let at = slf.word(s.len);
+        slf.im.data.append(s);
+        lop slf.im.data.len < at + size { slf.im.data.push(0); }
+        slf.lits[s] = at;
+        at
+    };
+    single(t: Type, v: int): int {
+        let key = "{t.id}:{v}";
+        ret slf.singles.get(key) ?? {
+            slf.word(8);
+            let at = slf.word(v);
+            slf.singles[key] = at;
+            at
+        };
+    }
+    // The number of variants and the enum's name, then each value and its text.
+    table(t: Type): int => slf.tables.get(t.id) ?? {
+        let vars = jmp t.k { .Enm(d) => d.vars, _ => [] };
+        let name = slf.lit(t.name);
+        let texts: []int;
+        lop |v| vars { texts.push(slf.lit(v.text)); }
+        let at = slf.word(vars.len);
+        slf.im.relocs.push(slf.word(name));
+        lop |v, i| vars { slf.word(v.val); slf.im.relocs.push(slf.word(texts[i])); }
+        slf.tables[t.id] = at;
+        at
+    };
+    rt_type(n: int, refs: int): int {
+        if refs == 0 { ret 0; }
+        let key = "{n}:{refs}";
+        ret 9 + (slf.rts.get(key) ?? {
+            let id = slf.rts.len;
+            slf.rts[key] = id;
+            slf.im.types.push(n);
+            slf.im.types.push(refs);
+            id
+        });
+    }
+    obj_type(fs: []Hir.FieldT, at: int): int {
+        let bits = 0;
+        lop |f, i| fs { if Hir.is_ref(f.ty) { bits |= 1 << at + i; } }
+        ret slf.rt_type(fs.len + at, bits);
+    }
+    // The word that holds the address of a runtime function.
+    fun_at(n: str): int => slf.names.get(n) ?? {
+        let at = slf.word(0);
+        slf.names[n] = at;
+        slf.im.names.push("{n} {at}");
+        at
+    };
+    place(v: Var): Opd {
+        if v.k != Hir.VarKind.Local {
+            if slf.o.tasks { ret Opd.M(Ctx, Globals + slf.im.slots.get_or_set(v.id, slf.im.slots.len) * 8); }
+            let off = slf.globals.get(v.id) ?? {
+                let at = slf.word(0);
+                slf.globals[v.id] = at;
+                if Hir.is_ref(v.ty) { slf.im.roots.push(at); }
+                at
+            };
+            ret Opd.D(off);
+        }
+        ret slf.places.get(v.id) ?? panic("jit: `{v.n}` has no place in {slf.f!.n}");
+    }
+
+    // ---- Calls ----
+
+    abi(i: int): int => slf.win ? [Rcx, Rdx, 8, 9][i] : [7, 6, Rdx, Rcx, 8, 9][i];
+    keep(save: bool) {
+        lop |v| slf.xlive {
+            jmp slf.place(v) {
+                .X(x) => {
+                    let home = Opd.M(Rbp, slf.home(v));
+                    if save { slf.storex(home, x); } el { slf.movx(x, home); }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Everything has to be out of the pool when something is called.
+    settled(what: str) {
+        if slf.ifree != Pool || slf.xfree != XPool { panic("jit: {what} in {slf.f!.n} is called with registers in use"); }
+    }
+    // Calls a runtime function; all arguments are passed as plain words.
+    rt(n: str, list: []Opd) {
+        let os = list[0..];
+        // Free places at the bottom of the frame, above what Windows needs.
+        lop |o, i| os {
+            let moves = jmp o { .R(r) => in_pool(r), .X(x) => x < 8, .M(b, d) => in_pool(b), .MX => tru, _ => fls };
+            if moves {
+                let t = Opd.M(Rsp, 64 + i * 8);
+                slf.put(t, o);
+                slf.free(o);
+                os[i] = t;
+            }
+        }
+        slf.settled(n);
+        slf.keep(tru);
+        let regs = slf.win ? 4 : 6;
+        lop |o, i| os {
+            if i + 1 < regs { slf.mov(slf.abi(i + 1), o); }
+            el { slf.put(Opd.M(Rsp, (i + 1) * 8), o); }
+            jmp o { .S => slf.free(o), _ => {} }
+        }
+        slf.mov(slf.abi(0), Opd.R(Ctx));
+        slf.store(Opd.M(Ctx, CFp), Rbp);
+        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at(n)), 0);
+        slf.site(slf.now);
+        slf.keep(fls);
+    }
+    site(pos: int) { slf.im.sites.push(slf.c.len); slf.im.sites.push(pos); }
+    result(t: Type): Opd {
+        if is_num(t) { let x = slf.spotx(); slf.movx(x, Opd.R(Rax)); ret Opd.X(x); }
+        let r = slf.spot();
+        slf.mov(r, Opd.R(Rax));
+        ret Opd.R(r);
+    }
+    // A register for a result that depends on nothing any more.
+    spot(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.take() : to; }
+    spotx(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.takex() : to; }
+    rtv(n: str, os: []Opd, t: Type): Opd { slf.rt(n, os); ret slf.result(t); }
+
+    call(h: HE, f: Fn, hs: []HE, goal: int): Opd {
+        if f.ext_ {
+            let m = math_of(f);
+            if m >= 0 { let o = slf.ex(hs[0]); slf.goal = goal; ret slf.math(m, o); }
+            let os = slf.args(hs);
+            slf.goal = goal;
+            if f.host {
+                // One entry for all of them, which gets the arguments as an array.
+                lop |o, i| os { slf.put(Opd.M(Rsp, 64 + i * 8), o); slf.free(o); }
+                slf.room(8 + os.len);
+                slf.rt("j_host", [Opd.I(f.at), Opd.LM(Rsp, 64)]);
+            } el {
+                if f.n == "tsk_go" { os[1] = slf.set(hs[1]); }
+                slf.rt(f.n, os);
+            }
+            ret h.ty == Hir.Void || h.ty == Hir.Never ? Opd.I(0) : slf.result(h.ty);
+        }
+        let os = slf.args(hs);
+        slf.goal = goal;
+        ret slf.jit_call(h, os, slf.fn_labels[f.id], Opd.I(0));
+    }
+    // The globals that a task starts with, as `tsk_go` takes them.
+    set(h: HE): Opd {
+        let n = jmp h.k { .Int(v) => v, _ => 0 };
+        if n == 0 { ret Opd.I(0); }
+        let set = slf.p.sets[n - 1];
+        let at = slf.word(set.len);
+        lop |x| set {
+            let place = jmp slf.place(x.v) { .M(b, d) => d - Globals, _ => 0 };
+            slf.word(place << 16 | 1 << 2 | int(x.how));
+        }
+        ret Opd.LD(at);
+    }
+    // Calls code of ours: at a label, or at an address in memory.
+    jit_call(h: HE, os: []Opd, to: int, via: Opd): Opd {
+        let t = h.ty;
+        lop |o, i| os { slf.put(Opd.M(Rsp, i * 8), o); slf.free(o); }
+        slf.room(os.len);
+        slf.settled("a function");
+        slf.keep(tru);
+        if to >= 0 { slf.b(0xE8); slf.jumps.push(Fix { slf.c.len, to, 0 }); slf.i32(0); }
+        el { slf.op(0, 0, 0, 0xFF, 2, via, 0); slf.free(via); }
+        slf.site(h.pos);
+        slf.keep(fls);
+        if t == Hir.Void || t == Hir.Never { ret Opd.I(0); }
+        if is_num(t) { let x = slf.spotx(); slf.movx(x, Opd.X(0)); ret Opd.X(x); }
+        ret slf.result(t);
+    }
+    // The frame ends with space for the arguments of every call.
+    room(n: int) { if n > slf.done { slf.done = n; } }
+    math(m: int, o: Opd): Opd {
+        if m == 101 {
+            let x = slf.wxreg(o);
+            slf.mov(Rax, Opd.I(0x7FFFFFFFFFFFFFFF));
+            slf.movx(1, Opd.R(Rax));
+            slf.op(0x66, 0, 1, 0x54, x, Opd.X(1), 0);
+            ret Opd.X(x);
+        }
+        // sqrtsd and roundsd leave the upper half alone, and so wait for the
+        // last use of the register: better one that was just written.
+        let s = slf.xreg(o);
+        slf.free(Opd.X(s));
+        let x = slf.spotx();
+        if m == 100 { slf.op(0xF2, 0, 1, 0x51, x, Opd.X(s), 0); }
+        el { slf.op(0x66, 0, 2, 0x0B, x, Opd.X(s), 1); slf.b(m); }
+        ret Opd.X(x);
+    }
+
+    // ---- Checks ----
+
+    // Where to jump when a check fails.
+    trap(what: str, h: HE, a: Opd, b: Opd): int {
+        let l = slf.label();
+        slf.stubs.push(Stub { l, what, slf.pos(h), a, b, slf.label(), h.pos });
+        ret l;
+    }
+    pos(h: HE): int {
+        let file = Hir.file_of(h.pos);
+        // For the call that this is about to be used in.
+        slf.now = h.pos;
+        ret file >= slf.p.srcs.len ? 0 : file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF);
+    }
+    push(o: Opd) {
+        jmp o {
+            .R(r) => { if r >= 8 { slf.b(0x41); } slf.b(0x50 | r & 7); }
+            .X | .I | .LM | .LD => { slf.mov(Rax, o); slf.b(0x50); }
+            _ => { slf.op(0, 0, 0, 0xFF, 6, o, 0); }
+        }
+    }
+    pop(r: int) { if r >= 8 { slf.b(0x41); } slf.b(0x58 | r & 7); }
+    emit_stub(s: Stub) {
+        slf.here(s.label);
+        jmp s.what {
+            "note" => {
+                // Not a failure: tells the runtime about a store and goes on.
+                if global(s.a) { slf.op(0, 1, 0, 0x8D, Rax, s.a, 0); } el { slf.mov(Rax, s.a); }
+                slf.mov(Rcx, Opd.I(0));
+                slf.b(0xE8);
+                slf.jumps.push(Fix { slf.c.len, slf.save_all, 0 });
+                slf.i32(0);
+                slf.jump(s.back);
+                ret;
+            }
+            "more" => {
+                slf.mov(Rax, s.a);
+                slf.mov(Rcx, Opd.I(1));
+                slf.b(0xE8);
+                slf.jumps.push(Fix { slf.c.len, slf.save_all, 0 });
+                slf.i32(0);
+                slf.jump(s.back);
+                ret;
+            }
+            "o5_badint" => {
+                // The conversion gives this number for everything that does not
+                // fit, but it is also a number.
+                let x = jmp s.a { .X(x) => x, _ => 0 };
+                let bad = slf.label();
+                slf.op(0x66, 0, 1, 0x2E, x, Opd.D(slf.num_at(-9223372036854775808.0)), 0);
+                slf.jcc(Cc.P, bad);
+                slf.jcc(Cc.E, s.back);
+                slf.here(bad);
+            }
+            _ => {}
+        }
+        slf.push(s.a);
+        slf.push(s.b);
+        slf.pop(slf.abi(3));
+        slf.pop(slf.abi(2));
+        slf.mov(slf.abi(1), Opd.I(s.pos));
+        slf.mov(slf.abi(0), Opd.R(Ctx));
+        slf.store(Opd.M(Ctx, CFp), Rbp);
+        slf.alu(Alu.And, Rsp, Opd.I(-16));
+        slf.alu(Alu.Sub, Rsp, Opd.I(32));
+        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at(s.what)), 0);
+        // The return address has to lie inside of this function.
+        slf.site(s.raw);
+        slf.b(0xCC);
+    }
+    // After a store of a reference to `at` (its address goes to rax): tells
+    // the runtime when the slot is older than the current region.
+    note(at: Opd) {
+        if !slf.regions { ret; }
+        if global(at) {
+            // Globals live outside the heap.
+            slf.op(0, 1, 0, 0x83, 7, Opd.M(Ctx, CMark), 1);
+            slf.b(0);
+            let l = slf.trap("note", dead(), at, Opd.I(0));
+            slf.jcc(Cc.Ne, l);
+            slf.here(slf.stubs.last().back);
+        } el {
+            slf.op(0, 1, 0, 0x8D, Rax, at, 0);
+            slf.alu(Alu.Cmp, Rax, Opd.M(Ctx, CMark));
+            let l = slf.trap("note", dead(), Opd.R(Rax), Opd.I(0));
+            slf.jcc(Cc.B, l);
+            slf.here(slf.stubs.last().back);
+        }
+    }
+    // A new object with undefined contents.
+    alloc(type: int, size: int): int {
+        let again = slf.label();
+        slf.here(again);
+        let r = slf.take();
+        slf.mov(r, Opd.M(Ctx, CTop));
+        slf.op(0, 1, 0, 0x8D, Rax, Opd.M(r, size + 8), 0);
+        slf.alu(Alu.Cmp, Rax, Opd.M(Ctx, CLim));
+        let l = slf.label();
+        slf.stubs.push(Stub { l, "more", 0, Opd.I(size + 8), Opd.I(0), again, slf.now });
+        slf.jcc(Cc.A, l);
+        slf.store(Opd.M(Ctx, CTop), Rax);
+        slf.mov(Rax, Opd.I(type << 48 | size));
+        slf.store(Opd.M(r, 0), Rax);
+        slf.alu(Alu.Add, r, Opd.I(8));
+        ret r;
+    }
+    // An object from its words.
+    build(type: int, os: []Opd, tag: int): Opd {
+        let first = tag >= 0 ? 1 : 0;
+        let size = (os.len + first).max(1) * 8;
+        let r = slf.alloc(type, size);
+        if tag >= 0 { slf.store_int(Opd.M(r, 0), tag); }
+        lop |o, i| os { slf.put(Opd.M(r, (i + first) * 8), o); slf.free(o); }
+        ret Opd.R(r);
+    }
+
+    // ---- Expressions ----
+
+    // The bits of a value in memory; loads are left to whoever uses it.
+    at_mem(t: Type, m: Opd): Opd {
+        if !is_byte(t) { ret m; }
+        slf.free(m);
+        let r = slf.take();
+        slf.op(0, 0, 1, 0xB6, r, m, 0);
+        ret Opd.R(r);
+    }
+    // The element `i` of a list or text whose elements start at `d`.
+    cell(base: int, i: Opd, t: Type, d: int): Opd {
+        let size = is_byte(t) ? 1 : 8;
+        jmp i {
+            .I(v) => { if v < 1 << 24 { ret Opd.M(base, v * size + d); } }
+            _ => {}
+        }
+        ret Opd.MX(base, slf.ireg(i), size, d);
+    }
+    // Checks an index against a length and gives it back.
+    bound(h: HE, i: Opd, n: Opd): Opd {
+        let known = jmp n { .I(v) => v, _ => -1 };
+        let fast = jmp i { .I(v) => v >= 0 && fits32(v), _ => fls };
+        if jmp i { .I(v) => v >= 0 && v < known, _ => fls } { ret i; }
+        if fast && known < 0 {
+            // cmp n, i
+            let v = jmp i { .I(v) => v, _ => 0 };
+            slf.op(0, 1, 0, 0x81, 7, n, 4);
+            slf.i32(v);
+            slf.jcc(Cc.Le, slf.trap("o5_oob", h, i, n));
+            ret i;
+        }
+        let r = slf.ireg(i);
+        slf.alu(Alu.Cmp, r, n);
+        slf.jcc(Cc.Ae, slf.trap("o5_oob", h, Opd.R(r), n));
+        ret Opd.R(r);
+    }
+    ex(h: HE): Opd {
+        let t = h.ty;
+        let goal = slf.want;
+        slf.want = -1;
+        slf.goal = -1;
+        jmp h.k {
+            .Int(v) => { ret Opd.I(v); }
+            .Num(v) => { ret Opd.D(slf.num_at(v)); }
+            .Bool(v) => { ret Opd.I(v ? 1 : 0); }
+            .Nul => { ret Opd.I(0); }
+            .Str(v) => { let r = slf.take(); slf.mov(r, Opd.LD(slf.lit(v))); ret Opd.R(r); }
+            .Empty => {
+                jmp t.k {
+                    .Map(k, v) => { ret slf.rtv("o5_map", [Opd.I(map_kind(k, v))], t); }
+                    _ => { ret slf.rtv("j_list", [Opd.I(class(elem(t))), Opd.I(0)], t); }
+                }
+            }
+            .Var(v) => { ret slf.place(v); }
+            .FunRef(f) => {
+                let r = slf.take();
+                slf.op(0, 1, 0, 0x8D, r, Opd.D(0), 0);
+                // The same distance, but to code.
+                let x = slf.datas.pop();
+                slf.jumps.push(Fix { x.at, slf.fn_labels[f.id], 0 });
+                ret Opd.R(r);
+            }
+            .Bin(op, l, r) => {
+                if t == Hir.Bool { ret slf.truth(h); }
+                let a = slf.args([l, r]);
+                slf.goal = goal;
+                ret slf.bin(h, op, a[0], a[1]);
+            }
+            .And | .Or | .Not | .IsNul => { ret slf.truth(h); }
+            .Neg(e) => {
+                if is_num(t) {
+                    let x = slf.wxreg(slf.ex(e));
+                    slf.mov(Rax, Opd.I(1 << 63));
+                    slf.movx(1, Opd.R(Rax));
+                    slf.op(0x66, 0, 1, 0x57, x, Opd.X(1), 0);
+                    ret Opd.X(x);
+                }
+                let r = slf.wreg(slf.ex(e));
+                slf.op(0, 1, 0, 0xF7, 3, Opd.R(r), 0);
+                slf.jcc(Cc.O, slf.trap("o5_ovf", h, Opd.I(0), Opd.I(0)));
+                ret Opd.R(r);
+            }
+            .BitNot(e) => { let r = slf.wreg(slf.ex(e)); slf.op(0, 1, 0, 0xF7, 2, Opd.R(r), 0); ret Opd.R(r); }
+            .ToNum(e) => {
+                let o = slf.ex(e);
+                jmp o { .I(v) => { ret Opd.D(slf.num_at(num(v))); } _ => {} }
+                slf.free(o);
+                slf.goal = goal;
+                let x = slf.spotx();
+                slf.op(0, 0, 1, 0x57, x, Opd.X(x), 0);
+                slf.op(0xF2, 1, 1, 0x2A, x, o, 0);
+                ret Opd.X(x);
+            }
+            .ToInt(e) => {
+                let o = slf.ex(e);
+                if e.ty != Hir.Num { ret o; }
+                let x = slf.xreg(o);
+                slf.goal = goal;
+                let r = slf.spot();
+                slf.op(0xF2, 1, 1, 0x2C, r, Opd.X(x), 0);
+                slf.mov(Rax, Opd.I(1 << 63));
+                slf.alu(Alu.Cmp, r, Opd.R(Rax));
+                slf.jcc(Cc.E, slf.trap("o5_badint", h, Opd.X(x), Opd.I(0)));
+                slf.here(slf.stubs.last().back);
+                slf.free(Opd.X(x));
+                ret Opd.R(r);
+            }
+            .Fmt(parts) => { ret slf.fmt(parts); }
+            .Field(o, f) => { ret Opd.M(slf.ireg(slf.ex(o)), f * 8); }
+            .Len(o) => { ret Opd.M(slf.ireg(slf.ex(o)), jmp o.ty.k { .Str => 0, .Map => 16, _ => 8 }); }
+            .Slice(o, lo, hi) => {
+                let a = slf.args([o, lo, hi]);
+                let at = Opd.I(slf.pos(h));
+                let e = class(elem(o.ty));
+                jmp o.ty.k {
+                    .Str => { ret slf.rtv("o5_str_slice", [at, a[0], a[1], a[2]], t); }
+                    .Array(n, x) => { ret slf.rtv("j_array_slice", [at, a[0], Opd.I(n << 2 | e), a[1], a[2]], t); }
+                    _ => { ret slf.rtv("j_slice", [at, a[0], Opd.I(e), a[1], a[2]], t); }
+                }
+            }
+            .Index(o, i) => {
+                let a = slf.args([o, i]);
+                let base = slf.ireg(a[0]);
+                jmp o.ty.k {
+                    .Str => {
+                        let at = slf.bound(h, a[1], Opd.M(base, 0));
+                        ret slf.at_mem(Hir.U8, slf.cell(base, at, Hir.U8, 8));
+                    }
+                    .List(e) => {
+                        let at = slf.bound(h, a[1], Opd.M(base, 8));
+                        slf.give(base);
+                        let d = slf.take();
+                        slf.mov(d, Opd.M(base, 0));
+                        ret slf.at_mem(e, slf.cell(d, at, e, 0));
+                    }
+                    _ => { let e = elem(o.ty); ret slf.at_mem(e, slf.cell(base, a[1], e, 0)); }
+                }
+            }
+            .Check(i, n) => { ret slf.bound(h, slf.ex(i), Opd.I(n)); }
+            .New(vals) => {
+                let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
+                ret slf.build(slf.obj_type(fs, 0), slf.args(vals), -1);
+            }
+            .NewVariant(v, vals) => {
+                if vals.len == 0 { let r = slf.take(); slf.mov(r, Opd.LD(slf.single(t, v))); ret Opd.R(r); }
+                let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
+                ret slf.build(slf.obj_type(fs, 1), slf.args(vals), v);
+            }
+            .List(items) => {
+                let e = elem(t);
+                let a = slf.held(items);
+                let l = slf.ireg(slf.rtv("j_list", [Opd.I(class(e)), Opd.I(a.len)], t));
+                let d = slf.take();
+                slf.mov(d, Opd.M(l, 0));
+                slf.fill_in(d, a, e);
+                slf.give(d);
+                ret Opd.R(l);
+            }
+            .Array(items) => {
+                let e = elem(t);
+                let a = slf.held(items);
+                let d = slf.ireg(slf.rtv("j_array", [Opd.I(class(e)), Opd.I(a.len)], t));
+                slf.fill_in(d, a, e);
+                ret Opd.R(d);
+            }
+            .Fill(count, e) => {
+                let et = elem(t);
+                let o = slf.rtv("j_array", [Opd.I(class(et)), Opd.I(count)], t);
+                let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => o5_num_bits(v) == 0, .Bool(v) => !v, .Nul => tru, _ => fls };
+                if blank { ret o; }
+                let all = slf.spill(o);
+                let left = Opd.S(slf.slot());
+                slf.store_int(left, count);
+                let top = slf.label();
+                slf.here(top);
+                let x = slf.ex(e);
+                let d = slf.ireg(all);
+                slf.slots.remove(slf.slots.len - 1);
+                slf.mov(Rcx, left);
+                slf.put_cell(Opd.MX(d, Rcx, is_byte(et) ? 1 : 8, is_byte(et) ? -1 : -8), x, et);
+                if Hir.is_ref(et) { slf.note(Opd.MX(d, Rcx, 8, -8)); }
+                slf.free(x);
+                slf.give(d);
+                slf.op(0, 1, 0, 0x83, 5, left, 1);
+                slf.b(1);
+                slf.jcc(Cc.G, top);
+                slf.free(left);
+                let r = slf.take();
+                slf.mov(r, all);
+                slf.free(all);
+                ret Opd.R(r);
+            }
+            .Map(keys, vals) => {
+                let kt = keys[0].ty;
+                let a = slf.held(Hir.kids(h));
+                let m = slf.spill(slf.rtv("o5_map", [Opd.I(map_kind(kt, vals[0].ty))], t));
+                lop |k, i| keys {
+                    slf.rt("o5_map_set", [slf.same(m), a[i * 2], a[i * 2 + 1]]);
+                }
+                let r = slf.take();
+                slf.mov(r, m);
+                slf.free(m);
+                ret Opd.R(r);
+            }
+            .Tag(e) => { ret Opd.M(slf.ireg(slf.ex(e)), 0); }
+            .Payload(e, v, f) => { ret Opd.M(slf.ireg(slf.ex(e)), 8 + f * 8); }
+            .Some(e) => {
+                let o = slf.ex(e);
+                ret Hir.is_ref(e.ty) ? o : slf.build(0, [o], -1);
+            }
+            .Unwrap(e, check) => {
+                let r = slf.ireg(slf.ex(e));
+                if check {
+                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    slf.jcc(Cc.E, slf.trap("o5_null", h, Opd.I(0), Opd.I(0)));
+                }
+                ret Hir.is_ref(t) ? Opd.R(r) : Opd.M(r, 0);
+            }
+            .Call(f, list) => { ret slf.call(h, f, list, goal); }
+            .CallRef(f, list) => {
+                let all = [f];
+                all.append(list);
+                let a = slf.args(all);
+                let me = slf.ireg(a[0]);
+                a[0] = Opd.R(me);
+                let to = slf.take();
+                slf.mov(to, Opd.M(me, 0));
+                ret slf.jit_call(h, a, -1, slf.spill(Opd.R(to)));
+            }
+            .Op(op, list) => { ret slf.rt_op(h, op, list); }
+            .Seq(sts, val) => {
+                let mark = slf.xlive.len;
+                lop |s| sts { slf.st(s); }
+                let v = val ?? { slf.xlive.cut(mark); ret Opd.I(0); };
+                let o = slf.ex(v);
+                // The variables end here, so the value may not stay in one.
+                jmp o {
+                    .X(x) => { if x >= 8 { o = Opd.X(slf.wxreg(o)); } }
+                    .R(r) => { if !in_pool(r) { o = Opd.R(slf.wreg(o)); } }
+                    .M(b, d) => { if !in_pool(b) { o = slf.load(o, v.ty); } }
+                    .MX(b, i, s, d) => { o = slf.load(o, v.ty); }
+                    _ => {}
+                }
+                slf.xlive.cut(mark);
+                ret o;
+            }
+            .If(c, a, b) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
+                let no = slf.label();
+                let end = slf.label();
+                slf.branch(c, no, fls);
+                let to = slf.target(t, calls(a) || calls(b!));
+                slf.give_to(to, a);
+                slf.jump(end);
+                slf.here(no);
+                slf.give_to(to, b!);
+                slf.here(end);
+                ret to;
+            }
+            .Switch(e, arms, other) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
+                let call = calls(e) || other != nul && calls(other!);
+                lop |a| arms { if calls(a.body) { call = tru; } }
+                let to = slf.target(t, call);
+                slf.switch(e, arms, other, to);
+                ret to;
+            }
+            .Mem(body, roots) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
+                slf.rt("j_mem_begin", []);
+                slf.mems.push(roots);
+                let o = slf.spill(slf.ex(body));
+                slf.mems.pop();
+                slf.mem_end(roots, Hir.is_ref(t) ? o : nul);
+                ret o;
+            }
+            _ => { slf.st(h); ret Opd.I(0); }
+        }
+    }
+    load(o: Opd, t: Type): Opd => is_num(t) ? Opd.X(slf.wxreg(o)) : Opd.R(slf.wreg(o));
+    // A slot that is used again later: a view that `free` ignores.
+    same(o: Opd): Opd => jmp o { .S(d) => Opd.M(Rbp, d), _ => o };
+    // Values that have to survive a call.
+    held(hs: []HE): []Opd {
+        let a = slf.args(hs);
+        if a.len > 0 {
+            let h = hs[a.len - 1];
+            let still = jmp h.k { .Int | .Bool | .Nul | .Num => tru, .Var => Hir.fixed(h), _ => fls };
+            if !still { a[a.len - 1] = slf.spill(a[a.len - 1]); }
+            lop |o, i| a {
+                let loose = jmp o { .R(r) => in_pool(r), .X(x) => x < 8, .M(b, d) => in_pool(b), .MX => tru, _ => fls };
+                if loose { a[i] = slf.spill(o); }
+            }
+        }
+        ret a;
+    }
+    put_cell(to: Opd, o: Opd, t: Type) {
+        if is_byte(t) { slf.mov(Rax, o); slf.op(0, 0, 0, 0x88, Rax, to, 0); } el { slf.put(to, o); }
+    }
+    // Elements of a new list: nothing older points to it yet.
+    fill_in(d: int, a: []Opd, t: Type) {
+        lop |o, i| a { slf.put_cell(Opd.M(d, i * (is_byte(t) ? 1 : 8)), o, t); slf.free(o); }
+    }
+    // Where branches leave their value.
+    target(t: Type, call: bool): Opd => call || slf.low() ? Opd.S(slf.slot()) : is_num(t) ? Opd.X(slf.takex()) : Opd.R(slf.take());
+    give_to(to: Opd, h: HE) {
+        let o = slf.ex_in(h, home_of(to));
+        if h.ty == Hir.Never { slf.free(o); ret; }
+        jmp to {
+            .R(r) => slf.mov(r, o),
+            .X(x) => slf.movx(x, o),
+            _ => slf.put(to, o),
+        }
+        // The value may have been made right there; then `to` stays taken.
+        if home_of(to) < 0 || home_of(o) != home_of(to) { slf.free(o); }
+    }
+    // A condition as 0 or 1.
+    truth(h: HE): Opd {
+        let no = slf.label();
+        let end = slf.label();
+        slf.branch(h, no, fls);
+        slf.mov(Rax, Opd.I(1));
+        slf.jump(end);
+        slf.here(no);
+        slf.mov(Rax, Opd.I(0));
+        slf.here(end);
+        let r = slf.take();
+        slf.mov(r, Opd.R(Rax));
+        ret Opd.R(r);
+    }
+
+    bin(h: HE, op: Tok, a: Opd, b: Opd): Opd {
+        if is_num(h.ty) {
+            if op == Tok.Percent { ret slf.rtv("j_fmod", [a, b], h.ty); }
+            let x = slf.dstx(a, b);
+            let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
+            slf.op(0xF2, 0, 1, code, x, b, 0);
+            slf.free(b);
+            ret Opd.X(x);
+        }
+        ret slf.int_op(h, op, a, b);
+    }
+    int_op(h: HE, op: Tok, a: Opd, b: Opd): Opd {
+        let none = Opd.I(0);
+        jmp op {
+            .Star | .StarW => {
+                let r = slf.dst(a, b);
+                jmp b {
+                    .I(v) => {
+                        if fits32(v) { slf.op(0, 1, 0, 0x69, r, Opd.R(r), 4); slf.i32(v); }
+                        el { slf.mov(Rax, b); slf.op(0, 1, 1, 0xAF, r, Opd.R(Rax), 0); }
+                    }
+                    _ => { slf.op(0, 1, 1, 0xAF, r, b, 0); slf.free(b); }
+                }
+                if op == Tok.Star { slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
+                ret Opd.R(r);
+            }
+            .IDiv | .Percent => {
+                let known = jmp b { .I(v) => v, _ => 0 };
+                let end = slf.label();
+                let rem = op == Tok.Percent;
+                if known > 1 { ret slf.divide(a, known, rem); }
+                slf.mov(Rax, a);
+                slf.mov(Rcx, b);
+                slf.free(a);
+                slf.free(b);
+                if known == 0 || known == -1 {
+                    let one = slf.label();
+                    slf.op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
+                    slf.jcc(Cc.E, slf.trap("o5_div0", h, none, none));
+                    // The processor faults on the smallest number by -1.
+                    slf.alu(Alu.Cmp, Rcx, Opd.I(-1));
+                    slf.jcc(Cc.Ne, one);
+                    if rem { slf.mov(Rdx, Opd.I(0)); }
+                    el { slf.op(0, 1, 0, 0xF7, 3, Opd.R(Rax), 0); slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
+                    slf.jump(end);
+                    slf.here(one);
+                }
+                slf.b(0x48);
+                slf.b(0x99);
+                slf.op(0, 1, 0, 0xF7, 7, Opd.R(Rcx), 0);
+                slf.here(end);
+                let r = slf.spot();
+                slf.mov(r, Opd.R(rem ? Rdx : Rax));
+                ret Opd.R(r);
+            }
+            .Shl | .Shr => {
+                let kind = op == Tok.Shl ? 4 : 7;
+                jmp b {
+                    .I(v) => {
+                        let r = slf.dst(a, none);
+                        if v < 0 || v > 63 { if op == Tok.Shl { slf.mov(r, none); } el { slf.shift(7, r, 63); } }
+                        el { slf.shift(kind, r, v); }
+                        ret Opd.R(r);
+                    }
+                    _ => {}
+                }
+                slf.mov(Rcx, b);
+                slf.free(b);
+                let r = slf.dst(a, none);
+                let ok = slf.label();
+                slf.alu(Alu.Cmp, Rcx, Opd.I(63));
+                slf.jcc(Cc.Be, ok);
+                if op == Tok.Shl { slf.mov(r, none); } el { slf.mov(Rcx, Opd.I(63)); }
+                slf.here(ok);
+                slf.op(0, 1, 0, 0xD3, kind, Opd.R(r), 0);
+                ret Opd.R(r);
+            }
+            _ => {}
+        }
+        let r = slf.dst(a, b);
+        slf.alu(alu_of(op), r, b);
+        slf.free(b);
+        if op == Tok.Plus || op == Tok.Minus { slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
+        ret Opd.R(r);
+    }
+
+    // Division by a constant above 1, without the slow instruction for it.
+    divide(a: Opd, by: int, rem: bool): Opd {
+        slf.mov(Rax, a);
+        slf.free(a);
+        let r = slf.spot();
+        if by & by - 1 == 0 {
+            let k = 0;
+            lop 1 << k != by { k += 1; }
+            // Rounds towards zero: negative numbers get `by - 1` more.
+            slf.b(0x48);
+            slf.b(0x99);
+            slf.shift(5, Rdx, 64 - k);
+            slf.op(0, 1, 0, 0x8D, r, Opd.MX(Rax, Rdx, 1, 0), 0);
+            if !rem { slf.shift(7, r, k); ret Opd.R(r); }
+            // Only the lower `k` bits stay; rdx is still needed.
+            if fits32(by) { slf.alu(Alu.And, r, Opd.I(by - 1)); } el { slf.shift(4, r, 64 - k); slf.shift(5, r, 64 - k); }
+            slf.alu(Alu.Sub, r, Opd.R(Rdx));
+            ret Opd.R(r);
+        }
+        let m = magic(by);
+        slf.mov(r, Opd.R(Rax));
+        slf.mov(Rdx, Opd.I(m.mul));
+        // imul rdx: the upper half of the product goes to rdx.
+        slf.op(0, 1, 0, 0xF7, 5, Opd.R(Rdx), 0);
+        if m.mul < 0 { slf.alu(Alu.Add, Rdx, Opd.R(r)); }
+        if m.by > 0 { slf.shift(7, Rdx, m.by); }
+        slf.mov(Rax, Opd.R(r));
+        slf.shift(5, Rax, 63);
+        slf.alu(Alu.Add, Rdx, Opd.R(Rax));
+        if !rem { slf.mov(r, Opd.R(Rdx)); ret Opd.R(r); }
+        if fits32(by) { slf.op(0, 1, 0, 0x69, Rdx, Opd.R(Rdx), 4); slf.i32(by); }
+        el { slf.mov(Rax, Opd.I(by)); slf.op(0, 1, 1, 0xAF, Rdx, Opd.R(Rax), 0); }
+        slf.alu(Alu.Sub, r, Opd.R(Rdx));
+        ret Opd.R(r);
+    }
+
+    // Jumps to `to` when the condition is `sense`, else goes on.
+    branch(h: HE, to: int, sense: bool) {
+        jmp h.k {
+            .Bool(v) => { if v == sense { slf.jump(to); } ret; }
+            .Not(e) => { slf.branch(e, to, !sense); ret; }
+            .And(l, r) => {
+                if sense {
+                    let no = slf.label();
+                    slf.branch(l, no, fls);
+                    slf.branch(r, to, tru);
+                    slf.here(no);
+                } el { slf.branch(l, to, fls); slf.branch(r, to, fls); }
+                ret;
+            }
+            .Or(l, r) => {
+                if sense { slf.branch(l, to, tru); slf.branch(r, to, tru); }
+                el {
+                    let yes = slf.label();
+                    slf.branch(l, yes, tru);
+                    slf.branch(r, to, fls);
+                    slf.here(yes);
+                }
+                ret;
+            }
+            .IsNul(e) => {
+                let o = slf.ex(e);
+                let r = slf.ireg(o);
+                slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                slf.give(r);
+                slf.jcc(sense ? Cc.E : Cc.Ne, to);
+                ret;
+            }
+            .Bin(op, l, r) => {
+                if h.ty == Hir.Bool { slf.compare(op, l, r, to, sense); ret; }
+            }
+            _ => {}
+        }
+        let r = slf.ireg(slf.ex(h));
+        slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+        slf.give(r);
+        slf.jcc(sense ? Cc.Ne : Cc.E, to);
+    }
+    compare(op: Tok, l: HE, r: HE, to: int, sense: bool) {
+        let a = slf.args([l, r]);
+        if is_num(l.ty) {
+            // Comparing the other way round makes NaN come out as false.
+            let swap = op == Tok.Lt || op == Tok.Le;
+            let x = slf.xreg(a[swap ? 1 : 0]);
+            slf.op(0x66, 0, 1, 0x2E, x, a[swap ? 0 : 1], 0);
+            slf.free(a[swap ? 0 : 1]);
+            slf.free(Opd.X(x));
+            if op == Tok.EqEq || op == Tok.BangEq {
+                // Equal is ZF without PF.
+                if sense == (op == Tok.EqEq) {
+                    let no = slf.label();
+                    slf.jcc(Cc.P, no);
+                    slf.jcc(Cc.E, to);
+                    slf.here(no);
+                } el { slf.jcc(Cc.P, to); slf.jcc(Cc.Ne, to); }
+                ret;
+            }
+            let cc = op == Tok.Lt || op == Tok.Gt ? Cc.A : Cc.Ae;
+            slf.jcc(sense ? cc : cc.flip(), to);
+            ret;
+        }
+        if l.ty == Hir.Str {
+            let same = op == Tok.EqEq || op == Tok.BangEq;
+            slf.rt(same ? "o5_str_eq" : "o5_str_cmp", a);
+            slf.op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
+            let cc = jmp op { .EqEq => Cc.Ne, .BangEq => Cc.E, _ => int_cc(op) };
+            slf.jcc(sense ? cc : cc.flip(), to);
+            ret;
+        }
+        let x = slf.ireg(a[0]);
+        slf.alu(Alu.Cmp, x, a[1]);
+        slf.give(x);
+        slf.free(a[1]);
+        let cc = int_cc(op);
+        slf.jcc(sense ? cc : cc.flip(), to);
+    }
+
+    fmt(parts: []Hir.FmtPart): Opd {
+        if parts.len == 0 { ret slf.ex(dead_str()); }
+        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty == Hir.Str { ret slf.ex(parts[0].e); }
+        let list: []HE;
+        lop |p| parts { list.push(p.e); }
+        let a = slf.held(list);
+        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty == Hir.Str && list[1].ty == Hir.Str {
+            ret slf.rtv("o5_cat", a, Hir.Str);
+        }
+        slf.rt("j_fbegin", []);
+        lop |p, i| parts {
+            let t = p.e.ty;
+            let spec = p.spec ?? Hir.Spec { prec: -1 };
+            if spec.width > 0 { slf.rt("j_fmark", []); }
+            jmp t.k {
+                .Str => slf.rt("j_fs", [a[i]]),
+                .Num => { if spec.prec >= 0 { slf.rt("j_fixed", [a[i], Opd.I(spec.prec)]); } el { slf.rt("j_fn", [a[i]]); } }
+                .Bool => slf.rt("j_fb", [a[i]]),
+                .Enm => slf.rt("j_fe", [Opd.LD(slf.table(t)), a[i]]),
+                _ => {
+                    if spec.prec >= 0 { slf.rt("j_fixed_int", [a[i], Opd.I(spec.prec)]); }
+                    lf spec.hex { slf.rt("j_hex", [a[i]]); }
+                    el { slf.rt("j_fi", [a[i]]); }
+                }
+            }
+            if spec.width > 0 { slf.rt("j_pad", [Opd.I(spec.width), Opd.I(int(spec.left)), Opd.I(int(spec.zero))]); }
+        }
+        ret slf.rtv("j_fend", [], Hir.Str);
+    }
+
+    rt_op(h: HE, op: Rt, list: []HE): Opd {
+        let a = slf.args(list);
+        let t = h.ty;
+        let o = list.len > 0 ? list[0].ty : t;
+        let e = elem(o);
+        let c = Opd.I(class(e));
+        let at = Opd.I(slf.pos(h));
+        let nothing = Opd.I(0);
+        jmp op {
+            .Push => { slf.push_op(a, e); ret nothing; }
+            .Pop => { ret slf.rtv("j_pop", [at, a[0], c], t); }
+            .Clear => { let r = slf.ireg(a[0]); slf.store_int(Opd.M(r, 8), 0); slf.give(r); ret nothing; }
+            .Resize => { slf.rt("j_resize", [at, a[0], c, a[1], a[2]]); ret nothing; }
+            .Append => {
+                if list[1].ty == Hir.Str { slf.rt("j_append_str", a); } el { slf.rt("j_append", [a[0], a[1], c]); }
+                ret nothing;
+            }
+            .MapAt => { ret slf.rtv("o5_map_at", [at, a[0], a[1]], t); }
+            .MapGet => { ret slf.rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_box", a, t); }
+            .MapPeek => { ret slf.rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_get", a, t); }
+            .MapSet => { slf.rt("o5_map_set", a); ret nothing; }
+            .MapHas => { ret slf.rtv("j_map_has", a, t); }
+            .MapDel => { ret slf.rtv("o5_map_del", a, t); }
+            .MapClear => { slf.rt("o5_map_clear", a); ret nothing; }
+            .MapNext => { ret slf.rtv("o5_map_next", a, t); }
+            .MapKey => { ret slf.rtv("j_map_key", a, t); }
+            .MapVal => { ret slf.rtv("j_map_val", a, t); }
+            .BytesToStr => { ret slf.rtv("o5_bytes_str", a, t); }
+            .StrToBytes => { ret slf.rtv("o5_str_bytes", a, t); }
+            .Copy => { ret slf.rtv("o5_copy", a, t); }
+            .Steps => { ret slf.rtv("o5_steps", [at, a[0], a[1], a[2], a[3]], t); }
+            .ToEnum => { ret slf.rtv("j_enum", [at, Opd.LD(slf.table(t)), a[0]], t); }
+        }
+    }
+    // The common case of room in the buffer is done here.
+    push_op(a: []Opd, e: Type) {
+        let l = slf.ireg(a[0]);
+        // An address or a memory operand would need rax, which is taken.
+        let v = is_num(e) ? Opd.X(slf.xreg(a[1])) : jmp a[1] { .I(v) => fits32(v) && !is_byte(e) ? a[1] : Opd.R(slf.ireg(a[1])), _ => Opd.R(slf.ireg(a[1])) };
+        let slow = slf.label();
+        let end = slf.label();
+        slf.mov(Rcx, Opd.M(l, 8));
+        slf.alu(Alu.Cmp, Rcx, Opd.M(l, 16));
+        slf.jcc(Cc.Ge, slow);
+        slf.mov(Rdx, Opd.M(l, 0));
+        if is_byte(e) {
+            let r = jmp v { .R(r) => r, _ => 0 };
+            slf.op(0, 0, 0, 0x88, r, Opd.MX(Rdx, Rcx, 1, 0), 0);
+        } el {
+            slf.put(Opd.MX(Rdx, Rcx, 8, 0), v);
+            if Hir.is_ref(e) { slf.note(Opd.MX(Rdx, Rcx, 8, 0)); }
+        }
+        slf.op(0, 1, 0, 0x83, 0, Opd.M(l, 8), 1);
+        slf.b(1);
+        slf.jump(end);
+        slf.here(slow);
+        slf.rt("j_push", [Opd.R(l), v, Opd.I(class(e))]);
+        slf.here(end);
+    }
+
+    // ---- Statements ----
+
+    set_place(p: Opd, h: HE) {
+        let o = slf.ex_in(h, home_of(p));
+        jmp p {
+            .R(r) => slf.mov(r, o),
+            .X(x) => slf.movx(x, o),
+            _ => slf.put(p, o),
+        }
+        slf.free(o);
+    }
+    // `x = x + e` works on the variable itself. True when it applies.
+    in_place(v: Var, e: HE): bool {
+        jmp e.k {
+            .Bin(op, l, r) => {
+                let same = jmp l.k { .Var(w) => w == v, _ => fls };
+                if !same || Hir.fx(r) || l.ty == Hir.Str || e.ty == Hir.Bool { ret fls; }
+                jmp slf.place(v) {
+                    .X(x) => {
+                        if op == Tok.Percent { ret fls; }
+                        let o = slf.ex(r);
+                        let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
+                        slf.op(0xF2, 0, 1, code, x, o, 0);
+                        slf.free(o);
+                        ret tru;
+                    }
+                    .R(x) => {
+                        jmp op { .Plus | .Minus | .PlusW | .MinusW | .Amp | .Pipe | .Caret => {} _ => { ret fls; } }
+                        let o = slf.ex(r);
+                        slf.alu(alu_of(op), x, o);
+                        slf.free(o);
+                        if op == Tok.Plus || op == Tok.Minus { slf.jcc(Cc.O, slf.trap("o5_ovf", e, Opd.I(0), Opd.I(0))); }
+                        ret tru;
+                    }
+                    _ => { ret fls; }
+                }
+            }
+            _ => { ret fls; }
+        }
+    }
+    st(h: HE) {
+        slf.now = h.pos;
+        jmp h.k {
+            .Let(v, e) => {
+                let i = slf.infos[slf.info_of[v.id]];
+                let p = i.reg < 0 ? Opd.M(Rbp, slf.home(v)) : is_num(v.ty) ? Opd.X(i.reg) : Opd.R(i.reg);
+                // Not known to the value itself: that may still use an outer one.
+                let o = slf.ex_in(e, home_of(p));
+                slf.places[v.id] = p;
+                jmp p { .R(r) => slf.mov(r, o), .X(x) => { slf.movx(x, o); slf.xlive.push(v); } _ => slf.put(p, o) }
+                slf.free(o);
+            }
+            .Set(v, e) => {
+                if slf.in_place(v, e) { ret; }
+                let p = slf.place(v);
+                slf.set_place(p, e);
+                if v.k != Hir.VarKind.Local && Hir.is_ref(v.ty) { slf.note(p); }
+            }
+            .SetField(o, f, e) => {
+                let a = slf.args([o, e]);
+                let to = Opd.M(slf.ireg(a[0]), f * 8);
+                slf.put(to, a[1]);
+                slf.free(a[1]);
+                if Hir.is_ref(e.ty) { slf.note(to); }
+                slf.free(to);
+            }
+            .SetIndex(o, i, e) => {
+                let a = slf.args([o, i, e]);
+                let t = elem(o.ty);
+                let v = a[2];
+                let base = slf.ireg(a[0]);
+                let is_list = jmp o.ty.k { .List => tru, _ => fls };
+                let at = a[1];
+                if is_list {
+                    at = slf.bound(h, at, Opd.M(base, 8));
+                    slf.give(base);
+                    let d = slf.take();
+                    slf.mov(d, Opd.M(base, 0));
+                    base = d;
+                }
+                let to = slf.cell(base, at, t, 0);
+                slf.put_cell(to, v, t);
+                slf.free(v);
+                if Hir.is_ref(t) { slf.note(to); }
+                slf.free(to);
+            }
+            .Seq(sts, val) => {
+                let mark = slf.xlive.len;
+                lop |s| sts { slf.st(s); }
+                if |v| val { slf.st(v); }
+                slf.xlive.cut(mark);
+            }
+            .If(c, a, b) => {
+                let no = slf.label();
+                slf.branch(c, no, fls);
+                slf.st(a);
+                if |e| b {
+                    let end = slf.label();
+                    if a.ty != Hir.Never { slf.jump(end); }
+                    slf.here(no);
+                    slf.st(e);
+                    slf.here(end);
+                } el { slf.here(no); }
+            }
+            .Switch(e, arms, other) => slf.switch(e, arms, other, nul),
+            .Loop(id, c, body, step) => {
+                let l = LoopJ { id, slf.label(), slf.label(), slf.mems.len, slf.xlive.len };
+                let top = slf.label();
+                slf.loops.push(l);
+                if |x| c { slf.branch(x, l.out_, fls); }
+                slf.here(top);
+                slf.st(body);
+                slf.here(l.skp_);
+                if |s| step { slf.st(s); }
+                slf.burn(h);
+                if |x| c { slf.branch(x, top, tru); } el { slf.jump(top); }
+                slf.here(l.out_);
+                slf.loops.pop();
+            }
+            .Out(id) => slf.leave(id, fls),
+            .Skp(id) => slf.leave(id, tru),
+            .Ret(e) => {
+                if |v| e {
+                    // The way out is the end of the code, so rax and xmm0 stay.
+                    let o = slf.ex_in(v, slf.mems.len == 0 && cheap(v) ? 0 : -1);
+                    if slf.f!.ret_ != Hir.Void {
+                        if slf.mems.len > 0 {
+                            o = slf.spill(o);
+                            lop slf.mems.len { slf.mem_end([], Hir.is_ref(v.ty) ? o : nul); }
+                        }
+                        if is_num(v.ty) { slf.movx(0, o); } el { slf.mov(Rax, o); }
+                    } el { lop slf.mems.len { slf.mem_end([], nul); } }
+                    slf.free(o);
+                } el { lop slf.mems.len { slf.mem_end([], nul); } }
+                slf.jump(0);
+            }
+            .Mem(body, roots) => {
+                slf.rt("j_mem_begin", []);
+                slf.mems.push(roots);
+                slf.st(body);
+                slf.mems.pop();
+                if body.ty != Hir.Never { slf.mem_end(roots, nul); }
+            }
+            .Trap(msg) => {
+                let o = slf.ex(msg);
+                slf.rt("o5_panic", [Opd.I(slf.pos(h)), o]);
+            }
+            _ => { let o = slf.ex(h); slf.free(o); }
+        }
+    }
+    home(v: Var): int => slf.homes.get(v.id) ?? {
+        slf.frame += 8;
+        slf.homes[v.id] = -slf.frame;
+        -slf.frame
+    };
+    // Ends the innermost region. `extra` is a slot with one more reference.
+    mem_end(roots: []Var, extra: ?Opd) {
+        let ps: []Opd;
+        lop |v| roots { ps.push(slf.place(v)); }
+        if |x| extra { ps.push(slf.same(x)); }
+        if ps.len == 0 { slf.rt("o5_mem_end", [Opd.I(0), Opd.I(0)]); ret; }
+        // A block of its own at the end of the frame.
+        slf.frame += ps.len * 8;
+        let at = -slf.frame;
+        lop |p, i| ps { slf.put(Opd.M(Rbp, at + i * 8), p); }
+        slf.rt("o5_mem_end", [Opd.LM(Rbp, at), Opd.I(ps.len)]);
+        lop |p, i| ps {
+            jmp p { .R(r) => slf.mov(r, Opd.M(Rbp, at + i * 8)), _ => slf.put(p, Opd.M(Rbp, at + i * 8)) }
+        }
+    }
+    leave(id: int, again: bool) {
+        lop |l| slf.loops {
+            if l.id == id {
+                let i = slf.mems.len;
+                lop i > l.mems { i -= 1; slf.mem_end(slf.mems[i], nul); }
+                slf.jump(again ? l.skp_ : l.out_);
+            }
+        }
+    }
+    burn(h: HE) {
+        if !slf.fuel { ret; }
+        slf.op(0, 1, 0, 0x83, 5, Opd.M(Ctx, CFuel), 1);
+        slf.b(1);
+        slf.jcc(Cc.S, slf.trap("j_fuel", h, Opd.I(0), Opd.I(0)));
+    }
+    switch(e: HE, arms: []Hir.SwArm, other: ?HE, to: ?Opd) {
+        let r = slf.ireg(slf.ex(e));
+        slf.give(r);
+        // The register is read by the tests only, and those come first.
+        let starts: []int;
+        let lo = 0x7FFFFFFFFFFFFFFF;
+        let hi = -lo;
+        let count = 0;
+        lop |a| arms {
+            starts.push(slf.label());
+            lop |s| a.vals { lo = lo.min(s.lo); hi = hi.max(s.hi); count += 1; }
+        }
+        let rest = slf.label();
+        let end = slf.label();
+        if count > 5 && hi -% lo >= 0 && hi -% lo < 512 {
+            // A table of distances to the arms.
+            let jumps: []int;
+            jumps.resize(hi - lo + 1, rest);
+            lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[v - lo] = starts[i]; } } }
+            slf.mov(Rcx, Opd.R(r));
+            if lo != 0 { slf.alu(Alu.Sub, Rcx, Opd.I(lo)); }
+            slf.alu(Alu.Cmp, Rcx, Opd.I(jumps.len));
+            slf.jcc(Cc.Ae, rest);
+            // lea rdx, [rip + 9]; movsxd rcx, [rdx + rcx * 4]; add rdx, rcx; jmp rdx
+            let table = slf.label();
+            slf.b(0x48); slf.b(0x8D); slf.b(0x15);
+            slf.jumps.push(Fix { slf.c.len, table, 0 });
+            slf.i32(0);
+            slf.b(0x48); slf.b(0x63); slf.b(0x0C); slf.b(0x8A);
+            slf.b(0x48); slf.b(0x01); slf.b(0xCA);
+            slf.b(0xFF); slf.b(0xE2);
+            slf.here(table);
+            let base = slf.c.len;
+            // Fixes count from behind the word, the table from its start.
+            lop |j| jumps { slf.jumps.push(Fix { slf.c.len, j, base - slf.c.len - 4 }); slf.i32(0); }
+        } el {
+            lop |a, i| arms {
+                lop |s| a.vals {
+                    if s.lo == s.hi { slf.alu(Alu.Cmp, r, Opd.I(s.lo)); slf.jcc(Cc.E, starts[i]); }
+                    el {
+                        let next = slf.label();
+                        slf.alu(Alu.Cmp, r, Opd.I(s.lo));
+                        slf.jcc(Cc.L, next);
+                        slf.alu(Alu.Cmp, r, Opd.I(s.hi));
+                        slf.jcc(Cc.Le, starts[i]);
+                        slf.here(next);
+                    }
+                }
+            }
+        }
+        slf.here(rest);
+        if |o| other {
+            if |x| to { slf.give_to(x, o); } el { slf.st(o); }
+            if o.ty != Hir.Never { slf.jump(end); }
+        } el { slf.b(0x0F); slf.b(0x0B); }
+        lop |a, i| arms {
+            slf.here(starts[i]);
+            if |x| to { slf.give_to(x, a.body); } el { slf.st(a.body); }
+            if a.body.ty != Hir.Never { slf.jump(end); }
+        }
+        slf.here(end);
+    }
+
+    // ---- Functions ----
+
+    // Numbers the nodes, and notes where each variable lives and how much it
+    // is used.
+    scan(h: HE, weight: int) {
+        slf.at += 1;
+        let mark = slf.open.len;
+        jmp h.k {
+            .Var(v) => slf.use(v, weight),
+            .Set(v, e) => slf.use(v, weight),
+            _ => {}
+        }
+        if h.ty != Hir.Never && jmp h.k { .Call(f, args) => !f.ext_ || math_of(f) < 0, .Seq | .If | .Switch | .Loop => fls, _ => slf.calls_itself(h) } {
+            slf.hot.push(Hot { slf.at, weight });
+        }
+        let inner = jmp h.k { .Loop => (weight * 8).min(1 << 30), _ => weight };
+        lop |k| Hir.kids(h) { slf.scan(k, inner); }
+        jmp h.k {
+            .Let(v, e) => {
+                slf.info_of[v.id] = slf.infos.len;
+                slf.open.push(slf.infos.len);
+                slf.infos.push(Info { v: v, from: slf.at, to: slf.at, uses: weight, reg: -1 });
+            }
+            .Seq => {
+                lop |i| mark..slf.open.len { slf.infos[slf.open[i]].to = slf.at; }
+                slf.open.cut(mark);
+            }
+            _ => {}
+        }
+    }
+    use(v: Var, weight: int) {
+        if v.k == Hir.VarKind.Local { let i = slf.infos[slf.info_of[v.id]]; i.uses = (i.uses + weight).min(1 << 40); }
+    }
+    // The node itself makes a call, not only something below it.
+    calls_itself(h: HE): bool => jmp h.k {
+        .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Op => tru,
+        .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && l.ty == Hir.Num,
+        _ => fls,
+    };
+    // The most used variables get registers; two may share one when they are
+    // never alive together.
+    color() {
+        let list: []Info;
+        lop |i| slf.infos { list.push(i); }
+        list.sort_by(fun(a, b) => a.uses > b.uses);
+        let taken: []Info;
+        lop |i| list {
+            let n = is_num(i.v.ty);
+            if i.uses < 2 { out; }
+            if n {
+                // Each call costs a store and a load.
+                let cost = 0;
+                lop |c| slf.hot { if c.at >= i.from && c.at <= i.to { cost += c.weight * 2; } }
+                if cost >= i.uses { skp; }
+            }
+            lop |r| (n ? [8, 9, 10, 11, 12, 13, 14, 15] : [3, 12, 13, 14]) {
+                let ok = tru;
+                lop |t| taken { if t.reg == r && is_num(t.v.ty) == n && t.from <= i.to && i.from <= t.to { ok = fls; } }
+                if ok { i.reg = r; taken.push(i); out; }
+            }
+        }
+    }
+
+    // `ps`: parameters. Label 0 of a function is its way out.
+    fun_(f: Fn, ps: []Var, sts: []HE) {
+        slf.f = f;
+        slf.infos = [];
+        slf.info_of = {};
+        slf.places = {};
+        slf.homes = {};
+        slf.at = 0;
+        slf.hot = [];
+        slf.open = [];
+        slf.ifree = Pool;
+        slf.xfree = XPool;
+        slf.slots = [];
+        slf.xlive = [];
+        slf.stubs = [];
+        slf.loops = [];
+        slf.mems = [];
+        slf.done = 16;
+        lop |p| ps {
+            slf.info_of[p.id] = slf.infos.len;
+            slf.infos.push(Info { v: p, from: 0, to: 1 << 40, uses: 1, reg: -1 });
+        }
+        lop |s| sts { slf.scan(s, 1); }
+        lop |i| slf.open { slf.infos[i].to = slf.at; }
+        slf.color();
+
+        // Every jump to label 0 of this function is a `ret`.
+        slf.labels[0] = -1;
+        let first_jump = slf.jumps.len;
+        let saves: []int;
+        lop |r| [3, 12, 13, 14] {
+            let used = fls;
+            lop |i| slf.infos { if i.reg == r && !is_num(i.v.ty) { used = tru; } }
+            if used { saves.push(r); }
+        }
+        slf.frame = saves.len * 8;
+        slf.im.names_of.push(f.n);
+        slf.im.starts.push(slf.c.len);
+        // push rbp; mov rbp, rsp; sub rsp, frame
+        slf.b(0x55);
+        slf.mov(Rbp, Opd.R(Rsp));
+        slf.b(0x48); slf.b(0x81); slf.b(0xEC);
+        let size_at = slf.c.len;
+        slf.i32(0);
+        let deep = fls;
+        lop |s| sts { if slf.recurses(s) { deep = tru; } }
+        if deep {
+            slf.alu(Alu.Cmp, Rsp, Opd.M(Ctx, CStack));
+            slf.jcc(Cc.B, slf.trap("j_deep", sts[0], Opd.I(0), Opd.I(0)));
+            slf.burn(dead());
+        }
+        lop |r, i| saves { slf.store(Opd.M(Rbp, -8 * (i + 1)), r); }
+        lop |p, i| ps {
+            let r = slf.infos[i].reg;
+            let from = Opd.M(Rbp, 16 + i * 8);
+            if r < 0 { slf.places[p.id] = from; }
+            lf is_num(p.ty) { slf.home(p); slf.movx(r, from); slf.places[p.id] = Opd.X(r); slf.xlive.push(p); }
+            el { slf.mov(r, from); slf.places[p.id] = Opd.R(r); }
+        }
+        lop |s| sts {
+            slf.st(s);
+            if slf.ifree != Pool || slf.xfree != XPool { panic("jit: a statement of {f.n} keeps registers"); }
+        }
+        let out_at = slf.c.len;
+        lop |r, i| saves { slf.mov(r, Opd.M(Rbp, -8 * (i + 1))); }
+        slf.b(0xC9);
+        slf.b(0xC3);
+        let i = 0;
+        // Stubs may add constants but no further stubs.
+        lop i < slf.stubs.len { slf.emit_stub(slf.stubs[i]); i += 1; }
+        // Outgoing arguments: at least what a call into the runtime needs.
+        let size = (slf.frame + slf.done.max(16) * 8 + 15) ~/ 16 * 16;
+        lop |k| 4 { slf.c[size_at + k] = size >> k * 8 & 255; }
+        lop |k| first_jump..slf.jumps.len {
+            let j = slf.jumps[k];
+            if j.to == 0 { slf.patch(j.at, out_at - j.at - 4); j.to = -1; }
+        }
+    }
+    recurses(h: HE): bool {
+        let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
+        ret call || Hir.kids(h).any(fun(k) => makes_calls(k));
+    }
+    patch(at: int, v: int) { lop |k| 4 { slf.c[at + k] = v >> k * 8 & 255; } }
+
+    // C calls this as f(context, code, words, count). It returns 0 when the
+    // code came to its end and 1 when the runtime gave up on it.
+    entry() {
+        let kept = slf.win ? [Rbp, 3, 12, 13, 14, Ctx, 6, 7] : [Rbp, 3, 12, 13, 14, Ctx];
+        lop |r| kept { slf.push(Opd.R(r)); }
+        if slf.win {
+            slf.alu(Alu.Sub, Rsp, Opd.I(168));
+            lop |x| 10 { slf.op(0, 0, 1, 0x29, x + 6, Opd.M(Rsp, x * 16), 0); }
+        }
+        slf.mov(Ctx, Opd.R(slf.abi(0)));
+        slf.push(Opd.M(Ctx, CSp));
+        // The stack is a multiple of 16 again on Windows only after 8 more.
+        if slf.win { slf.push(Opd.R(Rax)); }
+        slf.store(Opd.M(Ctx, CSp), Rsp);
+        slf.mov(Rax, Opd.R(slf.abi(1)));
+        slf.mov(10, Opd.R(slf.abi(2)));
+        slf.mov(11, Opd.R(slf.abi(3)));
+        // Room for the arguments, still a multiple of 16.
+        slf.op(0, 1, 0, 0x8D, Rcx, Opd.M(11, 1), 0);
+        slf.alu(Alu.And, Rcx, Opd.I(-2));
+        slf.shift(4, Rcx, 3);
+        slf.alu(Alu.Sub, Rsp, Opd.R(Rcx));
+        let top = slf.label();
+        let go = slf.label();
+        slf.here(top);
+        slf.alu(Alu.Sub, 11, Opd.I(1));
+        slf.jcc(Cc.S, go);
+        slf.mov(Rcx, Opd.MX(10, 11, 8, 0));
+        slf.store(Opd.MX(Rsp, 11, 8, 0), Rcx);
+        slf.jump(top);
+        slf.here(go);
+        slf.b(0xFF);
+        slf.b(0xD0);
+        slf.store(Opd.M(Ctx, CRet), Rax);
+        slf.storex(Opd.M(Ctx, CRetNum), 0);
+        slf.mov(Rax, Opd.I(0));
+        let leave = slf.label();
+        slf.here(leave);
+        slf.mov(Rsp, Opd.M(Ctx, CSp));
+        if slf.win { slf.pop(Rcx); }
+        slf.pop(Rcx);
+        slf.store(Opd.M(Ctx, CSp), Rcx);
+        if slf.win {
+            lop |x| 10 { slf.op(0, 0, 1, 0x28, x + 6, Opd.M(Rsp, x * 16), 0); }
+            slf.alu(Alu.Add, Rsp, Opd.I(168));
+        }
+        let i = kept.len;
+        lop i > 0 { i -= 1; slf.pop(kept[i]); }
+        slf.b(0xC3);
+        // The runtime calls this instead of returning after a failure.
+        slf.im.unwind = slf.c.len;
+        slf.mov(Ctx, Opd.R(slf.abi(0)));
+        slf.mov(Rax, Opd.I(1));
+        slf.jump(leave);
+
+        // rax is an argument for the runtime, rcx says for what. Unlike a
+        // normal call this changes no register.
+        slf.here(slf.save_all);
+        slf.store(Opd.M(Ctx, CFp), Rbp);
+        let all = [6, 7, 8, 9, 10, 11, Rdx, Rbp];
+        lop |r| all { slf.push(Opd.R(r)); }
+        slf.mov(Rbp, Opd.R(Rsp));
+        slf.alu(Alu.Sub, Rsp, Opd.I(160));
+        slf.alu(Alu.And, Rsp, Opd.I(-16));
+        lop |x| 16 { slf.storex(Opd.M(Rsp, 32 + x * 8), x); }
+        slf.mov(10, Opd.R(Rcx));
+        slf.mov(slf.abi(1), Opd.R(Rax));
+        slf.mov(slf.abi(2), Opd.R(10));
+        // Where the code goes on: what was pushed first.
+        slf.mov(slf.abi(3), Opd.M(Rbp, all.len * 8));
+        slf.mov(slf.abi(0), Opd.R(Ctx));
+        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at("j_slow")), 0);
+        lop |x| 16 { slf.movx(x, Opd.M(Rsp, 32 + x * 8)); }
+        slf.mov(Rsp, Opd.R(Rbp));
+        i = all.len;
+        lop i > 0 { i -= 1; slf.pop(all[i]); }
+        slf.b(0xC3);
+    }
+}
+
+fun makes_calls(h: HE): bool {
+    let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
+    if call { ret tru; }
+    lop |k| Hir.kids(h) { if makes_calls(k) { ret tru; } }
+    ret fls;
+}
+fun dead(): HE => HE { Hir.Never, 1 << 62, HK.Nul };
+fun dead_str(): HE => HE { Hir.Str, 1 << 62, HK.Str("") };
+fun alu_of(op: Tok): Alu => jmp op {
+    .Plus | .PlusW => Alu.Add,
+    .Minus | .MinusW => Alu.Sub,
+    .Amp => Alu.And,
+    .Pipe => Alu.Or,
+    .Caret => Alu.Xor,
+    _ => panic("jit: no instruction for `{op}`"),
+};
+fun int_cc(op: Tok): Cc => jmp op {
+    .EqEq => Cc.E, .BangEq => Cc.Ne, .Lt => Cc.L, .Le => Cc.Le, .Gt => Cc.G, _ => Cc.Ge,
+};
+
+ext fun o5_num_bits(x: num): int;
+
+pub fun emit(p: Hir.Program, o: Opts): Image {
+    let j = Jit { want: -1, goal: -1, p: p, o: o, win: o.win, fuel: o.fuel, regions: o.embedded || p.uses_mem, rts: o.rts };
+    let im = j.im;
+    im.types = o.types[0..];
+    im.slots = o.slots;
+    // Label 0 is the way out of the current function.
+    j.label();
+    j.save_all = j.label();
+    let nobody = Fn { id: 0, n: "", ret_: Hir.Void };
+    j.f = nobody;
+    lop |f| p.fns { if !f.ext_ { j.fn_labels[f.id] = j.label(); } }
+    j.entry();
+    im.init = j.c.len;
+    j.fun_(nobody, [], p.init);
+    im.main = j.c.len;
+    j.fun_(p.main, [], [p.main.body!]);
+    lop |f| p.fns {
+        let body = f.body ?? skp;
+        // Aligned entries are a little faster.
+        lop j.c.len % 16 != 0 { j.b(0xCC); }
+        j.here(j.fn_labels[f.id]);
+        j.fun_(f, f.ps, [body]);
+    }
+    lop |t| p.tests { im.tests.push(j.labels[j.fn_labels[t.f.id]]); }
+    lop |f| p.exports { im.exports.push(j.labels[j.fn_labels[f.id]]); }
+    lop |v| p.globals { if v.k == Hir.VarKind.Input { im.inputs.push(jmp j.place(v) { .D(off) => off, _ => 0 }); } }
+
+    lop j.c.len % 4096 != 0 { j.b(0xCC); }
+    lop |f| j.jumps { if f.to >= 0 { j.patch(f.at, j.labels[f.to] - f.at - 4 - f.tail); } }
+    lop |f| j.datas { j.patch(f.at, j.c.len + f.to - f.at - 4 - f.tail); }
+    im.code = j.c;
+    ret im;
+}

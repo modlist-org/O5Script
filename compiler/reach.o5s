@@ -1,0 +1,308 @@
+// What tasks can get to. Each starts with copies of the globals its code uses,
+// so a change of one would be lost: that is a mistake, unless the global is an
+// `asy sta`.
+con Hir = @("hir.o5s");
+con Lex = @("lex.o5s");
+con HE = Hir.HE;
+con Type = Hir.Type;
+con Var = Hir.Var;
+con Fn = Hir.Fn;
+
+// `to` may be the same object as `from`, or a part of it, from `pos` on.
+stu Flow { from: Var, to: Var, pos: int }
+stu Change { v: Var, pos: int }
+// What one function does.
+stu Body {
+    uses: []Var,
+    flows: []Flow,
+    sets: []Change,
+    // Something inside of the value of a variable is replaced or added.
+    muts: []Change,
+    calls: []Fn,
+    refs: []Fn,
+    // Calls of functions that are values, by what they take.
+    kinds: []str,
+    // What comes in from other tasks.
+    types: []Type,
+}
+
+fun kind_of(ps: []Type): str => ps.map(fun(t) => str(t.id)).join(",");
+fun kind(f: Fn): str => kind_of(f.ps[1..].map(fun(p) => p.ty));
+
+// Nobody can change such a value but by putting another one in its place.
+fun plain(t: Type, deep: int): bool => jmp t.k {
+    .List | .Array | .Map | .Fun => fls,
+    .Opt(e) => plain(e, deep),
+    .Stu(d) => !d.mut && deep < 8 && d.fields.all(fun(f) => plain(f.ty, deep + 1)),
+    .Enm(d) => deep < 8 && d.vars.all(fun(v) => v.fields.all(fun(f) => plain(f.ty, deep + 1))),
+    _ => tru,
+};
+fun caps(t: Type): []Hir.CapT => jmp t.k { .Stu(d) => d.lit == nul ? [] : d.caps, _ => [] };
+
+stu Scan {
+    b: Body,
+    // What a function took along from around it, by its type and the place there.
+    taken: {str: Var},
+    // Variables whose value matters to somebody, by their id.
+    seen: {int: bool},
+
+    taken_at(t: Type, i: int): Var => slf.taken.get("{t.id}.{i}") ?? {
+        let c = caps(t).keep(fun(c) => c.at == i);
+        let v = Var { id: -2 - slf.taken.len, n: c.len == 0 ? "" : c[0].n, ty: Hir.Void };
+        slf.taken["{t.id}.{i}"] = v;
+        v
+    };
+    // The variable that `h` is a part of.
+    root(h: HE): ?Var => jmp h.k {
+        .Var(v) => v,
+        .Index(o, i) => slf.root(o),
+        .Row(o, i) => slf.root(o),
+        .Field(o, f) => caps(o.ty).len > 0 && jmp o.k { .Var => tru, _ => fls } ? slf.taken_at(o.ty, f) : slf.root(o),
+        .Payload(e, v, f) => slf.root(e),
+        .Unwrap(e, check) => slf.root(e),
+        .Some(e) => slf.root(e),
+        .Seq(sts, val) => sts.len > 0 || val == nul ? nul : slf.root(val!),
+        .Op(op, args) => jmp op { .MapAt | .MapGet | .MapPeek | .MapKey | .MapVal => slf.root(args[0]), _ => nul },
+        _ => nul,
+    };
+    list(hs: []HE) { lop |h| hs { slf.go(h); } }
+    // What is worked out on the way from a variable to a part of it.
+    way(h: HE) {
+        jmp h.k {
+            .Var(v) => { if v.k == Hir.VarKind.Global { slf.b.uses.push(v); } }
+            .Op(op, args) => { slf.way(args[0]); slf.list(args[1..]); }
+            _ => {
+                let ks = Hir.kids(h);
+                slf.way(ks[0]);
+                slf.list(ks[1..]);
+            }
+        }
+    }
+    flow(h: HE, to: Var) {
+        let v = slf.root(h) ?? { slf.go(h); ret; };
+        slf.seen[v.id] = tru;
+        if !plain(h.ty, 0) { slf.b.flows.push(Flow { v, to, h.pos }); }
+        slf.way(h);
+    }
+    // `h` is only looked at.
+    read(h: HE) {
+        let v = slf.root(h) ?? { slf.go(h); ret; };
+        slf.seen[v.id] = tru;
+        slf.way(h);
+    }
+    change(h: HE, pos: int) {
+        let v = slf.root(h) ?? { slf.go(h); ret; };
+        slf.b.muts.push(Change { v, pos });
+        slf.way(h);
+    }
+    go(h: HE) {
+        if |v| slf.root(h) {
+            slf.seen[v.id] = tru;
+            if plain(h.ty, 0) { slf.way(h); ret; }
+        }
+        jmp h.k {
+            // Who knows where it goes: `Anywhere` stands for that.
+            .Var(v) => {
+                if v.k == Hir.VarKind.Global { slf.b.uses.push(v); }
+                slf.b.flows.push(Flow { v, Anywhere, h.pos });
+            }
+            .Let(v, e) => slf.flow(e, v),
+            .Set(v, e) => { slf.b.sets.push(Change { v, h.pos }); slf.flow(e, v); }
+            .SetField(o, f, e) => { slf.change(o, h.pos); slf.go(e); }
+            .SetIndex(o, i, e) => { slf.change(o, h.pos); slf.go(i); slf.go(e); }
+            .Len(o) => slf.read(o),
+            .Slice(o, a, b) => {
+                let part = jmp o.ty.k { .List(e) => plain(e, 0), .Array(n, e) => plain(e, 0), _ => tru };
+                if part { slf.read(o); } el { slf.go(o); }
+                slf.go(a);
+                slf.go(b);
+            }
+            .Op(op, args) => {
+                jmp op {
+                    .Push | .Pop | .Append | .Clear | .Resize | .MapSet | .MapDel | .MapClear => slf.change(args[0], h.pos),
+                    .MapHas | .MapNext | .Copy | .BytesToStr | .StrToBytes => slf.read(args[0]),
+                    _ => slf.go(args[0]),
+                }
+                slf.list(args[1..]);
+            }
+            .Call(f, args) => {
+                slf.b.calls.push(f);
+                if f.ext_ && f.n.starts("tsk_") { slf.b.types.push(h.ty); }
+                lop |a, i| args { if i < f.ps.len { slf.flow(a, f.ps[i]); } el { slf.go(a); } }
+            }
+            .CallRef(f, args) => {
+                jmp f.ty.k { .Fun(ps) => slf.b.kinds.push(kind_of(ps)), _ => {} }
+                slf.go(f);
+                slf.list(args);
+            }
+            .FunRef(f) => slf.b.refs.push(f),
+            .New(vals) => {
+                if caps(h.ty).len == 0 { slf.list(vals); ret; }
+                lop |v, i| vals { slf.flow(v, slf.taken_at(h.ty, i)); }
+            }
+            _ => slf.list(Hir.kids(h)),
+        }
+    }
+}
+con Anywhere = Var { id: -1, n: "", ty: Hir.Void };
+
+stu Reach {
+    p: Hir.Program,
+    bodies: {int: Body},
+    // The function that a global holds for good.
+    held: {int: Fn},
+    // What tasks start with.
+    begins: {int: bool},
+    by_kind: {str: []Fn},
+    // Set again after the start, or may change inside, by the id of a variable.
+    set: {int: bool},
+    loose: {int: bool},
+    changed: {int: bool},
+    taken: {str: Var},
+    seen: {int: bool},
+
+    body(sts: []HE): Body {
+        let s = Scan { taken: slf.taken, seen: slf.seen };
+        s.list(sts);
+        ret s.b;
+    }
+    // `sure`: the task itself does this, not a function that it may get.
+    note(c: Change, sure: bool) {
+        let v = c.v;
+        let how = "write `asy sta {v.n}` if each task shall have its own";
+        if v.k == Hir.VarKind.Global { if v.own { ret; } } el {
+            // Something from around the task may be there to work with, but not
+            // if nobody ever looks at it.
+            if v.id > -2 || v.n == "" || !sure || slf.seen.has(v.id) { ret; }
+            how = "keep it in a `Tsk.cell`";
+        }
+        let pos = c.pos;
+        let src = slf.p.srcs[Hir.file_of(pos)];
+        Lex.note(src, pos & 0xFFFFFFFF, "a task has its own copy of `{v.n}`, so this change would be lost; give the result back, send it through a channel, or {how}", fls);
+    }
+
+    run() {
+        let all: []Body;
+        lop |f| slf.p.fns { if |b| f.body { slf.bodies[f.id] = slf.body([b]); all.push(slf.bodies[f.id]); } }
+        all.push(slf.body([slf.p.main.body!]));
+        lop |h| slf.p.init {
+            jmp h.k {
+                // What a global starts with is no change.
+                .Set(v, e) => {
+                    let b = slf.body([e]);
+                    all.push(b);
+                    if v.fixed { slf.held[v.id] = b.refs[0]; }
+                }
+                _ => all.push(slf.body([h])),
+            }
+        }
+        lop |g| slf.p.goes { slf.begins[g.f.id] = tru; }
+        let used: {int: bool};
+        lop |b| all {
+            lop |f| b.refs {
+                used[f.id] = tru;
+                if !slf.begins.has(f.id) { slf.by_kind.get_or_set(kind(f), []).push(f); }
+            }
+            lop |c| b.sets { slf.set[c.v.id] = tru; }
+            lop |c| b.muts { slf.changed[c.v.id] = tru; slf.loose[c.v.id] = tru; }
+        }
+        slf.loose[Anywhere.id] = tru;
+        let more = tru;
+        lop more {
+            more = fls;
+            lop |b| all {
+                lop |f| b.flows {
+                    if slf.loose.has(f.to.id) && !slf.loose.has(f.from.id) { slf.loose[f.from.id] = tru; more = tru; }
+                    // One that is set again may be something else by then.
+                    if slf.changed.has(f.to.id) && !slf.changed.has(f.from.id) && !f.to.assigned { slf.changed[f.from.id] = tru; more = tru; }
+                }
+            }
+        }
+        lop |g| slf.p.goes { if used.has(g.f.id) { slf.task(g); } }
+    }
+    // The functions that run for certain, or at least are called by name.
+    straight(f: Fn): {int: bool} {
+        let seen = {f.id: tru};
+        let list = [f];
+        lop list.len > 0 {
+            lop |c| slf.bodies[list.pop().id].calls {
+                if c.body != nul && !seen.has(c.id) { seen[c.id] = tru; list.push(c); }
+            }
+        }
+        ret seen;
+    }
+    // The globals that one task can get to.
+    task(g: Hir.Go) {
+        let seen: {int: bool};
+        let list = [g.f];
+        let kinds: {str: bool};
+        let come: {str: bool};
+        let types: {int: bool};
+        let own: {str: []Fn};
+        let vars: {int: Var};
+        let add = fun(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
+        seen[g.f.id] = tru;
+        enter(g.f.ps[0].ty, types, come);
+        let i = 0;
+        lop {
+            lop i < list.len {
+                let b = slf.bodies[list[i].id];
+                i += 1;
+                lop |f| b.calls { add(f); }
+                lop |k| b.kinds { kinds[k] = tru; }
+                lop |t| b.types { enter(t, types, come); }
+                let refs = b.refs[0..];
+                lop |v| b.uses {
+                    vars[v.id] = v;
+                    if |f| slf.held.get(v.id) { refs.push(f); } el { enter(v.ty, types, come); }
+                }
+                // A task that this one starts, or a function it may call later.
+                lop |f| refs { if slf.begins.has(f.id) { add(f); } el { own.get_or_set(kind(f), []).push(f); } }
+            }
+            lop |k| kinds {
+                lop |f| own.get(k) ?? [] { add(f); }
+                if come.has(k) { lop |f| slf.by_kind.get(k) ?? [] { add(f); } }
+            }
+            if i == list.len { out; }
+        }
+        let sure = slf.straight(g.f);
+        lop |f| list {
+            let b = slf.bodies[f.id];
+            lop |c| b.sets { slf.note(c, sure.has(f.id)); }
+            lop |c| b.muts { slf.note(c, sure.has(f.id)); }
+            lop |c| b.flows { if slf.changed.has(c.to.id) && !c.to.assigned { slf.note(Change { c.from, c.pos }, fls); } }
+        }
+        let needs: []Hir.Need;
+        let ids = vars.keys();
+        if ids.len == 0 { ret; }
+        ids.sort();
+        lop |id| ids {
+            let v = vars[id];
+            let still = v.fixed || !slf.p.session && !slf.set.has(id) && !slf.loose.has(id);
+            needs.push(Hir.Need { v, !Hir.is_ref(v.ty) ? Hir.Share.Plain : still ? Hir.Share.Still : v.own && is_gen(v.ty) ? Hir.Share.Seed : Hir.Share.Copy });
+        }
+        slf.p.sets.push(needs);
+        g.args[1].k = Hir.HK.Int(slf.p.sets.len);
+    }
+}
+fun is_gen(t: Type): bool => jmp t.k { .Stu(d) => d.n == "Gen" && d.d.m.src.path == "std.rng", _ => fls };
+// Notes the kinds of functions that a value of this type can bring along.
+fun enter(t: Type, types: {int: bool}, to: {str: bool}) {
+    if types.has(t.id) { ret; }
+    types[t.id] = tru;
+    jmp t.k {
+        .Fun(ps) => { to[kind_of(ps)] = tru; }
+        .List(e) => enter(e, types, to),
+        .Array(n, e) => enter(e, types, to),
+        .Opt(e) => enter(e, types, to),
+        .Map(k, v) => { enter(k, types, to); enter(v, types, to); }
+        .Stu(d) => { lop |f| d.fields { enter(f.ty, types, to); } }
+        .Enm(d) => { lop |v| d.vars { lop |f| v.fields { enter(f.ty, types, to); } } }
+        _ => {}
+    }
+}
+
+pub fun run(p: Hir.Program) {
+    p.tasks = p.goes.len > 0 || p.fns.any(fun(f) => f.ext_ && f.n.starts("tsk_"));
+    if p.goes.len > 0 { let r = Reach { p: p }; r.run(); }
+}

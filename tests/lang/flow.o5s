@@ -1,0 +1,133 @@
+// `fin`, tuples, and parameters that bring their own values.
+sta log = "";
+fun note(s: str) { log += s; }
+fun took(): str { let s = log; log = ""; ret s; }
+
+tst "fin runs when its block is left" {
+    {
+        fin note("1");
+        fin note("2");
+        note("a");
+    }
+    asr took() == "a21";
+    asr early(tru) == 5 && took() == "in,out,";
+    asr early(fls) == 6 && took() == "in,end,out,";
+}
+fun early(yes: bool): int {
+    fin note("out,");
+    note("in,");
+    if yes { ret 5; }
+    note("end,");
+    6
+}
+tst "fin and loops" {
+    lop |i| 4 {
+        fin note("f{i}");
+        if i == 1 { skp; }
+        if i == 2 { out; }
+        note("b{i}");
+    }
+    asr took() == "b0f0f1f2";
+    $far: lop |i| 3 {
+        fin note("x");
+        lop |k| 3 {
+            fin note("y");
+            if k == 1 { skp $far; }
+            if i == 1 { out $far; }
+        }
+    }
+    asr took() == "yyxyx";
+    // It may have loops of its own.
+    { fin { lop |i| 3 { if i == 1 { skp; } note("{i}"); } } }
+    asr took() == "02";
+}
+tst "fin sees the values at the end, but gives the result from before" {
+    asr count() == 1 && took() == "2";
+    let x = { let n = 1; fin n = 5; n + 1 };
+    asr x == 2;
+    asr words().join(",") == "a,b" && took() == "2";
+}
+fun count(): int {
+    let n = 1;
+    fin note("{n}");
+    ret { n += 1; n - 1 };
+}
+fun words(): []str {
+    let list = ["a"];
+    fin note("{list.len}");
+    list.push("b");
+    ret mem { fin note(""); [list[0], list[1]] };
+}
+tst "fin in functions and memory blocks" {
+    let f = fun(n: int): int { fin note("f"); if n > 1 { ret n; } ret 0; };
+    asr f(1) + f(3) == 3 && took() == "ff";
+    let all: []str;
+    lop |i| 3 { mem { fin all.push("m{i}"); if i == 1 { skp; } all.push("i{i}"); } }
+    asr all.join(" ") == "i0 m0 m1 i2 m2";
+}
+
+fun divide(a: int, b: int): (int, int) => (a ~/ b, a % b);
+fun find(list: []str, what: str): (bool, int) {
+    lop |s, i| list { if s == what { ret (tru, i); } }
+    ret (fls, 0);
+}
+fun swap[T](p: (T, T)): (T, T) => (p.1, p.0);
+stu Point { x: num, y: num }
+tst "tuples" {
+    let (q, r) = divide(17, 5);
+    asr q == 3 && r == 2;
+    let p = divide(17, 5);
+    asr p.0 == 3 && p.1 == 2 && "{p}" == "(3, 2)";
+    let (ok, at) = find(["a", "b"], "b");
+    asr ok && at == 1;
+    let (_, none) = find([], "b");
+    asr none == 0;
+    asr p == (3, 2) && p != (2, 3);
+    let deep = ((1, "a"), [1, 2]);
+    asr deep.0.1 == "a" && deep.1.len == 2;
+    asr swap((1, 2)) == (2, 1) && swap(("a", "b")).0 == "b";
+    let list: [](str, num) = [("a", 1), ("b", 2.5)];
+    asr list[0].1 == 1.0 && list.map(fun(x) => x.1).sum() == 3.5;
+    list.sort_on(fun(x) => -x.1);
+    asr list[0].0 == "b";
+    let (x, y) = Point { 1.5, 2.5 };
+    asr x + y == 4.0;
+    let by: {str: (int, int)};
+    by["k"] = (1, 2);
+    asr by["k"].1 == 2;
+    let maybe: ?(int, str) = nul;
+    asr maybe == nul;
+    maybe = (5, "five");
+    asr maybe!.1 == "five" && maybe == (5, "five");
+}
+tst "several at once" {
+    let a = 1;
+    let b = 2;
+    (a, b) = (b, a);
+    asr a == 2 && b == 1;
+    lop 10 { (a, b) = (b, a + b); }
+    asr a == 123 && b == 199;
+    let list = [1, 2, 3];
+    (list[0], list[2]) = (list[2], list[0]);
+    asr list.same([3, 2, 1]);
+    (a, b) = divide(9, 4);
+    asr a == 2 && b == 1;
+}
+
+sta made = 0;
+fun fresh(): int { made += 1; ret made; }
+fun box(w: int, h: int = 10, name: str = "box"): str => "{name} {w}x{h}";
+fun any(x, times = 2) => x * times;
+fun list_of(first: int, to: []int = []): []int { to.push(first); ret to; }
+fun numbered(n: int = fresh()): int => n;
+stu Pen { size: int, draw(text: str, bold: bool = fls, by: num = 1.0): str { ret "{text}{bold ? "!" : ""}{slf.size}{by}"; } }
+tst "values of their own" {
+    asr box(1) == "box 1x10" && box(1, 2) == "box 1x2" && box(1, 2, "b") == "b 1x2";
+    asr box(1, name: "n") == "n 1x10" && box(name: "n", w: 3) == "n 3x10";
+    asr any(2) == 4 && any(1.5, 3) == 4.5 && any(2, times: 5) == 10;
+    // Made anew each time.
+    asr list_of(1).len == 1 && list_of(2).len == 1;
+    asr numbered() == 1 && numbered() == 2 && numbered(7) == 7 && numbered() == 3;
+    let p = Pen { 3 };
+    asr p.draw("a") == "a31" && p.draw("a", by: 2.0) == "a32" && p.draw(bold: tru, text: "b") == "b!31";
+}

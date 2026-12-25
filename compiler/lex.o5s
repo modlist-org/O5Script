@@ -1,0 +1,392 @@
+// Source text to tokens. The whole file is scanned up front.
+
+// The text of a token kind is what error messages call it.
+pub enm Tok {
+    Eof = "end of file", Int = "integer", Num = "number", Str = "string",
+    // "a{x}b{y}c" is StrBeg(a) x StrMid(b) y StrEnd(c).
+    StrBeg = "string", StrMid = "string", StrEnd = "end of string",
+    Id = "name", Label = "label",
+
+    Let = "let", Sta = "sta", Con = "con", If = "if", Lf = "lf", El = "el", Lop = "lop",
+    Out = "out", Skp = "skp", Fun = "fun", Ret = "ret", Stu = "stu", Enm = "enm", Jmp = "jmp",
+    Tru = "tru", Fls = "fls", Nul = "nul", Pub = "pub", Ext = "ext", Mem = "mem", Tst = "tst", Asr = "asr",
+    Asy = "asy", Wat = "wat", Fin = "fin",
+
+    Plus = "+", Minus = "-", Star = "*", Slash = "/", Percent = "%", IDiv = "~/",
+    PlusW = "+%", MinusW = "-%", StarW = "*%",
+    Amp = "&", Pipe = "|", Caret = "^", Tilde = "~", Shl = "<<", Shr = ">>",
+    AndAnd = "&&", OrOr = "||", Bang = "!", Quest = "?", QQ = "??",
+    EqEq = "==", BangEq = "!=", Lt = "<", Le = "<=", Gt = ">", Ge = ">=",
+    Eq = "=", PlusEq = "+=", MinusEq = "-=", StarEq = "*=", SlashEq = "/=", PercentEq = "%=", IDivEq = "~/=",
+    AmpEq = "&=", PipeEq = "|=", CaretEq = "^=", ShlEq = "<<=", ShrEq = ">>=",
+    LParen = "(", RParen = ")", LBrace = "\{", RBrace = "}", LBrack = "[", RBrack = "]",
+    Comma = ",", Semi = ";", Colon = ":", Dot = ".", DotDot = "..", DotDotEq = "..=", Arrow = "=>", At = "@",
+}
+
+pub stu Token {
+    k: Tok,
+    // Byte offsets into the source.
+    pos: int,
+    end: int,
+    s: str,
+    i: int,
+    f: num,
+}
+
+pub stu Source {
+    path: str,
+    text: str,
+    id: int,
+    // Offsets just past each newline, made when first needed.
+    lines: ?[]int,
+
+    // Where line `n` starts, counted from 1, and where it ends.
+    start(n: int): int => n < 2 ? 0 : slf.ends()[n - 2];
+    stop(n: int): int => n - 1 < slf.ends().len ? slf.ends()[n - 1] - 1 : slf.text.len;
+    ends(): []int {
+        if slf.lines == nul {
+            let made: []int;
+            lop |i| slf.text.len { if slf.text[i] == '\n' { made.push(i + 1); } }
+            slf.lines = made;
+        }
+        ret slf.lines!;
+    }
+    // 1-based line of a byte offset.
+    line(at: int): int {
+        let lines = slf.ends();
+        let lo = 0;
+        let hi = lines.len;
+        lop lo < hi {
+            let mid = (lo + hi) ~/ 2;
+            if lines[mid] <= at { lo = mid + 1; } el { hi = mid; }
+        }
+        ret lo + 1;
+    }
+    // 1-based column, counting characters.
+    col(at: int): int {
+        let n = 1;
+        lop |i| slf.start(slf.line(at))..at.min(slf.text.len) { if (slf.text[i] & 0xC0) != 0x80 { n += 1; } }
+        ret n;
+    }
+    // Line and column in one number, the way the runtime takes them.
+    place(at: int): int => slf.line(at) << 10 | slf.col(at).min(1023);
+
+    // "path:line:col: kind: what", the line itself and a marker under it.
+    report(at: int, kind: str, what: str): str {
+        let beg = at < slf.text.len ? at : slf.text.len;
+        lop beg > 0 && slf.text[beg - 1] != '\n' { beg -= 1; }
+        let end = beg;
+        lop end < slf.text.len && slf.text[end] != '\n' { end += 1; }
+        let mark: []u8;
+        let col = 1;
+        lop |i| beg..(at < end ? at : end) {
+            let c = slf.text[i];
+            if c == '\t' { mark.push('\t'); }
+            // Count characters, not the bytes that continue one.
+            lf (c & 0xC0) != 0x80 { mark.push(' '); }
+            if (c & 0xC0) != 0x80 { col += 1; }
+        }
+        ret "{slf.path}:{slf.line(at)}:{col}: {kind}: {what}\n    {slf.text[beg..end]}\n    {str(mark)}^";
+    }
+}
+
+ext fun o5_fail(msg: str): !;
+
+// Another place that has to do with a mistake.
+pub stu Spot { src: Source, at: int, what: str }
+// Something to tell about the source.
+pub stu Diag { src: Source, at: int, what: str, warn: bool, near: ?Spot }
+pub sta diags: []Diag;
+// Every file read for the program, also after mistakes.
+pub sta files: []str;
+
+pub fun note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
+    // Copies of a generic function all have the same mistake.
+    lop |d| diags { if d.src == src && d.at == at && d.what == what { ret; } }
+    diags.push(Diag { src, at, what, warn, near });
+}
+pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
+    note(src, at, what, fls, near);
+    o5_fail(src.report(at, "error", what));
+}
+
+fun keywords(): {str: Tok} {
+    let m: {str: Tok};
+    lop |i| int(Tok.Let)..=int(Tok.Fin) { m[str(Tok(i))] = Tok(i); }
+    ret m;
+}
+sta kw = keywords();
+pub fun is_keyword(s: str): bool => kw.has(s);
+
+pub fun is_digit(c: int): bool => c >= '0' && c <= '9';
+pub fun is_word(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
+
+fun hex_value(c: int): int {
+    if is_digit(c) { ret c - '0'; }
+    if c >= 'a' && c <= 'f' { ret c - 'a' + 10; }
+    if c >= 'A' && c <= 'F' { ret c - 'A' + 10; }
+    ret 99;
+}
+
+pub fun push_utf8(to: []u8, c: int) {
+    if c < 0x80 { to.push(c); }
+    lf c < 0x800 { to.push(0xC0 | c >> 6); to.push(0x80 | c & 63); }
+    lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+    el { to.push(0xF0 | c >> 18); to.push(0x80 | c >> 12 & 63); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+}
+
+stu Lexer {
+    src: Source,
+    text: str,
+    at: int,
+    toks: []Token,
+    // For every open `{`: whether it belongs to a string.
+    braces: []bool,
+
+    peek(n: int): int => slf.at + n < slf.text.len ? slf.text[slf.at + n] : 0;
+
+    // Whether the last token ends right here and may be a value.
+    behind_value(): bool {
+        if slf.toks.len == 0 || slf.toks.last().end != slf.at { ret fls; }
+        ret jmp slf.toks.last().k { .Id | .RParen | .RBrack | .Bang => tru, _ => fls };
+    }
+    add(k: Tok, pos: int) { slf.toks.push(Token { k: k, pos: pos, end: slf.at }); }
+
+    // One character after a backslash, already skipped.
+    escape(to: []u8) {
+        let c = slf.peek(0);
+        let at = slf.at - 1;
+        slf.at += 1;
+        jmp c {
+            'n' => to.push('\n'),
+            'r' => to.push('\r'),
+            't' => to.push('\t'),
+            '0' => to.push(0),
+            '\\' | '"' | '\'' | '{' | '}' => to.push(c),
+            'x' => {
+                let v = hex_value(slf.peek(0)) * 16 + hex_value(slf.peek(1));
+                if v > 255 { fail(slf.src, at, "\\x needs two hexadecimal digits"); }
+                slf.at += 2;
+                to.push(v);
+            }
+            'u' => {
+                let v = 0;
+                if slf.peek(0) != '{' { fail(slf.src, at, "write \\u\{1F600\}"); }
+                slf.at += 1;
+                lop slf.peek(0) != '}' {
+                    v = v * 16 + hex_value(slf.peek(0));
+                    slf.at += 1;
+                    if v > 0x10FFFF { fail(slf.src, at, "not a Unicode character"); }
+                }
+                slf.at += 1;
+                push_utf8(to, v);
+            }
+            _ => fail(slf.src, at, "unknown escape"),
+        }
+    }
+
+    // Text up to the closing quote or the next `{`. `first`: right after the
+    // opening quote.
+    string(pos: int, first: bool) {
+        let to: []u8;
+        lop tru {
+            if slf.at >= slf.text.len { fail(slf.src, pos, "this string is never closed"); }
+            let c = slf.text[slf.at];
+            slf.at += 1;
+            if c == '"' {
+                slf.add(first ? Tok.Str : Tok.StrEnd, pos);
+                slf.toks[slf.toks.len - 1].s = str(to);
+                ret;
+            }
+            if c == '\\' { slf.escape(to); skp; }
+            if c == '{' && slf.peek(0) != '{' {
+                slf.add(first ? Tok.StrBeg : Tok.StrMid, pos);
+                slf.toks[slf.toks.len - 1].s = str(to);
+                slf.braces.push(tru);
+                ret;
+            }
+            if c == '{' || c == '}' && slf.peek(0) == '}' { slf.at += 1; }
+            to.push(c);
+        }
+    }
+
+    number() {
+        let pos = slf.at;
+        let base = 10;
+        if slf.peek(0) == '0' && (slf.peek(1) | 32) == 'x' { base = 16; }
+        if slf.peek(0) == '0' && (slf.peek(1) | 32) == 'b' { base = 2; }
+        if base != 10 {
+            slf.at += 2;
+            let v = 0;
+            let n = 0;
+            lop slf.peek(0) == '_' || hex_value(slf.peek(0)) < base {
+                if slf.peek(0) != '_' { v = v *% base +% hex_value(slf.peek(0)); n += 1; }
+                slf.at += 1;
+            }
+            if n == 0 { fail(slf.src, pos, "digits are missing"); }
+            slf.add(Tok.Int, pos);
+            slf.toks[slf.toks.len - 1].i = v;
+            ret;
+        }
+        let digits: []u8;
+        let real = fls;
+        lop tru {
+            let c = slf.peek(0);
+            if c == '_' { slf.at += 1; skp; }
+            if c == '.' && !real && is_digit(slf.peek(1)) { real = tru; }
+            lf (c | 32) == 'e' && (is_digit(slf.peek(1)) || (slf.peek(1) == '-' || slf.peek(1) == '+') && is_digit(slf.peek(2))) {
+                real = tru;
+                digits.push(c);
+                slf.at += 1;
+                c = slf.peek(0);
+            }
+            lf !is_digit(c) { out; }
+            digits.push(c);
+            slf.at += 1;
+        }
+        // The `04x` of "{n:04x}".
+        if slf.peek(0) == 'x' && slf.peek(1) == '}' && slf.braces.len > 0 && slf.braces.last() { slf.at += 1; }
+        if is_word(slf.peek(0)) { fail(slf.src, slf.at, "a number cannot end in a letter"); }
+        let text = str(digits);
+        slf.add(real ? Tok.Num : Tok.Int, pos);
+        let t = slf.toks[slf.toks.len - 1];
+        t.f = text.num() ?? 0.0;
+        if !real { t.i = text.int() ?? fail(slf.src, pos, "this integer does not fit in 64 bits"); }
+    }
+
+    // The longest operator at the cursor.
+    operator(): Tok {
+        let c = slf.peek(0);
+        let d = slf.peek(1);
+        let three = slf.peek(2) == '=';
+        slf.at += 1;
+        // Most operators have a form with `=` behind it.
+        let eq = d == '=';
+        jmp c {
+            '(' => { ret Tok.LParen; }
+            ')' => { ret Tok.RParen; }
+            '[' => { ret Tok.LBrack; }
+            ']' => { ret Tok.RBrack; }
+            ',' => { ret Tok.Comma; }
+            ';' => { ret Tok.Semi; }
+            ':' => { ret Tok.Colon; }
+            '@' => { ret Tok.At; }
+            '+' => { if d == '%' { slf.at += 1; ret Tok.PlusW; } ret slf.with_eq(eq, Tok.PlusEq, Tok.Plus); }
+            '-' => { if d == '%' { slf.at += 1; ret Tok.MinusW; } ret slf.with_eq(eq, Tok.MinusEq, Tok.Minus); }
+            '*' => { if d == '%' { slf.at += 1; ret Tok.StarW; } ret slf.with_eq(eq, Tok.StarEq, Tok.Star); }
+            '/' => { ret slf.with_eq(eq, Tok.SlashEq, Tok.Slash); }
+            '%' => { ret slf.with_eq(eq, Tok.PercentEq, Tok.Percent); }
+            '^' => { ret slf.with_eq(eq, Tok.CaretEq, Tok.Caret); }
+            '!' => { ret slf.with_eq(eq, Tok.BangEq, Tok.Bang); }
+            '~' => {
+                if d != '/' { ret Tok.Tilde; }
+                slf.at += 1;
+                ret slf.with_eq(three, Tok.IDivEq, Tok.IDiv);
+            }
+            '&' => { if d == '&' { slf.at += 1; ret Tok.AndAnd; } ret slf.with_eq(eq, Tok.AmpEq, Tok.Amp); }
+            '|' => { if d == '|' { slf.at += 1; ret Tok.OrOr; } ret slf.with_eq(eq, Tok.PipeEq, Tok.Pipe); }
+            '?' => { if d == '?' { slf.at += 1; ret Tok.QQ; } ret Tok.Quest; }
+            '=' => { if d == '>' { slf.at += 1; ret Tok.Arrow; } ret slf.with_eq(eq, Tok.EqEq, Tok.Eq); }
+            '<' => { if d == '<' { slf.at += 1; ret slf.with_eq(three, Tok.ShlEq, Tok.Shl); } ret slf.with_eq(eq, Tok.Le, Tok.Lt); }
+            '>' => { if d == '>' { slf.at += 1; ret slf.with_eq(three, Tok.ShrEq, Tok.Shr); } ret slf.with_eq(eq, Tok.Ge, Tok.Gt); }
+            '.' => { if d == '.' { slf.at += 1; ret slf.with_eq(three, Tok.DotDotEq, Tok.DotDot); } ret Tok.Dot; }
+            _ => {}
+        }
+        fail(slf.src, slf.at - 1, "unexpected character");
+    }
+
+    with_eq(eq: bool, yes: Tok, no: Tok): Tok {
+        if eq { slf.at += 1; ret yes; }
+        ret no;
+    }
+
+    run() {
+        lop tru {
+            let pos = slf.at;
+            let c = slf.peek(0);
+            if pos >= slf.text.len { slf.add(Tok.Eof, pos); ret; }
+            if c == ' ' || c == '\n' || c == '\t' || c == '\r' { slf.at += 1; skp; }
+            if c == '/' && slf.peek(1) == '/' {
+                lop slf.at < slf.text.len && slf.text[slf.at] != '\n' { slf.at += 1; }
+                skp;
+            }
+            if c == '/' && slf.peek(1) == '*' {
+                slf.at += 2;
+                lop !(slf.peek(0) == '*' && slf.peek(1) == '/') {
+                    if slf.at >= slf.text.len { fail(slf.src, pos, "this comment is never closed"); }
+                    slf.at += 1;
+                }
+                slf.at += 2;
+                skp;
+            }
+            if c == '.' && is_digit(slf.peek(1)) && slf.behind_value() {
+                // `pair.0` is a part of a tuple.
+                slf.at += 1;
+                slf.add(Tok.Dot, pos);
+                let from = slf.at;
+                lop is_digit(slf.peek(0)) { slf.at += 1; }
+                slf.add(Tok.Id, from);
+                slf.toks[slf.toks.len - 1].s = slf.text[from..slf.at];
+                skp;
+            }
+            if is_digit(c) || c == '.' && is_digit(slf.peek(1)) { slf.number(); skp; }
+            if is_word(c) || c == '$' && is_word(slf.peek(1)) {
+                slf.at += 1;
+                lop is_word(slf.peek(0)) { slf.at += 1; }
+                let word = slf.text[pos..slf.at];
+                let k = kw.get(word) ?? (c == '$' ? Tok.Label : Tok.Id);
+                slf.add(k, pos);
+                slf.toks[slf.toks.len - 1].s = word;
+                skp;
+            }
+            if c == '"' { slf.at += 1; slf.string(pos, tru); skp; }
+            if c == '`' {
+                // As it stands there, for patterns and the like.
+                let end = slf.at + 1;
+                lop end < slf.text.len && slf.text[end] != '`' { end += 1; }
+                if end >= slf.text.len { fail(slf.src, pos, "this string is never closed"); }
+                slf.at = end + 1;
+                slf.add(Tok.Str, pos);
+                slf.toks[slf.toks.len - 1].s = slf.text[pos + 1..end];
+                skp;
+            }
+            if c == '\'' {
+                slf.char(pos);
+                skp;
+            }
+            if c == '{' { slf.at += 1; slf.braces.push(fls); slf.add(Tok.LBrace, pos); skp; }
+            if c == '}' {
+                slf.at += 1;
+                if slf.braces.len > 0 && slf.braces.pop() { slf.string(pos, fls); skp; }
+                slf.add(Tok.RBrace, pos);
+                skp;
+            }
+            let k = slf.operator();
+            slf.add(k, pos);
+        }
+    }
+
+    // 'a' is the number of that character.
+    char(pos: int) {
+        slf.at += 1;
+        let to: []u8;
+        if slf.peek(0) == '\\' { slf.at += 1; slf.escape(to); }
+        el { lop slf.at < slf.text.len && slf.peek(0) != '\'' && to.len < 5 { to.push(slf.peek(0)); slf.at += 1; } }
+        if slf.peek(0) != '\'' || to.len == 0 { fail(slf.src, pos, "a character needs exactly one character between quotes"); }
+        slf.at += 1;
+        let v = to[0];
+        if v >= 0xC0 && to.len > 1 {
+            v = v & (v >= 0xF0 ? 7 : v >= 0xE0 ? 15 : 31);
+            lop |i| 1..to.len { v = v << 6 | to[i] & 63; }
+        } lf to.len > 1 { fail(slf.src, pos, "a character needs exactly one character between quotes"); }
+        slf.add(Tok.Int, pos);
+        slf.toks[slf.toks.len - 1].i = v;
+        slf.toks[slf.toks.len - 1].f = num(v);
+    }
+}
+
+pub fun scan(src: Source): []Token {
+    let lx = Lexer { src: src, text: src.text };
+    lx.run();
+    ret lx.toks;
+}

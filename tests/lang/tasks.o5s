@@ -1,0 +1,272 @@
+// Tasks, channels and what they may share.
+con Tsk = @("std.tsk");
+con Tim = @("std.tim");
+con Rng = @("std.rng");
+con Net = @("std.net");
+con Os = @("std.os");
+con Jsn = @("std.jsn");
+
+fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+stu Item { n: int, name: str, more: []Item }
+enm Shape { Dot, Circle(r: num), Box(w: num, h: num) }
+stu P { x: num, y: num }
+
+tst "a task gives what its function does" {
+    let a = asy fib(15);
+    let b = asy { ret "text {fib(10)}"; };
+    asr wat a == 610;
+    asr wat b == "text 55";
+    // Waiting once more gives the same.
+    asr a.wait() == 610;
+    asr wat asy fib(5) + 1 == 6;
+}
+
+tst "arguments and results of any kind are copies" {
+    let items = [Item { n: 1, name: "a" }, Item { n: 2, name: "b" }];
+    items[0].more.push(items[1]);
+    let t = asy change(items);
+    let got = wat t;
+    asr items[0].n == 1 && items[1].name == "b";
+    asr got[0].n == 10 && got[1].name == "b!";
+    // What was the same object is one in the copy too.
+    asr got[0].more[0].name == "b!";
+    let p = wat asy { ret P { 1.5, 2.5 }; };
+    asr p.x == 1.5 && p.y == 2.5;
+    asr (wat asy same({"a": [1, 2], "b": []}))["a"][1] == 2;
+    asr wat asy maybe(0) == nul && (wat asy maybe(3))! == 3;
+    asr wat asy half(3.0) == 1.5 && wat asy both(tru, fls) == fls;
+    let s = wat asy grow(2.0);
+    jmp s { .Box(w, h) => { asr w == 2.0 && h == 4.0; } _ => { asr fls; } }
+    let ps = wat asy { ret [P { 1.0, 2.0 }, P { 3.0, 4.0 }]; };
+    asr ps[1].y == 4.0;
+}
+fun change(list: []Item): []Item {
+    list[0].n = 10;
+    list[1].name = "b!";
+    ret list;
+}
+fun same(m: {str: []int}): {str: []int} => m;
+fun maybe(n: int): ?int => n == 0 ? nul : n;
+fun half(x: num): num => x / 2.0;
+fun both(a: bool, b: bool): bool => a && b;
+fun grow(x: num): Shape => Shape.Box(x, x * 2.0);
+
+tst "functions as arguments" {
+    let k = 3;
+    let f = fun(x: int): int => x * k;
+    let t = asy apply(f, 5);
+    asr wat t == 15;
+    asr wat asy f(2) == 6;
+    let fs: []fun(int): int = [f, fun(x) => x + 1];
+    asr wat asy { ret fs[1](fs[0](1)); } == 4;
+    asr (wat asy [3, 1, 2].sorted()).same([1, 2, 3]);
+}
+fun apply(f, x: int): int => f(x);
+
+con Names = ["zero", "one", "two"];
+con Ages = {"ann": 30, "bob": 40};
+con Deep = [[1, 2], [3, 4]];
+sta level = 1;
+sta log: []str;
+asy sta own = 100;
+asy sta mine: []int;
+tst "globals" {
+    asr wat asy { ret Names[2] + "{Ages["bob"]}" + "{Deep[1][0]}"; } == "two403";
+    level = 7;
+    log.push("x");
+    asr wat asy { ret level + log.len; } == 8;
+    let ts = [];
+    lop |i| 5 { ts.push(asy add(i)); }
+    asr (wat ts).same([101, 103, 105, 107, 109]);
+    asr own == 100 && mine.len == 0;
+    own = 200;
+    asr wat asy add(0) == 201;
+    own = 100;
+    // Many readers of one table.
+    let all = [];
+    lop |i| 50 { all.push(asy { let n = 0; lop |k| 200 { n += Ages["ann"] + Names[k % 3].len + Deep[0][1]; } ret n; }); }
+    lop |n| wat all { asr n == wat all[0]; }
+}
+fun add(n: int): int {
+    own += n;
+    mine.push(n);
+    lop |x| mine { own += x; }
+    ret own + 1;
+}
+
+tst "channels" {
+    let c: Tsk.Chan[int];
+    asy { lop |i| 100 { c.send(i); } c.close(); };
+    let sum = 0;
+    lop |x| c { sum += x; }
+    asr sum == 4950;
+    asr c.closed() && c.next() == nul;
+    let words: Tsk.Chan[str] = Tsk.chan(2);
+    asr words.offer("a") && words.offer("b") && !words.offer("c");
+    asr words.len() == 2;
+    words.close();
+    // What is in it can still be taken.
+    asr words.next()! == "a" && words.next()! == "b" && words.next() == nul;
+    let slow: Tsk.Chan[int];
+    asr slow.within(0.01) == nul && !slow.closed();
+    // A task that sends to a closed channel just ends.
+    let t = asy { lop |i| 1000 { slow.send(i); } };
+    asr slow.next()! == 0;
+    slow.close();
+    asr !t.ok();
+}
+tst "many senders, many takers" {
+    let jobs: Tsk.Chan[int] = Tsk.chan(4);
+    let done: Tsk.Chan[int] = Tsk.chan(4);
+    let left: Tsk.Count;
+    left.set(8);
+    lop 8 {
+        asy {
+            lop |j| jobs { done.send(j * 2); }
+            if left.add(-1) == 0 { done.close(); }
+        };
+    }
+    asy { lop |i| 1..=1000 { jobs.send(i); } jobs.close(); };
+    let sum = 0;
+    lop |x| done { sum += x; }
+    asr sum == 1001000;
+}
+tst "channels in messages" {
+    let ask: Tsk.Chan[Ask];
+    asy { lop |a| ask { a.back.send(a.n * a.n); } };
+    lop |i| 20 {
+        let back: Tsk.Chan[int];
+        ask.send(Ask { i, back });
+        asr back.next()! == i * i;
+    }
+    ask.close();
+}
+stu Ask { n: int, back: Tsk.Chan[int] }
+
+tst "failures" {
+    let t = asy fails(0);
+    asr !t.ok();
+    asr t.why() == "integer division by zero";
+    let u = asy { ret wat asy fails(0); };
+    asr !u.ok() && u.why() == "integer division by zero";
+    // A child that nobody asks about fails its parent.
+    let v = asy { let _ = asy fails(0); ret 1; };
+    asr !v.ok();
+    asr (asy fails(1)).ok();
+}
+fun fails(n: int): int => 10 ~/ n;
+
+tst "stopping and time limits" {
+    let t = asy { Tim.sleep(30.0); ret 1; };
+    asr t.within(0.01) == nul && !t.over();
+    t.stop();
+    asr !t.ok() && t.why() == "the task was stopped";
+    let u = asy { Tim.sleep(0.01); ret 5; };
+    asr u.within(10.0)! == 5;
+    // The first one stops the others.
+    let from = Tim.clock();
+    asr Tsk.first([asy later(20.0, 1), asy later(0.01, 2), asy later(20.0, 3)]) == 2;
+    // Those that a stopped task has started are stopped with it.
+    let w = asy { wat [asy later(20.0, 1), asy later(20.0, 2)]; };
+    Tsk.yield();
+    w.stop();
+    asr !w.ok() && Tim.clock() - from < 5.0;
+}
+fun later(s: num, n: int): int { Tim.sleep(s); ret n; }
+
+tst "one of many" {
+    let a: Tsk.Chan[int];
+    let b: Tsk.Chan[int];
+    asr Tsk.any([a, b], 0.0) == nul;
+    asy { b.send(1); };
+    asr Tsk.any([a, b], 5.0)! == 1;
+    a.close();
+    asr Tsk.any([a, b], 5.0)! == 0;
+    b.next();
+}
+
+tst "counters and cells" {
+    let n: Tsk.Count;
+    let words = Tsk.cell(["start"]);
+    let ts = [];
+    lop |i| 20 { ts.push(asy { lop 100 { n.add(1); } words.with(fun(w) { w.push("{i}"); }); }); }
+    wat ts;
+    asr n.get() == 2000 && words.get().len == 21;
+    let sum = Tsk.cell(0);
+    wat [1, 2, 3].map(fun(k) => asy { lop 50 { sum.update(fun(x) => x + k); } });
+    asr sum.get() == 300;
+    sum.set(4);
+    asr sum.get() == 4;
+}
+
+tst "work spread over processors" {
+    let list: []int;
+    lop |i| 1000 { list.push(i); }
+    asr Tsk.map(list, fun(x) => x * x).same(list.map(fun(x) => x * x));
+    let none: []int;
+    asr Tsk.map(none, fun(x) => x * x).len == 0;
+    let big = Tsk.share(list);
+    let ts = [1, 2, 3].map(fun(k) => asy { ret big[k * 100] + big.len; });
+    asr (wat ts).same([1100, 1200, 1300]);
+    let table = Tsk.share({"a": 1, "b": 2});
+    asr wat asy { ret table["b"] + (table.get("c") ?? 5); } == 7;
+}
+
+tst "random numbers of its own" {
+    Rng.seed(5.0);
+    let a = wat [asy Rng.bits(), asy Rng.bits(), asy Rng.bits()];
+    asr a[0] != a[1] && a[1] != a[2] && a[0] != Rng.bits();
+}
+
+tst "failures of the library stay in their task" {
+    let ts = [];
+    lop |i| 20 { ts.push(asy { let bad = Jsn.parse(i % 2 == 0 ? "[1," : "\{\"a\": x\}") == nul; ret "{bad} {Jsn.why()}"; }); }
+    let all = wat ts;
+    lop |s, i| all { asr s == all[i % 2]; }
+    asr all[0] != all[1];
+}
+
+tst "connections and programs beside each other" {
+    let l = Net.listen("127.0.0.1", 0)!;
+    let port = l.port;
+    let server = asy {
+        let n = 0;
+        lop 30 {
+            let c = l.accept()!;
+            asy { c.write("hello {c.line() ?? ""}\n"); c.close(); };
+            n += 1;
+        }
+        ret n;
+    };
+    let ts = [];
+    lop |i| 30 {
+        ts.push(asy {
+            let c = Net.dial("127.0.0.1", port)!;
+            c.write("{i}\n");
+            let got = c.line()!;
+            c.close();
+            ret got;
+        });
+    }
+    lop |s, i| wat ts { asr s == "hello {i}"; }
+    asr wat server == 30;
+    l.close();
+}
+
+stu Down { n: int, next(): ?int { if slf.n == 0 { ret nul; } slf.n -= 1; ret slf.n; } }
+stu Names3 { i: int, next(): ?str { slf.i += 1; ret slf.i > 3 ? nul : "n{slf.i}"; } }
+tst "loops over what `next` gives" {
+    let sum = 0;
+    lop |x| (Down { n: 5 }) { sum = sum * 10 + x; }
+    asr sum == 43210;
+    let all = "";
+    lop |s| (Names3 {}) { if s == "n2" { skp; } all += s; }
+    asr all == "n1n3";
+    let d = Down { n: 10 };
+    lop |x| d { if x == 7 { out; } }
+    asr d.n == 7;
+    // Two variables are for the fields.
+    let names = "";
+    lop |n, v| d { names += "{n}{v}"; }
+    asr names == "n7";
+}

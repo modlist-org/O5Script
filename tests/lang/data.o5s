@@ -1,0 +1,301 @@
+// Text, lists, arrays, maps, structs, enums and optionals.
+
+tst "text" {
+    let s = "hello";
+    asr s.len == 5 && s[1] == 'e' && s[1..3] == "el" && s[2..] == "llo" && s[..2] == "he";
+    asr s + " " + "world" == "hello world";
+    asr "abc" < "abd" && "ab" < "abc" && "b" > "abc" && "é" > "z";
+    asr "{{}}" == "\{\}" && "\x41\u{E9}" == "Aé";
+    asr "a,b,,c".split(",").join("|") == "a|b||c";
+    asr s.starts("he") && s.ends("lo") && s.has("ll") && !s.has("xyz");
+    asr s.find("l") == 2 && s.find("z") == nul;
+    asr " \t hi \n".trim() == "hi" && "a-b-c".replace("-", "+") == "a+b+c";
+    asr "Ab1".upper() == "AB1" && "Ab1".lower() == "ab1" && "ab".times(3) == "ababab";
+    asr "a\r\nb\n".lines().same(["a", "b"]);
+    asr "é€😀a".chars().same([0xE9, 0x20AC, 0x1F600, 'a']);
+    asr "\xFFa".chars().same([0xFFFD, 'a']);
+    let bytes = s.bytes();
+    bytes[0] = 'j';
+    asr str(bytes) == "jello" && s == "hello";
+}
+
+tst "numbers with a width" {
+    let none = 0.0 / 0.0;
+    let much = 1.0 / 0.0;
+    asr "{-2.5:08.1}" == "-00002.5" && "{7:03}" == "007" && "{255:06x}" == "0000ff";
+    asr "{none:06.1}" == "   NaN" && "{-none:.2}" == "NaN" && "{-much:010.1}" == " -Infinity" && "{much:.3}" == "Infinity";
+}
+tst "text to numbers" {
+    asr "42".int()! == 42 && "-9223372036854775808".int()! == -9223372036854775807 - 1;
+    asr "9223372036854775808".int() == nul && "".int() == nul && "-".int() == nul && "1x".int() == nul;
+    asr "2.5".num()! == 2.5 && "1e3".num()! == 1000.0 && "x".num() == nul && " 1".num() == nul;
+}
+
+tst "a text without a value is empty" {
+    let s: str;
+    asr s == "" && s.len == 0;
+    let list: [2]str;
+    asr list[1] == "";
+}
+
+tst "lists" {
+    let xs = [3, 1, 2];
+    xs.push(5);
+    asr xs.len == 4 && xs.pop() == 5 && xs.sum() == 6 && xs.max() == 3 && xs.min() == 1;
+    xs.sort();
+    asr "{xs}" == "[1, 2, 3]";
+    asr xs.map(fun(x) => x * 0.5).same([0.5, 1.0, 1.5]);
+    asr xs.keep(fun(x) => x != 2).same([1, 3]);
+    asr xs.fold(10, fun(a, x) => a + x) == 16;
+    asr xs.has(2) && !xs.has(7) && xs.find(3) == 2;
+    xs.insert(1, 9);
+    asr xs.same([1, 9, 2, 3]) && xs.remove(1) == 9 && xs.same([1, 2, 3]);
+    xs.reverse();
+    asr xs.same([3, 2, 1]) && xs[1..].same([2, 1]) && xs.last() == 1;
+    xs.append(xs);
+    asr xs.len == 6 && xs[5] == 1;
+    xs[0] += 10;
+    asr xs[0] == 13;
+    xs.clear();
+    asr xs.len == 0;
+    xs.resize(3, 7);
+    asr xs.same([7, 7, 7]);
+    let words = ["b", "a"];
+    words.sort();
+    asr words.join("") == "ab" && [0.5, 1.5].sum() == 2.0;
+}
+
+tst "the type of an empty list comes from its first use" {
+    let xs = [];
+    lop |i| 3 { xs.push("{i}"); }
+    asr xs.join(",") == "0,1,2";
+    let m = {};
+    m["a"] = 1.5;
+    asr m["a"] == 1.5;
+}
+
+tst "sorting is stable and handles long lists" {
+    let xs: []int;
+    let seed = 7;
+    lop 1000 { seed = (seed * 1103515245 + 12345) % 2147483648; xs.push(seed % 100); }
+    let sum = xs.sum();
+    xs.sort();
+    lop |i| 1..xs.len { asr xs[i - 1] <= xs[i]; }
+    asr xs.sum() == sum;
+    let pairs = ["b1", "a1", "b2", "a2", "a3"];
+    pairs.sort_by(fun(a, b) => a[0] < b[0]);
+    asr pairs.join(" ") == "a1 a2 a3 b1 b2";
+}
+
+tst "arrays" {
+    let a: [4]int;
+    a[2] = 7;
+    asr a.len == 4 && a[2] == 7 && a.sum() == 7;
+    let grid = [2][3]num{ 1, 2, 3, 4, 5, 6 };
+    asr grid[1][0] == 4.0 && grid.len == 2 && grid[0].len == 3;
+    grid[1][2] = 9;
+    let sum = 0;
+    lop |i| 2 { lop |j| 3 { sum += grid[i][j]; } }
+    asr sum == 24.0;
+    let ones = [5]int{ 1 };
+    asr ones.sum() == 5;
+    let b = a;
+    b[0] = 1;
+    asr a[0] == 1;
+    let c = |a|;
+    c[0] = 2;
+    asr a[0] == 1 && c[0] == 2;
+    let n = 0;
+    lop |x, i| ([3]str{ "a", "b", "c" }) { n += i; asr x.len == 1; }
+    asr n == 3;
+    let bytes = [3]u8{ 1, 2, 300 };
+    asr bytes[2] == 44;
+}
+
+tst "maps" {
+    let m = { "one": 1, "two": 2 };
+    m["three"] = 3;
+    m["one"] += 10;
+    asr m.len == 3 && m["one"] == 11 && m.has("two") && !m.has("four");
+    asr m.get("two") ?? 0 == 2;
+    asr (m.get("nope") ?? -1) == -1;
+    asr m.del("two") && !m.del("two") && m.len == 2;
+    let keys = "";
+    lop |k, v| m { keys += "{k}{v} "; }
+    asr keys == "one11 three3 ";
+    asr m.keys().join(",") == "one,three" && m.vals().sum() == 14;
+    let squares: {int: int};
+    lop |i| 1000 { squares[i * i] = i; }
+    asr squares.len == 1000 && squares[998001] == 999;
+    lop |i| 1000 { if i % 3 != 0 { squares.del(i * i); } }
+    asr squares.len == 334 && squares.has(9) && !squares.has(16);
+    let count: {str: int};
+    lop |w| "a b a c b a".split(" ") { count[w] = (count.get(w) ?? 0) + 1; }
+    asr "{count}" == "\{a: 3, b: 2, c: 1\}";
+    m.clear();
+    asr m.len == 0 && !m.has("one");
+}
+
+stu Vec {
+    x: num,
+    y: num = 1,
+
+    len2(): num => slf.x * slf.x + slf.y * slf.y,
+    add(o: Vec): Vec => Vec { slf.x + o.x, slf.y + o.y },
+    grow(k: num): slf { slf.x *= k; slf.y *= k; ret slf; }
+    unit(): slf => Vec { x: 1, y: 0 },
+}
+fun Vec.dot(o: Vec): num => slf.x * o.x + slf.y * o.y;
+
+stu Node { val: int, next: ?Node }
+stu Player { name: str, pos: Vec, items: []str, best: ?int }
+
+tst "structs" {
+    let v = Vec { x: 3, y: 4 };
+    asr v.len2() == 25.0 && v.dot(Vec { 1, 1 }) == 7.0;
+    asr v.add(Vec { x: 1 }).y == 5.0;
+    asr v.grow(2).grow(0.5).x == 3.0;
+    asr Vec.unit().x == 1.0;
+    asr "{v}" == "Vec \{ x: 3, y: 4 \}";
+    let w = v;
+    w.x = 9;
+    asr v.x == 9.0 && v == w;
+    let c = |v|;
+    c.x = 1;
+    asr v.x == 9.0 && c != v;
+    let p = Player { name: "a" };
+    p.items.push("sword");
+    p.pos.x += 2;
+    asr "{p}" == "Player \{ name: a, pos: Vec \{ x: 2, y: 1 \}, items: [sword], best: nul \}";
+}
+
+tst "linked lists and deep copies" {
+    let head: ?Node;
+    lop |i| 5 { head = Node { i, head }; }
+    let copy = |head|;
+    head!.next!.val = 100;
+    let sum = 0;
+    let at = copy;
+    lop at != nul { sum += at!.val; at = at!.next; }
+    asr sum == 10;
+    // A cycle is copied as a cycle.
+    let a = Node { val: 1 };
+    a.next = a;
+    let b = |a|;
+    asr b != a && b.next! == b;
+}
+
+sta world = Player { name: "world", items: ["x"] };
+fun touch() { world.pos.x += 1; world.items.push("y"); }
+tst "a global struct keeps what is done to it" {
+    touch();
+    touch();
+    asr world.pos.x == 2.0 && world.items.len == 3;
+}
+
+enm Color { Red, Green = 5, Blue }
+enm Op { Add = "+", Sub = "-" }
+enm Shape { Dot, Circle(r: num), Rect(w: num, h: num), Group(of: []Shape) }
+fun Shape.area(): num => jmp slf {
+    .Dot => 0,
+    .Circle(r) => 3 * r * r,
+    .Rect(w, h) => w * h,
+    .Group(list) => { let sum = 0; lop |s| list { sum += s.area(); } sum }
+};
+fun name(c: Color): str => jmp c { .Red => "r", .Green | .Blue => "gb" };
+tst "enums" {
+    asr int(Color.Blue) == 6 && "{Color.Green}" == "Green" && Color(5) == Color.Green;
+    asr name(Color.Red) + name(.Blue) == "rgb";
+    asr "{Op.Add}{Op.Sub}" == "+-";
+    let c: Color = .Blue;
+    asr c == .Blue && c != Color.Red;
+    let m = { Color.Red: "x" };
+    asr m[.Red] == "x";
+}
+tst "sum types" {
+    let s = Shape.Group([Shape.Circle(1), .Rect(2, 3), .Dot]);
+    asr s.area() == 9.0;
+    asr "{s}" == "Group([Circle(1), Rect(2, 3), Dot])";
+    asr Shape.Dot == .Dot && s != .Dot;
+}
+
+fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fun quarter(n: int): ?int { let h = half(n) ?? ret nul; ret half(h); }
+fun label(s: ?str): str { if |x| s { ret "<{x}>"; } ret "none"; }
+tst "optionals" {
+    asr half(4)! == 2 && half(3) == nul && (half(3) ?? 9) == 9;
+    asr quarter(8) == 2 && quarter(6) == nul;
+    asr label("a") + label(nul) == "<a>none";
+    let x: ?num = 1;
+    asr x! == 1.0;
+    x = nul;
+    asr x == nul && "{x}" == "nul";
+    let list: []?int;
+    list.push(5);
+    list.push(nul);
+    asr list[0]! == 5 && list[1] == nul;
+    let n = 0;
+    lop |v| [1, 2, 3, 4] { n += half(v) ?? skp; }
+    asr n == 3;
+}
+
+// Never assigned to, so the compiler passes these as values.
+stu P2 {
+    x: num, y: num,
+    add(o: P2): P2 => P2 { slf.x + o.x, slf.y + o.y },
+}
+stu Seg { a: P2, b: P2, color: Color }
+stu Holder { name: str, seg: Seg, at: ?P2, tag: str }
+enm Hit { Miss, At(p: P2, by: str) }
+sta origin = P2 { 1, 2 };
+fun hit(p: P2, r: num): Hit => p.x < r ? Hit.At(p, "x{r}") : Hit.Miss;
+tst "small structs that never change" {
+    let list: []P2;
+    lop |i| 100 { list.push(P2 { i, i * 2 }.add(origin)); }
+    asr list.len == 100 && list[99].x == 100.0 && list[99].y == 200.0;
+    asr list.fold(P2 { 0, 0 }, fun(a, p) => a.add(p)).y == 10100.0;
+    let m: {str: P2};
+    m["a"] = P2 { 1, 1 };
+    m["a"] = m["a"].add(m.get("b") ?? P2 { 5, 5 });
+    asr m["a"].x == 6.0 && m.get("zz") == nul;
+    let h = Holder { name: "h", seg: Seg { P2 { 1, 2 }, P2 { 3, 4 }, .Blue }, tag: "t" };
+    asr h.at == nul && h.seg.b.y == 4.0 && h.seg.color == .Blue && h.tag == "t";
+    h.at = h.seg.a;
+    h.seg = Seg { h.at!, h.at!, .Red };
+    let c = |h|;
+    c.tag = "u";
+    asr "{c.at}{c.seg.b}" == "P2 \{ x: 1, y: 2 \}P2 \{ x: 1, y: 2 \}" && h.tag == "t";
+    let a = [3]P2{ origin };
+    a[1] = a[1].add(a[2]);
+    asr a[0].x == 1.0 && a[1].y == 4.0;
+    let n = 0;
+    lop |i| 5 { jmp hit(P2 { i, 0 }, 3) { .At(p, by) => { n += int(p.x); asr by == "x3"; } .Miss => { n += 100; } } }
+    asr n == 203;
+    origin = P2 { 0, 0 };
+    let best = mem { let t = [P2 { 3, 4 }, P2 { 1, 1 }]; t[0] };
+    asr best.y == 4.0 && origin.x == 0.0;
+}
+tst "a map stays right while entries come and go" {
+    // Against two plain lists, with every size in between.
+    let m: {int: int};
+    let s: {str: int};
+    let keys: []int;
+    let vals: []int;
+    let x = 1;
+    lop |i| 4000 {
+        x = (x *% 1103515245 +% 12345) & 0x7FFFFFFF;
+        let k = (x >> 8) % 300;
+        let at = keys.find(k);
+        // First it grows more than it shrinks, then the other way round.
+        if x >> 4 & 7 < (i % 1000 < 500 ? 5 : 2) {
+            m[k] = i;
+            s["key {k}"] = i;
+            if |n| at { vals[n] = i; } el { keys.push(k); vals.push(i); }
+        } el {
+            asr m.del(k) == (at != nul) && s.del("key {k}") == (at != nul);
+            if |n| at { keys.remove(n); vals.remove(n); }
+        }
+        asr m.len == keys.len && m.get(k) == (keys.find(k) == nul ? nul : vals[keys.find(k)!]);
+    }
+    asr m.keys().same(keys) && m.vals().same(vals) && s.vals().same(vals);
+}

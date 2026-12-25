@@ -1,20 +1,12 @@
 namespace O5Script.Common;
 
-/// <summary>Outcome of a run. Negative values mirror errorCode in native/src/root.zig.</summary>
+/// <summary>How a call ended. Mirrors o5s_status in include/o5script.h.</summary>
 public enum O5RunStatus {
     Ok = 0,
-    /// <summary>The program is disposed or the tag does not exist.</summary>
-    Invalid = -1,
-    StackOverflow = -2,
-    StackUnderflow = -3,
-    /// <summary>The script ran more than 1,000,000 instructions.</summary>
-    StepLimitExceeded = -4,
-    InvalidType = -5,
-    OutOfBounds = -6,
-    /// <summary>A string, or the undrained debug output, exceeded 256 bytes.</summary>
-    StringTooLong = -7,
-    InputEmpty = -8,
-    AssertionFailed = -9,
-    /// <summary>One run built more than 64 KB of strings.</summary>
-    OutOfStringMemory = -10
+    /// <summary>The script failed: an index out of range, a panic, no memory left, ...</summary>
+    Failed = 1,
+    /// <summary>It was stopped at the limit, see <see cref="O5ScriptProgram.SetLimit"/>.</summary>
+    TooLong = 2,
+    /// <summary>The program is disposed or already running, or there is no such function.</summary>
+    Invalid = 3
 }

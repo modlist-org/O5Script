@@ -1,0 +1,3511 @@
+// Syntax tree to typed tree: resolves names, infers types, makes one copy of
+// a generic function per set of argument types, and rewrites sugar into the
+// few node kinds of hir.o5s.
+//
+// A decision that turns out wrong halfway (`let x = 0;` that later gets a
+// `num`) is written down in `wide` or `rets`, and the function or the whole
+// program is checked again. Until that restart every expression is `dead`,
+// whose type fits anywhere, so nothing else is reported.
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Hir = @("hir.o5s");
+con Parse = @("parse.o5s");
+con Reach = @("reach.o5s");
+con Tok = Lex.Tok;
+con Source = Lex.Source;
+con Ex = Ast.Ex;
+con ExK = Ast.ExK;
+con TyEx = Ast.TyEx;
+con FunD = Ast.FunD;
+con Module = Ast.Module;
+con Type = Hir.Type;
+con TyKind = Hir.TyKind;
+con Var = Hir.Var;
+con VarKind = Hir.VarKind;
+con Fn = Hir.Fn;
+con HE = Hir.HE;
+con HK = Hir.HK;
+con Rt = Hir.Rt;
+con EnmT = Hir.EnmT;
+con StuT = Hir.StuT;
+con Span = Hir.Span;
+con FmtPart = Hir.FmtPart;
+
+ext fun o5_read_file(path: str): ?str;
+ext fun o5_fail(msg: str): !;
+ext fun o5_message(): str;
+
+// After a mistake the checker goes on with the next statement, function or
+// global, so that one run shows all of them.
+ext fun try_stmt(f: fun(Checker, Ast.St, []HE), c: Checker, s: Ast.St, to: []HE): bool;
+ext fun try_body(f: fun(Checker, Inst, []Type), c: Checker, i: Inst, tys: []Type): bool;
+ext fun try_global(f: fun(Checker, GlobalV, Ast.VarD), c: Checker, g: GlobalV, d: Ast.VarD): bool;
+ext fun try_part(f: fun(Checker, Part, Module), c: Checker, p: Part, m: Module): bool;
+ext fun try_check(f: fun(Checker, Job, ?int), c: Checker, j: Job, x: ?int): bool;
+fun do_stmt(c: Checker, s: Ast.St, to: []HE) {
+    let h = c.stmt(s);
+    // The variables are for the whole block.
+    jmp s.k { .Lets => { jmp h.k { .Seq(list, val) => { if val == nul && list.len > 0 { to.append(list); ret; } } _ => {} } } _ => {} }
+    to.push(h);
+}
+fun do_body(c: Checker, i: Inst, tys: []Type) { c.body(i, tys); c.settle(); }
+fun do_global(c: Checker, g: GlobalV, d: Ast.VarD) { c.global_value(g, d); }
+fun do_part(c: Checker, p: Part, m: Module) { c.part(p, m); }
+fun do_check(c: Checker, j: Job, x: ?int) { c.run(j); }
+
+// What earlier lines of the REPL left behind.
+pub stu Session {
+    decls: {str: Ast.Decl},
+    vars: []Var,
+    globals: {str: GlobalV},
+    // Those of the line being checked.
+    fresh: {str: Var},
+    m: ?Module,
+}
+stu Saved { deep: int, cx: Ctx, vars: []Var, laps: []LoopC, fins: []FinC, fin_n: int, in_fin: bool, locals: int, loops: int, mems: int, depth: int, floor: int, alias: int, building: int, diags: int }
+// A piece of a program: a declared function, a block with its function, or a
+// global.
+stu Part { d: ?FunD, f: ?Fn, b: ?Ast.Block, v: ?Ast.VarD }
+pub stu Job { path: str, text: str, tests: bool, p: ?Hir.Program }
+// What the main program of a script in a host counts as.
+con Whole = "the program";
+
+// What a name can stand for.
+enm Ent {
+    None, Mod(m: Module), Ty(t: Type), Fun(d: FunD), Var(v: Var),
+    // `Set`, as long as nothing says of what.
+    GStu(d: Ast.StuD), GEnm(d: Ast.EnmD),
+}
+// The type names of `gen` or of a function that are to be found out: `to`
+// says what is known already.
+stu Open { m: Module, names: []str, to: {str: Type}, recv: ?Type, gen: Ent = Ent.None }
+
+stu Inst { f: Fn, d: FunD, recv: ?Type, key: str, running: bool, depth: int, known: bool, early: bool }
+stu GlobalV { v: Var, running: bool }
+// In a loop over fields, `next` is the block that `skp` leaves.
+// `fins`: how many there were outside of it.
+stu LoopC { id: int, label: str, left: bool, next: int, skipped: bool, fins: int }
+// `fin e;`, and how many variables there were at that place.
+stu FinC { e: Ex, locals: int }
+stu MemC { roots: []Var }
+
+// The function that uses variables from around it, if `t` is one.
+fun lit(t: Type): ?FunD => jmp t.k { .Stu(s) => s.lit, _ => nul };
+
+fun is_fun(t: Type): bool => lit(t) != nul || jmp t.k { .Item => tru, _ => fls };
+fun fields_of(s: StuT): str {
+    let list = s.fields.map(fun(f) => "`{f.n}`");
+    ret list.len == 0 || list.len > 8 ? "" : "; it has {list.join(", ")}";
+}
+fun two_funs(a: Type, b: Type): str => is_fun(a) && is_fun(b) ? "; every function has its own type unless one is written down, as in `fun(int): int`" : "";
+fun named(d: FunD): str => d.n == "fun" ? "fun({d.ps.map(fun(p) => p.n).join(", ")})" : "fun {d.n}";
+
+// The function being checked.
+stu Ctx {
+    m: Module,
+    recv: ?Type,
+    // What the names of types stand for: `T` in `fun first[T](xs: []T): T`.
+    binds: {str: Type},
+    // Which round of a loop over the fields of a struct this is.
+    lap: str,
+    inst: ?Inst,
+    ret_: ?Type,
+    // The return type is written down.
+    fixed: bool,
+    locals: []Var,
+    // How many blocks deep.
+    deep: int,
+    loops: []LoopC,
+    mems: []MemC,
+    // What is to be done when blocks are left, and whether this is it.
+    fins: []FinC,
+    in_fin: bool,
+    // Where something was read from a map before anything told what it holds.
+    asked: []int,
+    // The last call on the way here that is not in the standard library.
+    user: ?Module,
+    call: int,
+}
+
+// ---- Types ----
+
+// The type both can become, if any.
+fun unify(a: Type, b: Type): ?Type {
+    if a == b || b == Hir.Never { ret a; }
+    if a == Hir.Never { ret b; }
+    if a == Hir.Num && b == Hir.Int || a == Hir.Int && b == Hir.Num { ret Hir.Num; }
+    if is_open(a) && fits(a, b) { ret b; }
+    if is_open(b) && fits(b, a) { ret a; }
+    jmp a.k { .Opt(x) => { ret b == Hir.Nul || fits(b, x) ? a : nul; } _ => {} }
+    jmp b.k { .Opt(x) => { ret a == Hir.Nul || fits(a, x) ? b : nul; } _ => {} }
+    ret nul;
+}
+// A type that was read as an expression: `Set[int]` in `Set[int] { }`.
+fun as_type(m: Module, e: Ex): TyEx => TyEx { e.pos, jmp e.k {
+    .Name(n) => Ast.TyK.Name("", n, []),
+    .Dot(x, n) => jmp x.k { .Name(mod) => Ast.TyK.Name(mod, n, []), _ => Lex.fail(m.src, e.pos, "this is not a type") },
+    .Index(x, i) => {
+        let args = jmp i.k { .List(items) => items.map(fun(a) => as_type(m, a)), _ => [as_type(m, i)] };
+        jmp as_type(m, x).k { .Name(mod, n) => Ast.TyK.Name(mod, n, args), _ => Lex.fail(m.src, e.pos, "this is not a type") }
+    }
+    .Map(ks, vs) => ks.len == 1 ? Ast.TyK.Map(as_type(m, ks[0]), as_type(m, vs[0])) : Lex.fail(m.src, e.pos, "this is not a type"),
+    .Type(t) => t.k,
+    .Tuple(items) => Ast.TyK.Tuple(items.map(fun(x) => as_type(m, x))),
+    _ => Lex.fail(m.src, e.pos, "this is not a type"),
+} };
+// Whether a value of type `a` can be used where `b` is wanted.
+fun fits(a: Type, b: Type): bool {
+    if a == b || a == Hir.Never { ret tru; }
+    if a == Hir.Int && (b == Hir.Num || b == Hir.U8) { ret tru; }
+    ret jmp b.k {
+        .Opt(x) => a == Hir.Nul || fits(a, x),
+        .Fun => jmp a.k { .Item => tru, .Stu(s) => s.lit != nul, _ => fls },
+        // An empty list has no elements that could be of the wrong type.
+        .List => is_open(a) && family(a) == "list",
+        _ => fls,
+    };
+}
+// The type of `[]` or `{}` before anything is known about the contents.
+fun is_open(t: Type): bool => jmp t.k { .List(e) => e == Hir.Never, .Map(k, v) => k == Hir.Never, _ => fls };
+fun elem_type(e: Type): Type => e == Hir.U8 ? Hir.Int : e;
+fun is_opt(t: Type): bool => jmp t.k { .Opt => tru, _ => fls };
+// Types that can have methods of their own for operators.
+fun own_type(t: Type): bool => jmp t.k { .Stu(s) => s.lit == nul, .Enm => tru, _ => fls };
+fun own_name(op: Tok): str => jmp op {
+    .Plus => "add",
+    .Minus => "sub",
+    .Star => "mul",
+    .Slash => "div",
+    .Percent => "rem",
+    .Lt | .Le | .Gt | .Ge => "cmp",
+    _ => "",
+};
+fun is_numeric(t: Type): bool => t == Hir.Int || t == Hir.Num;
+
+// Where methods of a built-in type are declared: `fun list.sum()`.
+fun family(t: Type): str => jmp t.k {
+    .List | .Array => "list",
+    .Map => "map",
+    .Str => "str",
+    .Int => "int",
+    .Num => "num",
+    .Bool => "bool",
+    _ => "",
+};
+
+// The same for methods, where every struct, enum and optional has some too.
+fun kind(t: Type): str => jmp t.k {
+    .Stu(s) => s.lit == nul ? "stu" : "",
+    .Enm => "enm",
+    .Opt => "opt",
+    _ => family(t),
+};
+// The name a type was declared by, without what is in its brackets.
+fun plain_name(t: Type): str => jmp t.k { .Stu(s) => s.n, .Enm(s) => s.n, _ => t.name };
+// A type the way it was written.
+fun written(t: TyEx): str => jmp t.k {
+    .Name(mod, n, args) => "{mod == "" ? "" : mod + "."}{n}{args.len == 0 ? "" : "[{args.map(written).join(", ")}]"}",
+    .List(e) => "[]{written(e)}",
+    .Array(n, e) => "[...]{written(e)}",
+    .Opt(e) => "?{written(e)}",
+    .Map(k, v) => "\{{written(k)}: {written(v)}\}",
+    .Fun(ps, r) => "fun({ps.map(written).join(", ")}){r == nul ? "" : ": {written(r!)}"}",
+    .Tuple(list) => "({list.map(written).join(", ")})",
+    .Slf => "slf",
+    .Never => "!",
+};
+fun gen_names(e: Ent): []str => jmp e { .GStu(d) => d.types, .GEnm(d) => d.types, _ => [] };
+fun gen_name(e: Ent): str => jmp e { .GStu(d) => d.n, .GEnm(d) => d.n, _ => "" };
+
+// Two names are close when one edit apart: enough to catch typing mistakes.
+fun close(a: str, b: str): bool {
+    if a.len > b.len { ret close(b, a); }
+    if b.len - a.len > 1 || b.len < 3 { ret fls; }
+    let i = 0;
+    lop i < a.len && a[i] == b[i] { i += 1; }
+    if a.len < b.len { ret a[i..] == b[i + 1..]; }
+    if i == a.len { ret tru; }
+    if a[i + 1..] == b[i + 1..] { ret tru; }
+    ret i + 1 < a.len && a[i] == b[i + 1] && a[i + 1] == b[i] && a[i + 2..] == b[i + 2..];
+}
+
+// "dir/x.o5s" and "../y" make "y"; equal files get equal names.
+fun join(base: str, rel: str): str {
+    let parts: []str;
+    if rel[0] != '/' {
+        parts = base.split("/");
+        parts.pop();
+    }
+    lop |p| rel.split("/") {
+        if p == ".." && parts.len > 0 && parts[parts.len - 1] != ".." && parts[parts.len - 1] != "" { parts.pop(); }
+        lf p != "." { parts.push(p); }
+    }
+    ret parts.join("/");
+}
+
+// `list` with the numbers of `o` taken out.
+fun without(list: []Span, o: Span): []Span {
+    let to: []Span;
+    lop |s| list {
+        if s.hi < o.lo || s.lo > o.hi { to.push(s); skp; }
+        if s.lo < o.lo { to.push(Span { s.lo, o.lo - 1 }); }
+        if s.hi > o.hi { to.push(Span { o.hi + 1, s.hi }); }
+    }
+    ret to;
+}
+
+fun node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
+fun dead(): HE => node(Hir.Never, 0, HK.Nul);
+fun seq(sts: []HE, val: HE): HE => sts.len == 0 ? val : node(val.ty, val.pos, HK.Seq(sts, val));
+fun simple(h: HE): bool => jmp h.k {
+    .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef => tru,
+    _ => fls,
+};
+fun is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
+
+// What can cross the border to a host.
+pub fun plain(t: Type): bool => jmp t.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
+// Whether a function without a written return type has a value to return.
+fun gives(d: FunD): bool => d.gives || d.arrow != nul || d.body != nul && block_gives(d.body!);
+fun block_gives(b: Ast.Block): bool {
+    let e = b.tail ?? ret fls;
+    ret jmp e.k {
+        .If(c, cap, a, el_) => el_ != nul && (block_gives(a) || value_gives(el_!)),
+        _ => value_gives(e),
+    };
+}
+fun value_gives(e: Ex): bool {
+    jmp e.k {
+        .Do(b) => { ret block_gives(b); }
+        .Mem(b) => { ret block_gives(b); }
+        .If(c, cap, a, b) => { ret b != nul && (block_gives(a) || value_gives(b!)); }
+        .Jmp(x, arms) => { lop |a| arms { if value_gives(a.body) { ret tru; } } ret fls; }
+        .Ret | .Out | .Skp => { ret fls; }
+        _ => { ret tru; }
+    }
+}
+
+pub stu Checker {
+    // Modules that come with the compiler, by import path.
+    std: {str: str},
+    mods: {str: Module},
+    list: []Module,
+    core: ?Module,
+    types: {str: Type},
+    shows: {int: FunD},
+    // Decisions for the next pass.
+    wide: {str: bool},
+    rets: {str: Type},
+    // What `let xs = [];` turned out to hold.
+    lets: {str: Type},
+    again: bool,
+    again_fn: bool,
+
+    p: ?Hir.Program,
+    insts: {str: Inst},
+    // Functions as values: their code, and the objects that all uses share.
+    codes: {str: Fn},
+    boxes: {str: Var},
+    globals: {str: GlobalV},
+    cx: Ctx,
+    ids: int,
+    // How many functions are being checked, and how many of those were when
+    // the innermost global was started.
+    depth: int,
+    floor: int,
+    alias: int,
+    session: ?Session,
+    // The last call of a function whose return type is not known yet.
+    vague: ?HE,
+    // Inside the declaration of a type; a mistake there breaks everything.
+    building: int,
+    // A file is being read: going on without it makes no sense.
+    fatal: bool,
+    // The script runs inside another program: that gets the value of the main
+    // block and provides the `ext` functions, and there are no other files.
+    host: bool,
+    // The parameter or variable that the value in `to` is for.
+    for_par: ?Ast.Param,
+    for_fun: ?FunD,
+    for_var: ?Var,
+
+    fail(pos: int, what: str, near: ?Lex.Spot = nul): ! {
+        // Nobody can change the standard library: the call into it is wrong.
+        if slf.cx.user != nul && slf.cx.m.src.path.starts("std.") { Lex.fail(slf.cx.user!.src, slf.cx.call, what); }
+        Lex.fail(slf.cx.m.src, pos, what, near);
+    }
+    // Where a variable of this file was declared, to be shown beside a mistake.
+    born(v: Var, what: str): ?Lex.Spot {
+        // `pos` is where the word `let` is, plus one.
+        if v.pos != 0 { ret Lex.Spot { slf.cx.m.src, v.pos.abs() + 3, what }; }
+        if v.k == VarKind.Local { ret nul; }
+        ret jmp slf.cx.m.decls.get(v.n) ?? ret nul { .Var(d) => Lex.Spot { slf.cx.m.src, d.pos, what }, _ => nul };
+    }
+    made(d: FunD): Lex.Spot {
+        // A method starts with its type: `fun Vec.add(...)`.
+        let at = d.recv == "" ? d.pos : d.m.src.text.find(".{d.n}", d.pos) ?? d.pos;
+        ret Lex.Spot { d.m.src, at, "`{d.n}` is declared here" };
+    }
+    // What a value that does not fit was meant for.
+    goal(want: Type): ?Lex.Spot {
+        if |p| slf.for_par { ret Lex.Spot { slf.for_fun!.m.src, p.pos, "`{p.n}` of `{slf.for_fun!.n}` has the type `{want.name}`" }; }
+        if |v| slf.for_var { ret slf.born(v, "`{v.n}` has the type `{want.name}`"); }
+        ret nul;
+    }
+    // From here on code of the standard library runs because of what is at `pos`.
+    called(pos: int) { if !slf.cx.m.src.path.starts("std.") { slf.cx.user = slf.cx.m; slf.cx.call = pos; } }
+    id(): int { slf.ids += 1; ret slf.ids; }
+    at(pos: int): int => slf.cx.m.id << 32 | pos;
+    node(ty: Type, pos: int, k: HK): HE => HE { ty, slf.at(pos), k };
+    save(): Saved => Saved { slf.cx.deep, slf.cx, slf.cx.locals, slf.cx.loops, slf.cx.fins, slf.cx.fins.len, slf.cx.in_fin, slf.cx.locals.len, slf.cx.loops.len, slf.cx.mems.len, slf.depth, slf.floor, slf.alias, slf.building, Lex.diags.len };
+    recover(s: Saved) {
+        // Without a message this is the compiler's own mistake.
+        if slf.fatal || slf.building > s.building || Lex.diags.len >= 30 || Lex.diags.len == s.diags { o5_fail(o5_message()); }
+        slf.cx = s.cx;
+        slf.cx.deep = s.deep;
+        slf.cx.locals = s.vars;
+        slf.cx.loops = s.laps;
+        slf.cx.fins = s.fins;
+        slf.cx.in_fin = s.in_fin;
+        slf.cx.locals.cut(s.locals);
+        slf.cx.loops.cut(s.loops);
+        slf.cx.fins.cut(s.fin_n);
+        slf.cx.mems.cut(s.mems);
+        slf.depth = s.depth;
+        slf.floor = s.floor;
+        slf.alias = s.alias;
+        slf.for_par = nul;
+        slf.for_var = nul;
+    }
+    stopped(): bool => slf.again || slf.again_fn;
+    prog(): Hir.Program => slf.p!;
+
+    // ---- Modules ----
+
+    load(path: str, text: str): Module {
+        let src = Source { path: path, text: text, id: slf.list.len };
+        Lex.files.push(path);
+        slf.fatal = tru;
+        let m = Parse.parse(src);
+        slf.fatal = fls;
+        slf.mods[path] = m;
+        slf.list.push(m);
+        ret m;
+    }
+    import(from: Module, pos: int, path: str): Module {
+        let m = slf.find(from, pos, path);
+        if !from.needs.has(m) { from.needs.push(m); }
+        ret m;
+    }
+    find(from: Module, pos: int, path: str): Module {
+        if path == "" { Lex.fail(from.src, pos, "the path is empty"); }
+        if slf.std.has(path) { ret slf.mods.get(path) ?? slf.load(path, slf.std[path]); }
+        if path.starts("std.") { Lex.fail(from.src, pos, "there is no module `{path}`; there are {slf.std.keys().join(", ")}"); }
+        let full = from.src.path.has("/") || path.starts("/") ? join(from.src.path, path) : join("", path);
+        if |m| slf.mods.get(full) { ret m; }
+        if slf.host { Lex.fail(from.src, pos, "a script in a host is one file; it can only import {slf.std.keys().join(", ")}"); }
+        let text = o5_read_file(full) ?? Lex.fail(from.src, pos, "cannot read `{full}`");
+        let m = slf.load(full, text);
+        if m.main.sts.len > 0 || m.main.tail != nul {
+            Lex.fail(m.src, m.main.sts.len > 0 ? m.main.sts[0].pos : m.main.tail!.pos, "an imported file can only declare things; statements belong in the main file or a function");
+        }
+        ret m;
+    }
+
+    // ---- Names ----
+
+    decl(m: Module, n: str): Ent {
+        let d = m.decls.get(n) ?? ret Ent.None;
+        m.used[n] = tru;
+        ret jmp d {
+            .Fun(f) => Ent.Fun(f),
+            .Stu(s) => s.types.len > 0 ? Ent.GStu(s) : Ent.Ty(slf.stu_type(s, [])),
+            .Enm(e) => e.types.len > 0 ? Ent.GEnm(e) : Ent.Ty(slf.enm_type(e, [])),
+            .Var(v) => slf.var_ent(v),
+        };
+    }
+    // `con Mat = @("std.mat");` names the module itself, not a value.
+    var_ent(d: Ast.VarD): Ent {
+        if d.con_ {
+            if |init| d.init {
+                slf.alias += 1;
+                if slf.alias > 50 { Lex.fail(d.m.src, d.pos, "`{d.n}` stands for itself"); }
+                let e = slf.static(d.m, init);
+                slf.alias -= 1;
+                jmp e {
+                    .None => {}
+                    .Var(v) => { if v.con_ { ret e; } }
+                    _ => { ret e; }
+                }
+            }
+        }
+        ret Ent.Var(slf.global(d));
+    }
+    // What `A.B` or an import stands for outside of functions.
+    static(m: Module, e: Ex): Ent => jmp e.k {
+        .Import(path) => Ent.Mod(slf.import(m, e.pos, path)),
+        .Name(n) => slf.decl(m, n),
+        .Dot(x, n) => jmp slf.static(m, x) { .Mod(from) => slf.member(m, from, n, e.pos), _ => Ent.None },
+        .Index(x, i) => {
+            let g = slf.static(m, x);
+            gen_names(g).len > 0 ? Ent.Ty(slf.type_in(m, nul, as_type(m, e))) : Ent.None
+        }
+        .Type(t) => Ent.Ty(slf.type_in(m, nul, t)),
+        _ => Ent.None,
+    };
+    member(user: Module, m: Module, n: str, pos: int): Ent {
+        let d = m.decls.get(n) ?? Lex.fail(user.src, pos, "`{m.src.path}` declares no `{n}`{slf.similar(m, n)}");
+        let open = jmp d { .Fun(x) => x.pub_, .Stu(x) => x.pub_, .Enm(x) => x.pub_, .Var(x) => x.pub_ };
+        if !open && user != m { Lex.fail(user.src, pos, "`{n}` is private to `{m.src.path}`; put `pub` before it there", Lex.Spot { m.src, jmp d { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Var(x) => x.pos }, "`{n}` is declared here" }); }
+        ret slf.decl(m, n);
+    }
+    similar(m: Module, n: str): str {
+        lop |v| slf.cx.locals { if close(v.n, n) { ret "; did you mean `{v.n}`?"; } }
+        lop |k, d| m.decls { if close(k, n) { ret "; did you mean `{k}`?"; } }
+        ret "";
+    }
+    find_local(n: str): ?Var {
+        let i = slf.cx.locals.len;
+        lop i > 0 {
+            i -= 1;
+            if slf.cx.locals[i].n == n { slf.cx.locals[i].used = tru; ret slf.cx.locals[i]; }
+        }
+        ret nul;
+    }
+    lookup(n: str): Ent {
+        if |v| slf.find_local(n) { ret Ent.Var(v); }
+        if |t| slf.cx.binds.get(n) { ret Ent.Ty(elem_type(t)); }
+        ret slf.decl(slf.cx.m, n);
+    }
+    entity(e: Ex): Ent => jmp e.k {
+        .Name(n) => slf.lookup(n),
+        .Import(path) => Ent.Mod(slf.import(slf.cx.m, e.pos, path)),
+        .Dot(x, n) => jmp slf.entity(x) { .Mod(from) => slf.member(slf.cx.m, from, n, e.pos), _ => Ent.None },
+        .Index(x, i) => gen_names(slf.entity(x)).len > 0 ? Ent.Ty(slf.type(as_type(slf.cx.m, e))) : Ent.None,
+        .Type(t) => Ent.Ty(slf.type(t)),
+        _ => Ent.None,
+    };
+
+    // ---- Making types ----
+
+    intern(key: str, name: str, k: TyKind): Type {
+        if |t| slf.types.get(key) { ret t; }
+        let t = Type { id: slf.types.len + 8, name: name, k: k };
+        slf.types[key] = t;
+        ret t;
+    }
+    list_of(e: Type): Type => slf.intern("[]{e.id}", "[]{e.name}", TyKind.List(e));
+    array_of(n: int, e: Type): Type => slf.intern("[{n}]{e.id}", "[{n}]{e.name}", TyKind.Array(n, e));
+    opt_of(e: Type): Type => is_opt(e) || e == Hir.Never ? e : slf.intern("?{e.id}", "?{e.name}", TyKind.Opt(e));
+    map_of(k: Type, v: Type): Type => slf.intern("\{{k.id}:{v.id}\}", "\{{k.name}: {v.name}\}", TyKind.Map(k, v));
+    fun_of(ps: []Type, r: Type): Type {
+        let key = "fun";
+        let name: []str;
+        lop |p| ps { key += ",{p.id}"; name.push(p.name); }
+        let tail = r == Hir.Void ? "" : ": {r.name}";
+        ret slf.intern("{key}:{r.id}", "fun({name.join(", ")}){tail}", TyKind.Fun(ps, r));
+    }
+    // A struct without a name; those of its fields are 0, 1 and so on.
+    tuple_of(ts: []Type): Type {
+        let name = "({ts.map(fun(t) => t.name).join(", ")})";
+        let fields: []Hir.FieldT;
+        lop |t, i| ts { fields.push(Hir.FieldT { "{i}", t, nul }); }
+        ret slf.intern("tuple {ts.map(fun(t) => str(t.id)).join(",")}", name, TyKind.Stu(StuT { n: name, d: Ast.StuD { n: name, m: slf.core! }, fields: fields }));
+    }
+    item_of(d: FunD): Type => slf.intern("item {d.m.id}:{d.pos}:{d.n}", named(d), TyKind.Item(d));
+    // `fun(x) => ...`. What it uses from around it becomes the fields of a
+    // struct, so the type says what is in there, and calls stay direct ones.
+    fun_value(d: FunD, pos: int): HE {
+        let caps: []Hir.CapT;
+        let vals: []HE;
+        let binds: {str: Type};
+        let key = "lit {d.m.id}:{d.pos}";
+        d.seen = [];
+        let done: {str: bool};
+        lop |p| d.ps { done[p.n] = tru; }
+        lop |n| d.names {
+            if done.has(n) { skp; }
+            done[n] = tru;
+            if |t| slf.cx.binds.get(n) ?? (n == "slf" ? slf.cx.recv : nul) { binds[n] = t; key += ",{n}={t.id}"; }
+            let v = slf.find_local(n) ?? skp;
+            // These have a place of their own.
+            if v.k == VarKind.Global { d.seen.push(v); skp; }
+            if v.ty == Hir.Never { ret dead(); }
+            let empty = jmp v.ty.k { .Item => tru, _ => fls };
+            // Which list it is matters until the type is known.
+            let wide = is_open(v.ty) ? v.wide : "";
+            caps.push(Hir.CapT { n, v.ty, empty ? -1 : vals.len, wide, v.pos });
+            if !empty { vals.push(slf.get(v, slf.at(pos))); }
+            key += ",{n}:{v.ty.id}{wide}";
+        }
+        if caps.len == 0 && binds.len == 0 { ret slf.node(slf.item_of(d), pos, HK.Int(0)); }
+        if vals.len > 60 { slf.fail(pos, "a function can use at most 60 variables from around it"); }
+        let ty = slf.types.get(key) ?? {
+            let s = StuT { n: "fun", d: Ast.StuD { pos: d.pos, n: "fun", m: d.m }, lit: d, caps: caps, binds: binds };
+            lop |c| caps { if c.at >= 0 { s.fields.push(Hir.FieldT { c.n, c.ty, nul }); } }
+            slf.intern(key, named(d), TyKind.Stu(s))
+        };
+        ret slf.node(ty, pos, HK.New(vals));
+    }
+
+    // `[1,2]` for the key and `[int, str]` for the name of a type.
+    ids(args: []Type): str => args.len == 0 ? "" : "[{args.map(fun(t) => str(t.id)).join(",")}]";
+    names(args: []Type): str => args.len == 0 ? "" : "[{args.map(fun(t) => t.name).join(", ")}]";
+    // A type inside of itself, but each time with other types in its brackets.
+    endless(d: str, m: Module, pos: int) { if slf.building > 100 { Lex.fail(m.src, pos, "`{d}` contains itself with ever new types"); } }
+    stu_type(d: Ast.StuD, args: []Type): Type {
+        let key = "stu {d.m.id}:{d.n}{slf.ids(args)}";
+        if |t| slf.types.get(key) { ret t; }
+        if args.len > 0 { slf.endless(d.n, d.m, d.pos); }
+        let s = StuT { n: d.n, d: d, args: args };
+        let t = slf.intern(key, "{d.n}{slf.names(args)}", TyKind.Stu(s));
+        slf.building += 1;
+        lop |f| d.fields {
+            lop |g| s.fields { if g.n == f.n { Lex.fail(d.m.src, f.pos, "field `{f.n}` is declared twice"); } }
+            s.fields.push(Hir.FieldT { f.n, slf.type_in(d.m, t, f.ty), f.init });
+        }
+        if s.fields.len > 60 { Lex.fail(d.m.src, d.pos, "a struct has at most 60 fields"); }
+        slf.building -= 1;
+        ret t;
+    }
+    enm_type(d: Ast.EnmD, args: []Type): Type {
+        let key = "enm {d.m.id}:{d.n}{slf.ids(args)}";
+        if |t| slf.types.get(key) { ret t; }
+        if args.len > 0 { slf.endless(d.n, d.m, d.pos); }
+        let s = EnmT { n: d.n, d: d, args: args };
+        lop |v| d.vars { if v.fields.len > 0 { s.sum = tru; } }
+        let t = slf.intern(key, "{d.n}{slf.names(args)}", TyKind.Enm(s));
+        let next = 0;
+        slf.building += 1;
+        lop |v, i| d.vars {
+            let val = v.val ?? next;
+            next = val + 1;
+            if s.sum { val = i; }
+            let fields: []Hir.FieldT;
+            lop |f| v.fields { fields.push(Hir.FieldT { f.n, slf.type_in(d.m, t, f.ty!), nul }); }
+            lop |o| s.vars {
+                if o.n == v.n { Lex.fail(d.m.src, v.pos, "`{v.n}` is declared twice"); }
+                if o.val == val { Lex.fail(d.m.src, v.pos, "`{v.n}` has the same value as `{o.n}`"); }
+            }
+            s.vars.push(Hir.VariantT { v.n, val, v.text ?? v.n, fields });
+        }
+        if s.vars.len == 0 { Lex.fail(d.m.src, d.pos, "an enum needs at least one variant"); }
+        slf.building -= 1;
+        ret t;
+    }
+
+    // What the type names in the declaration of `t` stand for.
+    binds_of(t: ?Type): {str: Type} {
+        let to: {str: Type};
+        let x = t ?? ret to;
+        jmp x.k {
+            .Stu(s) => {
+                if s.lit != nul { ret s.binds; }
+                lop |n, i| s.d.types { to[n] = s.args[i]; }
+            }
+            .Enm(s) => { lop |n, i| s.d.types { to[n] = s.args[i]; } }
+            _ => {}
+        }
+        ret to;
+    }
+    type_in(m: Module, recv: ?Type, t: TyEx): Type => slf.type_with(m, recv, slf.binds_of(recv), t);
+    type_with(m: Module, recv: ?Type, binds: {str: Type}, t: TyEx): Type {
+        let saved = slf.enter(m);
+        slf.cx.recv = recv;
+        slf.cx.binds = binds;
+        let r = slf.type(t);
+        slf.cx = saved;
+        ret r;
+    }
+    enter(m: Module): Ctx {
+        let saved = slf.cx;
+        slf.cx = Ctx { m: m, user: saved.user, call: saved.call };
+        ret saved;
+    }
+    type(t: TyEx): Type {
+        let r = slf.type_or_u8(t);
+        if r == Hir.U8 {
+            // In `stu Queue[T]` the list is a `[]u8`, and each element an `int`.
+            jmp t.k { .Name(mod, n) => { if mod == "" && slf.cx.binds.has(n) { ret Hir.Int; } } _ => {} }
+            slf.fail(t.pos, "`u8` is only for elements, as in `[]u8`; use `int`");
+        }
+        ret r;
+    }
+    type_or_u8(t: TyEx): Type {
+        jmp t.k {
+            .Never => { ret Hir.Never; }
+            .Slf => { ret slf.cx.binds.get("slf") ?? slf.cx.recv ?? slf.fail(t.pos, "`slf` only exists in methods"); }
+            .List(e) => { ret slf.list_of(slf.type_or_u8(e)); }
+            .Opt(e) => { ret slf.opt_of(slf.type(e)); }
+            .Array(n, e) => {
+                let size = slf.need(n, Hir.Int);
+                jmp size.k {
+                    .Int(v) => {
+                        if v < 1 { slf.fail(n.pos, "an array has at least one element"); }
+                        if v > 1 << 32 { slf.fail(n.pos, "an array has at most {1 << 32} elements"); }
+                        ret slf.array_of(v, slf.type_or_u8(e));
+                    }
+                    _ => { slf.fail(n.pos, "the length of an array has to be a constant; `[]` makes a list that can grow"); }
+                }
+            }
+            .Map(k, v) => {
+                let kt = slf.type(k);
+                let ok = jmp kt.k { .Str | .Int | .Bool => tru, .Enm(e) => !e.sum, _ => fls };
+                if !ok { slf.fail(k.pos, "map keys are `str`, `int`, `bool` or a plain enum, not `{kt.name}`"); }
+                ret slf.map_of(kt, slf.type(v));
+            }
+            .Fun(ps, r) => {
+                let list: []Type;
+                lop |p| ps { list.push(slf.type(p)); }
+                ret slf.fun_of(list, r == nul ? Hir.Void : slf.type(r!));
+            }
+            .Tuple(list) => { ret slf.tuple_of(list.map(fun(x) => slf.type(x))); }
+            .Name(mod, n, args) => {
+                let e = slf.type_ent(mod, n, t.pos);
+                jmp e {
+                    .Ty(r) => {
+                        if args.len > 0 { slf.fail(t.pos, "`{n}` takes no types in brackets"); }
+                        ret r;
+                    }
+                    .None => { slf.fail(t.pos, "there is no type `{n}`{slf.similar(slf.cx.m, n)}"); }
+                    .GStu | .GEnm => {
+                        let names = gen_names(e);
+                        let some = args.len == 0 ? "" : ", not {args.len}";
+                        if args.len != names.len { slf.fail(t.pos, "`{n}` needs {names.len == 1 ? "a type" : "{names.len} types"} in brackets{some}, as in `{n}[{names.map(fun(n) => "int").join(", ")}]`"); }
+                        ret slf.gen_type(e, args.map(fun(a) => slf.type_or_u8(a)));
+                    }
+                    _ => { slf.fail(t.pos, "`{mod == "" ? "" : mod + "."}{n}` is not a type"); }
+                }
+            }
+        }
+    }
+    // What a name means where a type is wanted.
+    type_ent(mod: str, n: str, pos: int): Ent {
+        if mod == "" {
+            if |t| slf.cx.binds.get(n) { ret Ent.Ty(t); }
+            ret jmp n {
+                "int" => Ent.Ty(Hir.Int),
+                "num" => Ent.Ty(Hir.Num),
+                "str" => Ent.Ty(Hir.Str),
+                "bool" => Ent.Ty(Hir.Bool),
+                "u8" => Ent.Ty(Hir.U8),
+                _ => slf.decl(slf.cx.m, n),
+            };
+        }
+        ret jmp slf.decl(slf.cx.m, mod) { .Mod(m) => slf.member(slf.cx.m, m, n, pos), _ => slf.fail(pos, "`{mod}` is not a module") };
+    }
+    gen_type(e: Ent, args: []Type): Type => jmp e {
+        .GStu(d) => slf.stu_type(d, args),
+        .GEnm(d) => slf.enm_type(d, args),
+        .Ty(t) => t,
+        _ => panic("not a type"),
+    };
+
+    // ---- Finding out types ----
+
+    // Whether everything in `t` is known.
+    settled(o: Open, t: TyEx): bool => jmp t.k {
+        .Name(mod, n, args) => {
+            if mod == "" && o.names.has(n) { ret o.to.has(n); }
+            args.all(fun(a) => slf.settled(o, a))
+        }
+        .List(e) => slf.settled(o, e),
+        .Array(n, e) => slf.settled(o, e),
+        .Opt(e) => slf.settled(o, e),
+        .Map(k, v) => slf.settled(o, k) && slf.settled(o, v),
+        .Fun(ps, r) => ps.all(fun(p) => slf.settled(o, p)) && (r == nul || slf.settled(o, r!)),
+        .Tuple(list) => list.all(fun(x) => slf.settled(o, x)),
+        .Slf => o.recv != nul || o.names.all(fun(n) => o.to.has(n)),
+        .Never => tru,
+    };
+    open_type(o: Open, t: TyEx): Type => slf.type_with(o.m, slf.open_recv(o), o.to, t);
+    // The type in front of `Set.of(...)`, as soon as it is known.
+    open_recv(o: Open): ?Type {
+        let names = gen_names(o.gen);
+        if o.recv != nul || names.len == 0 { ret o.recv; }
+        lop |n| names { if !o.to.has(n) { ret nul; } }
+        ret slf.gen_type(o.gen, names.map(fun(n) => o.to[n]));
+    }
+    // Something of type `ty` goes where `t` is written: what do the names in
+    // `t` have to be? Whether it really fits is looked at later.
+    match(o: Open, t: TyEx, ty: Type, pos: int) {
+        if ty == Hir.Never || ty == Hir.Nul || ty == Hir.Void || is_open(ty) { ret; }
+        jmp t.k {
+            .Name(mod, n, args) => {
+                if mod == "" && o.names.has(n) {
+                    let old = o.to.get(n) ?? { o.to[n] = ty; ret; };
+                    if old == Hir.Int && ty == Hir.U8 { o.to[n] = ty; }
+                    lf old != Hir.U8 { if |u| unify(old, ty) { o.to[n] = u; } }
+                    ret;
+                }
+                if args.len > 0 {
+                    let saved = slf.enter(o.m);
+                    let e = slf.type_ent(mod, n, t.pos);
+                    slf.cx = saved;
+                    lop |x, i| slf.parts(e, ty) { slf.match(o, args[i], x, pos); }
+                }
+            }
+            .Tuple(list) => { jmp ty.k { .Stu(s) => { if s.fields.len == list.len { lop |x, i| list { slf.match(o, x, s.fields[i].ty, pos); } } } _ => {} } }
+            .Slf => { lop |x, i| slf.parts(o.gen, ty) { o.to[gen_names(o.gen)[i]] = x; } }
+            .List(e) => { jmp ty.k { .List(x) => { slf.match(o, e, x, pos); } _ => {} } }
+            .Array(n, e) => { jmp ty.k { .Array(m, x) => { slf.match(o, e, x, pos); } _ => {} } }
+            .Opt(e) => { slf.match(o, e, slf.inner(ty), pos); }
+            .Map(k, v) => { jmp ty.k { .Map(kt, vt) => { slf.match(o, k, kt, pos); slf.match(o, v, vt, pos); } _ => {} } }
+            .Fun(ps, r) => {
+                jmp ty.k {
+                    .Fun(qs, q) => {
+                        lop |p, i| ps { if i < qs.len { slf.match(o, p, qs[i], pos); } }
+                        if r != nul { slf.match(o, r!, q, pos); }
+                    }
+                    _ => {
+                        // What a function returns shows when its parameters are known.
+                        if r == nul || !is_fun(ty) || !ps.all(fun(p) => slf.settled(o, p)) { ret; }
+                        let qs = ps.map(fun(p) => slf.open_type(o, p));
+                        let i = slf.inst_for(ty, slf.fun_of(qs, Hir.Void), qs, Hir.Void, pos);
+                        if !slf.stopped() { slf.match(o, r!, i.f.ret_, pos); }
+                    }
+                }
+            }
+            .Never => {}
+        }
+    }
+    // What stands in the brackets of `ty`, if it was made from `e`.
+    parts(e: Ent, ty: Type): []Type => jmp e {
+        .GStu(d) => jmp ty.k { .Stu(s) => s.d == d ? s.args : [], _ => [] },
+        .GEnm(d) => jmp ty.k { .Enm(s) => s.d == d ? s.args : [], _ => [] },
+        _ => [],
+    };
+    // The arguments `args` for places of the types `tys`. What the names in
+    // `o` are is read from them, and then from `want` where `ret_` is written.
+    solve(o: Open, tys: []?TyEx, args: []Ex, ret_: ?TyEx, want: ?Type, what: str, pos: int): []HE {
+        let hs: []HE;
+        let late: []int;
+        lop |e, i| args {
+            let t = tys[i] ?? { hs.push(slf.value(e, nul)); skp; };
+            let known = slf.settled(o, t);
+            // These say nothing, and are easier to understand later.
+            let wait = !known && jmp e.k {
+                .Nul | .Variant | .Fun => tru,
+                .List(x) => x.len == 0,
+                .Do(b) => b.sts.len == 0 && b.tail == nul,
+                .Call(f) => jmp f.k { .Variant => tru, _ => fls },
+                _ => fls,
+            };
+            if wait { late.push(i); hs.push(dead()); skp; }
+            let h = slf.value(e, known ? slf.open_type(o, t) : nul);
+            hs.push(h);
+            slf.match(o, t, h.ty, e.pos);
+        }
+        if ret_ != nul && want != nul && !slf.settled(o, ret_!) { slf.match(o, ret_!, want!, pos); }
+        lop |i| late {
+            let t = tys[i]!;
+            let h = slf.value(args[i], slf.settled(o, t) ? slf.open_type(o, t) : nul);
+            hs[i] = h;
+            slf.match(o, t, h.ty, args[i].pos);
+        }
+        if slf.never(hs) != nul { ret hs; }
+        lop |n| o.names {
+            if !o.to.has(n) {
+                lop |t, i| tys {
+                    let open = is_open(hs[i].ty) || hs[i].ty == Hir.Nul || is_fun(hs[i].ty);
+                    if t != nul && !open && !slf.settled(o, t!) { slf.fail(args[i].pos, "expected `{written(t!)}`, but this is `{hs[i].ty.name}`"); }
+                }
+                slf.fail(pos, "what `{n}` is for `{what}` is not clear here; write it down, as in `{what}[{o.names.map(fun(x) => "int").join(", ")}]`");
+            }
+        }
+        ret hs;
+    }
+
+    // ---- Conversions ----
+
+    // `h` as a value of type `want`.
+    to(h: HE, want: Type): HE {
+        if h.ty == want || h.ty == Hir.Never { ret h; }
+        if h.ty == Hir.Int && want == Hir.Num {
+            jmp h.k {
+                .Int(v) => { ret node(Hir.Num, h.pos, HK.Num(num(v))); }
+                _ => { ret node(Hir.Num, h.pos, HK.ToNum(h)); }
+            }
+        }
+        if h.ty == Hir.Int && want == Hir.U8 { ret h; }
+        if is_open(h.ty) && family(h.ty) == family(want) {
+            jmp h.k {
+                .Empty => { ret node(want, h.pos, HK.Empty); }
+                _ => {}
+            }
+            if |v| slf.open_var(h) { slf.learn(v, want); ret dead(); }
+        }
+        if fits(h.ty, want) {
+            jmp want.k {
+                .Opt(x) => {
+                    if h.ty == Hir.Nul { ret node(want, h.pos, HK.Nul); }
+                    ret node(want, h.pos, HK.Some(slf.to(h, x)));
+                }
+                .Fun(ps, r) => { ret slf.boxed(h, want, ps, r); }
+                .List => { ret node(want, h.pos, HK.Seq([], h)); }
+                _ => {}
+            }
+        }
+        slf.fail(h.pos & 0xFFFFFFFF, "expected `{want.name}`, but this is `{h.ty.name}`{slf.hint(h.ty, want)}", slf.goal(want));
+    }
+    // The function `h` as a value of the type `want`, see HK.CallRef.
+    boxed(h: HE, want: Type, ps: []Type, r: Type): HE {
+        let pos = h.pos & 0xFFFFFFFF;
+        let lit_ = lit(h.ty) != nul;
+        let i = slf.inst_for(h.ty, want, ps, r, pos);
+        if slf.stopped() { ret dead(); }
+        let key = "{i.key} as {want.id}";
+        let box = slf.types.get("box {lit_ ? h.ty.id : 0}") ?? {
+            // Marked as changing, so that it always is an object.
+            let s = StuT { n: "fun", d: Ast.StuD { pos: i.d.pos, n: "fun", m: i.d.m }, mut: tru, fields: [Hir.FieldT { "code", Hir.Int, nul }] };
+            if lit_ { s.fields.push(Hir.FieldT { "env", h.ty, nul }); }
+            slf.intern("box {lit_ ? h.ty.id : 0}", "fun", TyKind.Stu(s))
+        };
+        let f = slf.codes.get(key) ?? {
+            let f = Fn { id: slf.id(), n: Hir.Way, ret_: r, pos: i.f.pos };
+            slf.codes[key] = f;
+            let hs: []HE;
+            f.ps.push(Var { id: slf.id(), ty: box, con_: tru });
+            if lit_ { hs.push(node(h.ty, h.pos, HK.Field(node(box, h.pos, HK.Var(f.ps[0])), 1))); }
+            lop |p| ps {
+                let v = Var { id: slf.id(), ty: p, con_: tru };
+                f.ps.push(v);
+                hs.push(node(p, h.pos, HK.Var(v)));
+            }
+            let c = slf.invoke(i, hs, h.pos);
+            f.body = r != Hir.Void && c.ty != Hir.Never ? node(Hir.Never, h.pos, HK.Ret(slf.to(c, r))) : node(c.ty == Hir.Never ? c.ty : Hir.Void, h.pos, HK.Seq([c], nul));
+            slf.prog().fns.push(f);
+            f
+        };
+        let vals = [node(Hir.Int, h.pos, HK.FunRef(f))];
+        if lit_ { vals.push(h); }
+        let made = node(want, h.pos, HK.Seq([], node(box, h.pos, HK.New(vals))));
+        if lit_ { ret made; }
+        // One object is enough for all uses of a function that keeps nothing.
+        let v = slf.boxes.get(key) ?? {
+            let v = Var { id: slf.id(), n: i.f.n, ty: want, k: VarKind.Global, con_: tru, fixed: tru };
+            slf.boxes[key] = v;
+            slf.prog().globals.push(v);
+            slf.prog().init.push(node(Hir.Void, h.pos, HK.Set(v, made)));
+            v
+        };
+        ret node(want, h.pos, HK.Var(v));
+    }
+    // Each branch may give a function of its own.
+    as_fun(h: HE, want: ?Type): HE {
+        let is_fun = is_fun(h.ty) && want != nul && jmp slf.inner(want!).k { .Fun => tru, _ => fls };
+        ret is_fun ? slf.to(h, slf.inner(want!)) : h;
+    }
+    // The version of the function of type `t` that can stand for `want`.
+    inst_for(t: Type, want: Type, ps: []Type, r: Type, pos: int): Inst {
+        let d = lit(t) ?? jmp t.k { .Item(d) => d, _ => slf.fail(pos, "expected `{want.name}`, but this is `{t.name}`") };
+        if d.ps.len != ps.len { slf.fail(pos, "`{want.name}` passes {ps.len} argument{ps.len == 1 ? "" : "s"}, but `{t.name}` takes {d.ps.len}"); }
+        let o = Open { m: d.m, names: d.types };
+        if d.types.len > 0 {
+            lop |p, i| d.ps { if |x| p.ty { slf.match(o, x, ps[i], pos); } }
+            if d.ret_ != nul && r != Hir.Void { slf.match(o, d.ret_!, r, pos); }
+            lop |n| d.types { if !o.to.has(n) { slf.fail(pos, "what `{n}` is in `{d.n}` is not clear here"); } }
+        }
+        let i = slf.inst(d, lit(t) == nul ? nul : t, slf.open_types(d, ps, o.to, pos), d.types.map(fun(n) => o.to[n]));
+        if !slf.stopped() && r != Hir.Void && !fits(i.f.ret_, r) { slf.fail(pos, "`{t.name}` returns `{i.f.ret_.name}`, but `{want.name}` is wanted"); }
+        ret i;
+    }
+    // A function for C code, which knows nothing of objects.
+    code_of(e: Ex, want: Type): HE {
+        let h = slf.value(e, nul);
+        let ok = jmp h.ty.k { .Item => tru, _ => h.ty == Hir.Never };
+        if !ok { slf.fail(e.pos, "C code takes the name of a function, not `{h.ty.name}`"); }
+        ret jmp want.k { .Fun(ps, r) => h.ty == Hir.Never ? h : node(want, h.pos, HK.FunRef(slf.inst_for(h.ty, want, ps, r, e.pos).f)), _ => h };
+    }
+    // The variable behind `h`, whose type is still to be found out.
+    open_var(h: HE): ?Var {
+        lop |v| slf.cx.locals {
+            if v.wide == "" { skp; }
+            jmp h.k {
+                .Var(x) => { if x == v { ret v; } }
+                .Field(o, f) => { jmp o.k { .Var(x) => { if v.env != nul && v.env! == x && v.at == f { ret v; } } _ => {} } }
+                _ => {}
+            }
+        }
+        ret nul;
+    }
+    learn(v: Var, ty: Type) {
+        slf.lets[v.wide] = ty;
+        if v.env == nul { slf.again_fn = tru; } el { slf.again = tru; }
+    }
+    // The types for the parameters of `d` that have none written down.
+    open_types(d: FunD, ps: []Type, binds: {str: Type}, pos: int): []Type {
+        let tys: []Type;
+        lop |p, i| d.ps {
+            if |t| p.ty {
+                let ty = slf.type_with(d.m, nul, binds, t);
+                if !fits(ps[i], ty) { slf.fail(pos, "parameter `{p.n}` of `{d.n}` is `{ty.name}`, not `{ps[i].name}`"); }
+            } el { tys.push(ps[i]); }
+        }
+        ret tys;
+    }
+    hint(from: Type, want: Type): str {
+        jmp from.k {
+            .Opt(x) => { if fits(x, want) { ret ", which may be `nul`: add `?? fallback`, or `!` if it never is"; } }
+            .Void => { ret ""; }
+            _ => {}
+        }
+        if from == Hir.Num && want == Hir.Int { ret "; `int(x)` drops the fraction, and `~/` divides whole numbers"; }
+        if want == Hir.Str { ret "; write \"\{x\}\" or `str(x)`"; }
+        if want == Hir.Bool && is_numeric(from) { ret "; compare it, as in `x != 0`"; }
+        if want == Hir.Bool && from == Hir.Str { ret "; compare it, as in `s != \"\"`"; }
+        if from == Hir.Str && want == Hir.Int { ret "; `s.int()` reads a number from text"; }
+        if from == Hir.Str && want == Hir.Num { ret "; `s.num()` reads a number from text"; }
+        if from == Hir.Nul { ret "; only `?{want.name}` can be `nul`"; }
+        ret "";
+    }
+    need(e: Ex, want: Type): HE => slf.to(slf.value(e, want), want);
+    // A condition.
+    test(e: Ex): HE => slf.need(e, Hir.Bool);
+
+    // ---- Variables ----
+
+    var(n: str, ty: Type): Var => Var { id: slf.id(), n: n, ty: ty, k: VarKind.Local, region: slf.cx.mems.len };
+    local(n: str, ty: Type): Var {
+        let v = slf.var(n, ty);
+        slf.cx.locals.push(v);
+        ret v;
+    }
+    get(v: Var, pos: int): HE {
+        if |e| v.env { ret node(v.ty, pos, v.at < 0 ? HK.Int(0) : HK.Field(node(e.ty, pos, HK.Var(e)), v.at)); }
+        ret v.known ?? node(v.ty, pos, HK.Var(v));
+    }
+    // Stores `h` in a fresh variable, so that it can be used twice.
+    hold(h: HE, sts: []HE): HE {
+        if simple(h) { ret h; }
+        ret slf.keep(h, sts);
+    }
+    // The same, but also for a variable that may change meanwhile.
+    keep(h: HE, sts: []HE): HE {
+        let still = is_const(h) || jmp h.k { .Var(v) => v.con_, _ => fls };
+        if still { ret h; }
+        let v = slf.var("t", h.ty);
+        v.con_ = tru;
+        sts.push(node(Hir.Void, h.pos, HK.Let(v, h)));
+        ret node(h.ty, h.pos, HK.Var(v));
+    }
+    set(v: Var, h: HE, pos: int): HE {
+        let e = h;
+        if v.wide != "" && v.ty == Hir.Int && e.ty == Hir.Num {
+            slf.wide[v.wide] = tru;
+            if v.k == VarKind.Local && !v.wide.starts("param") { slf.again_fn = tru; } el { slf.again = tru; }
+            ret dead();
+        }
+        if is_open(v.ty) && !is_open(e.ty) && v.wide != "" && family(v.ty) == family(e.ty) { slf.learn(v, e.ty); ret dead(); }
+        slf.for_var = v;
+        e = slf.to(e, v.ty);
+        slf.for_var = nul;
+        v.assigned = tru;
+        if v.k == VarKind.Local && Hir.is_ref(v.ty) {
+            lop |i| v.region..slf.cx.mems.len {
+                let roots = slf.cx.mems[i].roots;
+                let seen = fls;
+                lop |r| roots { if r == v { seen = tru; } }
+                if !seen { roots.push(v); }
+            }
+        }
+        ret slf.node(Hir.Void, pos, HK.Set(v, e));
+    }
+
+    global(d: Ast.VarD): Var {
+        let key = "{d.m.id}:{d.pos}";
+        if |g| slf.globals.get(key) {
+            if g.running { Lex.fail(d.m.src, d.pos, "the value of `{d.n}` depends on itself"); }
+            ret g.v;
+        }
+        let g = GlobalV { v: Var { id: slf.id(), n: d.n, ty: Hir.Void, k: d.ext_ ? VarKind.Input : VarKind.Global, con_: d.con_, own: d.own }, running: tru };
+        slf.globals[key] = g;
+        let v = g.v;
+        let saved = slf.enter(d.m);
+        let floor = slf.floor;
+        let again_fn = slf.again_fn;
+        slf.floor = slf.depth;
+        let at = slf.save();
+        if !try_global(do_global, slf, g, d) { slf.recover(at); v.ty = Hir.Never; }
+        g.running = fls;
+        slf.floor = floor;
+        slf.again_fn = again_fn;
+        slf.cx = saved;
+        ret v;
+    }
+    global_value(g: GlobalV, d: Ast.VarD) {
+        let v = g.v;
+        let key = "{d.m.id}:{d.pos}";
+        if |t| d.ty { v.ty = slf.type(t); }
+        if d.ext_ {
+            if !plain(v.ty) { slf.fail(d.pos, "a host can only give `int`, `num`, `bool` or `str`, not `{v.ty.name}`"); }
+            slf.prog().globals.push(v);
+            // Nobody gives it a value without a host.
+            if !slf.host { slf.prog().init.push(slf.node(Hir.Void, d.pos, HK.Set(v, slf.zero(v.ty, d.pos)))); }
+        }
+        el {
+            let h = d.init == nul ? slf.zero(v.ty, d.pos) : slf.value(d.init!, d.ty == nul ? nul : v.ty);
+            if d.ty != nul { h = slf.to(h, v.ty); }
+            lf h.ty == Hir.Nul { slf.fail(d.pos, "`{d.n}` needs a type, as in `{d.n}: ?str`"); }
+            if d.ty == nul && !d.con_ && is_const(h) && h.ty == Hir.Int {
+                v.wide = "global {key}";
+                if slf.wide.has(v.wide) { h = slf.to(h, Hir.Num); }
+            }
+            v.ty = h.ty;
+            if d.con_ && is_const(h) { v.known = h; }
+            el {
+                slf.prog().globals.push(v);
+                slf.prog().init.push(slf.node(Hir.Void, d.pos, HK.Set(v, h)));
+            }
+        }
+    }
+
+    // What a variable or field of this type holds when nothing is given.
+    zero(ty: Type, pos: int): HE {
+        slf.alias += 1;
+        if slf.alias > 40 { slf.fail(pos, "`{ty.name}` contains itself, so it has no empty value; make the inner one optional: `?{ty.name}`"); }
+        let k = jmp ty.k {
+            .Int | .U8 => HK.Int(0),
+            .Num => HK.Num(0.0),
+            .Bool => HK.Bool(fls),
+            .Str => HK.Str(""),
+            .Opt => HK.Nul,
+            .List | .Map => HK.Empty,
+            .Array(n, e) => slf.fill(n, e, pos),
+            .Stu(s) => {
+                let vals: []HE;
+                lop |f, i| s.fields { vals.push(slf.field_default(s, i, pos)); }
+                HK.New(vals)
+            }
+            .Enm(d) => {
+                if d.sum { slf.fail(pos, "a `{ty.name}` has no empty value; give one"); }
+                HK.Int(d.vars[0].val)
+            }
+            .Never => HK.Nul,
+            .Void | .Nul | .Fun | .Item => { slf.fail(pos, "a `{ty.name}` has no empty value; give one"); }
+        };
+        slf.alias -= 1;
+        ret slf.node(ty, pos, k);
+    }
+    fill(n: int, e: Type, pos: int): HK {
+        let total = n;
+        let inner = e;
+        lop {
+            jmp inner.k { .Array(m, x) => { total *= m; inner = x; } _ => { out; } }
+        }
+        ret HK.Fill(total, slf.zero(inner, pos));
+    }
+    field_default(s: StuT, i: int, pos: int): HE {
+        let f = s.fields[i];
+        let init = f.init ?? ret slf.zero(f.ty, pos);
+        slf.called(pos);
+        let saved = slf.enter(s.d.m);
+        lop |n, k| s.d.types { slf.cx.binds[n] = s.args[k]; }
+        let h = slf.need(init, f.ty);
+        slf.cx = saved;
+        ret h;
+    }
+
+    // ---- Functions ----
+
+    // `types`: what the names in `d.types` stand for.
+    inst(d: FunD, recv: ?Type, tys: []Type, types: []Type): Inst {
+        let key = "{d.m.id}:{d.pos}:{d.n}{slf.ids(types)}";
+        if |r| recv { key += "/{r.id}"; }
+        lop |t| tys { key += ",{t.id}"; }
+        if |i| slf.insts.get(key) {
+            if i.running {
+                if i.depth <= slf.floor { slf.fail_at(d.m, d.pos, "`{d.n}` runs while a global that it needs is still being set up"); }
+                i.early = tru;
+            }
+            ret i;
+        }
+        let f = Fn { id: slf.id(), n: d.recv == "" ? d.n : "{d.recv}.{d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: d.m.src.id << 32 | d.pos };
+        f.host = d.ext_ && slf.host && !d.m.src.path.starts("std.");
+        let i = Inst { f: f, d: d, recv: recv, key: key, running: tru };
+        let binds = slf.binds_of(recv);
+        if types.len > 0 {
+            // Those of the receiver belong to all of its methods.
+            let more: {str: Type};
+            lop |n, t| binds { more[n] = t; }
+            lop |n, k| d.types { more[n] = types[k]; }
+            binds = more;
+        }
+        slf.insts[key] = i;
+        slf.prog().fns.push(f);
+        slf.depth += 1;
+        if slf.depth > 1000 { slf.fail_at(d.m, d.pos, "`{d.n}` calls itself with ever new types"); }
+        i.depth = slf.depth;
+        let saved = slf.cx;
+        lop {
+            slf.again_fn = fls;
+            slf.cx = Ctx { m: d.m, recv: recv, binds: binds, inst: i, user: saved.user, call: saved.call };
+            let at = slf.save();
+            if !try_body(do_body, slf, i, tys) {
+                slf.recover(at);
+                if !i.known { f.ret_ = Hir.Never; i.known = tru; }
+            }
+            if !slf.again_fn || slf.again { out; }
+        }
+        slf.cx = saved;
+        slf.depth -= 1;
+        i.running = fls;
+        ret i;
+    }
+    fail_at(m: Module, pos: int, what: str): ! { Lex.fail(m.src, pos, what); }
+
+    body(i: Inst, tys: []Type) {
+        let d = i.d;
+        let cx = slf.cx;
+        let f = i.f;
+        f.ps = [];
+        slf.cx.locals.append(d.seen);
+        if |r| i.recv {
+            jmp r.k {
+                .Stu(s) => {
+                    if s.lit != nul {
+                        let e = slf.var("", r);
+                        e.con_ = tru;
+                        f.ps.push(e);
+                        lop |c| s.caps {
+                            let v = slf.local(c.n, c.ty);
+                            v.con_ = tru;
+                            v.env = e;
+                            v.at = c.at;
+                            v.wide = c.wide;
+                            // Below 0, so that nobody warns about the copy.
+                            v.pos = c.pos > 0 ? -c.pos : c.pos;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if d.slf_ {
+                let v = slf.local("slf", r);
+                v.con_ = tru;
+                f.ps.push(v);
+            }
+        }
+        let open = 0;
+        lop |p| d.ps {
+            lop |q| f.ps { if q.n == p.n { slf.fail(p.pos, "parameter `{p.n}` is declared twice"); } }
+            let v = slf.local(p.n, Hir.Void);
+            v.con_ = p.con_;
+            if |t| p.ty { v.ty = slf.type(t); }
+            el {
+                v.ty = tys[open];
+                open += 1;
+                if v.ty == Hir.Int {
+                    v.wide = "param {i.key} {open}";
+                    if slf.wide.has(v.wide) { v.ty = Hir.Num; }
+                }
+            }
+            f.ps.push(v);
+        }
+        if |t| d.ret_ { cx.ret_ = slf.type(t); cx.fixed = tru; }
+        lf d.ext_ || !gives(d) { cx.ret_ = Hir.Void; cx.fixed = tru; }
+        lf slf.rets.has(i.key) { cx.ret_ = slf.rets[i.key]; }
+        if |r| cx.ret_ { f.ret_ = r; i.known = tru; }
+        if d.ext_ { ret; }
+        if |e| d.arrow {
+            let h = slf.expr(e, cx.ret_);
+            f.body = h.ty == Hir.Void && (!cx.fixed || cx.ret_! == Hir.Void) ? h : slf.ret_he(h, e.pos);
+            ret;
+        }
+        let b = d.body!;
+        // A function declared to return nothing ignores the last value.
+        let none = cx.fixed && cx.ret_! == Hir.Void;
+        let h = slf.block(b, none ? Hir.Void : cx.ret_);
+        if h.ty != Hir.Void && h.ty != Hir.Never && !none { h = slf.ret_he(h, b.tail!.pos); }
+        lf h.ty != Hir.Never && !slf.stopped() {
+            if |r| cx.ret_ {
+                if r != Hir.Void { slf.fail(b.end, r == Hir.Never ? "`{d.n}` never returns, but its end can be reached" : "`{d.n}` returns `{r.name}`, but can reach its end without `ret`"); }
+            }
+        }
+        f.body = h;
+    }
+
+    // What the `fin`s from number `from` on do, the last one first.
+    fins(from: int): []HE {
+        let cx = slf.cx;
+        let list: []HE;
+        if cx.fins.len <= from { ret list; }
+        let was = slf.save();
+        let i = cx.fins.len;
+        lop i > from && !slf.stopped() {
+            i -= 1;
+            let f = was.fins[i];
+            // It sees what was there when it was written.
+            cx.fins = was.fins[0..i];
+            cx.locals = was.vars[0..f.locals];
+            cx.loops = [];
+            cx.in_fin = tru;
+            list.push(slf.expr(f.e, Hir.Void));
+        }
+        cx.fins = was.fins;
+        cx.locals = was.vars;
+        cx.loops = was.laps;
+        cx.in_fin = was.in_fin;
+        ret list;
+    }
+    // `h` goes out of blocks: first their `fin`s from number `from` on.
+    leaving(h: HE, from: int): HE {
+        if slf.cx.fins.len <= from || slf.stopped() { ret h; }
+        let sts: []HE;
+        jmp h.k {
+            .Ret(e) => { if e != nul { h = node(h.ty, h.pos, HK.Ret(slf.keep(e!, sts))); } }
+            _ => {}
+        }
+        sts.append(slf.fins(from));
+        if slf.stopped() { ret dead(); }
+        sts.push(h);
+        ret node(Hir.Never, h.pos, HK.Seq(sts, nul));
+    }
+    // Return `h` from the current function.
+    ret_he(h: HE, pos: int): HE {
+        let cx = slf.cx;
+        if slf.stopped() || h.ty == Hir.Never { ret h; }
+        let i = cx.inst ?? {
+            if h.ty == Hir.Void { ret slf.node(Hir.Never, pos, HK.Ret(nul)); }
+            slf.fail(pos, "the main program returns nothing; `ret;` ends it")
+        };
+        if cx.fixed { ret slf.node(Hir.Never, pos, HK.Ret(cx.ret_! == Hir.Void && h.ty == Hir.Void ? nul : slf.to(h, cx.ret_!))); }
+        let ty = h.ty;
+        if |old| cx.ret_ {
+            ty = unify(old, h.ty) ?? (h.ty == Hir.Nul && old != Hir.Void ? slf.opt_of(old) : old == Hir.Nul && h.ty != Hir.Void ? slf.opt_of(h.ty)
+                : slf.fail(pos, "this returns `{h.ty.name}`, but an earlier `ret` in `{i.d.n}` returns `{old.name}`{two_funs(old, h.ty)}"));
+            if ty != old && old != Hir.Nul || ty != old && i.early {
+                slf.rets[i.key] = ty;
+                if i.early { slf.again = tru; } el { slf.again_fn = tru; }
+                ret dead();
+            }
+        }
+        cx.ret_ = ty;
+        i.f.ret_ = ty;
+        i.known = tru;
+        ret slf.node(Hir.Never, pos, HK.Ret(ty == Hir.Void ? nul : slf.to(h, ty)));
+    }
+
+    // One argument for each parameter: names say which one they are for, and
+    // what is left out comes from the parameter.
+    arrange(d: FunD, args: []Ex, pos: int): []Ex {
+        if slf.host && d.ext_ && d.n.starts("tsk_") { slf.fail(pos, "a script in a host has no tasks"); }
+        let named = args.any(fun(a) => jmp a.k { .Named => tru, _ => fls });
+        if args.len == d.ps.len && !named { ret args; }
+        let to: []?Ex;
+        to.resize(d.ps.len, nul);
+        let plain = 0;
+        lop |a, i| args {
+            jmp a.k {
+                .Named(n, e) => {
+                    let at = -1;
+                    lop |p, k| d.ps { if p.n == n { at = k; } }
+                    if at < 0 { slf.fail(a.pos, "`{d.n}` has no parameter `{n}`; it takes {d.ps.map(fun(p) => "`{p.n}`").join(", ")}", slf.made(d)); }
+                    if to[at] != nul { slf.fail(a.pos, "`{n}` is there twice"); }
+                    to[at] = e;
+                }
+                _ => {
+                    if plain < i { slf.fail(a.pos, "arguments without a name come before those with one"); }
+                    if i < to.len { to[i] = a; }
+                    plain += 1;
+                }
+            }
+        }
+        let least = d.ps.count(fun(p) => p.init == nul);
+        if plain > to.len || !named && plain < least {
+            slf.fail(pos, "`{d.n}` takes {least < to.len ? "{least} {least + 1 == to.len ? "or" : "to"} " : ""}{to.len} argument{to.len == 1 ? "" : "s"}, but gets {args.len}", slf.made(d));
+        }
+        let all: []Ex;
+        lop |p, i| d.ps { all.push(to[i] ?? Ex { pos, ExK.Own(p.init ?? slf.fail(pos, "`{d.n}` needs `{p.n}`", slf.made(d)), d.m) }); }
+        ret all;
+    }
+    // A call of something with type names that may still have to be found out.
+    call_open(d: FunD, recv: ?HE, o: Open, args: []Ex, want: ?Type, pos: int): HE {
+        args = slf.arrange(d, args, pos);
+        let what = d.types.len > 0 ? d.n : gen_name(o.gen);
+        let hs = slf.solve(o, d.ps.map(fun(p) => p.ty), args, d.ret_, want, what, pos);
+        if |h| slf.never(hs) { ret h; }
+        let tys: []Type;
+        lop |p, i| d.ps {
+            if p.ty != nul { skp; }
+            if hs[i].ty == Hir.Nul { slf.fail(args[i].pos, "`{p.n}` has no type here; give the parameter one"); }
+            tys.push(hs[i].ty);
+        }
+        let all: []HE;
+        if |r| recv { all.push(r); }
+        all.append(hs);
+        slf.called(pos);
+        ret slf.invoke(slf.inst(d, slf.open_recv(o), tys, d.types.map(fun(n) => o.to[n])), all, pos);
+    }
+    open(d: FunD, rt: ?Type): Open {
+        let to: {str: Type};
+        lop |n, t| slf.binds_of(rt) { to[n] = t; }
+        ret Open { m: d.m, names: d.types, to: to, recv: rt };
+    }
+    // `rt` is the type a method belongs to, also when it is called without a value.
+    call(d: FunD, recv: ?HE, rt: ?Type, args: []Ex, want: ?Type, pos: int): HE {
+        if d.types.len > 0 { ret slf.call_open(d, recv, slf.open(d, rt), args, want, pos); }
+        args = slf.arrange(d, args, pos);
+        let hs: []HE;
+        let tys: []Type;
+        if |r| recv { hs.push(r); }
+        lop |p, i| d.ps {
+            if |t| p.ty {
+                let want = slf.type_in(d.m, rt, t);
+                let code = d.ext_ && jmp want.k { .Fun => tru, _ => fls };
+                if code { hs.push(slf.code_of(args[i], want)); skp; }
+                let h = slf.value(args[i], want);
+                slf.for_par = p;
+                slf.for_fun = d;
+                hs.push(slf.to(h, want));
+                slf.for_par = nul;
+            }
+            el {
+                let h = slf.value(args[i], nul);
+                if h.ty == Hir.Nul { slf.fail(args[i].pos, "`{p.n}` has no type here; give the parameter one"); }
+                hs.push(h);
+                tys.push(h.ty);
+            }
+        }
+        if |h| slf.never(hs) { ret h; }
+        lop |h| hs { if h.ty == slf.unsure() { ret node(Hir.Never, h.pos, HK.Nul); } }
+        slf.called(pos);
+        ret slf.invoke(slf.inst(d, rt, tys, []), hs, pos);
+    }
+    invoke(i: Inst, hs: []HE, pos: int): HE {
+        if slf.stopped() { ret dead(); }
+        lop |p, k| i.f.ps { hs[k] = slf.to(hs[k], p.ty); }
+        if !i.known {
+            if i.running {
+                // Fine as a statement, where nobody wants the value.
+                let h = slf.node(Hir.Void, pos, HK.Call(i.f, hs));
+                slf.vague = h;
+                ret h;
+            }
+            i.f.ret_ = Hir.Void;
+        }
+        ret slf.node(i.f.ret_, pos, HK.Call(i.f, hs));
+    }
+    // An operand that never finishes takes its parent along.
+    never(hs: []HE): ?HE {
+        if slf.stopped() { ret dead(); }
+        lop |h| hs { if h.ty == Hir.Never { ret node(Hir.Never, h.pos, HK.Seq(hs, nul)); } }
+        ret nul;
+    }
+
+    // ---- Blocks and statements ----
+
+    block(b: Ast.Block, want: ?Type): HE {
+        let mark = slf.cx.locals.len;
+        let fins = slf.cx.fins.len;
+        let sts: []HE;
+        let ends = fls;
+        slf.cx.deep += 1;
+        lop |s| b.sts {
+            if slf.stopped() { out; }
+            let at = slf.save();
+            if !try_stmt(do_stmt, slf, s, sts) {
+                slf.recover(at);
+                sts.push(dead());
+                // Whatever uses the variable is not wrong because of that.
+                jmp s.k { .Let(n) => { slf.local(n, Hir.Never); } .Lets(names) => { lop |n| names { slf.local(n.n, Hir.Never); } } _ => {} }
+            }
+            if sts.last().ty == Hir.Never {
+                ends = tru;
+                jmp s.k { .Let(n) => { if slf.cx.locals.len == at.locals { slf.local(n, Hir.Never); } } _ => {} }
+            }
+        }
+        let val: ?HE;
+        if |t| b.tail {
+            let h = slf.expr(t, want);
+            slf.used(h);
+            if want == nul || want! != Hir.Void || h.ty == Hir.Never { val = h; } el { sts.push(slf.echo(h)); }
+        }
+        if slf.cx.fins.len > fins {
+            if !ends && (val == nul || val!.ty != Hir.Never) {
+                if val != nul && val!.ty != Hir.Void && !slf.stopped() { val = slf.keep(val!, sts); }
+                sts.append(slf.fins(fins));
+            }
+            slf.cx.fins.cut(fins);
+        }
+        slf.cx.deep -= 1;
+        lop |i| mark..slf.cx.locals.len {
+            let v = slf.cx.locals[i];
+            if v.pos > 0 && !v.used && v.n[0] != '_' && !slf.stopped() {
+                // Past the word `let`.
+                let src = slf.cx.m.src;
+                let at = v.pos + 3;
+                lop src.text[at] <= ' ' { at += 1; }
+                Lex.note(src, at, "`{v.n}` is never used; a name that starts with `_` may be", tru);
+            }
+        }
+        slf.cx.locals.cut(mark);
+        if slf.stopped() { ret dead(); }
+        if ends {
+            if |v| val { sts.push(v); }
+            ret slf.node(Hir.Never, b.pos, HK.Seq(sts, nul));
+        }
+        if |v| val {
+            if v.ty != Hir.Void { ret v.ty == Hir.Never && sts.len == 0 ? v : node(v.ty, v.pos, HK.Seq(sts, v)); }
+            sts.push(v);
+        }
+        ret slf.node(Hir.Void, b.pos, HK.Seq(sts, nul));
+    }
+    // Whether this is the outermost level of a line in the REPL.
+    entry(): bool => slf.session != nul && slf.cx.inst == nul && slf.cx.deep == 1;
+    // Shows the last value of such a line.
+    echo(h: HE): HE {
+        if !slf.entry() || h.ty == Hir.Void || slf.stopped() { ret h; }
+        let parts: []FmtPart;
+        jmp h.ty.k {
+            .Str => { parts.push(slf.text("\"")); parts.push(FmtPart { h, nul }); parts.push(slf.text("\"")); }
+            .Item | .Fun => { parts.push(slf.text("a function")); }
+            .Nul => { parts.push(slf.text("nul")); }
+            _ => { if lit(h.ty) == nul { slf.show(h, nul, parts); } el { parts.push(slf.text("a function")); } }
+        }
+        let f = Fn { id: slf.id(), n: "j_echo", ext_: tru, ret_: Hir.Void };
+        ret node(Hir.Void, h.pos, HK.Call(f, [node(Hir.Str, h.pos, HK.Fmt(parts)), node(Hir.Str, h.pos, HK.Str(h.ty.name))]));
+    }
+    used(h: HE) {
+        jmp h.k { .Row => { slf.fail(h.pos & 0xFFFFFFFF, "a row of an array is not a value; index it too"); } _ => {} }
+    }
+
+    stmt(s: Ast.St): HE {
+        let pos = s.pos;
+        jmp s.k {
+            .Expr(e) => {
+                let h = jmp e.k { .Asy(x) => slf.start(x, fls, pos), _ => slf.expr(e, Hir.Void) };
+                jmp h.k {
+                    .Bin(op) => { if op == Tok.EqEq { slf.fail(pos, "this compares and drops the result; `=` assigns"); } }
+                    _ => {}
+                }
+                ret h;
+            }
+            .Fin(e) => {
+                // A mistake in it is told here, also when nothing gets to its end.
+                slf.cx.fins.push(FinC { e, slf.cx.locals.len });
+                ret slf.node(Hir.Void, pos, HK.Seq([], nul));
+            }
+            .Lets(names, con_, init) => {
+                let h = slf.value(init, nul);
+                if |x| slf.never([h]) { ret x; }
+                let fs = jmp h.ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
+                if fs.len == 0 { slf.fail(init.pos, "`{h.ty.name}` has no parts that could be named one by one"); }
+                if fs.len != names.len { slf.fail(init.pos, "`{h.ty.name}` has {fs.len} parts, but there are {names.len} names for them"); }
+                let sts: []HE;
+                let x = slf.keep(h, sts);
+                lop |n, i| names {
+                    if n.n == "_" { skp; }
+                    let v = slf.local(n.n, fs[i].ty);
+                    v.con_ = con_;
+                    // Where the word `let` would be.
+                    v.pos = n.pos - 3;
+                    sts.push(slf.begin(v, node(v.ty, pos, HK.Field(x, i)), pos));
+                }
+                ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+            }
+            .Let(n, con_, t, init) => {
+                let ty = t == nul ? nul : slf.type(t!);
+                if init == nul && ty == nul { slf.fail(pos, "`{n}` needs a type or a value: `let {n}: int;`"); }
+                let h = init == nul ? slf.zero(ty!, pos) : slf.is_map(init!) && ty == nul ? slf.node(slf.map_of(Hir.Never, Hir.Never), pos, HK.Empty) : slf.value(init!, ty);
+                if slf.stopped() { ret dead(); }
+                if ty != nul { h = slf.to(h, ty!); }
+                if h.ty == Hir.Never { ret h; }
+                if h.ty == Hir.Nul { slf.fail(pos, "`{n}` needs a type to start as `nul`: `let {n}: ?str;`"); }
+                let v = slf.var(n, h.ty);
+                v.con_ = con_;
+                v.pos = pos + 1;
+                if is_open(h.ty) {
+                    v.wide = "{slf.key()} {pos}";
+                    if |known| slf.lets.get(v.wide) { v.ty = known; h = slf.to(h, known); }
+                }
+                if con_ && is_const(h) { v.known = h; }
+                if !con_ && ty == nul && h.ty == Hir.Int && is_const(h) {
+                    v.wide = "{slf.key()} {pos}";
+                    if slf.wide.has(v.wide) { h = slf.to(h, Hir.Num); v.ty = Hir.Num; }
+                }
+                slf.cx.locals.push(v);
+                ret slf.begin(v, h, pos);
+            }
+            .Sta(d) => {
+                let v = slf.global(d);
+                // The name is only visible from here on.
+                slf.cx.locals.push(v);
+                ret slf.node(Hir.Void, pos, HK.Seq([], nul));
+            }
+            .Assign(op, l, r) => { ret slf.assign(op, l, r, pos); }
+            .Lop(l) => { ret slf.loop(l, pos); }
+            .Asr(e, msg, text) => { ret slf.assertion(e, msg, text, pos); }
+        }
+    }
+    // Gives a new variable its first value. Those of the program itself stay for
+    // the next lines of a session.
+    begin(v: Var, h: HE, pos: int): HE {
+        if !slf.entry() { ret slf.node(Hir.Void, pos, HK.Let(v, h)); }
+        v.k = VarKind.Global;
+        v.pos = 0;
+        slf.session!.fresh[v.n] = v;
+        slf.prog().globals.push(v);
+        ret slf.node(Hir.Void, pos, HK.Set(v, h));
+    }
+    is_map(e: Ex): bool => jmp e.k { .Do(b) => b.sts.len == 0 && b.tail == nul, _ => fls };
+    key(): str => slf.cx.inst == nul ? "main{slf.cx.lap}" : "{slf.cx.inst!.key}{slf.cx.lap}";
+
+    assertion(e: Ex, msg: ?Ex, text: str, pos: int): HE {
+        let sts: []HE;
+        let parts: []FmtPart;
+        let c = jmp e.k {
+            .Bin(op, l, r) => {
+                // Show both sides of a failed comparison.
+                let l_nul = jmp l.k { .Nul => tru, _ => fls };
+                let r_nul = jmp r.k { .Nul => tru, _ => fls };
+                jmp op {
+                    .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge => {
+                        let pair = slf.operands(op, l, r);
+                        if |h| slf.never(pair) { ret h; }
+                        let a = slf.hold(pair[0], sts);
+                        let b = slf.hold(pair[1], sts);
+                        if !l_nul && !r_nul && slf.can_show(a.ty) && slf.can_show(b.ty) {
+                            parts.push(slf.text(" ("));
+                            slf.show(a, nul, parts);
+                            parts.push(slf.text(" {op} "));
+                            slf.show(b, nul, parts);
+                            parts.push(slf.text(" is false)"));
+                        }
+                        slf.binary(op, a, b, e.pos)
+                    }
+                    _ => slf.test(e),
+                }
+            }
+            _ => slf.test(e),
+        };
+        if slf.stopped() { ret dead(); }
+        let all: []FmtPart;
+        if |m| msg {
+            slf.show(slf.value(m, Hir.Str), nul, all);
+        } el {
+            all.push(slf.text("assertion failed: {text}"));
+            all.append(parts);
+        }
+        let fail_ = slf.node(Hir.Never, pos, HK.Trap(slf.node(Hir.Str, pos, HK.Fmt(all))));
+        sts.push(slf.node(Hir.Void, pos, HK.If(node(Hir.Bool, c.pos, HK.Not(c)), fail_, nul)));
+        ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+    }
+    can_show(t: Type): bool => lit(t) == nul && jmp t.k { .Void | .Never | .Fun | .Item | .Nul => fls, _ => tru };
+
+    assign(op: Tok, l: Ex, r: Ex, pos: int): HE {
+        let bin = Parse.compound(op);
+        let sts: []HE;
+        jmp l.k {
+            .Index(x, i) => {
+                let o = slf.expr(x, nul);
+                let ty = o.ty;
+                jmp ty.k {
+                    .Map(kt, vt) => {
+                        if is_open(ty) {
+                            if |v| slf.open_var(o) {
+                                let k = slf.value(i, nul);
+                                let x = slf.value(r, nul);
+                                if |h| slf.never([k, x]) { ret h; }
+                                if is_open(x.ty) { slf.fail(r.pos, "what this {family(x.ty)} holds is not known here; write it down, as in `let m: \{str: []int\};`"); }
+                                slf.learn(v, slf.map_of(k.ty, x.ty));
+                                ret dead();
+                            }
+                        }
+                        let m = slf.hold(o, sts);
+                        let k = slf.to(slf.value(i, kt), kt);
+                        if bin != Tok.Eof { k = slf.hold(k, sts); }
+                        let v = bin == Tok.Eof ? slf.value(r, vt) : slf.binary(bin, slf.node(vt, l.pos, HK.Op(Rt.MapAt, [m, k])), slf.value(r, nul), pos);
+                        if |h| slf.never([m, k, v]) { ret h; }
+                        sts.push(slf.node(Hir.Void, pos, HK.Op(Rt.MapSet, [m, k, slf.to(v, vt)])));
+                        ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+                    }
+                    .Str => { slf.fail(pos, "a `str` never changes; build a `[]u8` and turn it into text with `str(bytes)`"); }
+                    _ => {}
+                }
+                let e = slf.index(o, i, l.pos);
+                jmp e.k {
+                    .Index(eo, ei) => {
+                        let base = bin == Tok.Eof ? eo : slf.hold(eo, sts);
+                        let at = bin == Tok.Eof ? ei : slf.hold(ei, sts);
+                        let v = bin == Tok.Eof ? slf.value(r, e.ty) : slf.binary(bin, node(e.ty, e.pos, HK.Index(base, at)), slf.value(r, nul), pos);
+                        if |h| slf.never([base, at, v]) { ret h; }
+                        sts.push(slf.node(Hir.Void, pos, HK.SetIndex(base, at, slf.to(v, e.ty))));
+                        ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+                    }
+                    .Row => { slf.used(e); }
+                    _ => {}
+                }
+                ret e;
+            }
+            .Dot(x, n) => {
+                let isvar = jmp slf.entity(x) { .Mod => tru, _ => fls };
+                if !isvar {
+                    let o = slf.value(x, nul);
+                    if |h| slf.never([o]) { ret h; }
+                    let f = slf.field(o, n, l.pos);
+                    let ty = jmp o.ty.k { .Stu(s) => { s.mut = tru; s.fields[f].ty } _ => o.ty };
+                    if bin != Tok.Eof { o = slf.hold(o, sts); }
+                    let v = bin == Tok.Eof ? slf.value(r, ty) : slf.binary(bin, slf.node(ty, l.pos, HK.Field(o, f)), slf.value(r, nul), pos);
+                    if |h| slf.never([o, v]) { ret h; }
+                    sts.push(slf.node(Hir.Void, pos, HK.SetField(o, f, slf.to(v, ty))));
+                    ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+                }
+            }
+            .Tuple(items) => {
+                if bin != Tok.Eof { slf.fail(pos, "only `=` works on several at once"); }
+                // All of the right side is there before anything changes.
+                let vals: []HE;
+                jmp r.k {
+                    .Tuple(rs) => {
+                        if rs.len != items.len { slf.fail(r.pos, "there are {items.len} places for {rs.len} values"); }
+                        lop |e| rs { vals.push(slf.value(e, nul)); }
+                    }
+                    _ => {
+                        let h = slf.value(r, nul);
+                        let fs = jmp h.ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
+                        if h.ty != Hir.Never && fs.len != items.len { slf.fail(r.pos, "`{h.ty.name}` cannot be spread over {items.len} places"); }
+                        let x = slf.keep(h, sts);
+                        lop |f, i| fs { vals.push(node(f.ty, r.pos, HK.Field(x, i))); }
+                    }
+                }
+                if |h| slf.never(vals) { ret h; }
+                let mark = slf.cx.locals.len;
+                let all: []Ex;
+                lop |h, i| vals {
+                    if h.ty == Hir.Nul { slf.fail(r.pos, "assign `nul` on its own"); }
+                    let v = slf.local("({slf.id()}", h.ty);
+                    v.con_ = tru;
+                    sts.push(node(Hir.Void, pos, HK.Let(v, h)));
+                    all.push(Ex { r.pos, ExK.Name(v.n) });
+                }
+                lop |x, i| items { sts.push(slf.assign(Tok.Eq, x, all[i], pos)); }
+                slf.cx.locals.cut(mark);
+                ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
+            }
+            .Name => {}
+            _ => { slf.fail(l.pos, "this cannot be assigned to"); }
+        }
+        jmp slf.entity(l) {
+            .Var(v) => {
+                if v.field {
+                    let o = slf.node(v.env!.ty, pos, HK.Var(v.env!));
+                    jmp o.ty.k { .Stu(s) => { s.mut = tru; } _ => {} }
+                    let h = slf.to(bin == Tok.Eof ? slf.value(r, v.ty) : slf.binary(bin, slf.get(v, slf.at(l.pos)), slf.value(r, nul), pos), v.ty);
+                    ret slf.never([h]) ?? slf.node(Hir.Void, pos, HK.SetField(o, v.at, h));
+                }
+                if v.env != nul { slf.fail(l.pos, "this function has a copy of `{v.n}`, so it cannot change it for the code around it; use a `sta`, or a field of a struct", slf.born(v, "`{v.n}` belongs to the code around it")); }
+                if v.con_ { slf.fail(l.pos, "`{v.n}` cannot change{v.k != VarKind.Local ? "; declare it with `sta`" : v.pos > 0 ? "; declare it with `let`" : ""}", slf.born(v, "it is a `con`")); }
+                let h = bin == Tok.Eof ? slf.value(r, v.ty) : slf.binary(bin, slf.get(v, slf.at(l.pos)), slf.value(r, nul), pos);
+                if |x| slf.never([h]) { ret x; }
+                ret slf.set(v, h, pos);
+            }
+            .None => { ret slf.expr(l, nul); }
+            _ => { slf.fail(l.pos, "this cannot be assigned to"); }
+        }
+    }
+
+    // ---- Loops ----
+
+    loop(l: Ast.LopD, pos: int): HE {
+        let mark = slf.cx.locals.len;
+        let c = LoopC { id: slf.id(), label: l.label, fins: slf.cx.fins.len };
+        let sts: []HE;
+        let h = slf.loop_kind(l, c, sts, pos);
+        slf.cx.locals.cut(mark);
+        if slf.stopped() { ret dead(); }
+        if h.ty == Hir.Never { sts.push(h); ret slf.node(Hir.Never, pos, HK.Seq(sts, nul)); }
+        ret seq(sts, h);
+    }
+    // The body, with `first` run before it each time.
+    round(l: Ast.LopD, c: LoopC, first: []HE): HE {
+        slf.cx.loops.push(c);
+        let b = slf.block(l.body, Hir.Void);
+        slf.cx.loops.pop();
+        if first.len == 0 { ret b; }
+        first.push(b);
+        ret node(b.ty, b.pos, HK.Seq(first, nul));
+    }
+    int_node(v: int, pos: int): HE => slf.node(Hir.Int, pos, HK.Int(v));
+    // `v` counts from `a` while it is below `b`.
+    count(v: Var, a: HE, b: HE, sts: []HE, l: Ast.LopD, c: LoopC, first: []HE, pos: int): HE {
+        let i = node(Hir.Int, a.pos, HK.Var(v));
+        sts.push(node(Hir.Void, a.pos, HK.Let(v, a)));
+        let test = node(Hir.Bool, b.pos, HK.Bin(Tok.Lt, i, b));
+        let body = slf.round(l, c, first);
+        let next = node(Hir.Int, a.pos, HK.Bin(Tok.PlusW, i, slf.int_node(1, pos)));
+        ret slf.node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, a.pos, HK.Set(v, next))));
+    }
+    loop_kind(l: Ast.LopD, c: LoopC, sts: []HE, pos: int): HE {
+        let a = l.a ?? {
+            let body = slf.round(l, c, []);
+            ret slf.node(c.left ? Hir.Void : Hir.Never, pos, HK.Loop(c.id, nul, body, nul));
+        };
+        let from = slf.value(a, nul);
+        if |h| slf.never([from]) { ret h; }
+        if l.k == Ast.LopK.Range || l.k == Ast.LopK.RangeIncl {
+            from = slf.to(from, Hir.Int);
+            let to = slf.need(l.b!, Hir.Int);
+            if |h| slf.never([from, to]) { ret h; }
+            let incl = l.k == Ast.LopK.RangeIncl;
+            let step = slf.int_node(1, pos);
+            if |e| l.by { step = slf.need(e, Hir.Int); }
+            if |h| slf.never([step]) { ret h; }
+            let by = jmp step.k { .Int(v) => v, _ => 0 };
+            if by == 0 && is_const(step) { slf.fail(l.by!.pos, "a step of 0 never ends"); }
+            if by == 1 && incl { to = slf.binary(Tok.Plus, to, slf.int_node(1, l.b!.pos), l.b!.pos); }
+            // Bounds are evaluated in order, before the first round.
+            from = slf.keep(from, sts);
+            to = slf.keep(to, sts);
+            let v = slf.local(l.v, Hir.Int);
+            v.con_ = tru;
+            if by == 1 { ret slf.count(v, from, to, sts, l, c, [], pos); }
+            // Other steps count the rounds, so `i` never passes the end.
+            step = slf.keep(step, sts);
+            let left = slf.var("n", Hir.Int);
+            let n = node(Hir.Int, to.pos, HK.Var(left));
+            let i = node(Hir.Int, from.pos, HK.Var(v));
+            sts.push(node(Hir.Void, to.pos, HK.Let(left, node(Hir.Int, step.pos, HK.Op(Rt.Steps, [from, to, step, node(Hir.Bool, pos, HK.Bool(incl))])))));
+            sts.push(node(Hir.Void, from.pos, HK.Let(v, from)));
+            let test = node(Hir.Bool, to.pos, HK.Bin(Tok.Gt, n, slf.int_node(0, pos)));
+            let body = slf.round(l, c, []);
+            let next = [
+                node(Hir.Void, step.pos, HK.Set(v, node(Hir.Int, step.pos, HK.Bin(Tok.PlusW, i, step)))),
+                node(Hir.Void, step.pos, HK.Set(left, node(Hir.Int, step.pos, HK.Bin(Tok.MinusW, n, slf.int_node(1, pos))))),
+            ];
+            ret slf.node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, step.pos, HK.Seq(next, nul))));
+        }
+        jmp from.ty.k {
+            .Bool => {
+                if l.v != "" { slf.fail(pos, "a condition gives the loop no value to name"); }
+                let endless = jmp from.k { .Bool(v) => v, _ => fls };
+                let body = slf.round(l, c, []);
+                ret slf.node(endless && !c.left ? Hir.Never : Hir.Void, pos, HK.Loop(c.id, endless ? nul : from, body, nul));
+            }
+            .Int => {
+                jmp a.k { .Int(v) => { if v == 1 { slf.fail(a.pos, "this runs once; an endless loop is `lop \{ \}`"); } } _ => {} }
+                if l.v2 != "" { slf.fail(pos, "a counting loop has one variable"); }
+                let end = slf.keep(from, sts);
+                let v = slf.local(l.v, Hir.Int);
+                v.con_ = tru;
+                ret slf.count(v, slf.int_node(0, a.pos), end, sts, l, c, [], pos);
+            }
+            .List | .Array | .Str => {
+                jmp from.ty.k { .Array(n, e) => { jmp e.k { .Array => { slf.fail(a.pos, "loop over the indexes of an array of arrays: `lop |i| {n}`"); } _ => {} } } _ => {} }
+                let o = slf.keep(from, sts);
+                let first: []HE;
+                let i = l.v2 == "" ? slf.var("i", Hir.Int) : slf.local(l.v2, Hir.Int);
+                i.con_ = tru;
+                if l.v != "" && l.v != "_" {
+                    let at = node(Hir.Int, o.pos, HK.Var(i));
+                    let x = jmp o.ty.k {
+                        .List(e) => node(elem_type(e), o.pos, HK.Index(o, at)),
+                        .Array(n, e) => node(elem_type(e), o.pos, HK.Index(o, at)),
+                        _ => node(Hir.Int, o.pos, HK.Index(o, at)),
+                    };
+                    let v = slf.local(l.v, x.ty);
+                    v.con_ = tru;
+                    first.push(node(Hir.Void, o.pos, HK.Let(v, x)));
+                }
+                ret slf.count(i, slf.int_node(0, a.pos), slf.len(o), sts, l, c, first, pos);
+            }
+            .Map(kt, vt) => {
+                let o = slf.keep(from, sts);
+                let i = slf.var("i", Hir.Int);
+                let at = node(Hir.Int, o.pos, HK.Var(i));
+                sts.push(node(Hir.Void, o.pos, HK.Let(i, node(Hir.Int, o.pos, HK.Op(Rt.MapNext, [o, slf.int_node(0, a.pos)])))));
+                let first: []HE;
+                if l.v != "" {
+                    let v = slf.local(l.v, kt);
+                    v.con_ = tru;
+                    first.push(node(Hir.Void, o.pos, HK.Let(v, node(kt, o.pos, HK.Op(Rt.MapKey, [o, at])))));
+                }
+                if l.v2 != "" {
+                    let v = slf.local(l.v2, vt);
+                    v.con_ = tru;
+                    first.push(node(Hir.Void, o.pos, HK.Let(v, node(vt, o.pos, HK.Op(Rt.MapVal, [o, at])))));
+                }
+                let body = slf.round(l, c, first);
+                let after = node(Hir.Int, o.pos, HK.Bin(Tok.PlusW, at, slf.int_node(1, a.pos)));
+                let next = node(Hir.Int, o.pos, HK.Op(Rt.MapNext, [o, after]));
+                let test = node(Hir.Bool, o.pos, HK.Bin(Tok.Ge, at, slf.int_node(0, a.pos)));
+                ret slf.node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, o.pos, HK.Set(i, next))));
+            }
+            .Stu(s) => {
+                // With one variable, or none, a struct gives what its `next` does.
+                if l.v2 == "" && s.lit == nul && slf.method(from.ty, "next") != nul { ret slf.each_next(l, c, slf.keep(from, sts), pos); }
+                if s.lit == nul { ret slf.each_field(l, c, s, from, sts, pos); }
+            }
+            _ => {}
+        }
+        slf.fail(a.pos, "`lop` takes a condition, a count, a range, a list, text, a map or a struct, not `{from.ty.name}`");
+    }
+    // `lop |x| it { }` runs until `it.next()` gives `nul`.
+    each_next(l: Ast.LopD, c: LoopC, it: HE, pos: int): HE {
+        let h = slf.call_method(it, "next", [], nul, it.pos & 0xFFFFFFFF);
+        if slf.stopped() { ret dead(); }
+        let ty = jmp h.ty.k { .Opt(t) => t, _ => slf.fail(it.pos & 0xFFFFFFFF, "`next` of `{it.ty.name}` gives `{h.ty.name}`; for a loop it has to give an optional, and `nul` at the end") };
+        let x = slf.var("x", h.ty);
+        x.con_ = tru;
+        let got = node(h.ty, it.pos, HK.Var(x));
+        let first = [
+            node(Hir.Void, it.pos, HK.Let(x, h)),
+            node(Hir.Void, it.pos, HK.If(node(Hir.Bool, it.pos, HK.IsNul(got)), node(Hir.Never, it.pos, HK.Out(c.id)), nul)),
+        ];
+        let v = slf.local(l.v == "" ? "_" : l.v, ty);
+        v.con_ = tru;
+        first.push(node(Hir.Void, it.pos, HK.Let(v, node(ty, it.pos, HK.Unwrap(got, fls)))));
+        ret slf.node(Hir.Void, pos, HK.Loop(c.id, nul, slf.round(l, c, first), nul));
+    }
+    // `lop |name, x| value { }` is written out once for each field, since `x`
+    // has another type each time. Assigning to it sets the field.
+    each_field(l: Ast.LopD, c: LoopC, s: StuT, from: HE, sts: []HE, pos: int): HE {
+        let o = slf.var("o", from.ty);
+        o.con_ = tru;
+        sts.push(node(Hir.Void, from.pos, HK.Let(o, from)));
+        let lap = slf.cx.lap;
+        let all: []HE;
+        let ends = fls;
+        lop |f, i| s.fields {
+            let mark = slf.cx.locals.len;
+            let n = slf.local(l.v == "" ? "_" : l.v, Hir.Str);
+            n.con_ = tru;
+            n.known = slf.node(Hir.Str, pos, HK.Str(f.n));
+            let x = slf.local(l.v2 == "" ? "_" : l.v2, f.ty);
+            x.env = o;
+            x.at = i;
+            x.field = tru;
+            // `skp` leaves only this round.
+            let round = LoopC { id: c.id, label: c.label, next: slf.id(), fins: c.fins };
+            slf.cx.lap = "{lap} {pos}.{i}";
+            slf.cx.loops.push(round);
+            let b = slf.block(l.body, Hir.Void);
+            slf.cx.loops.pop();
+            slf.cx.locals.cut(mark);
+            if round.left { c.left = tru; }
+            if slf.stopped() { slf.cx.lap = lap; ret dead(); }
+            if round.skipped {
+                let end = [b];
+                if b.ty != Hir.Never { end.push(node(Hir.Never, pos, HK.Out(round.next))); }
+                b = slf.node(Hir.Void, pos, HK.Loop(round.next, nul, node(Hir.Never, b.pos, HK.Seq(end, nul)), nul));
+            }
+            all.push(b);
+            if b.ty == Hir.Never { ends = tru; out; }
+        }
+        slf.cx.lap = lap;
+        if !c.left { ret slf.node(ends ? Hir.Never : Hir.Void, pos, HK.Seq(all, nul)); }
+        if !ends { all.push(node(Hir.Never, pos, HK.Out(c.id))); }
+        ret slf.node(Hir.Void, pos, HK.Loop(c.id, nul, node(Hir.Never, pos, HK.Seq(all, nul)), nul));
+    }
+    find_loop(label: str, pos: int): LoopC {
+        let i = slf.cx.loops.len;
+        lop i > 0 {
+            i -= 1;
+            if label == "" || slf.cx.loops[i].label == label { ret slf.cx.loops[i]; }
+        }
+        slf.fail(pos, label == "" ? "this is not inside a loop" : "no loop around this is labelled `{label}`");
+    }
+
+    // ---- Expressions ----
+
+    // An expression that has to produce something. `want` is only a hint:
+    // it gives `[]`, `.Red` and literals a type.
+    value(e: Ex, want: ?Type): HE {
+        let h = slf.expr(e, want);
+        slf.used(h);
+        if h.ty == Hir.Void { slf.fail(e.pos, "this has no value"); }
+        ret h;
+    }
+
+    expr(e: Ex, want: ?Type): HE {
+        if slf.stopped() { ret dead(); }
+        let pos = e.pos;
+        jmp e.k {
+            .Int(v) => { ret slf.node(Hir.Int, pos, HK.Int(v)); }
+            .Num(v) => { ret slf.node(Hir.Num, pos, HK.Num(v)); }
+            .Str(v) => { ret slf.node(Hir.Str, pos, HK.Str(v)); }
+            .Bool(v) => { ret slf.node(Hir.Bool, pos, HK.Bool(v)); }
+            .Nul => { ret slf.node(Hir.Nul, pos, HK.Nul); }
+            .Embed(path) => {
+                let from = slf.cx.m.src.path;
+                if path == "" { slf.fail(pos, "the path is empty"); }
+                if slf.host && !from.starts("std.") { slf.fail(pos, "a script in a host cannot read files"); }
+                let full = from.has("/") || path.starts("/") ? join(from, path) : join("", path);
+                ret slf.node(Hir.Str, pos, HK.Str(o5_read_file(full) ?? slf.fail(pos, "cannot read `{full}`")));
+            }
+            .Fmt(list) => {
+                let parts: []FmtPart;
+                lop |p| list {
+                    let h = slf.value(p.e, nul);
+                    if |x| slf.never([h]) { ret x; }
+                    slf.show(h, p.spec == "" ? nul : slf.spec(p.spec, h.ty, p.e.pos), parts);
+                }
+                ret slf.node(Hir.Str, pos, HK.Fmt(parts));
+            }
+            .Name(n) => { ret slf.name(slf.lookup(n), n, pos); }
+            .Import => { slf.fail(pos, "give the module a name first: `con Name = @(...);`"); }
+            .Fun(d) => { ret slf.fun_value(d, pos); }
+            .Dot(x, n) => {
+                jmp slf.entity(x) {
+                    .Mod(m) => { ret slf.name(slf.member(slf.cx.m, m, n, pos), n, pos); }
+                    .Ty(t) => {
+                        jmp t.k {
+                            .Enm => { ret slf.variant(t, n, [], pos); }
+                            _ => {}
+                        }
+                        let d = slf.method(t, n) ?? slf.fail(pos, "`{t.name}` has no function `{n}`");
+                        ret slf.node(slf.item_of(d), pos, HK.Int(0));
+                    }
+                    .GEnm(d) => { ret slf.open_variant(d, n, [], want, pos); }
+                    .GStu(d) => { slf.fail(pos, "`{d.n}` needs its types here, as in `{d.n}[{d.types.map(fun(t) => "int").join(", ")}]`"); }
+                    _ => {}
+                }
+                let o = slf.expr(x, nul);
+                if |h| slf.never([o]) { ret h; }
+                if n == "len" {
+                    jmp o.ty.k { .Str | .List | .Map | .Array => { ret slf.len(o); } _ => {} }
+                }
+                slf.used(o);
+                let f = slf.field(o, n, pos);
+                ret jmp o.ty.k { .Stu(s) => slf.node(s.fields[f].ty, pos, HK.Field(o, f)), _ => o };
+            }
+            .Variant(n) => { ret slf.variant(slf.wanted(want, n, pos), n, [], pos); }
+            .Call(f, args) => {
+                let h = slf.call_ex(f, args, want, pos);
+                if slf.vague != nul && slf.vague! == h && !(want != nul && want! == Hir.Void) {
+                    let n = jmp h.k { .Call(g, list) => g.n, _ => "" };
+                    slf.fail(pos, "`{n}` calls itself before its return type is known; write it down: `fun {n}(...): int`");
+                }
+                ret h;
+            }
+            .Index(x, i) => {
+                let o = slf.expr(x, nul);
+                if |h| slf.never([o]) { ret h; }
+                ret slf.index(o, i, pos);
+            }
+            .Slice(x, a, b) => {
+                let sts: []HE;
+                let o = slf.value(x, nul);
+                if |h| slf.never([o]) { ret h; }
+                let ty = jmp o.ty.k {
+                    .Str | .List => o.ty,
+                    .Array(n, t) => slf.list_of(t),
+                    _ => slf.fail(pos, "`{o.ty.name}` cannot be sliced"),
+                };
+                if b == nul { o = slf.hold(o, sts); }
+                let lo = a == nul ? slf.int_node(0, pos) : slf.need(a!, Hir.Int);
+                let hi = b == nul ? slf.len(o) : slf.need(b!, Hir.Int);
+                if |h| slf.never([o, lo, hi]) { ret h; }
+                ret seq(sts, slf.node(ty, pos, HK.Slice(o, lo, hi)));
+            }
+            .Bin(op, l, r) => {
+                jmp op {
+                    .QQ => { ret slf.orelse(l, r, want, pos); }
+                    .AndAnd | .OrOr => {
+                        let a = slf.test(l);
+                        if slf.cx.lap != "" { jmp a.k { .Bool(v) => { if v != (op == Tok.AndAnd) { ret a; } } _ => {} } }
+                        let b = slf.test(r);
+                        if a.ty == Hir.Never || slf.stopped() { ret a; }
+                        ret slf.node(Hir.Bool, pos, op == Tok.AndAnd ? HK.And(a, b) : HK.Or(a, b));
+                    }
+                    _ => {}
+                }
+                let pair = slf.operands(op, l, r);
+                ret slf.never(pair) ?? slf.binary(op, pair[0], pair[1], pos);
+            }
+            .Un(op, x) => {
+                let h = op == Tok.Bang ? slf.test(x) : slf.value(x, want);
+                if |n| slf.never([h]) { ret n; }
+                if op == Tok.Bang {
+                    ret jmp h.k { .Bool(v) => slf.node(Hir.Bool, pos, HK.Bool(!v)), _ => slf.node(Hir.Bool, pos, HK.Not(h)) };
+                }
+                if op == Tok.Tilde {
+                    h = slf.to(h, Hir.Int);
+                    ret jmp h.k { .Int(v) => slf.int_node(~v, pos), _ => slf.node(Hir.Int, pos, HK.BitNot(h)) };
+                }
+                if own_type(h.ty) {
+                    if |d| slf.method(h.ty, "neg") { if d.slf_ && d.ps.len == 0 { ret slf.call(d, h, h.ty, [], want, pos); } }
+                }
+                if !is_numeric(h.ty) { slf.fail(pos, "`-` needs a number, but this is `{h.ty.name}`"); }
+                ret jmp h.k {
+                    .Int(v) => slf.int_node(0 -% v, pos),
+                    .Num(v) => slf.node(Hir.Num, pos, HK.Num(-v)),
+                    _ => slf.node(h.ty, pos, HK.Neg(h)),
+                };
+            }
+            .Unwrap(x) => {
+                let h = slf.value(x, want);
+                if |n| slf.never([h]) { ret n; }
+                jmp h.ty.k {
+                    .Opt(t) => { ret slf.node(t, pos, HK.Unwrap(slf.peek(h), tru)); }
+                    _ => { slf.fail(pos, "`!` unwraps an optional, but `{h.ty.name}` is never `nul`"); }
+                }
+            }
+            .Copy(x) => {
+                let h = slf.value(x, want);
+                if !Hir.is_ref(h.ty) || h.ty == Hir.Str || h.ty == Hir.Nul { ret h; }
+                ret slf.node(h.ty, pos, HK.Op(Rt.Copy, [h]));
+            }
+            .If(c, cap, a, b, ternary) => { ret slf.if_(c, cap, a, b, want, pos); }
+            .Jmp(x, arms) => { ret slf.jmp_(x, arms, want, pos); }
+            .Do(b) => {
+                if b.sts.len == 0 && b.tail == nul {
+                    // `{}` is an empty map where one is wanted.
+                    if |w| want { if family(slf.inner(w)) == "map" { ret slf.node(slf.inner(w), pos, HK.Empty); } }
+                }
+                ret slf.block(b, want);
+            }
+            .Mem(b) => {
+                let c = MemC {};
+                slf.prog().uses_mem = tru;
+                slf.cx.mems.push(c);
+                let h = slf.block(b, want);
+                slf.cx.mems.pop();
+                ret slf.node(h.ty, pos, HK.Mem(h, c.roots));
+            }
+            .List(items) => {
+                let want_e: ?Type;
+                if |w| want { want_e = jmp slf.inner(w).k { .List(t) => t, _ => nul }; }
+                let hs: []HE;
+                lop |x| items { hs.push(slf.value(x, want_e)); }
+                if |h| slf.never(hs) { ret h; }
+                let ty = want_e ?? (hs.len == 0 ? Hir.Never : slf.common(hs, "elements"));
+                lop |h, i| hs { hs[i] = slf.to(h, ty); }
+                ret slf.node(slf.list_of(ty), pos, hs.len == 0 ? HK.Empty : HK.List(hs));
+            }
+            .Array(t, items) => { ret slf.array(slf.type(t), items, pos); }
+            .Map(keys, vals) => {
+                let ks: []HE;
+                let vs: []HE;
+                let kw: ?Type;
+                let vw: ?Type;
+                if |w| want { jmp slf.inner(w).k { .Map(kt, vt) => { kw = kt; vw = vt; } _ => {} } }
+                lop |k, i| keys {
+                    ks.push(slf.value(k, kw));
+                    vs.push(slf.value(vals[i], vw));
+                }
+                if |h| slf.never(ks) { ret h; }
+                if |h| slf.never(vs) { ret h; }
+                let kt = kw ?? slf.common(ks, "keys");
+                let vt = vw ?? slf.common(vs, "values");
+                let ok = jmp kt.k { .Str | .Int | .Bool => tru, .Enm(d) => !d.sum, _ => fls };
+                if !ok { slf.fail(pos, "map keys are `str`, `int`, `bool` or a plain enum, not `{kt.name}`"); }
+                lop |k, i| ks { ks[i] = slf.to(k, kt); vs[i] = slf.to(vs[i], vt); }
+                ret slf.node(slf.map_of(kt, vt), pos, HK.Map(ks, vs));
+            }
+            .New(t, names, vals) => { ret slf.new_(t, names, vals, want, pos); }
+            .Ret(x) => {
+                if slf.cx.in_fin { slf.fail(pos, "a `fin` runs while its block is left, so it cannot `ret`"); }
+                if x == nul {
+                    let c = slf.cx;
+                    if c.ret_ != nul && c.ret_! != Hir.Void { slf.fail(pos, "this function returns `{c.ret_!.name}`: `ret` needs a value"); }
+                    if |i| c.inst { if !c.fixed { c.ret_ = Hir.Void; i.f.ret_ = Hir.Void; i.known = tru; } }
+                    ret slf.leaving(slf.node(Hir.Never, pos, HK.Ret(nul)), 0);
+                }
+                let h = slf.expr(x!, slf.cx.ret_);
+                slf.used(h);
+                ret slf.leaving(slf.ret_he(h, pos), 0);
+            }
+            .Out(label) => {
+                let c = slf.find_loop(label, pos);
+                c.left = tru;
+                ret slf.leaving(slf.node(Hir.Never, pos, HK.Out(c.id)), c.fins);
+            }
+            .Skp(label) => {
+                let c = slf.find_loop(label, pos);
+                if c.next == 0 { ret slf.leaving(slf.node(Hir.Never, pos, HK.Skp(c.id)), c.fins); }
+                c.skipped = tru;
+                ret slf.leaving(slf.node(Hir.Never, pos, HK.Out(c.next)), c.fins);
+            }
+            .Tuple(items) => {
+                // Each part may be told what to be.
+                let ws = want == nul ? nul : jmp slf.inner(want!).k { .Stu(s) => s.n[0] == '(' && s.fields.len == items.len ? s.fields : nul, _ => nul };
+                let hs: []HE;
+                lop |e, i| items {
+                    let h = ws == nul ? slf.value(e, nul) : slf.need(e, ws![i].ty);
+                    if h.ty == Hir.Nul || is_open(h.ty) { slf.fail(e.pos, "it is not clear of which type this is; write the type of the whole down"); }
+                    hs.push(h);
+                }
+                ret slf.never(hs) ?? slf.node(slf.tuple_of(hs.map(fun(h) => h.ty)), pos, HK.New(hs));
+            }
+            .Named(n, e) => { slf.fail(pos, "only declared functions take arguments by their names"); }
+            .Own(e, m) => {
+                let saved = slf.enter(m);
+                let h = slf.expr(e, want);
+                slf.cx = saved;
+                ret h;
+            }
+            .Asy(x) => { ret slf.start(x, tru, pos); }
+            .Wat(x) => {
+                let h = slf.value(x, nul);
+                if |n| slf.never([h]) { ret n; }
+                if slf.method(h.ty, "wait") == nul { slf.fail(pos, "there is nothing to wait for in `{h.ty.name}`: it has no method `wait`"); }
+                ret slf.call_method(h, "wait", [], want, pos);
+            }
+            .Type => { slf.fail(pos, "this is a type, not a value"); }
+        }
+    }
+    // A function of tsk.c.
+    task_fun(n: str, ret_: Type): Fn {
+        let f = Fn { id: slf.id(), n: n, ext_: tru, ret_: ret_ };
+        slf.prog().fns.push(f);
+        ret f;
+    }
+    // `asy f(x)`: the call that `e` ends with runs in a task of its own; what it
+    // takes is worked out here. `keep`: someone may ask for what it gives.
+    start(e: Ex, keep: bool, pos: int): HE {
+        if slf.host { slf.fail(pos, "a script in a host has no tasks"); }
+        let h = slf.expr(e, keep ? nul : Hir.Void);
+        if slf.stopped() { ret dead(); }
+        let sts: []HE;
+        lop {
+            jmp h.k {
+                .Seq(list, val) => { sts.append(list); h = val ?? slf.fail(pos, "`asy` takes the call of a function, or a block"); }
+                _ => { out; }
+            }
+        }
+        let args: []HE = jmp h.k {
+            .Call(f, list) => list,
+            .CallRef(f, list) => { let all = [f]; all.append(list); all }
+            // A mistake inside has been told.
+            .Nul => { ret dead(); }
+            _ => slf.fail(pos, "`asy` takes the call of a function, or a block: `asy \{ ... \}`"),
+        };
+        if |x| slf.never(args) { ret x; }
+        // The object that the task starts with: its code, then the arguments.
+        let s = StuT { n: "fun", d: Ast.StuD { pos: pos, n: "fun", m: slf.cx.m }, mut: tru, fields: [Hir.FieldT { "code", Hir.Int, nul }] };
+        let key = "task";
+        let vals: []HE;
+        lop |a| args {
+            if !slf.still(a) { s.fields.push(Hir.FieldT { "a", a.ty, nul }); vals.push(a); }
+            key += slf.still(a) ? ",_" : ",{a.ty.id}";
+        }
+        if s.fields.len > 60 { slf.fail(pos, "a task can start with at most 59 values"); }
+        let box = slf.intern(key, "fun", TyKind.Stu(s));
+        let me = Var { id: slf.id(), ty: box, con_: tru };
+        let n = 0;
+        let inner: []HE;
+        lop |a| args {
+            if slf.still(a) {
+                // There is nothing to a function but its type.
+                inner.push(is_const(a) ? a : node(a.ty, a.pos, HK.Int(0)));
+                if !is_const(a) && Hir.fx(a) { sts.push(a); }
+                skp;
+            }
+            n += 1;
+            inner.push(node(a.ty, a.pos, HK.Field(node(box, a.pos, HK.Var(me)), n)));
+        }
+        let call = node(h.ty, h.pos, jmp h.k { .CallRef => HK.CallRef(inner[0], inner[1..]), .Call(f) => HK.Call(f, inner), _ => h.k });
+        // A task that gives nothing counts as one that gives `tru`.
+        let none = h.ty == Hir.Void || h.ty == Hir.Never;
+        let t = none ? Hir.Bool : h.ty;
+        if t == Hir.Nul { slf.fail(pos, "this only gives `nul`"); }
+        let f = Fn { id: slf.id(), n: Hir.Way, ret_: Hir.Void, pos: slf.at(pos), ps: [me] };
+        let give = node(Hir.Void, h.pos, HK.Call(slf.task_fun("tsk_give", Hir.Void), [node(slf.list_of(t), h.pos, HK.List([none ? node(Hir.Bool, h.pos, HK.Bool(tru)) : call]))]));
+        f.body = node(h.ty == Hir.Never ? Hir.Never : Hir.Void, h.pos, HK.Seq(h.ty == Hir.Never ? [call] : none ? [call, give] : [give], nul));
+        slf.prog().fns.push(f);
+        vals.insert(0, node(Hir.Int, h.pos, HK.FunRef(f)));
+        let made = node(slf.fun_of([], Hir.Void), h.pos, HK.Seq([], node(box, h.pos, HK.New(vals))));
+        let all = [made, slf.int_node(0, pos), slf.int_node(int(keep), pos)];
+        slf.prog().goes.push(Hir.Go { f: f, args: all });
+        let go = slf.node(Hir.Int, pos, HK.Call(slf.task_fun("tsk_go", Hir.Int), all));
+        if !keep { sts.push(go); ret slf.node(Hir.Void, pos, HK.Seq(sts, nul)); }
+        let m = slf.find(slf.cx.m, pos, "std.tsk");
+        let ty = jmp slf.decl(m, "Task") { .GStu(d) => slf.stu_type(d, [t]), _ => panic("std.tsk has no Task") };
+        let fields = jmp ty.k { .Stu(d) => d, _ => panic("std.tsk has no Task") };
+        let made_of = [go];
+        lop |i| 1..fields.fields.len { made_of.push(slf.field_default(fields, i, pos)); }
+        ret seq(sts, slf.node(ty, pos, HK.New(made_of)));
+    }
+    // The same wherever and whenever it is worked out.
+    still(h: HE): bool => is_const(h) || jmp h.ty.k { .Item => tru, _ => fls };
+    // `T` of `?T`.
+    inner(t: Type): Type => jmp t.k { .Opt(x) => x, _ => t };
+    // `h` is unwrapped right away, so a map can lend its slot.
+    peek(h: HE): HE => jmp h.k {
+        .Op(op, args) => op == Rt.MapGet ? node(h.ty, h.pos, HK.Op(Rt.MapPeek, args)) : h,
+        _ => h,
+    };
+    common(hs: []HE, what: str): Type {
+        let ty = hs[0].ty;
+        lop |h| hs {
+            ty = unify(ty, h.ty) ?? (ty == Hir.Nul ? slf.opt_of(h.ty) : h.ty == Hir.Nul ? slf.opt_of(ty)
+                : slf.fail(h.pos & 0xFFFFFFFF, "{what} have one type; the first is `{ty.name}`, this is `{h.ty.name}`{two_funs(ty, h.ty)}"));
+        }
+        if ty == Hir.Nul { slf.fail(hs[0].pos & 0xFFFFFFFF, "`nul` alone does not tell a type"); }
+        ret ty;
+    }
+
+    name(e: Ent, n: str, pos: int): HE {
+        jmp e {
+            .Var(v) => { ret slf.get(v, slf.at(pos)); }
+            .Fun(d) => { ret slf.node(slf.item_of(d), pos, HK.Int(0)); }
+            .Ty | .GStu | .GEnm => { slf.fail(pos, "`{n}` is a type; `{n} \{ ... \}` makes a value of it"); }
+            .Mod => { slf.fail(pos, "`{n}` is a module, not a value"); }
+            .None => {
+                if n == "slf" { slf.fail(pos, "`slf` only exists in methods"); }
+                // The likeliest reason inside a function.
+                lop |s| slf.cx.m.main.sts {
+                    jmp s.k {
+                        .Let(m) => {
+                            if m == n && slf.cx.inst != nul {
+                                slf.fail(pos, slf.cx.inst!.d.n == "fun" ? "`{n}` has no value yet at this place; a function that calls itself has to be declared: `fun {n}(...)`"
+                                    : "`{n}` is a `let` of the main program, which declared functions cannot see; declare it with `sta`");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if slf.std.has("std.{n.lower()}") { slf.fail(pos, "there is no `{n}`; `con {n} = @(\"std.{n.lower()}\");` at the top of the file brings it in"); }
+                slf.fail(pos, "there is no `{n}`{slf.similar(slf.cx.m, n)}");
+            }
+        }
+    }
+    field(o: HE, n: str, pos: int): int {
+        jmp o.ty.k {
+            .Stu(s) => {
+                if s.lit != nul { slf.fail(pos, "a function has no fields"); }
+                lop |f, i| s.fields { if f.n == n { ret i; } }
+                let near = "";
+                lop |f| s.fields { if close(f.n, n) { near = "; did you mean `{f.n}`?"; } }
+                if slf.method(o.ty, n) != nul { slf.fail(pos, "`{n}` is a method: call it with `{n}()`"); }
+                slf.fail(pos, "`{s.n}` has no field `{n}`{near == "" ? fields_of(s) : near}");
+            }
+            .Opt(x) => { slf.fail(pos, "this may be `nul`, so `.{n}` is not safe: use `!`, `??` or `if |x| value \{ \}`"); }
+            _ => {
+                if slf.method(o.ty, n) != nul { slf.fail(pos, "`{n}` is a method: call it with `{n}()`"); }
+                slf.fail(pos, "`{o.ty.name}` has no field `{n}`");
+            }
+        }
+    }
+    len(o: HE): HE => jmp o.k {
+        .Str(v) => node(Hir.Int, o.pos, HK.Int(v.len)),
+        _ => jmp o.ty.k {
+            .Array(n, e) => seq(simple(o) ? [] : slf.row_effects(o), node(Hir.Int, o.pos, HK.Int(n))),
+            _ => node(Hir.Int, o.pos, HK.Len(o)),
+        },
+    };
+    row_effects(o: HE): []HE => jmp o.k { .Row(x, i) => [i], _ => [o] };
+
+    // Something is read from a map. Before anything was put in, that has to
+    // wait until the end of the function.
+    known(o: HE, pos: int): bool {
+        if !is_open(o.ty) || slf.stopped() { ret tru; }
+        let v = slf.open_var(o);
+        slf.cx.asked.push(pos);
+        if v == nul || v!.env != nul { slf.settle(); }
+        ret fls;
+    }
+    // The type of a value from such a map: `?!`.
+    unsure(): Type => slf.intern("?!", "?!", TyKind.Opt(Hir.Never));
+    settle() {
+        if !slf.stopped() && slf.cx.asked.len > 0 { slf.fail(slf.cx.asked[0], "what this map holds is not known here; write it down, as in `let m: \{str: int\};`"); }
+    }
+    index(o: HE, i: Ex, pos: int): HE {
+        jmp o.ty.k {
+            .Map(kt, vt) => {
+                if !slf.known(o, pos) { ret slf.never([slf.value(i, nul)]) ?? node(Hir.Never, pos, HK.Nul); }
+                let k = slf.need(i, kt);
+                ret slf.never([o, k]) ?? slf.node(vt, pos, HK.Op(Rt.MapAt, [o, k]));
+            }
+            _ => {}
+        }
+        let at = slf.need(i, Hir.Int);
+        if |h| slf.never([o, at]) { ret h; }
+        jmp o.ty.k {
+            .Str => { ret slf.node(Hir.Int, pos, HK.Index(o, at)); }
+            .List(e) => { ret slf.node(elem_type(e), pos, HK.Index(o, at)); }
+            .Array(n, e) => {
+                let base = o;
+                let flat = jmp at.k {
+                    .Int(v) => {
+                        if v < 0 || v >= n { slf.fail(i.pos, "index {v} is out of range for length {n}"); }
+                        at
+                    }
+                    _ => slf.node(Hir.Int, pos, HK.Check(at, n)),
+                };
+                jmp o.k {
+                    .Row(x, r) => {
+                        base = x;
+                        let wide = slf.fold_int(Tok.StarW, r, slf.int_node(n, pos), pos);
+                        flat = slf.fold_int(Tok.PlusW, wide, flat, pos);
+                    }
+                    _ => {}
+                }
+                ret jmp e.k {
+                    .Array => slf.node(e, pos, HK.Row(base, flat)),
+                    _ => slf.node(elem_type(e), pos, HK.Index(base, flat)),
+                };
+            }
+            .Opt => { slf.fail(pos, "this may be `nul`: use `!`, `??` or `if |x| value \{ \}` first"); }
+            _ => { slf.fail(pos, "`{o.ty.name}` cannot be indexed"); }
+        }
+    }
+
+    // ---- Operators ----
+
+    // `.Red == x` and `x == .Red`: each side can type the other.
+    operands(op: Tok, l: Ex, r: Ex): []HE {
+        let late = jmp l.k { .Variant => tru, _ => fls };
+        if late {
+            let b = slf.value(r, nul);
+            ret [slf.value(l, b.ty), b];
+        }
+        let a = slf.value(l, nul);
+        ret [a, slf.value(r, a.ty)];
+    }
+    fold_int(op: Tok, l: HE, r: HE, pos: int): HE {
+        jmp l.k {
+            .Int(a) => {
+                jmp r.k {
+                    .Int(b) => {
+                        let small = a < 1 << 31 && a > -(1 << 31) && b < 1 << 31 && b > -(1 << 31);
+                        jmp op {
+                            .PlusW => { ret slf.int_node(a +% b, pos); }
+                            .MinusW => { ret slf.int_node(a -% b, pos); }
+                            .StarW => { ret slf.int_node(a *% b, pos); }
+                            .Plus => { if small { ret slf.int_node(a + b, pos); } }
+                            .Minus => { if small { ret slf.int_node(a - b, pos); } }
+                            .Star => { if small { ret slf.int_node(a * b, pos); } }
+                            .IDiv => { if small && b != 0 { ret slf.int_node(a ~/ b, pos); } }
+                            .Percent => { if small && b != 0 { ret slf.int_node(a % b, pos); } }
+                            .Amp => { ret slf.int_node(a & b, pos); }
+                            .Pipe => { ret slf.int_node(a | b, pos); }
+                            .Caret => { ret slf.int_node(a ^ b, pos); }
+                            .Shl => { ret slf.int_node(a << b, pos); }
+                            .Shr => { ret slf.int_node(a >> b, pos); }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        ret slf.node(Hir.Int, pos, HK.Bin(op, l, r));
+    }
+    fold_num(op: Tok, l: HE, r: HE, pos: int): HE {
+        jmp l.k {
+            .Num(a) => {
+                jmp r.k {
+                    .Num(b) => {
+                        jmp op {
+                            .Plus => { ret slf.node(Hir.Num, pos, HK.Num(a + b)); }
+                            .Minus => { ret slf.node(Hir.Num, pos, HK.Num(a - b)); }
+                            .Star => { ret slf.node(Hir.Num, pos, HK.Num(a * b)); }
+                            .Slash => { ret slf.node(Hir.Num, pos, HK.Num(a / b)); }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        ret slf.node(Hir.Num, pos, HK.Bin(op, l, r));
+    }
+
+    // Structs and enums say themselves what an operator does with them: `a + b`
+    // is `a.add(b)`, and `2 * v` is `v.mul(2)` when only the right side knows.
+    own_op(op: Tok, l: HE, r: HE, pos: int): ?HE {
+        let n = own_name(op);
+        if n == "" { ret nul; }
+        if |d| slf.own(l.ty, n) {
+            let h = slf.apply(d, l, r, pos);
+            ret n != "cmp" ? h : slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(h, Hir.Int), slf.int_node(0, pos)));
+        }
+        if own_type(l.ty) { ret nul; }
+        let back = jmp op { .Plus | .Star => op, .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => Tok.Eof };
+        if back == Tok.Eof || slf.own(r.ty, n) == nul { ret nul; }
+        let sts: []HE;
+        let x = slf.hold(l, sts);
+        ret seq(sts, slf.own_op(back, r, x, pos)!);
+    }
+    // The method that a type itself has, not one that all structs share.
+    own(t: Type, n: str): ?FunD {
+        let d = jmp t.k { .Stu(s) => s.d.m.methods.get("{s.n}.{n}"), .Enm(s) => s.d.m.methods.get("{s.n}.{n}"), _ => nul } ?? ret nul;
+        ret d.slf_ && d.ps.len == 1 && d.types.len == 0 ? d : nul;
+    }
+    // Calls a method with a value that is known already.
+    apply(d: FunD, o: HE, x: HE, pos: int): HE {
+        let tys: []Type;
+        if |t| d.ps[0].ty { x = slf.to(x, slf.type_in(d.m, o.ty, t)); } el { tys.push(x.ty); }
+        slf.called(pos);
+        ret slf.invoke(slf.inst(d, o.ty, tys, []), [o, x], pos);
+    }
+
+    binary(op: Tok, l: HE, r: HE, pos: int): HE {
+        let a = l.ty;
+        let b = r.ty;
+        if own_type(a) || own_type(b) { if |h| slf.own_op(op, l, r, pos) { ret h; } }
+        jmp op {
+            .EqEq | .BangEq => { ret slf.equal(op, l, r, pos); }
+            .Lt | .Le | .Gt | .Ge => {
+                if a == Hir.Str && b == Hir.Str || a == Hir.Int && b == Hir.Int { ret slf.node(Hir.Bool, pos, HK.Bin(op, l, r)); }
+                if is_numeric(a) && is_numeric(b) { ret slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num))); }
+            }
+            .Plus | .Minus | .Star | .Percent => {
+                if a == Hir.Int && b == Hir.Int { ret slf.fold_int(op, l, r, pos); }
+                if is_numeric(a) && is_numeric(b) { ret slf.fold_num(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num), pos); }
+                if op == Tok.Plus && a == Hir.Str && b == Hir.Str {
+                    let parts: []FmtPart;
+                    slf.show(l, nul, parts);
+                    slf.show(r, nul, parts);
+                    ret slf.node(Hir.Str, pos, HK.Fmt(parts));
+                }
+                if op == Tok.Plus && (a == Hir.Str || b == Hir.Str) { slf.fail(pos, "`+` joins two texts, but one side is `{a == Hir.Str ? b.name : a.name}`; write \"\{a\}\{b\}\""); }
+            }
+            .Slash => {
+                if is_numeric(a) && is_numeric(b) { ret slf.fold_num(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num), pos); }
+            }
+            .IDiv | .PlusW | .MinusW | .StarW => {
+                if a == Hir.Int && b == Hir.Int { ret slf.fold_int(op, l, r, pos); }
+                if is_numeric(a) && is_numeric(b) { slf.fail(pos, "`{op}` works on whole numbers; `int(x)` makes one"); }
+            }
+            _ => {
+                if a == Hir.Int && b == Hir.Int { ret slf.fold_int(op, l, r, pos); }
+                if a == Hir.Bool && b == Hir.Bool { slf.fail(pos, op == Tok.Caret ? "use `!=` on bools" : "use `{op}{op}` on bools"); }
+                if is_numeric(a) && is_numeric(b) { slf.fail(pos, "`{op}` works on whole numbers; `int(x)` makes one"); }
+            }
+        }
+        let bad = is_opt(a) ? a : is_opt(b) ? b : Hir.Void;
+        if bad != Hir.Void { slf.fail(pos, "one side of `{op}` is `{bad.name}`, which may be `nul`: add `?? fallback`, or `!` if it never is"); }
+        let mine = own_name(op) == "" ? Hir.Void : own_type(a) ? a : own_type(b) ? b : Hir.Void;
+        let more = mine == Hir.Void ? "" : slf.own(mine, own_name(op)) != nul ? "; the `{mine.name}` has to be on the left" : "; a method `{own_name(op)}` of `{mine.name}` can say what it does";
+        slf.fail(pos, "`{op}` does not work on `{a.name}` and `{b.name}`{more}");
+    }
+
+    not(h: HE, yes: bool): HE => yes ? h : node(Hir.Bool, h.pos, HK.Not(h));
+    equal(op: Tok, l: HE, r: HE, pos: int): HE {
+        let a = l.ty;
+        let b = r.ty;
+        let yes = op == Tok.EqEq;
+        if slf.cx.lap != "" {
+            // The names of fields are compared right here, see `if_`.
+            jmp l.k { .Str(x) => { jmp r.k { .Str(y) => { ret slf.node(Hir.Bool, pos, HK.Bool((x == y) == yes)); } _ => {} } } _ => {} }
+        }
+        if a == Hir.Nul || b == Hir.Nul {
+            let x = a == Hir.Nul ? r : l;
+            if !is_opt(x.ty) { slf.fail(pos, "`{x.ty.name}` is never `nul`"); }
+            ret slf.not(slf.node(Hir.Bool, pos, HK.IsNul(slf.peek(x))), yes);
+        }
+        if is_numeric(a) && is_numeric(b) && a != b { ret slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num))); }
+        if a != b {
+            // An optional equals a value when it is there and the same.
+            if is_opt(a) && !is_opt(b) && fits(b, slf.inner(a)) || is_opt(b) && !is_opt(a) && fits(a, slf.inner(b)) {
+                let sts: []HE;
+                let x = slf.hold(l, sts);
+                let y = slf.hold(r, sts);
+                let o = is_opt(a) ? x : y;
+                let there = node(Hir.Bool, pos, HK.Not(slf.node(Hir.Bool, pos, HK.IsNul(o))));
+                let val = slf.node(slf.inner(o.ty), pos, HK.Unwrap(o, fls));
+                let same = slf.equal(Tok.EqEq, is_opt(a) ? val : x, is_opt(a) ? y : val, pos);
+                ret seq(sts, slf.not(slf.node(Hir.Bool, pos, HK.And(there, same)), yes));
+            }
+            // `big == 5`: a method that takes anything.
+            if |d| slf.own(a, "same") { if d.ps[0].ty == nul { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); } }
+            if |d| slf.own(b, "same") {
+                if d.ps[0].ty == nul && !own_type(a) {
+                    let sts: []HE;
+                    let x = slf.hold(l, sts);
+                    ret seq(sts, slf.not(slf.to(slf.apply(d, r, x, pos), Hir.Bool), yes));
+                }
+            }
+            slf.fail(pos, "`{a.name}` and `{b.name}` are never equal");
+        }
+        jmp a.k {
+            .Opt(x) => {
+                let plain = jmp x.k { .Stu(s) => slf.own(x, "same") == nul && s.n[0] != '(', _ => fls };
+                if !plain {
+                    // Both are missing, or both are there and the same.
+                    let sts: []HE;
+                    let p = slf.hold(l, sts);
+                    let q = slf.hold(r, sts);
+                    let no = slf.node(Hir.Bool, pos, HK.IsNul(q));
+                    let same = slf.equal(Tok.EqEq, slf.node(x, pos, HK.Unwrap(p, fls)), slf.node(x, pos, HK.Unwrap(q, fls)), pos);
+                    let there = slf.node(Hir.Bool, pos, HK.And(slf.not(no, fls), same));
+                    ret seq(sts, slf.not(slf.node(Hir.Bool, pos, HK.If(slf.node(Hir.Bool, pos, HK.IsNul(p)), no, there)), yes));
+                }
+                jmp x.k { .Stu(s) => { s.mut = tru; } _ => {} }
+            }
+            .Stu(s) => {
+                if s.lit != nul { slf.fail(pos, "functions cannot be compared"); }
+                if |d| slf.own(a, "same") ?? (s.n[0] == '(' ? slf.method(a, "same") : nul) { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
+                s.mut = tru;
+            }
+            .List | .Map | .Array => { slf.fail(pos, "`{op}` does not compare the contents of a `{a.name}`; use `a.same(b)`"); }
+            .Enm(d) => {
+                if d.sum {
+                    let c = slf.plain_variant(r);
+                    let x = l;
+                    if c < 0 { c = slf.plain_variant(l); x = r; }
+                    if c < 0 {
+                        if |d| slf.own(a, "same") { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
+                        slf.fail(pos, "`{a.name}` carries fields; look inside with `jmp`, or compare with `a.same(b)`");
+                    }
+                    ret slf.node(Hir.Bool, pos, HK.Bin(op, node(Hir.Int, x.pos, HK.Tag(x)), slf.int_node(c, pos)));
+                }
+            }
+            .Fun | .Item => { slf.fail(pos, "functions cannot be compared"); }
+            _ => {}
+        }
+        ret slf.node(Hir.Bool, pos, HK.Bin(op, l, r));
+    }
+    // The index of a variant without fields, or -1.
+    plain_variant(h: HE): int => jmp h.k { .NewVariant(v, vals) => vals.len == 0 ? v : -1, _ => -1 };
+
+    orelse(l: Ex, r: Ex, want: ?Type, pos: int): HE {
+        let sts: []HE;
+        let a = slf.value(l, want);
+        if |h| slf.never([a]) { ret h; }
+        if a.ty == Hir.Nul { ret slf.expr(r, want); }
+        let t = jmp a.ty.k { .Opt(x) => x, _ => slf.fail(pos, "the left side of `??` is `{a.ty.name}`, which is never `nul`") };
+        let x = slf.hold(slf.peek(a), sts);
+        let b = slf.value(r, want != nul && is_opt(want!) ? a.ty : t);
+        if slf.stopped() { ret dead(); }
+        let u = unify(t, b.ty) ?? (b.ty == Hir.Nul ? a.ty : slf.fail(r.pos, "the fallback is `{b.ty.name}`, but the value is `{t.name}`"));
+        let val = slf.to(slf.node(t, pos, HK.Unwrap(x, fls)), u);
+        ret seq(sts, slf.node(u, pos, HK.If(slf.node(Hir.Bool, pos, HK.IsNul(x)), slf.to(b, u), val)));
+    }
+
+    // ---- Branches ----
+
+    if_(c: Ex, cap: str, a: Ast.Block, b: ?Ex, want: ?Type, pos: int): HE {
+        let mark = slf.cx.locals.len;
+        let sts: []HE;
+        let test = dead();
+        let bind: ?HE;
+        if cap == "" { test = slf.test(c); }
+        el {
+            let o = slf.value(c, nul);
+            if |h| slf.never([o]) { ret h; }
+            let t = jmp o.ty.k { .Opt(x) => x, _ => slf.fail(c.pos, "`if |{cap}|` unwraps an optional, but `{o.ty.name}` is never `nul`") };
+            let x = slf.hold(slf.peek(o), sts);
+            test = node(Hir.Bool, o.pos, HK.Not(node(Hir.Bool, o.pos, HK.IsNul(x))));
+            let v = slf.local(cap, t);
+            v.con_ = tru;
+            bind = node(Hir.Void, o.pos, HK.Let(v, node(t, o.pos, HK.Unwrap(x, fls))));
+        }
+        if |h| slf.never([test]) { ret h; }
+        if slf.cx.lap != "" {
+            // `if name == "x"` in a loop over fields: the other branch may
+            // not even make sense for the type of this one.
+            jmp test.k {
+                .Bool(v) => {
+                    if v { ret slf.block(a, want); }
+                    ret b == nul ? slf.node(Hir.Void, pos, HK.Seq([], nul)) : slf.expr(b!, want);
+                }
+                _ => {}
+            }
+        }
+        let x = slf.block(a, want);
+        slf.cx.locals.cut(mark);
+        if |s| bind { x = seq([s], x); }
+        x = slf.as_fun(x, want);
+        if slf.stopped() { ret dead(); }
+        let e = b ?? ret seq(sts, slf.node(Hir.Void, pos, HK.If(test, x, nul)));
+        let y = slf.expr(e, want ?? (x.ty == Hir.Void || x.ty == Hir.Never ? nul : x.ty));
+        slf.used(y);
+        y = slf.as_fun(y, want);
+        if slf.stopped() { ret dead(); }
+        let none = want != nul && want! == Hir.Void || x.ty == Hir.Void || y.ty == Hir.Void;
+        let ty = x.ty == Hir.Never && y.ty == Hir.Never ? Hir.Never : none ? Hir.Void
+            : unify(x.ty, y.ty) ?? (x.ty == Hir.Nul ? slf.opt_of(y.ty) : y.ty == Hir.Nul ? slf.opt_of(x.ty)
+                : slf.fail(e.pos, "one branch gives `{x.ty.name}`, the other `{y.ty.name}`{two_funs(x.ty, y.ty)}"));
+        if ty != Hir.Void { x = slf.to(x, ty); y = slf.to(y, ty); }
+        ret seq(sts, slf.node(ty, pos, HK.If(test, x, y)));
+    }
+
+    // One pattern as numbers, for a switch.
+    span(p: Ast.Pat, ty: Type): Span {
+        jmp p.k {
+            .One(e) => { let v = slf.const_int(e, ty); ret Span { v, v }; }
+            .Range(a, b, incl) => {
+                let lo = slf.const_int(a, ty);
+                let hi = slf.const_int(b, ty) - (incl ? 0 : 1);
+                if lo > hi { slf.fail(p.pos, "this range is empty"); }
+                ret Span { lo, hi };
+            }
+            .Variant(tn, n, binds) => {
+                jmp ty.k {
+                    .Enm(d) => {
+                        if tn != "" {
+                            jmp slf.lookup(tn) {
+                                .Ty(t) => { if t != ty { slf.fail(p.pos, "the value is `{ty.name}`, not `{t.name}`"); } }
+                                _ => { slf.fail(p.pos, "`{tn}` is not a type"); }
+                            }
+                        }
+                        let v = d.vars[slf.find_variant(d, n, p.pos)].val;
+                        ret Span { v, v };
+                    }
+                    _ => {
+                        if tn == "" { slf.fail(p.pos, "`{ty.name}` has no variants"); }
+                        let v = slf.const_int(Ex { p.pos, ExK.Dot(Ex { p.pos, ExK.Name(tn) }, n) }, ty);
+                        ret Span { v, v };
+                    }
+                }
+            }
+            .Any => { ret Span { 0, 0 }; }
+        }
+    }
+    const_int(e: Ex, ty: Type): int {
+        let h = slf.need(e, ty);
+        ret jmp h.k {
+            .Int(v) => v,
+            .Bool(v) => v ? 1 : 0,
+            .ToInt(x) => jmp x.k { .Int(v) => v, _ => slf.fail(e.pos, "a pattern has to be a constant") },
+            _ => slf.fail(e.pos, "a pattern has to be a constant"),
+        };
+    }
+    find_variant(d: EnmT, n: str, pos: int): int {
+        lop |v, i| d.vars { if v.n == n { ret i; } }
+        let near = "";
+        lop |v| d.vars { if close(v.n, n) { near = "; did you mean `{v.n}`?"; } }
+        slf.fail(pos, "`{d.n}` has no variant `{n}`{near}");
+    }
+
+    jmp_(e: Ex, arms: []Ast.Arm, want: ?Type, pos: int): HE {
+        let s = slf.value(e, nul);
+        if |h| slf.never([s]) { ret h; }
+        let ty = s.ty;
+        let sts: []HE;
+        let x = slf.hold(s, sts);
+        // A variable may change inside an arm; its fields are bound first, so
+        // that is harmless.
+        let sum = jmp ty.k { .Enm(d) => d.sum, _ => fls };
+        let chain = jmp ty.k {
+            .Int | .Bool | .Enm => fls,
+            .Num | .Str => tru,
+            .Opt => slf.fail(e.pos, "this may be `nul`; unwrap it with `if |x| value \{ jmp x ... \}`"),
+            _ => slf.fail(e.pos, "`jmp` works on numbers, text, bools and enums, not on `{ty.name}`"),
+        };
+        let bodies: []HE;
+        let tests: []HE;
+        let vals: [][]Span;
+        let taken: []Span;
+        let other = -1;
+        lop |a, i| arms {
+            if other >= 0 { slf.fail(a.pos, "`_` before this already takes everything"); }
+            let mark = slf.cx.locals.len;
+            let binds: []HE;
+            let spans: []Span;
+            let test: ?HE;
+            lop |p| a.pats {
+                let any = jmp p.k { .Any => tru, _ => fls };
+                if any { other = i; }
+                lf chain {
+                    let t = slf.chain_test(p, x);
+                    test = test == nul ? t : slf.node(Hir.Bool, p.pos, HK.Or(test!, t));
+                }
+                el {
+                    let r = slf.span(p, ty);
+                    // What earlier patterns left of it.
+                    let left = [r];
+                    lop |o| taken { left = without(left, o); }
+                    if left.len == 0 { slf.fail(p.pos, "an earlier arm already takes this"); }
+                    taken.push(r);
+                    spans.append(left);
+                    slf.bind(p, a, x, r.lo, binds);
+                }
+            }
+            if slf.stopped() { ret dead(); }
+            let b = slf.expr(a.body, want);
+            slf.used(b);
+            b = slf.as_fun(b, want);
+            slf.cx.locals.cut(mark);
+            if slf.stopped() { ret dead(); }
+            bodies.push(seq(binds, b));
+            tests.push(test ?? dead());
+            vals.push(spans);
+        }
+        if arms.len == 0 { slf.fail(pos, "`jmp` needs at least one arm"); }
+        if other < 0 { slf.covered(ty, vals, pos); }
+
+        let none = want != nul && want! == Hir.Void;
+        let res = Hir.Never;
+        lop |b| bodies { if b.ty == Hir.Void { none = tru; } }
+        let first = 0;
+        lop |b| bodies {
+            if res == Hir.Never { first = b.pos & 0xFFFFFFFF; }
+            res = none ? (b.ty == Hir.Never ? res : Hir.Void)
+                : unify(res, b.ty) ?? (res == Hir.Nul ? slf.opt_of(b.ty) : b.ty == Hir.Nul ? slf.opt_of(res)
+                    : slf.fail(b.pos & 0xFFFFFFFF, "this arm gives `{b.ty.name}`, an earlier one `{res.name}`{two_funs(b.ty, res)}", Lex.Spot { slf.cx.m.src, first, "this one gives `{res.name}`" }));
+        }
+        if !none { lop |b, i| bodies { bodies[i] = slf.to(b, res); } }
+
+        let last: ?HE;
+        if other >= 0 { last = bodies[other]; }
+        if chain {
+            let i = arms.len - 1;
+            let h = last!;
+            lop i > 0 {
+                i -= 1;
+                h = slf.node(res, arms[i].pos, HK.If(tests[i], bodies[i], h));
+            }
+            ret seq(sts, h);
+        }
+        let list: []Hir.SwArm;
+        lop |b, i| bodies { if i != other { list.push(Hir.SwArm { vals[i], b }); } }
+        let on = sum ? node(Hir.Int, x.pos, HK.Tag(x)) : x;
+        ret seq(sts, slf.node(res, pos, HK.Switch(on, list, last)));
+    }
+    chain_test(p: Ast.Pat, x: HE): HE {
+        jmp p.k {
+            .One(e) => {
+                let v = slf.need(e, x.ty);
+                if !is_const(v) && !slf.stopped() { slf.fail(e.pos, "a pattern has to be a constant"); }
+                ret slf.binary(Tok.EqEq, x, v, p.pos);
+            }
+            .Range(a, b, incl) => {
+                let lo = slf.binary(Tok.Ge, x, slf.need(a, x.ty), p.pos);
+                ret slf.node(Hir.Bool, p.pos, HK.And(lo, slf.binary(incl ? Tok.Le : Tok.Lt, x, slf.need(b, x.ty), p.pos)));
+            }
+            .Variant(tn, n) => {
+                if tn == "" { slf.fail(p.pos, "`{x.ty.name}` has no variants"); }
+                ret slf.binary(Tok.EqEq, x, slf.need(Ex { p.pos, ExK.Dot(Ex { p.pos, ExK.Name(tn) }, n) }, x.ty), p.pos);
+            }
+            .Any => { ret x; }
+        }
+    }
+    // Names the fields of a matched variant.
+    bind(p: Ast.Pat, a: Ast.Arm, x: HE, v: int, sts: []HE) {
+        jmp p.k {
+            .Variant(tn, n, binds) => {
+                if binds.len == 0 { ret; }
+                let d = jmp x.ty.k { .Enm(d) => d, _ => slf.fail(p.pos, "`{x.ty.name}` has no variants") };
+                let fields = d.sum ? d.vars[v].fields : [];
+                if a.pats.len > 1 { slf.fail(p.pos, "an arm with several patterns cannot name fields"); }
+                if binds.len > fields.len { slf.fail(p.pos, "`{n}` has {fields.len} fields, not {binds.len}"); }
+                lop |b, i| binds {
+                    if b == "_" { skp; }
+                    let f = slf.local(b, fields[i].ty);
+                    f.con_ = tru;
+                    sts.push(slf.node(Hir.Void, p.pos, HK.Let(f, slf.node(f.ty, p.pos, HK.Payload(x, v, i)))));
+                }
+            }
+            _ => {}
+        }
+    }
+    covered(ty: Type, vals: [][]Span, pos: int) {
+        let missing: []str;
+        jmp ty.k {
+            .Enm(d) => {
+                lop |v| d.vars {
+                    let found = fls;
+                    lop |list| vals { lop |r| list { if v.val >= r.lo && v.val <= r.hi { found = tru; } } }
+                    if !found { missing.push(".{v.n}"); }
+                }
+            }
+            .Bool => {
+                let seen = 0;
+                lop |list| vals { seen += list.len; }
+                if seen < 2 { missing.push("tru or fls"); }
+            }
+            _ => { slf.fail(pos, "this `jmp` needs a `_` arm for every other `{ty.name}`"); }
+        }
+        if missing.len > 0 {
+            if missing.len > 5 { missing = missing[0..5]; missing.push("..."); }
+            slf.fail(pos, "this `jmp` does not say what to do with {missing.join(", ")}; add them or a `_` arm");
+        }
+    }
+
+    // ---- Making values ----
+
+    wanted(want: ?Type, n: str, pos: int): Type {
+        if |w| want {
+            let t = slf.inner(w);
+            jmp t.k { .Enm => { ret t; } _ => {} }
+        }
+        slf.fail(pos, "which enum `.{n}` belongs to is not clear here; write `Name.{n}`");
+    }
+    variant(t: Type, n: str, args: []Ex, pos: int): HE {
+        let d = jmp t.k { .Enm(d) => d, _ => slf.fail(pos, "`{t.name}` is not an enum") };
+        let i = slf.find_variant(d, n, pos);
+        let v = d.vars[i];
+        if !d.sum {
+            if args.len > 0 { slf.fail(pos, "`{t.name}.{n}` has no fields"); }
+            ret slf.node(t, pos, HK.Int(v.val));
+        }
+        if args.len != v.fields.len {
+            let names: []str;
+            lop |f| v.fields { names.push("{f.n}: {f.ty.name}"); }
+            slf.fail(pos, "`{t.name}.{n}` has {v.fields.len} fields ({names.join(", ")}), but gets {args.len}");
+        }
+        let hs: []HE;
+        lop |a, k| args { hs.push(slf.need(a, v.fields[k].ty)); }
+        ret slf.never(hs) ?? slf.node(t, pos, HK.NewVariant(i, hs));
+    }
+    // A variant of an enum whose types are not known yet.
+    open_variant(d: Ast.EnmD, n: str, args: []Ex, want: ?Type, pos: int): HE {
+        let e = Ent.GEnm(d);
+        if |w| want { if slf.parts(e, slf.inner(w)).len > 0 { ret slf.variant(slf.inner(w), n, args, pos); } }
+        let v = d.vars.keep(fun(v) => v.n == n);
+        if v.len == 0 || v[0].fields.len != args.len {
+            // The message is the same for all types.
+            ret slf.variant(slf.enm_type(d, d.types.map(fun(t) => Hir.Int)), n, args, pos);
+        }
+        let o = Open { m: d.m, names: d.types, gen: e };
+        let hs = slf.solve(o, v[0].fields.map(fun(f) => f.ty), args, nul, nul, d.n, pos);
+        if |h| slf.never(hs) { ret h; }
+        let ty = slf.open_recv(o)!;
+        let s = jmp ty.k { .Enm(s) => s, _ => panic("no enum") };
+        lop |x, i| s.vars { if x.n == n { ret slf.node(ty, pos, HK.NewVariant(i, slf.all_to(hs, x.fields))); } }
+        ret dead();
+    }
+    all_to(hs: []HE, fields: []Hir.FieldT): []HE {
+        lop |f, i| fields { hs[i] = slf.to(hs[i], f.ty); }
+        ret hs;
+    }
+    new_(t: Ex, names: []str, vals: []Ex, want: ?Type, pos: int): HE {
+        let e = slf.entity(t);
+        let made: ?[]HE;
+        let ty = jmp e {
+            .Ty(x) => x,
+            .None => slf.expr(t, nul).ty,
+            .GStu(d) => {
+                let w = want == nul ? Hir.Void : slf.inner(want!);
+                if slf.parts(e, w).len > 0 { w }
+                el {
+                    let o = Open { m: d.m, names: d.types, gen: e };
+                    let tys: []?TyEx;
+                    lop |n, k| names {
+                        let f = n == "" && k < d.fields.len ? d.fields[k..k + 1] : d.fields.keep(fun(f) => f.n == n);
+                        if f.len == 0 { slf.fail(vals[k].pos, n == "" ? "`{d.n}` has only {d.fields.len} fields" : "`{d.n}` has no field `{n}`"); }
+                        tys.push(f[0].ty);
+                    }
+                    let hs = slf.solve(o, tys, vals, nul, nul, d.n, pos);
+                    if |h| slf.never(hs) { ret h; }
+                    made = hs;
+                    slf.open_recv(o)!
+                }
+            }
+            _ => slf.fail(pos, "this is not a type"),
+        };
+        if slf.stopped() { ret dead(); }
+        let s = jmp ty.k { .Stu(d) => d, _ => slf.fail(pos, "`{ty.name}` is not a struct") };
+        let hs: []HE;
+        let place: []int;
+        lop |e, k| vals {
+            let f = k;
+            if names[k] != "" {
+                f = -1;
+                lop |x, i| s.fields { if x.n == names[k] { f = i; } }
+                if f < 0 {
+                    let near = "";
+                    lop |x| s.fields { if close(x.n, names[k]) { near = "; did you mean `{x.n}`?"; } }
+                    slf.fail(e.pos, "`{s.n}` has no field `{names[k]}`{near == "" ? fields_of(s) : near}");
+                }
+            }
+            if f >= s.fields.len { slf.fail(e.pos, "`{s.n}` has only {s.fields.len} fields"); }
+            lop |p| place { if p == f { slf.fail(e.pos, "`{s.fields[f].n}` is given twice"); } }
+            place.push(f);
+            hs.push(made == nul ? slf.need(e, s.fields[f].ty) : slf.to(made![k], s.fields[f].ty));
+        }
+        if |h| slf.never(hs) { ret h; }
+        // Values run in the order they are written, not in field order.
+        let sts: []HE;
+        lop |p, k| place { if k > 0 && p < place[k - 1] { lop |h, i| hs { hs[i] = slf.hold(h, sts); } out; } }
+        let all: []HE;
+        lop |f, i| s.fields {
+            let at = -1;
+            lop |p, k| place { if p == i { at = k; } }
+            all.push(at >= 0 ? hs[at] : slf.field_default(s, i, pos));
+        }
+        ret seq(sts, slf.node(ty, pos, HK.New(all)));
+    }
+    array(ty: Type, items: []Ex, pos: int): HE {
+        let total = 1;
+        let inner = ty;
+        lop { jmp inner.k { .Array(n, e) => { total *= n; inner = e; } _ => { out; } } }
+        if items.len == 0 { ret slf.zero(ty, pos); }
+        if items.len > total { slf.fail(items[total].pos, "`{ty.name}` holds {total} elements, not {items.len}"); }
+        if items.len < total && items.len > 1 { slf.fail(pos, "`{ty.name}` holds {total} elements, not {items.len}; give all of them, or one for every place"); }
+        let hs: []HE;
+        lop |e| items { hs.push(slf.need(e, inner)); }
+        if |h| slf.never(hs) { ret h; }
+        if hs.len == 1 && total > 1 { ret slf.node(ty, pos, HK.Fill(total, hs[0])); }
+        ret slf.node(ty, pos, HK.Array(hs));
+    }
+
+    // ---- Calls ----
+
+    method(t: Type, n: str): ?FunD {
+        jmp t.k {
+            .Stu(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
+            .Enm(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
+            _ => {}
+        }
+        if lit(t) != nul { ret nul; }
+        let f = kind(t);
+        if f == "stu" || f == "enm" { if |d| slf.cx.m.methods.get("{plain_name(t)}.{n}") { ret d; } }
+        // A fixed array has some of its own.
+        let one = jmp t.k { .Array => slf.shared("arr.{n}"), _ => nul };
+        ret one ?? slf.shared("{f == "" ? t.name : f}.{n}");
+    }
+    shared(key: str): ?FunD => slf.cx.m.methods.get(key) ?? slf.core!.methods.get(key),
+    // `Color.all()`: every variant of a plain enum.
+    all_variants(t: Type, d: EnmT, args: []Ex, pos: int): HE {
+        slf.arity("all", args, 0, pos);
+        if d.sum { slf.fail(pos, "`{t.name}` has variants with fields, so nobody can list its values"); }
+        ret slf.node(slf.list_of(t), pos, HK.List(d.vars.map(fun(v) => slf.node(t, pos, HK.Int(v.val)))));
+    }
+
+    call_ex(f: Ex, args: []Ex, want: ?Type, pos: int): HE {
+        jmp f.k {
+            .Variant(n) => { ret slf.variant(slf.wanted(want, n, pos), n, args, pos); }
+            .Name(n) => {
+                let e = slf.lookup(n);
+                let missing = jmp e { .None => tru, _ => fls };
+                if missing && args.len == 1 && (n == "int" || n == "num" || n == "str" || n == "panic") { ret slf.convert(n, args[0], pos); }
+                ret slf.call_ent(e, n, args, want, pos);
+            }
+            .Dot(x, n) => {
+                let e = slf.entity(x);
+                jmp e {
+                    .Mod(m) => { ret slf.call_ent(slf.member(slf.cx.m, m, n, f.pos), n, args, want, pos); }
+                    .Ty(t) => {
+                        let d = slf.method(t, n) ?? {
+                            jmp t.k {
+                                .Enm(d) => {
+                                    if n == "all" && !d.vars.any(fun(v) => v.n == n) { ret slf.all_variants(t, d, args, pos); }
+                                    ret slf.variant(t, n, args, pos);
+                                }
+                                _ => {}
+                            }
+                            slf.fail(f.pos, "`{t.name}` has no function `{n}`{slf.near_method(t, n)}")
+                        };
+                        if d.slf_ { slf.fail(f.pos, "`{n}` works on a `{t.name}`: call it as `value.{n}(...)`"); }
+                        ret slf.call(d, nul, t, args, want, pos);
+                    }
+                    .GStu(g) => { ret slf.call_static(e, g.m, g.n, n, args, want, f.pos); }
+                    .GEnm(g) => {
+                        if g.vars.any(fun(v) => v.n == n) { ret slf.open_variant(g, n, args, want, pos); }
+                        ret slf.call_static(e, g.m, g.n, n, args, want, f.pos);
+                    }
+                    _ => {}
+                }
+                let o = slf.value(x, nul);
+                ret slf.never([o]) ?? slf.call_method(o, n, args, want, f.pos);
+            }
+            // `first[int](list)`: the types are written down.
+            .Index(x, i) => {
+                jmp slf.entity(x) {
+                    .Fun(d) => {
+                        let types = jmp i.k { .List(list) => list, _ => [i] };
+                        if types.len != d.types.len { slf.fail(i.pos, "`{d.n}` takes {d.types.len} type{d.types.len == 1 ? "" : "s"} in brackets, but gets {types.len}"); }
+                        let o = Open { m: d.m, names: [] };
+                        lop |n, k| d.types { o.to[n] = slf.type_or_u8(as_type(slf.cx.m, types[k])); }
+                        ret slf.call_open(d, nul, o, args, nul, pos);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        ret slf.call_value(slf.value(f, nul), args, want, pos);
+    }
+    // `Set.of(list)`, where the types follow from the arguments.
+    call_static(e: Ent, m: Module, type: str, n: str, args: []Ex, want: ?Type, pos: int): HE {
+        let d = m.methods.get("{type}.{n}") ?? {
+            jmp e { .GEnm(g) => { ret slf.open_variant(g, n, args, want, pos); } _ => {} }
+            slf.fail(pos, "`{type}` has no function `{n}`")
+        };
+        if d.slf_ { slf.fail(pos, "`{n}` works on a `{type}`: call it as `value.{n}(...)`"); }
+        let names = gen_names(e)[..];
+        names.append(d.types);
+        ret slf.call_open(d, nul, Open { m: m, names: names, gen: e }, args, want, pos);
+    }
+    call_ent(e: Ent, n: str, args: []Ex, want: ?Type, pos: int): HE {
+        jmp e {
+            .Fun(d) => { ret slf.call(d, nul, nul, args, want, pos); }
+            .Ty(t) => {
+                jmp t.k {
+                    .Enm(d) => {
+                        if d.sum || args.len != 1 { slf.fail(pos, "write `{n}.{d.vars[0].n}` for a value of `{n}`"); }
+                        let h = slf.need(args[0], Hir.Int);
+                        ret slf.never([h]) ?? slf.node(t, pos, HK.Op(Rt.ToEnum, [h]));
+                    }
+                    _ => { slf.fail(pos, "`{n}` is a struct: write `{n} \{ ... \}`"); }
+                }
+            }
+            _ => { ret slf.call_value(slf.name(e, n, pos), args, want, pos); }
+        }
+    }
+    call_value(f: HE, args: []Ex, want: ?Type, pos: int): HE {
+        if |h| slf.never([f]) { ret h; }
+        jmp f.ty.k {
+            .Item(d) => { ret slf.call(d, nul, nul, args, want, pos); }
+            .Stu(s) => { if |d| s.lit { ret slf.call(d, f, f.ty, args, want, pos); } }
+            .Fun(ps, r) => {
+                if args.len != ps.len { slf.fail(pos, "`{f.ty.name}` gets {args.len} arguments"); }
+                let hs: []HE;
+                hs.push(f);
+                lop |a, i| args { hs.push(slf.need(a, ps[i])); }
+                if |h| slf.never(hs) { ret h; }
+                ret slf.node(r, pos, HK.CallRef(f, hs[1..]));
+            }
+            _ => {}
+        }
+        slf.fail(pos, "`{f.ty.name}` is not a function");
+    }
+    arity(n: str, args: []Ex, want: int, pos: int) {
+        if args.len != want { slf.fail(pos, "`{n}` takes {want} argument{want == 1 ? "" : "s"}, but gets {args.len}"); }
+    }
+
+    call_method(o: HE, n: str, args: []Ex, want: ?Type, pos: int): HE {
+        let ty = o.ty;
+        if is_open(ty) && args.len > 0 {
+            if |v| slf.open_var(o) {
+                let h = slf.value(args[args.len - 1], nul);
+                if |x| slf.never([h]) { ret x; }
+                if family(ty) == "map" && args.len == 2 && (n == "add" || n == "get_or_set") && !is_open(h.ty) {
+                    let k = slf.value(args[0], nul);
+                    if |x| slf.never([k]) { ret x; }
+                    slf.learn(v, slf.map_of(k.ty, h.ty));
+                    ret dead();
+                }
+                if family(ty) == "map" && n == "merge" { slf.learn(v, h.ty); ret dead(); }
+                if family(ty) == "list" && (n == "insert" || n == "push" || n == "resize" || n == "append") {
+                    if h.ty == Hir.Nul { slf.fail(pos, "`nul` alone does not tell a type; write one at the `let`"); }
+                    slf.learn(v, n == "append" ? (h.ty == Hir.Str ? slf.list_of(Hir.U8) : h.ty) : slf.list_of(h.ty));
+                    ret dead();
+                }
+            }
+        }
+        jmp ty.k {
+            .List(e) => {
+                jmp n {
+                    "push" => {
+                        slf.arity(n, args, 1, pos);
+                        let h = slf.need(args[0], e);
+                        ret slf.never([h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Push, [o, h]));
+                    }
+                    "pop" => { slf.arity(n, args, 0, pos); ret slf.node(elem_type(e), pos, HK.Op(Rt.Pop, [o])); }
+                    "clear" => { slf.arity(n, args, 0, pos); ret slf.node(Hir.Void, pos, HK.Op(Rt.Clear, [o])); }
+                    "resize" => {
+                        slf.arity(n, args, 2, pos);
+                        let size = slf.need(args[0], Hir.Int);
+                        let h = slf.need(args[1], e);
+                        ret slf.never([size, h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Resize, [o, size, h]));
+                    }
+                    "append" => {
+                        slf.arity(n, args, 1, pos);
+                        let h = slf.value(args[0], ty);
+                        if |x| slf.never([h]) { ret x; }
+                        if !(e == Hir.U8 && h.ty == Hir.Str) { h = slf.to(h, ty); }
+                        ret slf.node(Hir.Void, pos, HK.Op(Rt.Append, [o, h]));
+                    }
+                    _ => {}
+                }
+            }
+            .Map(k, v) => {
+                let op = jmp n { "has" => Rt.MapHas, "get" => Rt.MapGet, "del" => Rt.MapDel, "clear" => Rt.MapClear, _ => Rt.Push };
+                if op == Rt.MapClear { slf.arity(n, args, 0, pos); ret slf.node(Hir.Void, pos, HK.Op(op, [o])); }
+                if op != Rt.Push {
+                    slf.arity(n, args, 1, pos);
+                    if !slf.known(o, pos) {
+                        let h = slf.value(args[0], nul);
+                        ret slf.never([h]) ?? slf.node(op == Rt.MapGet ? slf.unsure() : Hir.Bool, pos, HK.Op(op, [o, h]));
+                    }
+                    let h = slf.need(args[0], k);
+                    ret slf.never([h]) ?? slf.node(op == Rt.MapGet ? slf.opt_of(v) : Hir.Bool, pos, HK.Op(op, [o, h]));
+                }
+            }
+            .Str => { if n == "bytes" { slf.arity(n, args, 0, pos); ret slf.node(slf.list_of(Hir.U8), pos, HK.Op(Rt.StrToBytes, [o])); } }
+            .Opt => { if slf.method(ty, n) == nul { slf.fail(pos, "this may be `nul`, so `.{n}()` is not safe: use `!`, `??` or `if |x| value \{ \}`"); } }
+            _ => {}
+        }
+        let d = slf.method(ty, n) ?? {
+            jmp ty.k {
+                .Stu(s) => {
+                    lop |f, i| s.fields { if f.n == n { ret slf.call_value(slf.node(f.ty, pos, HK.Field(o, i)), args, want, pos); } }
+                }
+                _ => {}
+            }
+            slf.fail(pos, "`{ty.name}` has no method `{n}`{slf.near_method(ty, n)}")
+        };
+        if d.slf_ { ret slf.call(d, o, ty, args, want, pos); }
+        // A method that never looks at `slf` is a plain function.
+        let h = slf.call(d, nul, ty, args, want, pos);
+        ret simple(o) ? h : seq([o], h);
+    }
+    near_method(t: Type, n: str): str {
+        let own = "{plain_name(t)}.";
+        let all = "{kind(t)}.";
+        let m = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, _ => slf.core! };
+        lop |k, d| m.methods { if k.starts(own) && close(k[own.len..], n) { ret "; did you mean `{k[own.len..]}`?"; } }
+        lop |k, d| slf.core!.methods { if k.starts(all) && close(k[all.len..], n) { ret "; did you mean `{k[all.len..]}`?"; } }
+        ret "";
+    }
+
+    convert(n: str, e: Ex, pos: int): HE {
+        let h = slf.value(e, nul);
+        if |x| slf.never([h]) { ret x; }
+        let ty = h.ty;
+        jmp n {
+            "panic" => {
+                let parts: []FmtPart;
+                slf.show(h, nul, parts);
+                ret slf.node(Hir.Never, pos, HK.Trap(slf.node(Hir.Str, pos, HK.Fmt(parts))));
+            }
+            "str" => {
+                jmp ty.k { .List(x) => { if x == Hir.U8 { ret slf.node(Hir.Str, pos, HK.Op(Rt.BytesToStr, [h])); } } _ => {} }
+                if ty == Hir.Str { ret h; }
+                let parts: []FmtPart;
+                slf.show(h, nul, parts);
+                ret slf.node(Hir.Str, pos, HK.Fmt(parts));
+            }
+            "num" => {
+                if is_numeric(ty) { ret slf.to(h, Hir.Num); }
+                slf.to(h, Hir.Num);
+            }
+            _ => {
+                if ty == Hir.Int { ret h; }
+                let ok = jmp ty.k { .Num | .Bool => tru, .Enm(d) => !d.sum, _ => fls };
+                if ok {
+                    ret jmp h.k {
+                        .Int(v) => slf.int_node(v, pos),
+                        .Bool(v) => slf.int_node(v ? 1 : 0, pos),
+                        _ => slf.node(Hir.Int, pos, HK.ToInt(h)),
+                    };
+                }
+                slf.to(h, Hir.Int);
+            }
+        }
+        ret h;
+    }
+
+    // ---- Values as text ----
+
+    text(s: str): FmtPart => FmtPart { node(Hir.Str, 0, HK.Str(s)), nul };
+    // Adds `h` to the parts of a string.
+    show(h: HE, spec: ?Hir.Spec, parts: []FmtPart) {
+        jmp h.k {
+            .Fmt(more) => { if spec == nul { lop |p| more { slf.join_part(p, parts); } ret; } }
+            _ => {}
+        }
+        jmp h.ty.k {
+            .Int | .Num | .Bool | .Str => { slf.join_part(FmtPart { h, spec }, parts); ret; }
+            .Enm(d) => { if !d.sum && slf.method(h.ty, "show") == nul { slf.join_part(FmtPart { h, spec }, parts); ret; } }
+            .Void | .Never | .Fun | .Item | .Nul => { slf.fail(h.pos & 0xFFFFFFFF, "a `{h.ty.name}` cannot be shown as text"); }
+            .Opt(t) => {
+                let sts: []HE;
+                let x = slf.hold(h, sts);
+                let inner: []FmtPart;
+                slf.show(node(t, h.pos, HK.Unwrap(x, fls)), nul, inner);
+                let yes = node(Hir.Str, h.pos, HK.Fmt(inner));
+                let no = node(Hir.Str, h.pos, HK.Str("nul"));
+                let c = node(Hir.Bool, h.pos, HK.IsNul(x));
+                parts.push(FmtPart { seq(sts, node(Hir.Str, h.pos, HK.If(c, no, yes))), spec });
+                ret;
+            }
+            _ => {}
+        }
+        if lit(h.ty) != nul { slf.fail(h.pos & 0xFFFFFFFF, "a function cannot be shown as text"); }
+        let d = slf.method(h.ty, "show") ?? slf.show_fun(h.ty);
+        let s = slf.call(d, h, h.ty, [], nul, h.pos & 0xFFFFFFFF);
+        if !slf.stopped() && s.ty != Hir.Str { slf.fail(h.pos & 0xFFFFFFFF, "`{h.ty.name}.show` has to return `str`"); }
+        parts.push(FmtPart { s, spec });
+    }
+    join_part(p: FmtPart, parts: []FmtPart) {
+        if p.spec == nul && parts.len > 0 && parts[parts.len - 1].spec == nul {
+            // Constant neighbours become one.
+            jmp p.e.k {
+                .Str(b) => {
+                    jmp parts[parts.len - 1].e.k {
+                        .Str(a) => { parts[parts.len - 1] = slf.text(a + b); ret; }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        parts.push(p);
+    }
+    // `Name { x: 1 }` for structs and `Name(1)` for variants, as if written
+    // by hand.
+    show_fun(t: Type): FunD {
+        if |d| slf.shows.get(t.id) { ret d; }
+        let me = Ex { 0, ExK.Name("slf") };
+        let d = jmp t.k {
+            .Stu(s) => {
+                let parts: []Ast.Part;
+                let tuple = s.n[0] == '(';
+                lop |f, i| s.fields {
+                    parts.push(Ast.Part { Ex { 0, ExK.Str(tuple ? (i == 0 ? "(" : ", ") : "{i == 0 ? "{s.n} \{ " : ", "}{f.n}: ") }, "" });
+                    parts.push(Ast.Part { Ex { 0, ExK.Dot(me, f.n) }, "" });
+                }
+                parts.push(Ast.Part { Ex { 0, ExK.Str(tuple ? ")" : s.fields.len == 0 ? "{s.n} \{\}" : " \}") }, "" });
+                FunD { pos: s.d.pos, n: "show", recv: s.n, m: s.d.m, slf_: tru, arrow: Ex { 0, ExK.Fmt(parts) } }
+            }
+            .Enm(s) => {
+                let arms: []Ast.Arm;
+                lop |v| s.vars {
+                    let binds: []str;
+                    let parts: []Ast.Part;
+                    lop |f, i| v.fields {
+                        binds.push("f{i}");
+                        parts.push(Ast.Part { Ex { 0, ExK.Str(i == 0 ? "{v.n}(" : ", ") }, "" });
+                        parts.push(Ast.Part { Ex { 0, ExK.Name("f{i}") }, "" });
+                    }
+                    parts.push(Ast.Part { Ex { 0, ExK.Str(v.fields.len == 0 ? v.n : ")") }, "" });
+                    arms.push(Ast.Arm { 0, [Ast.Pat { 0, Ast.PatK.Variant("", v.n, binds) }], Ex { 0, ExK.Fmt(parts) } });
+                }
+                FunD { pos: s.d.pos, n: "show", recv: s.n, m: s.d.m, slf_: tru, arrow: Ex { 0, ExK.Jmp(me, arms) } }
+            }
+            _ => panic("nothing shows a {t.name}"),
+        };
+        d.ret_ = TyEx { 0, Ast.TyK.Name("", "str", []) };
+        slf.shows[t.id] = d;
+        ret d;
+    }
+    // `<` aligns left, a leading 0 fills with zeros, then the width, `.2`
+    // decimals, `x` for hexadecimal.
+    spec(s: str, ty: Type, pos: int): Hir.Spec {
+        let r = Hir.Spec { prec: -1 };
+        let i = 0;
+        if i < s.len && s[i] == '<' { r.left = tru; i += 1; }
+        lf i < s.len && s[i] == '>' { i += 1; }
+        if i < s.len && s[i] == '0' { r.zero = tru; i += 1; }
+        lop i < s.len && Lex.is_digit(s[i]) { r.width = r.width * 10 + s[i] - '0'; i += 1; }
+        if i < s.len && s[i] == '.' {
+            r.prec = 0;
+            i += 1;
+            lop i < s.len && Lex.is_digit(s[i]) { r.prec = r.prec * 10 + s[i] - '0'; i += 1; }
+        }
+        if i < s.len && s[i] == 'x' { r.hex = tru; i += 1; }
+        if i < s.len || r.width > 1000 || r.prec > 100 { slf.fail(pos, "`:{s}` is no format; examples are `:5`, `:<5`, `:05`, `:.2` and `:x`"); }
+        if r.prec >= 0 && !is_numeric(ty) { slf.fail(pos, "`:{s}` sets decimals, but this is `{ty.name}`"); }
+        if r.zero && !is_numeric(ty) { slf.fail(pos, "`:{s}` fills with zeros, but this is `{ty.name}`"); }
+        if r.hex && ty != Hir.Int { slf.fail(pos, "`x` is for `int`, but this is `{ty.name}`"); }
+        ret r;
+    }
+
+    // ---- The program ----
+
+    pass(m: Module, tests: bool) {
+        slf.again = fls;
+        slf.insts = {};
+        slf.globals = {};
+        slf.codes = {};
+        slf.boxes = {};
+        if |s| slf.session { s.fresh = {}; lop |k, g| s.globals { slf.globals[k] = g; } }
+        slf.cx = Ctx { m: m };
+        let main = Fn { id: slf.id(), n: "main", ret_: Hir.Void };
+        let p = Hir.Program { main: main };
+        slf.p = p;
+        // What earlier lines of a session brought has been checked.
+        let start = slf.session == nul ? 0 : m.src.id;
+        let i = start;
+        lop i < slf.list.len {
+            slf.cx = Ctx { m: slf.list[i] };
+            if slf.host && i == m.id && m.cs.len > 0 { Lex.note(m.src, m.cs[0].pos, "a script in a host cannot bring C files", fls); }
+            lop |d| slf.list[i].vars { if i == m.id || !slf.list[i].src.path.starts("std.") { slf.try_(Part { v: d }, slf.list[i]); } }
+            i += 1;
+        }
+        slf.try_(Part { b: m.main, f: main }, m);
+        if tests {
+            lop |t| m.tests {
+                let f = Fn { id: slf.id(), n: t.n, ret_: Hir.Void };
+                slf.try_(Part { b: t.body, f: f }, m);
+                p.tests.push(Hir.TestFn { t.n, f });
+                p.fns.push(f);
+            }
+        }
+        slf.c_files(m, p.cs, {});
+        // Functions nobody calls are checked too, unless they are generic.
+        i = start;
+        lop i < slf.list.len {
+            let x = slf.list[i];
+            if !x.src.path.starts("std.") { lop |d| x.funs { slf.try_(Part { d: d }, x); } }
+            i += 1;
+        }
+    }
+    // Those of imported modules come first: C reads from top to bottom.
+    c_files(m: Module, to: []str, seen: {int: bool}) {
+        if seen.has(m.id) { ret; }
+        seen[m.id] = tru;
+        lop |n| m.needs { slf.c_files(n, to, seen); }
+        slf.cx = Ctx { m: m };
+        lop |e| m.cs { jmp slf.expr(e, nul).k { .Str(text) => to.push(text), _ => {} } }
+    }
+    try_(p: Part, m: Module) {
+        if slf.again { ret; }
+        slf.again_fn = fls;
+        slf.cx = Ctx { m: m };
+        let at = slf.save();
+        if !try_part(do_part, slf, p, m) { slf.recover(at); }
+    }
+    part(p: Part, m: Module) {
+        if |d| p.v { slf.var_ent(d); ret; }
+        if |b| p.b {
+            if slf.host && p.f! == slf.prog().main {
+                let d = FunD { pos: b.tail == nul ? b.pos : b.tail!.pos, n: Whole, arrow: Ex { b.pos, ExK.Do(b) }, m: m };
+                slf.prog().exports.push(slf.inst(d, nul, [], []).f);
+                p.f!.body = slf.node(Hir.Void, b.pos, HK.Seq([], nul));
+                ret;
+            }
+            lop {
+                slf.again_fn = fls;
+                slf.cx = Ctx { m: m, ret_: Hir.Void, fixed: tru };
+                if |s| slf.session { slf.cx.locals.append(s.vars); }
+                p.f!.body = slf.block(b, Hir.Void);
+                slf.settle();
+                if slf.again || !slf.again_fn { ret; }
+            }
+        }
+        let d = p.d!;
+        if d.types.len > 0 { ret; }
+        lop |q| d.ps { if q.ty == nul { ret; } }
+        let recv: ?Type;
+        if d.recv != "" {
+            recv = jmp slf.decl(m, d.recv) {
+                .Ty(t) => t,
+                .GStu | .GEnm => { ret; }
+                _ => {
+                    let known = jmp d.recv { "str" | "list" | "map" | "int" | "num" | "bool" | "arr" | "stu" | "enm" | "opt" => tru, _ => fls };
+                    if !known { slf.fail(d.pos, "there is no type `{d.recv}`{slf.similar(m, d.recv)}"); }
+                    ret;
+                }
+            };
+        }
+        let f = slf.inst(d, recv, [], []).f;
+        // What a host can call.
+        if m == slf.list[1] && d.pub_ && !d.ext_ && recv == nul { slf.prog().exports.push(f); }
+    }
+    unused(m: Module) {
+        lop |n, d| m.decls {
+            if m.used.has(n) || n[0] == '_' { skp; }
+            jmp d {
+                .Fun(x) => { if !x.pub_ && !x.ext_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
+                .Stu(x) => { if !x.pub_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
+                .Enm(x) => { if !x.pub_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
+                .Var(x) => { if !x.pub_ && !x.ext_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
+            }
+        }
+    }
+    run(j: Job) {
+        if slf.core == nul { slf.core = slf.load("std.core", slf.std["std.core"]); }
+        let m = slf.load(j.path, j.text);
+        if |s| slf.session {
+            lop |n, d| s.decls { if !m.decls.has(n) { m.decls[n] = d; } }
+            s.m = m;
+        }
+        lop {
+            Lex.diags = [];
+            slf.pass(m, j.tests);
+            if !slf.again { out; }
+        }
+        lop |d| Lex.diags { if !d.warn { ret; } }
+        let p = slf.prog();
+        lop |x| slf.list {
+            p.srcs.push(x.src);
+            if !x.src.path.starts("std.") { slf.unused(x); }
+        }
+        p.session = slf.session != nul;
+        Reach.run(p);
+        lop |d| Lex.diags { if !d.warn { ret; } }
+        j.p = p;
+    }
+}
+
+// Checks the program whose main file is `path`; `std` holds the sources of the
+// standard modules. Gives nul after mistakes, and those are in `Lex.diags`,
+// as are the warnings.
+pub fun check(path: str, text: str, std: {str: str}, tests: bool): ?Hir.Program => start(Checker { std: std }, path, text, tests);
+pub fun check_in_host(path: str, text: str, std: {str: str}): ?Hir.Program => start(Checker { std: std, host: tru }, path, text, fls);
+fun start(c: Checker, path: str, text: str, tests: bool): ?Hir.Program {
+    let j = Job { path: path, text: text, tests: tests };
+    Lex.diags = [];
+    Lex.files = [];
+    if !try_check(do_check, c, j, nul) && Lex.diags.len == 0 { panic("compiler bug: {o5_message()}"); }
+    // A name may only look unused because of a mistake around it.
+    if j.p == nul { Lex.diags = Lex.diags.keep(fun(d) => !d.warn); }
+    Lex.diags.sort_by(fun(a, b) => a.src.id < b.src.id || a.src.id == b.src.id && a.at < b.at);
+    ret j.p;
+}
+
+// ---- The REPL ----
+
+pub fun session(std: {str: str}): Checker => Checker { std: std, session: Session {} };
+// Checks one more line. When it also ran well, `keep` makes it part of the
+// session.
+pub fun enter(c: Checker, text: str): ?Hir.Program {
+    let j = Job { path: "input", text: text };
+    Lex.diags = [];
+    slf_reset(c);
+    if !try_check(do_check, c, j, nul) && Lex.diags.len == 0 { panic("compiler bug: {o5_message()}"); }
+    let list = Lex.diags.keep(fun(d) => !d.warn);
+    if list.len == 0 {
+        lop |n, v| c.session!.fresh {
+            if is_open(v.ty) { Lex.note(c.session!.m!.src, 0, "`{n}` needs a type here, as in `let {n}: []int;`", fls); }
+        }
+        list = Lex.diags.keep(fun(d) => !d.warn);
+    }
+    Lex.diags = list;
+    ret list.len == 0 ? j.p : nul;
+}
+fun slf_reset(c: Checker) {
+    c.depth = 0;
+    c.floor = 0;
+    c.alias = 0;
+    c.building = 0;
+    c.fatal = fls;
+}
+pub fun keep(c: Checker) {
+    let s = c.session!;
+    s.decls = s.m!.decls;
+    s.globals = c.globals;
+    s.vars = s.vars.keep(fun(v) => v.n != "");
+    lop |n, v| s.fresh {
+        // From now on the type is settled.
+        v.wide = "";
+        s.vars.push(v);
+    }
+}
+// The names a line can use, for completion.
+pub fun names(c: Checker): []str {
+    let list: []str;
+    lop |n, d| c.session!.decls { list.push(n); }
+    lop |v| c.session!.vars { list.push(v.n); }
+    ret list;
+}
+// The public names of a module, for completion after its dot.
+pub fun members(c: Checker, name: str): []str {
+    let list: []str;
+    let d = c.session!.decls.get(name) ?? ret list;
+    jmp d {
+        .Var(v) => {
+            jmp c.static(v.m, v.init!) {
+                .Mod(m) => {
+                    lop |n, x| m.decls {
+                        let open = jmp x { .Fun(f) => f.pub_, .Stu(f) => f.pub_, .Enm(f) => f.pub_, .Var(f) => f.pub_ };
+                        if open { list.push(n); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    ret list;
+}
+// The declarations as text, for `:vars`.
+pub fun about(c: Checker): []str {
+    let list: []str;
+    lop |n, d| c.session!.decls {
+        jmp d {
+            .Var(v) => { if n != "Io" && n != "Mat" { list.push("{v.con_ ? "con" : "sta"} {n}"); } }
+            .Fun(f) => { list.push("fun {n}({f.ps.map(fun(p) => p.n).join(", ")})"); }
+            .Stu => { list.push("stu {n}"); }
+            .Enm => { list.push("enm {n}"); }
+        }
+    }
+    lop |v| c.session!.vars { list.push("{v.con_ ? "con" : "let"} {v.n}: {v.ty.name}"); }
+    if list.len == 0 { list.push("nothing yet"); }
+    ret list;
+}
+pub fun type_of(c: Checker, text: str): ?str {
+    let p = enter(c, "let _ ={text};");
+    ret p == nul ? nul : c.session!.fresh["_"].ty.name;
+}

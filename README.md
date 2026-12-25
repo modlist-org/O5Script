@@ -1,175 +1,162 @@
-# O5Script (`.o5s`)
+# O5Script
 
-Ultra-fast, zero-allocation, compiled scripting language designed for in-game HUDs, real-time math expressions, and state evaluation.
-
-**Documentation:** [Overview](docs/overview.md) · [Language guide](docs/language-guide.md) · [Standard library](docs/standard-library.md) · [Tags and hosts](docs/tags-and-hosts.md) · [Examples](docs/examples.md) · [Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
-
----
-
-## Features
-
-- **Zero-Heap Core**: Fixed-size stack-allocated arrays (`[3]num`, `[2][2]num`), flat contiguous structs (`stu`), and bounded strings (`max_str_len = 256`, 16-byte Fat Pointers). 0 byte GC/heap overhead on evaluation hot paths.
-- **Zero-Cost Structures & Methods (`stu`)**:
-  - Member methods with automatic `slf` (self) detection & stack relative offset passing (pass-by-reference).
-  - Pure static helper methods compiled with 0 overhead when `slf` is unused.
-  - Value vs Reference semantics: Default pass-by-reference (`a = b`) and explicit deep copy syntax (`a = |b|`, `fun f(a: |Point|)`).
-  - Compile-time escape analysis (`LifetimeError`).
-- **Control Flow & Pattern Matching**:
-  - Loops: `lop 10`, `lop |i| 0..10` (half-open), `lop |i| 0..=10` (inclusive), `lop |v, idx| arr`.
-  - Conditionals: `if`, `lf` (else if), `el` (else), ternary `? :`.
-  - Pattern matching (`jmp`): Expression and statement matching with range (`0..=1`), single, OR (`2 | 3`), default (`_`), and dense jump table dispatch (`table_jmp`).
-  - Low-level jumps: `go $label` and `$label`.
-- **Functions & State**:
-  - Block functions with mandatory `ret`, lambdas (`fun sq(x) => x * x;`), and recursion.
-  - Function-level static variables (`sta`) retaining values across calls (C static semantics).
-  - Immutable / constant parameters (`fun f(con msg: str)`).
-- **Tag Direct Binding**:
-  - Function delegate: `tag Name => Func;`
-  - Block tags: `tag Name => { ... }` (implicit return of last expression)
-  - Number and string host tags (`#CurBpm`, `#Title`), and a known result type per tag.
-- **Zero Pollution**: No global built-in functions. Modules imported at compile time via `@("std")` and `@("std.mat")`.
-- **Cross-Platform Dual Runtime**:
-  - Native Zig execution engine (`libo5script.so` / `libo5script.dll`) + standalone CLI (`o5s`).
-  - High-performance C# / .NET bindings (`O5ScriptEngine`).
-
----
-
-## Performance
-
-A program is interpreted at first. On x86-64 (Linux, Windows, macOS) it is
-compiled to machine code on its third run, which takes about 6 µs for a small
-script. Elsewhere, and for the few programs the JIT refuses, it stays
-interpreted with the same results.
-
-Time per run, Linux x86-64:
-
-| Workload | Interpreter before | Now |
-| :--- | ---: | ---: |
-| `#Acc * 2 + #Combo / 10` | 35.2 ns | 7.6 ns |
-| Loop, 10,000 iterations | 135.1 µs | 5.8 µs |
-| Loop with branches and `%`, 10,000 iterations | 387.8 µs | 12.7 µs |
-| `fib(20)`, 21,891 calls | 250.6 µs | 20.3 µs |
-| 5,000 struct method calls | 93.5 µs | 2.8 µs |
-| `"BPM {#Bpm} \| {#Acc}% \| x{#Combo}"` | 106.1 ns | 78.9 ns |
-| C# `EvalTag`, number | 59.7 ns | 13.9 ns |
-| C# `EvalTag`, unchanged text | 87.3 ns | 59.7 ns |
-
-Reproduce with `(cd native && zig build bench)` and
-`dotnet run -c Release --project tests/O5Script.Bench`.
-
----
-
-## Quick Example
+A small typed language with three-letter keywords. It starts like a script, runs
+as machine code, and its compiler is written in itself.
 
 ```o5s
-con Mat = @("std.mat");
-sta counter = 0;
+con Io = @("std.io");
 
-// Struct with member methods (slf is automatically detected & passed by reference)
-stu Counter {
-    val: num,
-    step: num,
+stu Song { title: str, bpm: num, plays: int = 0 }
 
-    add() {
-        slf.val += slf.step;
-    },
+fun Song.pace(): str => jmp slf.bpm {
+    0..100 => "slow",
+    100..160 => "steady",
+    _ => "fast",
+};
 
-    get(): num {
-        ret slf.val;
-    }
+let songs = [
+    Song { "Glass", 92.5, 3 },
+    Song { "Rush", 187, 12 },
+    Song { title: "Tide", bpm: 128 },
+];
+songs.sort_by(fun(a, b) => a.plays > b.plays);
+lop |s, i| songs {
+    Io.out("{i + 1}. {s.title:<6} {s.bpm:6.1} bpm, {s.pace()}");
 }
 
-// Function with recursion and static state
-fun factorial(n: num): num {
-    if n <= 1 {
-        ret 1;
-    }
-    ret n * factorial(n - 1);
-}
-
-// Pattern matching expression with inclusive ranges
-fun classifyScore(score: num): str {
-    ret jmp score {
-        90..=100 => "A",
-        80..90   => "B",
-        70..80   => "C",
-        _        => "F"
-    };
-}
-
-// Instantiation and method mutation
-let c = Counter { val: 10, step: 5 };
-c.add();
-let total = c.get(); // 15
-
-// Direct tag delegate mapping
-tag Fact5 => get_fact;
-
-// Block tag with persistent state
-tag Ticks => {
-    counter += 1;
-    counter
-}
-
-fun get_fact() => factorial(5);
-
-// String interpolation
-"Score: {classifyScore(95)}, Fact(5): {factorial(5)}, Total: {total}"
+let least = 3;
+let known = songs.keep(fun(s) => s.plays >= least);
+Io.out("{known.len} of {songs.len} were played {least} times or more");
 ```
 
----
-
-## CLI Usage
-
-```bash
-# Run a script file
-o5s script.o5s
-
-# Evaluate inline expression
-o5s -e "let s = 0; lop |i| 0..=10 { s += i; } s"
-
-# REPL mode
-o5s
+```text
+1. Rush    187.0 bpm, fast
+2. Glass    92.5 bpm, slow
+3. Tide    128.0 bpm, steady
+2 of 3 were played 3 times or more
 ```
 
----
+Any call can run beside the others, on all processors:
 
-## Embedding in C#
+```o5s
+fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
 
-```csharp
-using var program = O5ScriptEngine.Compile("sta n = 0; n += #Step; n");
-// program.HostTags is ["Step"]; pass values in that order.
-double value = program.ExecuteNum([2.0]);
-if (program.LastStatus != O5RunStatus.Ok) { /* value is NaN */ }
+let large = asy fib(27);
+let small = wat [10, 11, 12].map(fun(n) => asy fib(n));
+Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 ```
 
-`Compile` throws `O5CompileException` with the error name and line.
+- **Types without the typing.** Every value has a type, but you write them only
+  where they help. `?str` may be `nul`, `str` never is, and the compiler makes
+  you look.
+- **Two ways to run.** `o5s run` turns the program into machine code in about a
+  millisecond, without a C compiler. `o5s build` makes a small executable through
+  C.
+- **No surprises in numbers.** `int` has 64 bits and overflow is an error, not a
+  wrong result. `7 / 2` is `3.5`, `7 ~/ 2` is `3`.
+- **No garbage collector.** Memory is taken by moving a pointer. A `mem { }`
+  block gives back everything it used, except what is still needed.
+- **Tasks that share nothing.** `asy f(x)` runs beside the rest, on all
+  processors, and `wat` takes the result. There can be hundreds of thousands, and
+  no data races.
+- **A large standard library.** Files, a web server, JSON, regular expressions, big
+  numbers and more, in 30 modules. Only what a program uses gets into it.
+- **Fits into other programs.** A C library and a .NET package compile scripts at
+  run time, with limits on time and memory.
 
-To use string host tags, say what each one holds:
+**Documentation:** [Overview](docs/overview.md) ·
+[Language guide](docs/language-guide.md) ·
+[Standard library](docs/standard-library.md) · [Command line](docs/cli.md) ·
+[Embedding](docs/embedding.md) · [Examples](docs/examples.md) ·
+[Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
 
-```csharp
-using var program = O5ScriptEngine.Compile(
-    "tag Label => \"{#Title} @ {#Bpm}\"; 0",
-    name => name == "Title" ? O5StaticType.Str : O5StaticType.Num);
-O5Value[] host = [new O5Value("Song"), new O5Value(180)];
-O5Value label = program.EvalTag(0, host, out O5RunStatus status); // "Song @ 180"
-// program.TagTypes[0] is Str; program.TagUsesHost(0, 1) is true.
+## Get started
+
+You need a C compiler (`cc`) once, to build the compiler from its own output:
+
+```sh
+./bootstrap.sh          # makes bin/o5s
+bin/o5s doctor          # shows what works on this machine
+bin/o5s new hello       # a first program
+bin/o5s hello/main.o5s
 ```
 
-The native library ships as `libo5script.so` / `libo5script.dll`. Keep that name
-next to `O5Script.dll`: `o5script.dll` would be the same file on Windows.
+`o5s run` and `o5s test` need an x86-64 processor with Linux or Windows. On other
+machines `o5s build`, and `o5s run --native`, go through a C compiler.
 
-## Build & Test
+## The command line
 
-```bash
-(cd native && zig build test)              # compiler, VM, JIT, fuzz tests
-./native/build.sh                          # Linux/macOS host, copied into runtimes/
-./native/build.sh x86_64-windows-gnu       # Windows, cross-compiled
-dotnet test tests/O5Script.Tests           # needs the native library above
+```text
+o5s game.o5s                 run a program
+o5s run -w game.o5s          run it again after every change
+o5s build game.o5s -o game   make an executable
+o5s test                     run the `tst` blocks of every file here
+o5s check                    find mistakes without running anything
+o5s fmt                      put files in good order
+o5s bench a.o5s b.o5s        compare how long programs take
+o5s repl                     try things out, line by line
 ```
 
----
+A mistake is shown where it is, all of them at once:
+
+```text
+hud.o5s:4:8: error: there is no `cuont`; did you mean `count`?
+    Io.out(cuont);
+           ^
+```
+
+[Command line](docs/cli.md) has all commands and flags.
+
+## Speed
+
+Against LuaJIT 2.1 with its JIT on, the best of three runs of whole processes, on
+a Ryzen 9 9950X with GCC 16. Above 1x, O5Script is faster.
+
+| Program | `o5s build` | `o5s run` | LuaJIT | build | run |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| calls | 83 ms | 118 ms | 721 ms | 8.7x | 6.1x |
+| sieve | 115 ms | 150 ms | 686 ms | 6.0x | 4.6x |
+| mandelbrot | 121 ms | 138 ms | 345 ms | 2.9x | 2.5x |
+| nbody | 158 ms | 200 ms | 344 ms | 2.2x | 1.7x |
+| spectral | 66 ms | 72 ms | 70 ms | 1.1x | 1.0x |
+| fannkuch | 97 ms | 114 ms | 193 ms | 2.0x | 1.7x |
+| matmul | 134 ms | 138 ms | 143 ms | 1.1x | 1.0x |
+| trees | 19 ms | 35 ms | 471 ms | 24.2x | 13.6x |
+| strings | 58 ms | 100 ms | 327 ms | 5.6x | 3.3x |
+| maps | 142 ms | 176 ms | 220 ms | 1.6x | 1.3x |
+| structs | 95 ms | 112 ms | 103 ms | 1.1x | 0.9x |
+| **geometric mean** | | | | **3.0x** | **2.3x** |
+
+`spectral`, `matmul` and `structs` are simple loops over numbers. LuaJIT makes
+the same machine code for those, so there is no lead to be had without changing
+the order of additions, and with it the result. `trees` gains so much because it
+frees memory with `mem` instead of collecting garbage.
+
+Repeat it with `bin/o5s run bench/run.o5s`; the sources are in [bench](bench).
+
+## The compiler compiles itself
+
+`compiler/*.o5s` is some 10,000 lines of O5Script. `bootstrap/o5.c` is what it
+made of itself. `bootstrap.sh` builds that file, uses it to compile the sources,
+and uses the result to compile them again. Both have to write the same C, byte
+for byte.
+
+| Directory | |
+| :--- | :--- |
+| `compiler/` | The compiler, the command line, and the runtime in C |
+| `bootstrap/` | The compiler as C, to start from |
+| `std/` | The standard library |
+| `include/` | `o5script.h`, the C interface for embedding |
+| `src/O5Script/` | The .NET package |
+| `tests/`, `bench/` | Tests and benchmarks |
+
+```sh
+bin/o5s run tests/run.o5s bin/o5s        # the language, and programs that must fail
+bin/o5s run tests/docs.o5s bin/o5s       # every example in the documentation
+bin/o5s run tests/fuzz.o5s bin/o5s 100   # random programs, three ways, same output
+dotnet test tests/O5Script.Tests         # the .NET package
+```
 
 ## License
 
-[MIT License](LICENCE.md) © 2026 modlist
+MIT, see [LICENCE.md](LICENCE.md).

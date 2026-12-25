@@ -1,649 +1,424 @@
-# O5Script (.o5s) Language Specification
-
-O5Script is an ultra-fast, zero-allocation, Turing-complete compiled scripting language designed exclusively for in-game math expressions, HUD overlays, and real-time state evaluation.
-
----
-
-## 1. Types & Variables
-
-### Types
-- `num`: 64-bit IEEE 754 floating point number (`f64`). Standard number type.
-- `str`: String type for text, labels, and formatting. Every double-quoted
-  string is `str`, including `"{5}"`.
-- Type annotations are optional (inferred by default) but can be explicitly annotated:
-  ```o5s
-  let a: num = 10;
-  let s: str = "hello";
-  ```
-
-### Variables & State
-- `let <ident>[: <type>] = <expr>;`: Local variable (valid only within current tick/scope).
-- `sta <ident>[: <type>] = <expr>;`: Persistent state variable (retains its value across frames/ticks).
-- `con <ident>[: <type>] = <expr>;`: Compile-time constant (constant folded).
-  A `con` whose value is not constant (`con k = #A;`) is a read-only local.
-
-**`sta` initializers** run once, before the first use after compile or
-`resetState`. Constant ones are stored in the program; others (`sta s = #A;`)
-are evaluated the first time the declaration is reached. `sta` supports `num`,
-`str`, arrays and structs. State belongs to the program and survives runtime
-errors.
-
-**Scope**: functions and tags have their own frame. They see `sta` variables,
-top-level constant `con`s, `enm`s, other functions, and their own locals. A
-top-level `let` or non-constant `con` is `UndefinedVariable` there.
-
----
-
-## 2. Control Flow & Loops
-
-### Conditionals
-- `if <cond> { ... }`: Conditional branch.
-- `lf <cond> { ... }`: Else-if branch.
-- `el { ... }`: Else branch.
-- Ternary operator: `<cond> ? <then_expr> : <else_expr>`.
-
-### Loops (`lop`)
-- Infinite loop:
-  ```o5s
-  lop 1 { ... }
-  lop tru { ... }
-  ```
-- Count loop (0 to count):
-  ```o5s
-  lop 10 { ... }
-  lop |i| 10 { ... }      // captures loop index 'i' (optional |i|)
-  ```
-- Range loop:
-  - Half-open range `min..max` (excludes `max`):
-    ```o5s
-    lop 1..20 { ... }
-    lop |i| 1..20 { ... }   // captures loop index 'i' (1 to 19)
-    ```
-  - Inclusive range `min..=max` (includes `max`):
-    ```o5s
-    lop 1..=20 { ... }
-    lop |i| 1..=20 { ... }  // captures loop index 'i' (1 to 20)
-    ```
-- The range limit is evaluated once. Loop variables exist only inside the loop.
-- Loop control:
-  - `out`: Loop break (escape current loop).
-  - `skp`: Loop continue (skip to next iteration).
-
----
-
-## 3. Functions & Tags
-
-### Functions (`fun`)
-- Block functions (explicit `ret` is mandatory):
-  ```o5s
-  fun add(a: num, b: num): num {
-      ret a + b;
-  }
-  ```
-- Lambdas / arrow expressions:
-  ```o5s
-  fun add(a, b) => a + b;
-  ```
-- Constant / Immutable parameters (`con`):
-  Parameters can be marked immutable with `con`. Reassigning to them triggers a compile error:
-  ```o5s
-  fun printMsg(con msg: str) {
-      // msg = "other"; // Compile error: CannotAssignToConstant
-      ret msg;
-  }
-  ```
-- Function-level static variables (`sta`):
-  Variables declared with `sta` inside a function retain their values across subsequent calls (identical to C static variables):
-  ```o5s
-  fun counter(): num {
-      sta count = 0;
-      count += 1;
-      ret count;
-  }
-  ```
-
-### Tag Registration (`tag`)
-Registers tags directly for the Overlayer engine (at most 64 per program).
-Declaring a function or tag name twice is a compile error:
-- Direct delegate / function mapping:
-  ```o5s
-  tag Moon_CRot => rot;
-  ```
-- Block evaluation (`ret` is optional; last expression automatically returned):
-  ```o5s
-  tag Moon_CRot => {
-      let diff = #CamRotRad - rot;
-      rot + diff * 0.5
-  }
-  ```
-
-### Result Types
-Every tag has a result type the host can read before running it: `num`, `str`,
-or dynamic when it depends on the run. It is inferred from the values the tag
-can return, looking through functions, `ret`, ternaries, branches and `jmp`:
-```o5s
-tag Speed => #CurBpm * 2;                          // num
-tag Label => #CurBpm > 300 ? "FAST" : "NORMAL";    // str
-tag Mixed => #CurBpm > 300 ? "FAST" : 0;           // dynamic
-```
-- A `jmp` without a `_` arm yields `0` when nothing matches, so one with string
-  arms is dynamic.
-- Unannotated parameters are dynamic. `fun f(n) => n;` returns dynamic, while
-  `fun f(n: num) => n;` returns `num`.
-- An unannotated function whose returns all have one type is treated as
-  declared with it, so `fun f() => "x"; f() * 2` is `TypeMismatch`.
-- A run that breaks the result type fails with `InvalidType`.
-
----
-
-## 4. Evaluation Semantics
-
-- **Inline Expressions & Blocks (`{ ... }`)**:
-  `ret` is completely optional. The value of the last evaluated expression is automatically returned as the result:
-  ```o5s
-  {
-      let speed = #CurBpm;
-      speed > 300 ? "FAST" : "NORMAL"
-  }
-  ```
-- **Branches**: when `if`/`lf`/`el` or a statement-form `jmp` is the last item of
-  a block and every branch ends in a value, that value is the block's value.
-- **Explicit `ret`**:
-  `ret <expr>;` is supported for early return from functions or blocks.
-
-## 5. Strings & Interpolation
-
-- **Bounded Length (Zero-Heap)**:
-  - Strings are strictly non-heap, bounded by a compile-time and runtime limit of 256 bytes (`max_str_len = 256`).
-  - Literal strings exceeding 256 bytes fail with compile error `StringLiteralTooLong`.
-  - Dynamic string concatenation exceeding 256 bytes fails with runtime error `StringTooLong`.
-- **Host Tag Types**: the host declares each host tag as `num`, `str` or
-  dynamic (either, decided per run) when it compiles the script. Tags it does
-  not declare are `num`. Misusing a declared type is a compile error
-  (`#SongTitle * 2` is `TypeMismatch`). A host value of the wrong type fails the
-  run with `InvalidType`, one over 256 bytes with `StringTooLong`.
-- String concatenation with `+` is supported (`"BPM: " + #CurBpm`).
-- Embedded string interpolation:
-  ```o5s
-  "Current BPM: {#CurBpm}"
-  ```
-- To output literal `{` or `}` inside strings, escape with `{{` or `}}`:
-  ```o5s
-  "Literal brace: {{#CurBpm}}"   // outputs: Literal brace: {#CurBpm}
-  ```
-
----
-
-## 6. Operators & Literals
-
-### Operators
-- Arithmetic: `+`, `-`, `*`, `/`, `%`
-- Logic: `&&`, `||`, `!`
-- Bitwise: `&`, `|`, `^`, `~`, `<<`, `>>`
-- Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`
-- Power: `pow(a, b)` function provided by standard library.
-
-### Literals
-- Numbers: `123`, `3.14159`, `.5`
-- Booleans: `0` (false), `1` (true). `tru` (1) and `fls` (0) defined in standard library.
-- External Host Tags: `#<TagName>` (e.g. `#CurBpm`, `#Score`, `#CamRotRad`).
-- Single-line comments: `// ...`
-- Multi-line comments: `/* ... */`
-
----
-
-## 7. Modules & Imports (`@`)
-
-O5Script has **no global built-in functions** to prevent scope pollution and maintain strict zero-cost abstractions. All math and system utilities must be explicitly imported via compile-time module bindings using `@("...")`.
-
-**nostd**: not importing anything *is* nostd. Module bindings resolve entirely at
-compile time, so a script with no `@("std...")` import emits zero std-related
-bytecode by construction. Game scripts stay import-free; `std.*` exists for
-CLI testing and general-purpose fun.
-
-### Module Syntax
-- Import standard library:
-  ```o5s
-  con Std = @("std");
-  con Mat = Std.Mat;
-  ```
-- Direct submodule import:
-  ```o5s
-  con Mat = @("std.mat");
-  ```
-
-### `Std.Mat` Functions & Constants
-- Functions: `Mat.sin(x)`, `Mat.cos(x)`, `Mat.tan(x)`, `Mat.asin(x)`, `Mat.acos(x)`, `Mat.atan(x)`, `Mat.atan2(y, x)`, `Mat.sqrt(x)`, `Mat.abs(x)`, `Mat.floor(x)`, `Mat.ceil(x)`, `Mat.round(x)`, `Mat.min(a, b)`, `Mat.max(a, b)`, `Mat.clamp(v, min, max)`, `Mat.lerp(a, b, t)`, `Mat.pow(a, b)`, `Mat.log(x)`, `Mat.exp(x)`
-- Constants (compile-time folded): `Mat.pi`, `Mat.e`, `Mat.tau`
-
-### `Std.Dbg` (Debug I/O, Host-Drained)
-Opt-in debug output/input. The VM never performs I/O itself: `out` appends to a
-fixed 256B buffer the host drains (`o5s_dbg_take` / `DrainDebugOutput`), and
-`in` reads a fixed 256B slot the host feeds (`o5s_dbg_feed` / `FeedDebugInput`).
-Game (nostd) builds simply never import this module.
-- `Dbg.out(v)`: Appends `v` + newline to the out-buffer. Returns `0`. Exceeding
-  256B traps `StringTooLong`. The host must drain; undrained output accumulates.
-- `Dbg.in()`: Returns the fed input line as `str` and consumes it. Traps
-  `InputEmpty` when nothing was fed (the CLI catches this, reads one stdin line
-  blocking, feeds it, and reruns with snapshot-restored state).
-
-```o5s
-con Dbg = @("std.dbg");
-Dbg.out("tick");
-Dbg.out(Dbg.in());
-```
-
-### `Std.Fmt` (Mini Printf)
-Runtime string formatting (compile-time `"x={x}"` interpolation is separate).
-`Fmt.f(fmtstr, args...)` supports at most 8 total operands (format string +
-up to 7 args); more is a compile error. Placeholders: `{}` (next arg),
-`{d}` (truncated integer), `{{` / `}}` (literal braces). Note: `{}` must be
-written `{{}}` in source so compile-time interpolation leaves it intact.
-Unknown `{...}` is copied literally, missing args render as `""`, and results
-over 256B trap `StringTooLong`.
-
-```o5s
-con Fmt = @("std.fmt");
-Fmt.f("pos={{}} hp={{d}}", 1.5, 99.9) // "pos=1.5 hp=99"
-```
-
-### `Std.Rng` (Deterministic PRNG)
-Stack-friendly xorshift64* with one `u64` of thread-local state (zero heap).
-State persists across runs; default seed is fixed for reproducibility.
-- `Rng.next()`: `num` in `[0, 1)`.
-- `Rng.range(lo, hi)`: `num` in `[lo, hi)`.
-- `Rng.seed(n)`: Reseeds (`0` selects the default). Returns `0`. Hosts can also
-  seed via `o5s_rng_seed` / `SeedRng`.
-
-```o5s
-con Rng = @("std.rng");
-Rng.seed(7);
-Rng.range(10, 20)
-```
-
-### `Std.Str` (String Utilities)
-Byte-oriented (strings are UTF-8 bytes; indices are byte offsets).
-- `Str.len(s)`: byte length.
-- `Str.sub(s, a, b)`: zero-copy slice `[a, b)`. Out-of-range traps `OutOfBounds`.
-- `Str.find(s, sub)`: first index or `-1` (empty needle matches at `0`).
-- `Str.num(s)`: parse decimal; invalid input yields `NaN` (never traps).
-  Non-`str` arguments trap `InvalidType`.
-
-```o5s
-con Str = @("std.str");
-Str.sub("hello", 1, 4) // "ell"
-```
-
-### `Std.Hsh` (Hashing)
-- `Hsh.fnv(s)`: FNV-1a 32-bit over bytes, exact in `num`. Use for tag dispatch
-  or seed derivation (`Rng.seed(Hsh.fnv(name))`).
-
-### `Std.Nos` (Deterministic Noise)
-Stack-friendly value noise in `[-1, 1]` for HUD wobble and procedural motion.
-Integer-lattice hashed, zero state; coordinates wrap mod 1024.
-- `Nos.per(x)`, `Nos.per2(x, y)`.
-- Non-finite input propagates `NaN` (never traps).
-
-### `Dbg.Asr` (Assert)
-- `Dbg.asr(cond[, msg])`: traps `AssertionFailed` when `cond` is falsy, after
-  appending `assert failed[: msg]` to the drain buffer. Returns `0`.
-
-### Declaration Stubs (`std/*.o5s`, IDE Click-Through)
-Each module has a declaration stub under `std/` mirroring its import path
-(`@("std.mat")` → `std/mat.o5s`). Stubs use valid O5S (dummy bodies) and are
-compile-checked by test "std declaration stubs compile", so they cannot drift
-from the compiler. They are the click-through anchor for future editor support
-(a definition provider only needs the `@("std.X")` → `std/X.o5s` mapping).
-One exception: `Dbg.out` is documented in comments only, since `out` is a
-reserved keyword and cannot be a `fun` name.
-
----
-
-## 8. Fixed-Size Arrays (Zig-Style)
-
-Arrays are allocated purely as contiguous stack slots in the VM frame with zero heap allocation. Dynamic resizing (`push`/`pop`) is prohibited by design.
-
-### Array Declaration & Types
-- Type annotations: `[N]num`, `[N]str`, multi-dimensional `[N][M]num`.
-- Untyped literal (type-inferred):
-  ```o5s
-  let a = [10, 20, 30];
-  let m = [[1, 2], [3, 4]];
-  ```
-- Zig-style typed literal:
-  ```o5s
-  let a: [3]num = [3]num{ 10, 20, 30 };
-  let m = [2][2]num{ [1, 2], [3, 4] };
-  ```
-
-### Indexing & Mutation
-- Zero-based indexing: `a[0]`, `m[1][0]`.
-- Element assignment & compound operators:
-  ```o5s
-  a[1] = 99;
-  a[1] += 1;
-  ```
-- **Bounds Checking**:
-  - Static out-of-bounds index: compile error (`IndexOutOfBounds`).
-  - Dynamic out-of-bounds index: runtime error (`OutOfBounds` trap).
-
-### Length Property (`.len`)
-- Arrays are not values: only elements, `.len` and `lop` may use one. A bare
-  literal or a partial index (`m[0]` of a 2D array) is `DimensionMismatch`.
-- Compile-time folded zero-cost length access:
-  ```o5s
-  let len = a.len;       // 3
-  let rows = m.len;      // 2
-  ```
-
-### Array Iteration (`lop`)
-- Iterating values:
-  ```o5s
-  let sum = 0;
-  lop |v| a {
-      sum += v;
-  }
-  ```
-- Iterating with value and index:
-  ```o5s
-  let sum = 0;
-  lop |v, i| a {
-      sum += v * i;
-  }
-  ```
-
----
-
-## 9. Structures (`stu`) & Member Methods
-
-O5Script structs are flat, contiguous memory layouts allocated directly on the VM execution stack. They carry **zero heap overhead** and zero garbage collection pressure.
-
-### Declaration & Instantiation
-```o5s
-stu Point {
-    x: num,
-    y: num
-}
-
-// Named field initialization
-let p = Point { x: 10, y: 20 };
-
-// Positional field initialization
-let p2 = Point { 10, 20 };
-```
-
-### Member Methods & Automatic `slf` Detection
-Methods can be declared directly inside `stu` or externally with `fun StructName.method(...)`.
-The compiler scans the function body for occurrences of `slf` (self):
-- **If `slf` is used**: The compiler automatically injects the receiver as a pass-by-reference 0th parameter without requiring the user to declare it in the parameter list. The caller automatically pushes the relative stack offset, allowing direct, in-place mutation of caller stack fields.
-- **If `slf` is NOT used**: The method is compiled as a zero-overhead static function with no receiver argument passed.
-
-```o5s
-stu Counter {
-    val: num,
-    step: num,
-
-    // slf is automatically detected and injected:
-    add() {
-        slf.val += slf.step;
-    },
-
-    get(): num {
-        ret slf.val;
-    },
-
-    // Pure helper (no slf) - compiled as static method:
-    double(n: num): num {
-        ret n * 2;
-    }
-}
-
-let c = Counter { val: 10, step: 5 };
-c.add();
-let v = c.get(); // 15
-```
-
-### External Method Definition
-Methods can also be attached after struct declaration:
-```o5s
-fun Point.translate(dx: num, dy: num) {
-    slf.x += dx;
-    slf.y += dy;
-}
-```
-
-### Self Return (`: slf`) & Chaining
-A method returning `: slf` returns its own receiver by reference (zero-copy,
-same object — the `&mut self` equivalent). `ret slf;` is explicit; bare
-`ret;` or falling off the end of an `: slf` method returns `slf` implicitly.
-Results chain (`p.a().b()`), read fields (`p.a().x`), or bind as an alias
-(`let q = p.a();` — `q` references `p`):
-```o5s
-stu Point {
-    x: num,
-    y: num,
-
-    move(dx: num, dy: num): slf {
-        slf.x += dx;
-        slf.y += dy;
-        ret slf;
-    },
-
-    bump(n: num): slf {
-        slf.x += n;
-        // implicit `ret slf;`
-    }
-}
-
-let p = Point { x: 0, y: 0 };
-p.move(1, 2).bump(3);
-let q = p.move(10, 20); // q aliases p
-q.x // 14
-```
-Rules: `: slf` is only valid on instance methods (implies `slf`); `slf`
-results may only be chained, field-read, aliased with `let`, or used as a bare
-statement — never as a numeric operand. Methods on `sta` receivers operate on a
-scratch copy (single-call semantics apply per chain link).
-
-### Nested Structs & Chained Invocations
-Structs can contain other structs as fields. Method calls and mutations chain naturally with exact relative stack frame offsets:
-```o5s
-stu Engine {
-    rpm: num,
-    rev() {
-        slf.rpm += 500;
-    }
-}
-
-stu Car {
-    engine: Engine,
-    accelerate() {
-        slf.engine.rev();
-    }
-}
-
-let car = Car { engine: Engine { rpm: 1000 } };
-car.accelerate();
-car.engine.rpm // 1500
-```
-
-### Enumerations (`enm`)
-
-`enm` is a compile-time constant set in the spirit of C enums and TypeScript
-`const enum`: every use folds to a `push_num` / `push_str` (zero-cost, zero
-allocation). Members auto-increment from `0` (C semantics); explicit values
-must be integral (`num`) or strings (`str`); mixing both in one `enm` is a
-compile error, as are duplicate member names. Duplicate *values* are allowed
-(aliases). Access is always qualified (`Color.Red`); bare names stay unbound
-(Zero Pollution). An `enm` name cannot collide with a `stu` name.
-
-```o5s
-enm Color {
-    Red,          // 0
-    Green = 10,
-    Blue,         // 11
-}
-
-enm Level {
-    Low = "low",
-    High = "high",
-}
-
-let c: Color = Color.Red;  // annotation documents intent (checked as num)
-jmp c {
-    Color.Red => "red",    // labels fold; dense tables still apply
-    _ => "other"
-}
-```
-
----
-
-## 10. Value vs Reference Semantics (`|x|`) & Lifetime Safety
-
-To guarantee ultra-fast execution, **structs (`stu`) and strings (`str`) are passed and assigned by reference by default**.
-
-### Assignment Semantics
-- `a = b;`: **Reference assignment**. Modifying fields of `a` directly mutates `b`.
-- `a = |b|;`: **Deep copy**. Creates a duplicate copy of `b` in `a`'s memory slots.
-
-```o5s
-let a = Point { x: 1, y: 2 };
-let b = a;     // Reference
-b.x = 99;      // a.x is now 99!
-
-let c = |a|;   // Deep copy
-c.x = 0;       // a.x remains 99
-```
-
-Which struct a name refers to is fixed at compile time, so rebinding it inside
-a nested scope (`if c { r = b; }`) is a `LifetimeError`. Passing a value of the
-wrong struct type to a function is `TypeMismatch`.
-
-### Function Parameter Passing
-- Pass-by-reference (default):
-  ```o5s
-  fun mutate(p: Point) {
-      p.x += 10;
-  }
-  ```
-- Deep copy:
-  ```o5s
-  fun process(p: |Point|) {
-      // p is a full local copy; caller's struct is never affected
-  }
-  ```
-
-### Compile-Time Lifetime & Scope Protection
-Assigning an inner-scoped struct reference to an outer-scoped variable produces a compile-time error (`LifetimeError`), preventing dangling references:
-```o5s
-let outer = Point { x: 0, y: 0 };
-{
-    let inner = Point { x: 10, y: 20 };
-    // outer = inner; // Compile error: LifetimeError
-}
-```
-
----
-
-## 11. Pattern Matching (`jmp`)
-
-`jmp` provides pattern matching expressions and statements with C-like dense jump table optimization.
-
-### Syntax & Patterns
-- Single value: `10 => ...`
-- Multiple values (OR): `2 | 3 => ...`
-- Half-open range: `min..max => ...` (matches `min <= x < max`)
-- Inclusive range: `min..=max => ...` (matches `min <= x <= max`)
-- Wildcard / default: `_ => ...`
-
-```o5s
-// Expression form (evaluates to result value)
-let label = jmp score {
-    90..=100 => "A",
-    80..90   => "B",
-    70..80   => "C",
-    _        => "F"
-};
-
-// Statement form
-jmp code {
-    1 | 2 => {
-        // handle 1 or 2
-    }
-    10..=20 => {
-        // handle range 10 to 20
-    }
-    _ => {
-        // default
-    }
-}
-```
-
-### Jump Table Optimization
-When all case labels are dense integer literals, the compiler automatically emits a `table_jmp` opcode (direct branch table dispatch in O(1) time), completely bypassing sequential conditional comparisons.
-
----
-
-## 12. Jump Statements (`go` & Labels)
-
-For low-level control flow in state machines or unrolled algorithms:
-- Labels are declared with `$<name>`.
-- Jumps are executed with `go $<name>;`.
-
-```o5s
-let i = 0;
-
-$loop_start
-if i >= 10 {
-    go $loop_end;
-}
-i += 1;
-go $loop_start;
-
-$loop_end
-```
-
----
-
-## 13. Limits & Errors
-
-| Limit | Value | When exceeded |
-| :--- | :--- | :--- |
-| Instructions per run | 1,000,000 | `StepLimitExceeded` |
-| One string | 256 bytes | `StringTooLong` / `StringLiteralTooLong` |
-| Strings built per run | 64 KB | `OutOfMemory` |
-| Expression/block nesting | 128 | `NestingTooDeep` |
-| Tags per program | 64 | `TooManyTags` |
-| Host tags per program | 128 | `TooManyHostTags` |
-| Live programs per process | 1024 | `TooManyPrograms` |
-
-`o5s_last_error` (C#: `O5CompileException.Error` / `.Line`) reports the compile
-error name and source line. The run functions return `0` or a negative code (C#:
-`O5ScriptProgram.LastStatus`). One program must not run on two threads at once;
-the C# wrapper serializes this. The RNG and the `Std.Dbg` buffers are per thread
-and shared by all programs.
-
-### Native ABI (version 3)
-Hosts check `o5s_abi_version()` before anything else.
-
-| Function | Purpose |
+# O5Script specification
+
+Version 0.6. The [language guide](docs/language-guide.md) explains the same with
+examples; this is the short reference.
+
+1. [Source text](#1-source-text)
+2. [Types](#2-types)
+3. [Declarations](#3-declarations)
+4. [Statements](#4-statements)
+5. [Expressions](#5-expressions)
+6. [Text and formats](#6-text-and-formats)
+7. [Generic code](#7-generic-code)
+8. [Functions as values](#8-functions-as-values)
+9. [Memory](#9-memory)
+10. [Failures](#10-failures)
+11. [Tasks](#11-tasks)
+12. [Running a program](#12-running-a-program)
+13. [Grammar](#13-grammar)
+
+## 1. Source text
+
+- UTF-8. White space only separates. `// ...` and `/* ... */` are comments.
+- Names consist of letters, digits and `_` and do not start with a digit. Names of
+  structs and enums start with `A` to `Z`. A label is `$` and a name.
+- Keywords: `asr asy con el enm ext fin fls fun if jmp let lf lop mem nul out pub ret skp sta stu tru tst wat`.
+  After a dot every word is a name. `slf` and `_` are names with a meaning of
+  their own. `by` means something only in the head of a loop.
+
+| Literal | |
 | :--- | :--- |
-| `o5s_compile(src, len, host_types, count)` | Compiles. `host_types` has one byte per host tag in order of first appearance: `0` num, `1` str, `2` dynamic. Tags past `count` are num |
-| `o5s_run`, `o5s_run_tag` | Runs with `f64` host values |
-| `o5s_run_values`, `o5s_run_tag_values` | Runs with `O5Result` host values, numbers and strings mixed. Strings are only read during the call |
-| `o5s_tag_type(h, tag)` | Result type of a tag, with the codes above. `-1` when there is no such tag |
-| `o5s_tag_uses_host(h, tag, host)` | `1` when the tag may read the host tag, so the host can skip fetching the others. `tag` = tag count asks about the main program |
-| `o5s_set_step_limit(h, limit)` | Instructions per run, up to the built-in limit. `0` restores it |
+| `42` `1_000` `0xFF` `0b101` | `int` |
+| `1.5` `1e9` `.5` | `num` |
+| `'a'` `'\n'` `'한'` | `int`, the number of the character |
+| `"text"` `"{x} and {y:.2}"` | `str`, see [6](#6-text-and-formats) |
+| `` `C:\new {x}` `` | `str`, exactly as it is written, also over several lines |
+| `tru` `fls` | `bool` |
+| `nul` | A missing value |
+| `[1, 2]` | List |
+| `[2]int{ 1, 2 }` | Array |
+| `{ "a": 1 }` | Map |
+| `(1, "a")` | Tuple |
 
-A string result stays valid until the next run on the same thread.
+## 2. Types
 
----
+| Type | Values | Empty value |
+| :--- | :--- | :--- |
+| `int` | 64-bit integers | `0` |
+| `num` | 64-bit floating point (IEEE 754) | `0` |
+| `bool` | `tru`, `fls` | `fls` |
+| `str` | Immutable bytes, meant as UTF-8 | `""` |
+| `[]T` | List | A new empty list |
+| `[n]T` | Array; `n` is a constant of at least 1 | `n` empty values |
+| `{K: V}` | Map; `K` is `str`, `int`, `bool` or a plain enum | A new empty map |
+| `?T` | `T` or `nul`. There is no optional of an optional | `nul` |
+| `(A, B)` | Tuple: a struct without a name, whose fields are `.0`, `.1` ... | The empty values of its parts |
+| `Name`, `Mod.Name`, `Name[T]` | Struct or enum | Struct: every field's default. Plain enum: the first variant. Enum with fields: none |
+| `fun(A, B): R` | Function | None |
+| `!` | No value: the result of what never returns | |
+| `slf` | In methods, the type they belong to | |
 
-## 14. Performance & Architecture
+`u8` is a type for elements only: `[]u8`, `[n]u8`. It is read as an `int`, and
+storing an `int` keeps the lowest 8 bits.
 
-- **Interpreter**: `native/src/vm.zig` defines what every program does, on any LLVM target. Each op is a function that tail-calls the next.
-- **JIT**: on x86-64, `native/src/jit.zig` compiles a program on its third run. `flow.zig` first inlines small functions and works out the type and constant value of every slot; numbers then live in registers. The code only covers the common case: when a bounds check, a type or a limit would fail, it hands its exact state to the interpreter, which raises the error.
-- **Same Results**: both engines give the same values, errors, state, random numbers and step counts. `jit_test.zig` compares them on random programs.
-- **Zero Heap / Zero GC**: runs never allocate. Locals, arrays, structs and strings live in fixed per-thread buffers. Only compiling allocates.
-- **Executable Memory**: pages are written first and then made executable, never both at once. If the system refuses, the program stays interpreted.
-- **Measurements**: see the README.
+**Values and references.** `int`, `num`, `bool`, `str`, plain enums and functions
+behave as values. Lists, arrays, maps, structs, tuples and enums with fields are
+references: assigning and passing them does not copy. `|e|` is a copy of all that
+can be reached from `e`; what occurs twice, or in a circle, does so in the copy.
+
+**Conversions** that happen by themselves: `int` to `num`; `T` to `?T`; `nul` to
+`?T`; `!` to anything; `[]` and `{}` to any list and map; a function to a `fun`
+type that it fits. Everything else is an error.
+
+**Inference.** `let x = e;` has the type of `e`, with two exceptions. A variable
+that starts as an integer literal becomes a `num` if a `num` is assigned to it
+anywhere. One that starts as `[]` or `{}` gets the type of what is first put in.
+
+## 3. Declarations
+
+At the top of a file, in any order:
+
+| | |
+| :--- | :--- |
+| `fun name(a: T, b, c: T = e): R { ... }` | Function. `=> e;` is short for `{ ret e; }` |
+| `fun Type.name(...)` | Method of a struct or enum, of `str`, `int`, `num`, `bool`, or of every `list`, `map`, `opt`, `stu` or `enm` |
+| `stu Name { x: T, y: T = e, m() { ... } }` | Struct |
+| `stu Name[T] { ... }` `enm Name[T] { ... }` `fun name[T](...)` | The same with names for types, see [7](#7-generic-code) |
+| `enm Name { A, B = 5, C }` | Plain enum. A value is one more than the one before; the first is 0 |
+| `enm Name { A = "+" }` | The variant is shown as this text |
+| `enm Name { A, B(x: T) }` | Enum with fields |
+| `sta name: T = e;` | Global variable |
+| `asy sta name: T = e;` | Global that every task has for itself, see [11](#11-tasks) |
+| `con name = e;` | Constant, module, or another name for a type or function |
+| `ext name: T;` | Value from the host |
+| `ext fun name(a: T): R;` | Function from C or the host |
+| `ext "file.c";` | C code of this module |
+| `tst "name" { ... }` | Test |
+
+- `pub` before a declaration makes it visible to other files. Methods always are.
+- `@("path")` is a module, `@str("path")` the contents of a file. Paths are
+  relative to the file. A `con` has to name a module before it is used.
+- Globals are set before the main program starts, each after those it needs. A
+  value that depends on itself is an error.
+- Parameters are variables of the function; with `con` in front they cannot
+  change. A result type that is left out is inferred, except for functions that
+  need it for a call to themselves.
+- A parameter with `= e` may be left out in a call, and so may those behind it,
+  which need a value too. `e` is evaluated anew in every such call, in the module
+  of the function; it does not see the other parameters.
+- A method that mentions `slf` is called as `value.name(...)`, any other as
+  `Type.name(...)` or on a value. `slf` itself cannot be assigned to.
+- Methods of the module in use come before those of the standard library.
+- Some methods of a struct or enum have a meaning for the language:
+
+| Method | Used by |
+| :--- | :--- |
+| `add(o)` `sub(o)` `mul(o)` `div(o)` `rem(o)` | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; also when only `b` has it and `a` is a number |
+| `neg()` | `-a` |
+| `cmp(o): int` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0 |
+| `same(o): bool` | `==` and `!=` |
+| `show(): str` | Text: `"{a}"`, `str(a)` |
+| `next(): ?T` | `lop \|x\| a { }` |
+| `wait(): T` | `wat a` |
+
+The other statements in the main file form the main program. Imported files have
+none.
+
+## 4. Statements
+
+| | |
+| :--- | :--- |
+| `let x: T = e;` `let x: T;` `let x = e;` | Variable of this block |
+| `con x = e;` | The same, but it never changes |
+| `let (a, _) = e;` | A variable for each part of a tuple or struct; `_` is none. Parts can be `(b, c)` themselves |
+| `sta x = e;` | Global that only this block can name |
+| `p = e;` `p += e;` ... | Assignment to a variable, `v.f`, `l[i]` or `m[k]`. The place is evaluated once |
+| `(a, b) = (e, e);` `(a, b) = e;` | Several assignments, after all of the right side has been evaluated |
+| `asr e;` `asr e, why;` | Fails unless `e` is true |
+| `fin e;` `fin { ... }` | Runs when the block around it is left |
+| `lop ... { }` | Loop |
+| `e;` | Evaluates `e` |
+
+`{ }`, `if`, `jmp` and `mem` need no `;` as statements. A name may be declared
+again; the later one hides the earlier one from there on.
+
+**`fin`.** Those of a block run at its end, the last one first, whichever way it is
+left: at its last statement, by `ret`, `out` or `skp`. The value of a `ret` or of
+the block is worked out before. A `fin` cannot leave itself with `ret`, nor a loop
+outside of it. After a failure it does not run.
+
+**Loops.** The parts of the head are evaluated once, before the first round,
+except for a condition.
+
+| | |
+| :--- | :--- |
+| `lop { }` | Endless |
+| `lop c { }` | `bool`: while it is true |
+| `lop n { }`, `lop \|i\| n { }` | `int`: `n` rounds, `i` from 0 |
+| `lop \|i\| a..b { }`, `a..=b` | Up to `b`, without or with it |
+| `lop \|i\| a..b by k { }` | In steps of `k`, which may be negative |
+| `lop \|x, i\| e { }` | Elements of a list or array, bytes of a text, and the index |
+| `lop \|k, v\| m { }` | Entries of a map, in the order in which the keys were added |
+| `lop \|x\| s { }` | What `s.next()` gives, until that is `nul` |
+| `lop \|name, x\| s { }` | The fields of a struct: a round of its own for each, in which `x` has the type of the field and stands for it |
+
+Instead of a name there can be `(a, b)` for the parts, as in `let`; this also goes
+for `if |x|` and for parameters. Loop variables cannot be assigned to. A list may grow during a loop over it: the
+length is looked at before each round. `$name: lop ...` gives a loop a label for
+`out $name` and `skp $name`.
+
+## 5. Expressions
+
+From the loosest to the tightest:
+
+| Operators | |
+| :--- | :--- |
+| `c ? a : b` | |
+| `\|\|` | |
+| `&&` | |
+| `==` `!=` `<` `<=` `>` `>=` | Do not chain |
+| `??` | From right to left |
+| `\|` | |
+| `^` | |
+| `&` | |
+| `<<` `>>` | |
+| `+` `-` `+%` `-%` | |
+| `*` `/` `~/` `%` `*%` | |
+| `-e` `!e` `~e` `\|e\|` `asy e` `wat e` | |
+| `e.name` `e(...)` `e[i]` `e[a..b]` `e!` | |
+
+Operands are evaluated from left to right. `&&`, `||`, `??` and `? :` evaluate only
+what they need.
+
+- **`+ - *`** on two `int`s give an `int` and fail on overflow; with a `num`
+  involved they give a `num`. `+` also joins two texts. `+% -% *%` work on `int`
+  and wrap around.
+- **`/`** gives a `num`. **`~/`** divides `int`s and rounds towards zero. **`%`**
+  has the sign of its left side. For `int`, `~/` and `%` by zero fail.
+- **`& | ^ ~ << >>`** work on `int`. `>>` keeps the sign. Shifting by 64 or more,
+  or by less than 0, moves every bit out.
+- **`==`** compares numbers, texts, `bool`s, plain enums and tuples by value,
+  structs by identity unless they have a method `same`, and any `?T` with `nul`.
+  An enum with fields can be compared with a variant that has none. Functions
+  cannot be compared, lists, arrays and maps only with `a.same(b)`. `<` and the
+  others work on numbers and texts; texts compare byte by byte. NaN is not equal
+  to anything.
+- **`a ?? b`** is the value of `a`, or `b` if `a` is `nul`. **`e!`** is the value of
+  `e` and fails for `nul`.
+- **`e[i]`** counts from 0 and fails outside of the length; on a map it fails for a
+  key that is missing. **`e[a..b]`** is a new list or text; both ends may be left
+  out.
+- **`f(e, x: e)`**: arguments can have the name of their parameter, after those
+  without one. This works for declared functions and methods, not for functions
+  as values. They are evaluated in the order of the parameters.
+- **`(e, e)`** makes a tuple, and `t.0` is its first part.
+- **`Name { x: e, e }`** makes a struct, with fields by name or in order. In the
+  head of `if`, `lop` and `jmp` it needs parentheses.
+- **`Enum.Variant`**, **`Enum.Variant(e)`**; `.Variant` where the type is known.
+  `Enum(n)` is the plain variant with the number `n` and fails if there is none.
+- **`int(e)`** takes `num`, `bool` and plain enums, and fails for a `num` that does
+  not fit. **`num(e)`** takes an `int`. **`str(e)`** takes anything that can be shown
+  and `[]u8`. **`panic(e)`** fails with `e` as the reason and has the type `!`.
+
+**Blocks** are expressions. The value of `{ ...; e }` is `e`, and without a last
+expression there is none.
+
+**`if c { a } lf d { b } el { e }`** has a value when all branches do. `if |x| e { }`
+runs its block with the value of the optional `e`, unless that is `nul`.
+
+**`jmp e { pattern => e, ... }`** takes the first arm that fits:
+
+| Pattern | |
+| :--- | :--- |
+| `5` `-1` `'a'` `"text"` `tru` `Name` | A constant |
+| `a..b` `a..=b` | A range, without or with its end |
+| `.Variant` `.Variant(x, y)` | Names the fields |
+| `p \| q` | Either |
+| `_` | Everything |
+
+Together the arms have to cover every value, and each has to be reachable. When
+the arms give values, those have a common type.
+
+**`ret e`**, **`ret`**, **`out`** and **`skp`** are expressions of the type `!`, so they
+can follow `??` and `=>`.
+
+**`mem { ... }`** is a block that gives its memory back, see [9](#9-memory).
+
+## 6. Text and formats
+
+`{e}` in a text inserts a value, `{e:format}` one in a format. `{{` and `}}`, or
+`\{` and `\}`, are single braces. Between backticks nothing has a meaning. Escapes: `\n \r \t \0 \\ \" \' \{ \} \xHH \u{H...}`.
+A text may contain line ends.
+
+```text
+format = [ "<" | ">" ] [ "0" ] [ width ] [ "." decimals ] [ "x" ]
+```
+
+`<` puts the value to the left of its width, `0` fills with zeros, `x` shows an
+`int` in hexadecimal. The width counts characters.
+
+| Value | Shown as |
+| :--- | :--- |
+| `int` | `-5` |
+| `num` | The shortest digits that give the same number: `0.1`, `2`, `1e+100`, `NaN`, `-Infinity` |
+| `bool`, `nul` | `tru`, `fls`, `nul` |
+| List, array | `[1, 2]` |
+| Map | `{a: 1, b: 2}` |
+| Struct, tuple | `Name { x: 1, y: 2 }`, `(1, 2)` |
+| Enum | `Name`, `Name(1)`, or the text of the variant |
+
+A method `show(): str` replaces the form of a struct or enum. Functions cannot be
+shown.
+
+## 7. Generic code
+
+A parameter without a type takes any type. The function is checked and compiled
+once for each combination of argument types, as if they were written there. An
+`int` that is passed becomes a `num` if the function assigns a `num` to the
+parameter. Without any call a generic function is not checked.
+
+`fun first[T](xs: []T): ?T` gives a type a name. What it stands for is found out
+from the arguments and from the type that is wanted, or written down:
+`first[num]([])`. `stu Queue[T]` and `enm Res[T, E]` are a type for every
+combination: `Queue[int]`. In `Queue { [1, 2] }` and `Queue.of(list)` the types are
+found out as well.
+
+`T.name(...)` calls a method of the type itself. Every plain enum has `T.all()`,
+the list of its variants. `T.from(text)` gives a `?T` for numbers, `bool`, `str`
+and plain enums.
+
+## 8. Functions as values
+
+`fun(a, b: T) => e` and `fun(a) { ... }` are functions without a name. They can use
+the variables around them, as copies made when the function is made. Those copies
+cannot be assigned to. A `sta` is not copied.
+
+Every function has a type of its own, so calls through generic parameters and
+variables are direct calls. Where a `fun(A): R` is wanted, any function that takes
+the same number of arguments fits if `A` converts to its parameters and its result
+to `R`. Parameters without a type get theirs from there. A `fun` type without a
+result takes functions with any result. A function with values of its own for some
+parameters still takes all of them as a value.
+
+## 9. Memory
+
+Objects live until the program ends. `mem { ... }` frees, at its end, all objects
+made while it ran, except for those that are still reachable from the value of the
+block, from variables and globals, and from older objects. That holds for every
+way out of it, also `ret`, `out` and `skp`. References to objects that stay remain
+valid. `mem` never changes the result of a program.
+
+## 10. Failures
+
+A failure ends the program with a message and the place, and the exit code 1. A
+host gets it as the result of the call. In a task it ends only the task, and is
+told to whoever waits for that, see [11](#11-tasks). Nothing else catches it.
+
+Failures are: overflow of `+ - *` and `-e` on `int`, division of an `int` by zero, an
+index or slice out of range, a missing key, `!` on `nul`, `int(e)` and `Enum(e)`
+that do not fit, a failed `asr`, `panic`, `pop` from an empty list, calls that go
+too deep, and no memory left.
+
+## 11. Tasks
+
+`asy f(x)` and `asy { ... }` start a task and go on at once. The value is a
+`Task[T]` of `std.tsk`, where `T` is what `f` gives, or `bool` if that is nothing.
+`wat t` waits for the end and is that value; it works for a list of tasks as well,
+and for everything with a method `wait`. Tasks run at the same time on all
+processors, except for the main program they are not tied to a thread, and there
+can be hundreds of thousands.
+
+**What they share.** Nothing. A task starts with a copy of its arguments, of the
+variables that its block uses, and of the globals that its code can get to; what
+it gives, what is sent through a channel and what is in a `Tsk.cell` is copied
+too. Within one copy, what was one object stays one. A global that nothing ever
+changes is not copied. All memory of a task is free at its end.
+
+So a change of a global in a task would be lost, and it is an error to write one
+in code that a task can get to, also when it only changes something inside of the
+global. The same goes for what a function takes along that is made outside of the
+task, and for a list or map from outside that a block only fills. An `asy sta` can
+be changed: each task starts with a copy of the value that its starter had. One
+of the type `Rng.Gen` goes on with numbers of its own in each task.
+
+**The end.** A task that has come to its end closes the channels that it has made
+and waits for all the tasks that it has started. The program does the same.
+
+**Failures.** A task that fails stops those that it has started. `wat` on it fails
+with the same message, and `t.ok()` tells about it instead. When nobody has asked
+by the end of the task that started it, that one fails as well. As a statement,
+`asy f();` starts a task that nobody waits for: if it fails, that is written to
+the error stream, and the program goes on and has the exit code 1 at its end.
+
+`t.stop()` ends a task the next time it waits for something, and with it those it
+has started. When all tasks wait for each other, the ones that could never go on
+fail.
+
+Tasks need a program of their own: scripts in a host and libraries (`--lib`)
+cannot have them.
+
+## 12. Running a program
+
+The globals are set, then the main program runs. `o5s test` sets the globals and
+runs the tests of a file one after the other instead of its main program.
+
+A host calls the `pub fun`s and the main program, whose value is that of its last
+expression. Globals keep their values between calls.
+
+## 13. Grammar
+
+`[ x ]` is optional, `{ x }` any number of times, `x % ","` a list with commas, and
+one more comma is allowed at its end.
+
+```text
+file      = { [ "pub" ] decl | test | stmt }
+decl      = "fun" [ name "." ] name [ types ] params [ ":" type ] body
+          | "ext" "fun" name params [ ":" type ] ";"
+          | "ext" string ";"
+          | "ext" name ":" type ";"
+          | "stu" Name [ types ] "{" { field "," | method } "}"
+          | "enm" Name [ types ] "{" variant % "," "}"
+          | [ "asy" ] "sta" name [ ":" type ] [ "=" expr ] ";"
+          | "con" name [ ":" type ] "=" expr ";"
+test      = "tst" string block
+types     = "[" Name % "," "]"
+params    = "(" ( [ "con" ] names [ ":" type ] [ "=" expr ] ) % "," ")"
+names     = name | "(" names % "," ")"
+body      = block | "=>" expr ( ";" | "," )
+field     = name ":" type [ "=" expr ]
+method    = [ "fun" ] name [ types ] params [ ":" type ] body
+variant   = name [ params | "=" ( [ "-" ] integer | string ) ]
+
+type      = "?" type | "!" | "slf" | [ name "." ] name [ "[" type % "," "]" ]
+          | "[" [ expr ] "]" type | "{" type ":" type "}"
+          | "fun" "(" type % "," ")" [ ":" type ] | "(" type "," type % "," ")"
+
+block     = "{" { stmt } [ expr ] "}"
+stmt      = ( "let" | "con" | "sta" ) name [ ":" type ] [ "=" expr ] ";"
+          | ( "let" | "con" ) "(" names % "," ")" "=" expr ";"
+          | expr [ assignop expr ] ";"
+          | "asr" expr [ "," expr ] ";"
+          | "fin" ( block | expr [ assignop expr ] ";" )
+          | [ label ":" ] "lop" [ "|" names [ "," names ] "|" ] [ head ] block
+          | if | jmp | "mem" block | block | ";"
+head      = expr [ ( ".." | "..=" ) expr [ "by" expr ] ]
+assignop  = "=" | "+=" | "-=" | "*=" | "/=" | "~/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+
+expr      = binary [ "?" expr ":" expr ]
+binary    = unary { operator unary }
+unary     = ( "-" | "!" | "~" | "asy" | "wat" ) unary | "|" expr "|" { postfix }
+          | primary { postfix }
+postfix   = "." ( name | integer ) | "(" ( [ name ":" ] expr ) % "," ")" | "!"
+          | "{" ( [ name ":" ] expr ) % "," "}" | "[" type % "," "]"
+          | "[" expr "]" | "[" [ expr ] ".." [ expr ] "]"
+primary   = literal | name | "." name | "(" expr % "," ")" | block | if | jmp | "mem" block
+          | "[" expr % "," "]" | "[" expr "]" type "{" expr % "," "}"
+          | "{" ( expr ":" expr ) % "," "}"
+          | "fun" params [ ":" type ] ( block | "=>" expr )
+          | "@" "(" string ")" | "@str" "(" string ")"
+          | "ret" [ expr ] | ( "out" | "skp" ) [ label ]
+if        = "if" [ "|" names "|" ] expr block { "lf" [ "|" names "|" ] expr block } [ "el" block ]
+jmp       = "jmp" expr "{" { pattern { "|" pattern } "=>" ( block [ "," ] | expr "," ) } "}"
+pattern   = "_" | [ Name ] "." name [ "(" name % "," ")" ]
+          | expr [ ( ".." | "..=" ) expr ]
+```

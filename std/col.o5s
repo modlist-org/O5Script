@@ -1,0 +1,356 @@
+// More ways to keep many things. The types in brackets say of what:
+// `let seen: Set[str];`, or they follow from what is given: `Set.of([1, 2])`.
+
+// Each value once, in the order in which they came. The values are what can
+// be the key of a map: `str`, `int`, `bool` and plain enums.
+pub stu Set[T] {
+    map: {T: bool},
+
+    of(list: []T): Set[T] {
+        let s: Set[T];
+        s.add_all(list);
+        ret s;
+    }
+    // Whether it is new.
+    add(x: T): bool {
+        if slf.map.has(x) { ret fls; }
+        slf.map[x] = tru;
+        ret tru;
+    }
+    add_all(list: []T) { lop |x| list { slf.map[x] = tru; } }
+    // Whether it was there.
+    del(x: T): bool => slf.map.del(x),
+    has(x: T): bool => slf.map.has(x),
+    len(): int => slf.map.len,
+    clear() { slf.map.clear(); }
+    list(): []T {
+        let to: []T;
+        lop |x, _| slf.map { to.push(x); }
+        ret to;
+    }
+    keep(f): Set[T] {
+        let to: Set[T];
+        lop |x, _| slf.map { if f(x) { to.map[x] = tru; } }
+        ret to;
+    }
+    // What is in either, in both, or only in this one.
+    or(other: Set[T]): Set[T] {
+        let to = slf.keep(fun(x) => tru);
+        lop |x, _| other.map { to.map[x] = tru; }
+        ret to;
+    }
+    and(other: Set[T]): Set[T] => slf.keep(fun(x) => other.map.has(x)),
+    minus(other: Set[T]): Set[T] => slf.keep(fun(x) => !other.map.has(x)),
+    // Whether everything in here is in `other` too.
+    within(other: Set[T]): bool => slf.map.all(fun(x, _) => other.map.has(x)),
+    same(other: Set[T]): bool => slf.len() == other.len() && slf.within(other),
+    show(): str => "\{{slf.list().join(", ")}\}"
+}
+
+// Goes in at one end and out at the other, or at any of both.
+pub stu Queue[T] {
+    items: []T,
+    head: int,
+
+    of(list: []T): Queue[T] => Queue[T] { items: list[..] },
+    len(): int => slf.items.len - slf.head,
+    // Behind the last one, and the first one out again.
+    push(x: T) { slf.items.push(x); }
+    pop(): ?T {
+        if slf.len() == 0 { ret nul; }
+        let x = slf.items[slf.head];
+        slf.head += 1;
+        if slf.head == slf.items.len { slf.clear(); }
+        lf slf.head > 32 && slf.head * 2 > slf.items.len {
+            slf.items = slf.items[slf.head..];
+            slf.head = 0;
+        }
+        ret x;
+    }
+    // The same at the other ends.
+    push_first(x: T) {
+        if slf.head == 0 {
+            // Room for as many more in front.
+            let room: []T;
+            room.resize(slf.items.len + 8, x);
+            slf.head = room.len;
+            room.append(slf.items);
+            slf.items = room;
+        }
+        slf.head -= 1;
+        slf.items[slf.head] = x;
+    }
+    pop_last(): ?T => slf.len() == 0 ? nul : slf.items.pop(),
+    first(): ?T => slf.len() == 0 ? nul : slf.items[slf.head],
+    last(): ?T => slf.len() == 0 ? nul : slf.items.last(),
+    // Counted from the first one.
+    at(i: int): T => i >= 0 ? slf.items[slf.head + i] : panic("index {i} of a queue"),
+    list(): []T => slf.items[slf.head..],
+    clear() { slf.items = []; slf.head = 0; }
+    show(): str => "{slf.list()}"
+}
+
+// Gives the first one of all that are in it, where `before(a, b)` says what
+// comes first: `let h = Heap[int] { fun(a, b) => a < b };`.
+pub stu Heap[T] {
+    before: fun(T, T): bool,
+    items: []T,
+
+    len(): int => slf.items.len,
+    push(x: T) {
+        slf.items.push(x);
+        let i = slf.items.len - 1;
+        lop i > 0 {
+            let up = (i - 1) ~/ 2;
+            if !slf.before(x, slf.items[up]) { out; }
+            slf.items[i] = slf.items[up];
+            i = up;
+        }
+        slf.items[i] = x;
+    }
+    first(): ?T => slf.items.len == 0 ? nul : slf.items[0],
+    pop(): ?T {
+        if slf.items.len == 0 { ret nul; }
+        let top = slf.items[0];
+        let x = slf.items.pop();
+        let n = slf.items.len;
+        if n == 0 { ret top; }
+        let i = 0;
+        lop i * 2 + 1 < n {
+            let k = i * 2 + 1;
+            if k + 1 < n && slf.before(slf.items[k + 1], slf.items[k]) { k += 1; }
+            if !slf.before(slf.items[k], x) { out; }
+            slf.items[i] = slf.items[k];
+            i = k;
+        }
+        slf.items[i] = x;
+        ret top;
+    }
+    clear() { slf.items.clear(); }
+}
+
+// A map in the order of its keys, which are numbers or text. It also finds
+// what comes next to a key that is not there.
+pub stu Tree[K, V] {
+    // Up to `Full` entries each, all of them before those of the next one.
+    blocks: []Block[K, V],
+    n: int,
+
+    len(): int => slf.n,
+    // The block where `k` is or belongs.
+    block(k: K): int {
+        let lo = 0;
+        let hi = slf.blocks.len;
+        lop lo < hi {
+            let mid = (lo + hi) ~/ 2;
+            if k < slf.blocks[mid].keys[0] { hi = mid; } el { lo = mid + 1; }
+        }
+        ret (lo - 1).max(0);
+    }
+    get(k: K): ?V {
+        if slf.n == 0 { ret nul; }
+        let b = slf.blocks[slf.block(k)];
+        let i = b.keys.search(k) ?? ret nul;
+        ret b.vals[i];
+    }
+    has(k: K): bool => slf.n > 0 && slf.blocks[slf.block(k)].keys.search(k) != nul,
+    set(k: K, v: V) {
+        if slf.n == 0 { slf.blocks.push(Block[K, V] { [k], [v] }); slf.n = 1; ret; }
+        let at = slf.block(k);
+        let b = slf.blocks[at];
+        let i = b.keys.place(k);
+        if i < b.keys.len && b.keys[i] == k { b.vals[i] = v; ret; }
+        b.keys.insert(i, k);
+        b.vals.insert(i, v);
+        slf.n += 1;
+        if b.keys.len <= Full { ret; }
+        let half = Full ~/ 2;
+        slf.blocks.insert(at + 1, Block[K, V] { b.keys[half..], b.vals[half..] });
+        b.keys.cut(half);
+        b.vals.cut(half);
+    }
+    // Whether it was there.
+    del(k: K): bool {
+        if slf.n == 0 { ret fls; }
+        let at = slf.block(k);
+        let b = slf.blocks[at];
+        let i = b.keys.search(k) ?? ret fls;
+        b.keys.remove(i);
+        b.vals.remove(i);
+        if b.keys.len == 0 { slf.blocks.remove(at); }
+        slf.n -= 1;
+        ret tru;
+    }
+    first(): ?K => slf.n == 0 ? nul : slf.blocks[0].keys[0],
+    last(): ?K => slf.n == 0 ? nul : slf.blocks.last().keys.last(),
+    // The largest key up to `k`, and the smallest one from `k` on.
+    up_to(k: K): ?K {
+        if slf.n == 0 { ret nul; }
+        let b = slf.blocks[slf.block(k)];
+        let i = b.keys.place(k);
+        if i < b.keys.len && b.keys[i] == k { ret k; }
+        ret i == 0 ? nul : b.keys[i - 1];
+    }
+    from(k: K): ?K {
+        if slf.n == 0 { ret nul; }
+        let at = slf.block(k);
+        let i = slf.blocks[at].keys.place(k);
+        if i < slf.blocks[at].keys.len { ret slf.blocks[at].keys[i]; }
+        ret at + 1 < slf.blocks.len ? slf.blocks[at + 1].keys[0] : nul;
+    }
+    // The keys from `a` on, without `b` and what comes after it.
+    between(a: K, b: K): []K {
+        let to: []K;
+        lop |at| (slf.n == 0 ? 0 : slf.block(a))..slf.blocks.len {
+            lop |k| slf.blocks[at].keys {
+                if k >= b { ret to; }
+                if k >= a { to.push(k); }
+            }
+        }
+        ret to;
+    }
+    // Calls `f(key, value)` for each entry.
+    each(f) { lop |b| slf.blocks { lop |k, i| b.keys { f(k, b.vals[i]); } } }
+    keys(): []K { let to: []K; lop |b| slf.blocks { to.append(b.keys); } ret to; }
+    vals(): []V { let to: []V; lop |b| slf.blocks { to.append(b.vals); } ret to; }
+    clear() { slf.blocks = []; slf.n = 0; }
+    show(): str {
+        let list: []str;
+        slf.each(fun(k, v) { list.push("{k}: {v}"); });
+        ret "\{{list.join(", ")}\}";
+    }
+}
+con Full = 64;
+stu Block[K, V] { keys: []K, vals: []V }
+
+// Remembers up to `most` entries, and forgets what nobody asked for longest.
+pub stu Lru[K, V] {
+    most: int,
+    at: {K: int},
+    keys: []K,
+    vals: []V,
+    // The neighbours of each entry in the order of use, or -1.
+    older: []int,
+    newer: []int,
+    oldest: int = -1,
+    newest: int = -1,
+
+    len(): int => slf.at.len,
+    has(k: K): bool => slf.at.has(k),
+    get(k: K): ?V {
+        let i = slf.at.get(k) ?? ret nul;
+        slf.unlink(i);
+        slf.link(i);
+        ret slf.vals[i];
+    }
+    set(k: K, v: V) {
+        if slf.most < 1 { panic("a cache for {slf.most} entries"); }
+        let i = slf.at.get(k) ?? {
+            let i = slf.keys.len;
+            if i == slf.most {
+                i = slf.oldest;
+                slf.at.del(slf.keys[i]);
+                slf.unlink(i);
+                slf.keys[i] = k;
+                slf.vals[i] = v;
+            } el {
+                slf.keys.push(k);
+                slf.vals.push(v);
+                slf.older.push(-1);
+                slf.newer.push(-1);
+            }
+            slf.at[k] = i;
+            slf.link(i);
+            ret;
+        };
+        slf.vals[i] = v;
+        slf.unlink(i);
+        slf.link(i);
+    }
+    unlink(i: int) {
+        let a = slf.older[i];
+        let b = slf.newer[i];
+        if a < 0 { slf.oldest = b; } el { slf.newer[a] = b; }
+        if b < 0 { slf.newest = a; } el { slf.older[b] = a; }
+    }
+    link(i: int) {
+        slf.older[i] = slf.newest;
+        slf.newer[i] = -1;
+        if slf.newest < 0 { slf.oldest = i; } el { slf.newer[slf.newest] = i; }
+        slf.newest = i;
+    }
+}
+
+// A set of whole numbers from 0 on, one bit for each.
+pub stu Bits {
+    words: []int,
+
+    of(list: []int): Bits { let b = Bits { }; lop |i| list { b.set(i); } ret b; }
+    has(i: int): bool => i >= 0 && i >> 6 < slf.words.len && slf.words[i >> 6] >> (i & 63) & 1 == 1,
+    set(i: int) {
+        if i < 0 { panic("bit {i}"); }
+        if i >> 6 >= slf.words.len { slf.words.resize((i >> 6) + 1, 0); }
+        slf.words[i >> 6] = slf.words[i >> 6] | 1 << (i & 63);
+    }
+    clear(i: int) { if slf.has(i) { slf.words[i >> 6] = slf.words[i >> 6] & ~(1 << (i & 63)); } }
+    flip(i: int) { if slf.has(i) { slf.clear(i); } el { slf.set(i); } }
+    // How many there are.
+    len(): int => slf.words.sum_by(fun(w) => o5_ones(w)),
+    // The first one from `i` on.
+    next(i: int): ?int {
+        let at = i.max(0) >> 6;
+        if at >= slf.words.len { ret nul; }
+        let w = slf.words[at] & -1 << (i.max(0) & 63);
+        lop w == 0 {
+            at += 1;
+            if at == slf.words.len { ret nul; }
+            w = slf.words[at];
+        }
+        ret at * 64 + o5_trail(w);
+    }
+    list(): []int {
+        let to: []int;
+        lop |w, at| slf.words {
+            let left = w;
+            lop left != 0 { to.push(at * 64 + o5_trail(left)); left = left & left -% 1; }
+        }
+        ret to;
+    }
+    word(i: int): int => i < slf.words.len ? slf.words[i] : 0,
+    join(other: Bits, f): Bits {
+        let to = Bits { };
+        lop |i| slf.words.len.max(other.words.len) { to.words.push(f(slf.word(i), other.word(i))); }
+        ret to;
+    }
+    or(other: Bits): Bits => slf.join(other, fun(a, b) => a | b),
+    and(other: Bits): Bits => slf.join(other, fun(a, b) => a & b),
+    minus(other: Bits): Bits => slf.join(other, fun(a, b) => a & ~b),
+    same(other: Bits): bool => slf.join(other, fun(a, b) => a ^ b).words.all(fun(w) => w == 0),
+    show(): str => "\{{slf.list().join(", ")}\}"
+}
+ext fun o5_ones(x: int): int;
+ext fun o5_trail(x: int): int;
+
+// A board with `w` columns and `h` rows.
+pub stu Grid[T] {
+    w: int,
+    h: int,
+    cells: []T,
+
+    new(w: int, h: int, x: T): Grid[T] {
+        let g = Grid[T] { w, h };
+        g.cells.resize(w * h, x);
+        ret g;
+    }
+    has(x: int, y: int): bool => x >= 0 && x < slf.w && y >= 0 && y < slf.h,
+    index(x: int, y: int): int => slf.has(x, y) ? y * slf.w + x : panic("{x}, {y} is outside of a grid with {slf.w} columns and {slf.h} rows"),
+    at(x: int, y: int): T => slf.cells[slf.index(x, y)],
+    set(x: int, y: int, v: T) { slf.cells[slf.index(x, y)] = v; }
+    row(y: int): []T => slf.cells[slf.index(0, y)..][..slf.w],
+    // A row in each line.
+    show(): str {
+        let to: []str;
+        lop |y| slf.h { to.push(slf.row(y).join(" ")); }
+        ret to.join("\n");
+    }
+}

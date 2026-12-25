@@ -1,0 +1,771 @@
+// Typed tree to C. `ex` returns a C expression and first writes whatever
+// statements that needs to `o`, so no operand ever runs out of order.
+con Hir = @("hir.o5s");
+con Tok = @("lex.o5s").Tok;
+con Type = Hir.Type;
+con HE = Hir.HE;
+con Rt = Hir.Rt;
+con Var = Hir.Var;
+con Fn = Hir.Fn;
+
+// Statements, and the expression that is left after them.
+stu Piece { code: []u8, x: str }
+stu LoopG { id: int, mems: int }
+
+fun elem(t: Type): Type => jmp t.k {
+    .List(e) => e,
+    .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
+    .Map(k, v) => v,
+    .Opt(e) => e,
+    _ => Hir.Int,
+};
+fun quote(s: str): []u8 {
+    let o: []u8;
+    o.push('"');
+    lop |c| s {
+        if c == '"' || c == '\\' { o.push('\\'); o.push(c); }
+        lf c == '\n' { o.append("\\n"); }
+        lf c < 32 || c > 126 {
+            o.push('\\');
+            o.push('0' + (c >> 6));
+            o.push('0' + (c >> 3 & 7));
+            o.push('0' + (c & 7));
+        } el { o.push(c); }
+    }
+    o.push('"');
+    ret o;
+}
+fun c_num(v: num): str {
+    if v != v { ret "o5_unbits(0x7FF8000000000000ull)"; }
+    if v - v != 0.0 { ret v > 0.0 ? "(1.0 / 0.0)" : "(-1.0 / 0.0)"; }
+    if v == 0.0 { ret 1.0 / v < 0.0 ? "(-0.0)" : "0.0"; }
+    let s = "{v}";
+    let whole = tru;
+    lop |c| s { if c == '.' || c == 'e' { whole = fls; } }
+    ret whole ? (v < 0.0 ? "({s}.0)" : "{s}.0") : v < 0.0 ? "({s})" : s;
+}
+fun c_int(v: int): str {
+    if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
+    ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
+}
+
+stu Gen {
+    p: Hir.Program,
+    // Literals, then types and helpers, then functions.
+    lits: []u8,
+    head: []u8,
+    o: []u8,
+    strs: {str: int},
+    done: {str: bool},
+    // Runtime type ids by "stride:refs".
+    rts: {str: int},
+    rt_text: []u8,
+    ids: int,
+    loops: []LoopG,
+    mems: [][]Var,
+    void_: bool,
+    // With tasks the context is a parameter of every function, and the globals
+    // are right behind it.
+    tasks: bool,
+
+    // ---- Types ----
+
+    // A reference as far as the generated code goes: structs that are passed
+    // as values are not.
+    ref(t: Type): bool => Hir.is_ref(t) && Hir.val_words(t) == 0;
+    // The C type of a value.
+    ctype(t: Type): str => jmp t.k {
+        .Num => "double",
+        .Void | .Never => "void",
+        .Int | .Bool | .U8 | .Item => "i64",
+        .Enm(d) => d.sum ? "void *" : "i64",
+        .Stu => Hir.val_words(t) > 0 ? slf.stu_name(t) : "void *",
+        _ => "void *",
+    };
+    // The wrapper struct of an element.
+    ectype(t: Type): str => jmp t.k {
+        .U8 | .Bool => "EU8",
+        .Num => "ENum",
+        _ => Hir.val_words(t) > 0 ? "E{slf.suffix(t)}" : Hir.is_ref(t) ? "ERef" : "EInt",
+    };
+    // The suffix of the runtime's element functions.
+    suffix(t: Type): str {
+        if Hir.val_words(t) > 0 {
+            let s = slf.stu_name(t);
+            if slf.first("E{s}") { slf.head.append("typedef struct \{ {s} v; \} E{s};\nO5_ELEM({s}, E{s}, {s}, T_RAW, STORE_RAW)\n"); }
+            ret s;
+        }
+        ret jmp t.k { .U8 | .Bool => "b", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
+    }
+    esize(t: Type): int => t == Hir.U8 || t == Hir.Bool ? 1 : 8 * Hir.val_words(t).max(1);
+    eclass(t: Type): str => slf.ref(t) ? "T_REFS" : "T_RAW";
+    // A value as the 64-bit word a map or a box holds, and back.
+    to_word(t: Type, x: str): str {
+        if Hir.val_words(t) > 0 {
+            let n = slf.tmp();
+            slf.w("void *{n} = o5_alloc(C, T_RAW, sizeof({slf.stu_name(t)}));\n*({slf.stu_name(t)} *){n} = {x};\n");
+            ret "(u64){n}";
+        }
+        ret jmp t.k { .Num => "o5_bits({x})", _ => "(u64)({x})" };
+    }
+    from_word(t: Type, x: str): str {
+        if Hir.val_words(t) > 0 { ret "*({slf.stu_name(t)} *)({x})"; }
+        ret jmp t.k { .Num => "o5_unbits({x})", _ => Hir.is_ref(t) ? "(void *)({x})" : "(i64)({x})" };
+    }
+    map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
+
+    w(s: str) { slf.o.append(s); }
+    tmp(): str { slf.ids += 1; ret "t{slf.ids}"; }
+    // Puts `x` in a C variable.
+    temp(t: Type, x: str): str {
+        let n = slf.tmp();
+        slf.w("{slf.ctype(t)} {n} = {x};\n");
+        ret n;
+    }
+    pos(h: HE): str {
+        let file = h.pos >> 32;
+        if file >= slf.p.srcs.len { ret "0"; }
+        ret "{file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF)}ll";
+    }
+    at(h: HE): str => "C, {slf.pos(h)}, ";
+
+    lit(s: str): str {
+        if s == "" { ret "O5_EMPTY"; }
+        let id = slf.strs.get(s) ?? {
+            let id = slf.strs.len;
+            slf.strs[s] = id;
+            let size = (s.len + 16) ~/ 8 * 8;
+            slf.lits.append("static const struct \{ u64 h; i64 n; u8 b[{size - 8}]; \} s{id} = \{MKHDR(T_STR, {size}), {s.len}, ");
+            slf.lits.append(quote(s));
+            slf.lits.append("\};\n");
+            id
+        };
+        ret "((void *)&s{id}.n)";
+    }
+    // The runtime type of an object with `n` words, of which those in `refs`
+    // are references.
+    rt(n: int, refs: int): str {
+        if refs == 0 { ret "T_RAW"; }
+        let key = "{n}:{refs}";
+        let id = slf.rts.get(key) ?? {
+            let id = slf.rts.len;
+            slf.rts[key] = id;
+            slf.rt_text.append(", \{{n}, {refs}\}");
+            id
+        };
+        ret "T_USER + {id}";
+    }
+    first(key: str): bool {
+        if slf.done.has(key) { ret fls; }
+        slf.done[key] = tru;
+        ret tru;
+    }
+    fields(fs: []Hir.FieldT): str {
+        let o: []u8;
+        lop |f, i| fs { o.append("{slf.ctype(f.ty)} f{i}; "); }
+        ret str(o);
+    }
+    // The runtime type of an object: `at` words, then these fields.
+    obj(fs: []Hir.FieldT, at: int): str {
+        let bits = 0;
+        let n = at;
+        lop |f| fs {
+            if slf.ref(f.ty) { bits |= 1 << n; }
+            n += Hir.val_words(f.ty).max(1);
+        }
+        ret slf.rt(n, bits);
+    }
+    // The C struct of a `stu`.
+    stu_name(t: Type): str {
+        let n = "S{t.id}";
+        if slf.first(n) {
+            jmp t.k {
+                .Stu(d) => {
+                    let fs = d.fields.len == 0 ? "i64 none; " : slf.fields(d.fields);
+                    slf.head.append("typedef struct \{ {fs}\} {n}; // {d.n}\n");
+                }
+                _ => {}
+            }
+        }
+        ret n;
+    }
+    variant_name(t: Type, v: int): str {
+        let n = "V{t.id}_{v}";
+        if slf.first(n) {
+            jmp t.k {
+                .Enm(d) => {
+                    let fs = slf.fields(d.vars[v].fields);
+                    slf.head.append("typedef struct \{ i64 tag; {fs}\} {n}; // {d.n}.{d.vars[v].n}\n");
+                }
+                _ => {}
+            }
+        }
+        ret n;
+    }
+    // The one object of a variant without fields.
+    single(t: Type, v: int): str {
+        let n = "one{t.id}_{v}";
+        if slf.first(n) { slf.head.append("static struct \{ u64 h; i64 tag; \} {n} = \{MKHDR(T_RAW, 8), {v}\};\n"); }
+        ret "((void *)&{n}.tag)";
+    }
+    enm_fun(t: Type, what: str): str {
+        let n = "{what}{t.id}";
+        if slf.first(n) {
+            jmp t.k {
+                .Enm(d) => {
+                    let o: []u8;
+                    if what == "name" {
+                        o.append("static void *{n}(i64 v) \{ switch (v) \{ ");
+                        lop |v| d.vars { o.append("case {c_int(v.val)}: return {slf.lit(v.text)}; "); }
+                        o.append("\} return O5_EMPTY; \}\n");
+                    } el {
+                        o.append("static i64 {n}(O5 *c, i64 pos, i64 v) \{ switch (v) \{ ");
+                        lop |v| d.vars { o.append("case {c_int(v.val)}: "); }
+                        o.append("return v; \} o5_trapf(c, pos, \"no `{d.n}` has the value %lld\", (long long)v); \}\n");
+                    }
+                    slf.head.append(o);
+                }
+                _ => {}
+            }
+        }
+        ret n;
+    }
+
+    // ---- Order of evaluation ----
+
+    // Operands from left to right. One that a later one could disturb is
+    // put in a variable first.
+    args(hs: []HE): []str {
+        let list: []str;
+        lop |h, i| hs {
+            let x = slf.ex(h);
+            if !Hir.fixed(h) {
+                let hazard = fls;
+                lop |j| i + 1..hs.len { if Hir.fx(hs[j]) || Hir.fx(h) && !Hir.fixed(hs[j]) { hazard = tru; } }
+                if hazard { x = slf.temp(h.ty, x); }
+            }
+            list.push(x);
+        }
+        ret list;
+    }
+    piece(h: HE): Piece {
+        let saved = slf.o;
+        slf.o = [];
+        let x = slf.ex(h);
+        let r = Piece { slf.o, x };
+        slf.o = saved;
+        ret r;
+    }
+
+    // ---- Expressions ----
+
+    name(v: Var): str => slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
+    // C code calls functions of ours without a context.
+    bare(f: Fn): str {
+        let n = "bare{f.id}";
+        if slf.first(n) {
+            let ps = f.ps.map(fun(p) => "{slf.ctype(p.ty)} v{p.id}");
+            let args = f.ps.map(fun(p) => ", v{p.id}");
+            let none = f.ret_ == Hir.Void || f.ret_ == Hir.Never;
+            slf.head.append("{slf.sig(f)};\nstatic {slf.ctype(f.ret_)} {n}({ps.len == 0 ? "void" : ps.join(", ")}) \{ {none ? "" : "return "}f{f.id}(tsk_self(){args.join("")}); \}\n");
+        }
+        ret n;
+    }
+    ex(h: HE): str {
+        let t = h.ty;
+        jmp h.k {
+            .Int(v) => { ret c_int(v); }
+            .Num(v) => { ret c_num(v); }
+            .Bool(v) => { ret v ? "1" : "0"; }
+            .Str(v) => { ret slf.lit(v); }
+            .Nul => { ret "((void *)0)"; }
+            .Empty => {
+                jmp t.k {
+                    .Map(k, v) => { ret "o5_map(C, {slf.map_kind(k, v)})"; }
+                    _ => { let e = elem(t); ret "o5_list(C, {slf.eclass(e)}, {slf.esize(e)}, 0, 0)"; }
+                }
+            }
+            .Var(v) => { ret slf.name(v); }
+            .FunRef(f) => { ret "(({slf.ctype(t)})f{f.id})"; }
+            .Bin(op, l, r) => { ret slf.bin(h, op, l, r); }
+            .And(l, r) => { ret slf.short(l, r, tru); }
+            .Or(l, r) => { ret slf.short(l, r, fls); }
+            .Not(e) => { ret "!({slf.ex(e)})"; }
+            .Neg(e) => { ret t == Hir.Num ? "(-{slf.ex(e)})" : "o5_sub({slf.at(h)}0, {slf.ex(e)})"; }
+            .BitNot(e) => { ret "(~{slf.ex(e)})"; }
+            .ToNum(e) => { ret "(double)({slf.ex(e)})"; }
+            .ToInt(e) => { ret e.ty == Hir.Num ? "o5_n2i({slf.at(h)}{slf.ex(e)})" : slf.ex(e); }
+            .Fmt(parts) => { ret slf.fmt(parts); }
+            .Field(o, f) => {
+                if Hir.val_words(o.ty) > 0 { ret "({slf.ex(o)}).f{f}"; }
+                ret "(({slf.stu_name(o.ty)} *){slf.ex(o)})->f{f}";
+            }
+            .Len(o) => {
+                let s = jmp o.ty.k { .Str => "O5Str", .Map => "O5Map", _ => "O5List" };
+                ret "(({s} *){slf.ex(o)})->n";
+            }
+            .Slice(o, lo, hi) => {
+                let a = slf.args([o, lo, hi]);
+                let e = elem(o.ty);
+                jmp o.ty.k {
+                    .Str => { ret "o5_str_slice({slf.at(h)}{a[0]}, {a[1]}, {a[2]})"; }
+                    .Array(n, x) => { ret "o5_list_slice({slf.at(h)}&(O5List)\{{a[0]}, {n}, {n}\}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
+                    _ => { ret "o5_list_slice({slf.at(h)}{a[0]}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
+                }
+            }
+            .Index(o, i) => {
+                let a = slf.args([o, i]);
+                jmp o.ty.k {
+                    .Str => { ret "o5_byte({slf.at(h)}{a[0]}, {a[1]})"; }
+                    .List(e) => { ret "o5_get{slf.suffix(e)}({slf.at(h)}{a[0]}, {a[1]})"; }
+                    _ => { ret "(({slf.ectype(elem(o.ty))} *){a[0]})[{a[1]}].v"; }
+                }
+            }
+            .Check(i, n) => { ret "o5_check({slf.at(h)}{slf.ex(i)}, {n})"; }
+            .New(vals) => {
+                let a = slf.args(vals);
+                let s = slf.stu_name(t);
+                if Hir.val_words(t) > 0 { ret "(({s})\{{a.join(", ")}\})"; }
+                let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
+                let n = slf.tmp();
+                slf.w("void *{n} = o5_alloc(C, {slf.obj(fs, 0)}, sizeof({s}));\n");
+                lop |x, i| a { slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                ret n;
+            }
+            .NewVariant(v, vals) => {
+                if vals.len == 0 { ret slf.single(t, v); }
+                let a = slf.args(vals);
+                let s = slf.variant_name(t, v);
+                let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
+                let n = slf.tmp();
+                slf.w("void *{n} = o5_alloc(C, {slf.obj(fs, 1)}, sizeof({s}));\n((O5Tag *){n})->tag = {v};\n");
+                lop |x, i| a { slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                ret n;
+            }
+            .List(items) => {
+                let a = slf.args(items);
+                let e = elem(t);
+                let n = slf.temp(t, "o5_list(C, {slf.eclass(e)}, {slf.esize(e)}, {a.len}, {a.len})");
+                lop |x, i| a { slf.w("(({slf.ectype(e)} *)((O5List *){n})->d)[{i}].v = {x};\n"); }
+                ret n;
+            }
+            .Array(items) => {
+                let a = slf.args(items);
+                let e = elem(t);
+                let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {a.len * slf.esize(e)})");
+                lop |x, i| a { slf.w("(({slf.ectype(e)} *){n})[{i}].v = {x};\n"); }
+                ret n;
+            }
+            .Fill(count, e) => {
+                let et = elem(t);
+                let n = slf.temp(t, "o5_array(C, {slf.eclass(et)}, {count * slf.esize(et)})");
+                let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
+                if blank { ret n; }
+                let i = slf.tmp();
+                slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
+                slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n");
+                ret n;
+            }
+            .Map(keys, vals) => {
+                let kt = keys[0].ty;
+                let vt = vals[0].ty;
+                let all: []HE;
+                lop |k, i| keys { all.push(k); all.push(vals[i]); }
+                let a = slf.args(all);
+                let n = slf.temp(t, "o5_map(C, {slf.map_kind(kt, vt)})");
+                lop |k, i| keys { slf.w("o5_map_set(C, {n}, {slf.to_word(kt, a[i * 2])}, {slf.to_word(vt, a[i * 2 + 1])});\n"); }
+                ret n;
+            }
+            .Tag(e) => { ret "((O5Tag *){slf.ex(e)})->tag"; }
+            .Payload(e, v, f) => { ret "(({slf.variant_name(e.ty, v)} *){slf.ex(e)})->f{f}"; }
+            .Some(e) => {
+                if slf.ref(e.ty) { ret slf.ex(e); }
+                let w = slf.to_word(e.ty, slf.ex(e));
+                ret Hir.is_ref(e.ty) ? "((void *){w})" : "o5_box(C, {w})";
+            }
+            .Unwrap(e, check) => {
+                let x = slf.ex(e);
+                if check { x = "o5_some({slf.at(h)}{x})"; }
+                if slf.ref(t) { ret x; }
+                ret "({slf.from_word(t, Hir.is_ref(t) ? x : "*(u64 *){x}")})";
+            }
+            .IsNul(e) => { ret "!{slf.ex(e)}"; }
+            .Call(f, list) => {
+                let a = slf.args(list);
+                if slf.tasks && f.ext_ {
+                    if f.n == "tsk_go" { a[1] = jmp list[1].k { .Int(v) => v == 0 ? "0" : "set{v}", _ => a[1] }; }
+                    lop |x, i| list { jmp x.k { .FunRef(g) => { a[i] = "((void *){slf.bare(g)})"; } _ => {} } }
+                }
+                let c = !f.ext_ && !slf.tasks ? "" : a.len > 0 ? "C, " : "C";
+                ret slf.called(t, "{f.ext_ ? f.n : "f{f.id}"}({c}{a.join(", ")})");
+            }
+            .CallRef(f, list) => {
+                let all = [f];
+                all.append(list);
+                let a = slf.args(all);
+                let ps: []str;
+                lop |x| all { ps.push(slf.ctype(x.ty)); }
+                let to = a[0];
+                if list.len > 0 || slf.tasks { to = slf.temp(f.ty, to); a[0] = to; }
+                if slf.tasks { ps.insert(0, "O5 *"); a.insert(0, "C"); }
+                ret slf.called(t, "(({slf.ctype(t)} (*)({ps.join(", ")}))*(i64 *){to})({a.join(", ")})");
+            }
+            .Op(op, list) => { ret slf.op(h, op, list); }
+            .Seq(sts, val) => {
+                lop |s| sts { slf.st(s); }
+                if |v| val { ret slf.ex(v); }
+                ret "0";
+            }
+            .If(c, a, b) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
+                let x = slf.ex(c);
+                let yes = slf.piece(a);
+                let no = slf.piece(b!);
+                if yes.code.len == 0 && no.code.len == 0 { ret "({x} ? {yes.x} : {no.x})"; }
+                let n = slf.tmp();
+                slf.w("{slf.ctype(t)} {n};\nif ({x}) \{\n");
+                slf.give(n, a.ty, yes);
+                slf.w("\} else \{\n");
+                slf.give(n, b!.ty, no);
+                slf.w("\}\n");
+                ret n;
+            }
+            .Switch(e, arms, other) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
+                let n = slf.tmp();
+                slf.w("{slf.ctype(t)} {n};\n");
+                slf.switch(e, arms, other, n);
+                ret n;
+            }
+            .Mem(body, roots) => {
+                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
+                let n = slf.tmp();
+                slf.w("{slf.ctype(t)} {n};\no5_mem_begin(C);\n\{\n");
+                slf.mems.push(roots);
+                let x = slf.ex(body);
+                slf.w("{n} = {x};\n\}\n");
+                slf.mems.pop();
+                slf.mem_end(roots, slf.ref(t) ? n : "");
+                ret n;
+            }
+            _ => { slf.st(h); ret "0"; }
+        }
+    }
+    give(n: str, t: Type, p: Piece) {
+        slf.o.append(p.code);
+        if t != Hir.Never { slf.w("{n} = {p.x};\n"); }
+    }
+    // A call that gives nothing is a statement.
+    called(t: Type, call: str): str {
+        if t != Hir.Void && t != Hir.Never { ret call; }
+        slf.w("{call};\n");
+        if t == Hir.Never { slf.w("__builtin_unreachable();\n"); }
+        ret "0";
+    }
+    short(l: HE, r: HE, and: bool): str {
+        let a = slf.ex(l);
+        let b = slf.piece(r);
+        if b.code.len == 0 { ret "({a} {and ? "&&" : "||"} {b.x})"; }
+        let n = slf.temp(Hir.Bool, a);
+        slf.w("if ({and ? "" : "!"}{n}) \{\n");
+        slf.give(n, r.ty, b);
+        slf.w("\}\n");
+        ret n;
+    }
+    bin(h: HE, op: Tok, l: HE, r: HE): str {
+        let a = slf.args([l, r]);
+        let x = a[0];
+        let y = a[1];
+        if l.ty == Hir.Str {
+            if op == Tok.EqEq { ret "o5_str_eq({x}, {y})"; }
+            if op == Tok.BangEq { ret "!o5_str_eq({x}, {y})"; }
+            ret "(o5_str_cmp({x}, {y}) {op} 0)";
+        }
+        if l.ty == Hir.Int {
+            jmp op {
+                .Plus => { ret "o5_add({slf.at(h)}{x}, {y})"; }
+                .Minus => { ret "o5_sub({slf.at(h)}{x}, {y})"; }
+                .Star => { ret "o5_mul({slf.at(h)}{x}, {y})"; }
+                .IDiv => { ret "o5_div({slf.at(h)}{x}, {y})"; }
+                .Percent => { ret "o5_rem({slf.at(h)}{x}, {y})"; }
+                .PlusW => { ret "(i64)((u64){x} + (u64){y})"; }
+                .MinusW => { ret "(i64)((u64){x} - (u64){y})"; }
+                .StarW => { ret "(i64)((u64){x} * (u64){y})"; }
+                .Shl => { ret "o5_shl({x}, {y})"; }
+                .Shr => { ret "o5_shr({x}, {y})"; }
+                _ => {}
+            }
+        }
+        if op == Tok.Percent { ret "fmod({x}, {y})"; }
+        ret "({x} {op} {y})";
+    }
+
+    fmt(parts: []Hir.FmtPart): str {
+        if parts.len == 0 { ret slf.lit(""); }
+        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty == Hir.Str { ret slf.ex(parts[0].e); }
+        let list: []HE;
+        lop |p| parts { list.push(p.e); }
+        let a = slf.args(list);
+        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty == Hir.Str && list[1].ty == Hir.Str {
+            ret slf.temp(Hir.Str, "o5_cat(C, {a[0]}, {a[1]})");
+        }
+        // The text grows on top of the heap, so nothing may run in between.
+        lop |x, i| a { if !Hir.fixed(list[i]) { a[i] = slf.temp(list[i].ty, x); } }
+        let b = slf.tmp();
+        slf.w("O5Buf {b} = o5_fbegin(C);\n");
+        lop |p, i| parts {
+            let x = a[i];
+            let t = p.e.ty;
+            let prec = -1;
+            let hex = fls;
+            if |s| p.spec {
+                prec = s.prec;
+                hex = s.hex;
+                if s.width > 0 { slf.w("u64 {b}_{i} = {b}.n;\n"); }
+            }
+            jmp t.k {
+                .Str => { slf.w("o5_fs(C, &{b}, {x});\n"); }
+                .Num => { slf.w(prec >= 0 ? "o5_fixed(C, &{b}, {x}, {prec});\n" : "o5_fn(C, &{b}, {x});\n"); }
+                .Bool => { slf.w("o5_fs(C, &{b}, {x} ? {slf.lit("tru")} : {slf.lit("fls")});\n"); }
+                .Enm => { slf.w("o5_fs(C, &{b}, {slf.enm_fun(t, "name")}({x}));\n"); }
+                _ => { slf.w(prec >= 0 ? "o5_fixed(C, &{b}, (double)({x}), {prec});\n" : hex ? "o5_hex(C, &{b}, {x});\n" : "o5_fi(C, &{b}, {x});\n"); }
+            }
+            if |s| p.spec {
+                if s.width > 0 { slf.w("o5_pad(C, &{b}, {b}_{i}, {s.width}, {int(s.left)}, {int(s.zero)});\n"); }
+            }
+        }
+        ret slf.temp(Hir.Str, "o5_fend(C, &{b})");
+    }
+
+    op(h: HE, op: Rt, list: []HE): str {
+        let a = slf.args(list);
+        let t = h.ty;
+        let o = list.len > 0 ? list[0].ty : t;
+        let e = elem(o);
+        let kt = jmp o.k { .Map(k, v) => k, _ => o };
+        jmp op {
+            .Push => {
+                slf.w("o5_push{slf.suffix(e)}(C, {a[0]}, {a[1]});\n");
+                ret "0";
+            }
+            .Pop => { ret "o5_pop{slf.suffix(e)}({slf.at(h)}{a[0]})"; }
+            .Clear => { slf.w("((O5List *){a[0]})->n = 0;\n"); ret "0"; }
+            .Resize => {
+                slf.w("o5_resize{slf.suffix(e)}({slf.at(h)}{a[0]}, {a[1]}, {a[2]});\n");
+                ret "0";
+            }
+            .Append => {
+                let from = slf.temp(list[1].ty, a[1]);
+                if list[1].ty == Hir.Str { slf.w("o5_append(C, {a[0]}, T_RAW, 1, ((O5Str *){from})->b, ((O5Str *){from})->n);\n"); }
+                el { slf.w("o5_append(C, {a[0]}, {slf.eclass(e)}, {slf.esize(e)}, ((O5List *){from})->d, ((O5List *){from})->n);\n"); }
+                ret "0";
+            }
+            .MapAt => { ret "({slf.from_word(e, "o5_map_at({slf.at(h)}{a[0]}, {slf.to_word(kt, a[1])})")})"; }
+            .MapGet => { ret "{Hir.is_ref(e) ? "o5_map_ref(" : "o5_map_box(C, "}{a[0]}, {slf.to_word(kt, a[1])})"; }
+            .MapPeek => { ret Hir.is_ref(e) ? "o5_map_ref({a[0]}, {slf.to_word(kt, a[1])})" : "((void *)o5_map_get({a[0]}, {slf.to_word(kt, a[1])}))"; }
+            .MapSet => { slf.w("o5_map_set(C, {a[0]}, {slf.to_word(kt, a[1])}, {slf.to_word(e, a[2])});\n"); ret "0"; }
+            .MapHas => { ret "(o5_map_get({a[0]}, {slf.to_word(kt, a[1])}) != 0)"; }
+            .MapDel => { ret "(i64)o5_map_del({a[0]}, {slf.to_word(kt, a[1])})"; }
+            .MapClear => { slf.w("o5_map_clear({a[0]});\n"); ret "0"; }
+            .MapNext => { ret "o5_map_next({a[0]}, {a[1]})"; }
+            .MapKey => { ret "({slf.from_word(kt, "((O5Map *){a[0]})->ent[{a[1]}].k")})"; }
+            .MapVal => { ret "({slf.from_word(e, "((O5Map *){a[0]})->ent[{a[1]}].v")})"; }
+            .BytesToStr => { ret slf.temp(t, "o5_bytes_str(C, {a[0]})"); }
+            .StrToBytes => { ret slf.temp(t, "o5_str_bytes(C, {a[0]})"); }
+            .Copy => { ret slf.ref(t) ? slf.temp(t, "o5_copy(C, {a[0]})") : a[0]; }
+            .Steps => { ret "o5_steps({slf.at(h)}{a.join(", ")})"; }
+            .ToEnum => { ret "{slf.enm_fun(t, "check")}({slf.at(h)}{a[0]})"; }
+        }
+    }
+
+    // ---- Statements ----
+
+    // Runs `h` for what it does; a value is dropped.
+    st(h: HE) {
+        jmp h.k {
+            .Let(v, e) => {
+                let x = slf.ex(e);
+                slf.w("{slf.ctype(v.ty)} v{v.id} = {x};\n");
+            }
+            .Set(v, e) => {
+                let x = slf.ex(e);
+                if v.k != Hir.VarKind.Local && slf.ref(v.ty) { slf.w("o5_set_sta(C, &{slf.name(v)}, {x});\n"); }
+                el { slf.w("{slf.name(v)} = {x};\n"); }
+            }
+            .SetField(o, f, e) => {
+                let a = slf.args([o, e]);
+                let s = slf.stu_name(o.ty);
+                if slf.ref(e.ty) { slf.w("o5_set(C, &(({s} *){a[0]})->f{f}, {a[1]});\n"); }
+                el { slf.w("(({s} *){a[0]})->f{f} = {a[1]};\n"); }
+            }
+            .SetIndex(o, i, e) => {
+                let a = slf.args([o, i, e]);
+                let t = elem(o.ty);
+                let is_list = jmp o.ty.k { .List => tru, _ => fls };
+                if is_list { slf.w("o5_put{slf.suffix(t)}({slf.at(h)}{a[0]}, {a[1]}, {a[2]});\n"); }
+                lf slf.ref(t) { slf.w("o5_set(C, &((ERef *){a[0]})[{a[1]}].v, {a[2]});\n"); }
+                el { slf.w("(({slf.ectype(t)} *){a[0]})[{a[1]}].v = {a[2]};\n"); }
+            }
+            .Seq(sts, val) => {
+                lop |s| sts { slf.st(s); }
+                if |v| val { slf.st(v); }
+            }
+            .If(c, a, b) => {
+                slf.w("if ({slf.ex(c)}) \{\n");
+                slf.st(a);
+                if |e| b { slf.w("\} else \{\n"); slf.st(e); }
+                slf.w("\}\n");
+            }
+            .Switch(e, arms, other) => { slf.switch(e, arms, other, ""); }
+            .Loop(id, c, body, step) => {
+                slf.loops.push(LoopG { id, slf.mems.len });
+                slf.w("for (;;) \{\n");
+                if |x| c { slf.w("if (!({slf.ex(x)})) break;\n"); }
+                slf.w("\{\n");
+                slf.st(body);
+                slf.w("\}\nskp{id}:;\n");
+                if |s| step { slf.st(s); }
+                slf.w("\}\nout{id}:;\n");
+                slf.loops.pop();
+            }
+            .Out(id) => { slf.leave(id, "out"); }
+            .Skp(id) => { slf.leave(id, "skp"); }
+            .Ret(e) => {
+                let x = "";
+                if |v| e {
+                    x = slf.ex(v);
+                    if slf.void_ { slf.w("(void)({x});\n"); x = ""; }
+                    if slf.mems.len > 0 && x != "" { x = slf.temp(v.ty, x); }
+                    lop |i| slf.mems.len { slf.mem_end([], slf.ref(v.ty) ? x : ""); }
+                } el { lop |i| slf.mems.len { slf.mem_end([], ""); } }
+                slf.w("return {x};\n");
+            }
+            .Mem(body, roots) => {
+                slf.w("o5_mem_begin(C);\n\{\n");
+                slf.mems.push(roots);
+                slf.st(body);
+                slf.w("\}\n");
+                slf.mems.pop();
+                if body.ty != Hir.Never { slf.mem_end(roots, ""); }
+            }
+            .Trap(msg) => {
+                let x = slf.ex(msg);
+                slf.w("o5_panic({slf.at(h)}{x});\n");
+            }
+            _ => {
+                let x = slf.ex(h);
+                if x != "0" { slf.w("(void)({x});\n"); }
+            }
+        }
+    }
+    // Ends the innermost region; `extra` is one more reference to keep.
+    mem_end(roots: []Var, extra: str) {
+        let names: []str;
+        lop |v| roots { if slf.ref(v.ty) { names.push(slf.name(v)); } }
+        if extra != "" { names.push(extra); }
+        if names.len == 0 { slf.w("o5_mem_end(C, 0, 0);\n"); ret; }
+        let r = slf.tmp();
+        slf.w("\{ void *{r}[] = \{{names.join(", ")}\};\no5_mem_end(C, {r}, {names.len});\n");
+        lop |n, i| names { slf.w("{n} = {r}[{i}];\n"); }
+        slf.w("\}\n");
+    }
+    leave(id: int, how: str) {
+        lop |l| slf.loops {
+            if l.id == id {
+                let i = slf.mems.len;
+                lop i > l.mems { i -= 1; slf.mem_end(slf.mems[i], ""); }
+            }
+        }
+        slf.w("goto {how}{id};\n");
+    }
+    switch(e: HE, arms: []Hir.SwArm, other: ?HE, to: str) {
+        slf.w("switch ({slf.ex(e)}) \{\n");
+        lop |a| arms {
+            lop |r| a.vals { slf.w(r.lo == r.hi ? "case {c_int(r.lo)}:\n" : "case {c_int(r.lo)} ... {c_int(r.hi)}:\n"); }
+            slf.arm(a.body, to);
+        }
+        slf.w("default:\n");
+        if |o| other { slf.arm(o, to); } el { slf.w("__builtin_unreachable();\n"); }
+        slf.w("\}\n");
+    }
+    arm(body: HE, to: str) {
+        slf.w("\{\n");
+        if to == "" { slf.st(body); } el { slf.give(to, body.ty, slf.piece(body)); }
+        slf.w("\}\nbreak;\n");
+    }
+
+    // ---- The file ----
+
+    sig(f: Fn): str {
+        let ps: []str;
+        if slf.tasks { ps.push("O5 *c"); }
+        lop |p| f.ps { ps.push("{slf.ctype(p.ty)} v{p.id}"); }
+        let never = f.ret_ == Hir.Never ? "__attribute__((noreturn)) " : "";
+        ret "{never}static {slf.ctype(f.ret_)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
+    }
+    fun_(f: Fn) {
+        let body = f.body ?? ret;
+        slf.void_ = f.ret_ == Hir.Void;
+        slf.w("{slf.sig(f)} \{ // {f.n}\n");
+        slf.st(body);
+        if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
+        slf.w("\}\n");
+    }
+}
+
+con Sys = @str("sys.c");
+con Tsk = @str("tsk.c");
+// The whole program as one C file; `rt` is the text of rt.c. A library has no
+// `main`: C files that belong to it start it with `o5_lib` and find each
+// `pub fun name` as `o5x_name`.
+pub fun emit(p: Hir.Program, rt: str, lib: bool): str {
+    let g = Gen { p: p, tasks: p.tasks };
+    let protos: []u8;
+    lop |f| p.fns { if !f.ext_ { protos.append("{g.sig(f)};\n"); } }
+    if g.tasks { protos.append("typedef struct \{\nu64 none;\n"); }
+    lop |v| p.globals { protos.append("{g.tasks ? "" : "static "}{g.ctype(v.ty)} v{v.id}; // {v.n}\n"); }
+    if g.tasks {
+        protos.append("\} O5Sta;\nstatic struct \{ O5 c; O5Sta g; \} o5_all;\n#undef C\n#define C c\n#define STA ((O5Sta *)(c + 1))\n");
+        lop |set, i| p.sets {
+            protos.append("static const i64 set{i + 1}[] = \{{set.len}");
+            lop |n| set { protos.append(", TSK_SET(O5Sta, v{n.v.id}, {g.ref(n.v.ty) ? int(n.how) : 0})"); }
+            protos.append("\};\n");
+        }
+    }
+    lop |f| p.fns { g.fun_(f); }
+    g.fun_(p.main);
+    g.void_ = tru;
+    let c = g.tasks ? "c" : "";
+    g.w("static void o5_init({g.tasks ? "O5 *c" : "void"}) \{\n");
+    lop |h| p.init { g.w("\{\n"); g.st(h); g.w("\}\n"); }
+    g.w("\}\n");
+    if lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\no5_init();\nf{p.main.id}();\n\}\n"); }
+    lf g.tasks { g.w("int main(int argc, char **argv) \{\nO5 *c = &o5_all.c;\ntsk_host.globals = sizeof(O5Sta);\ntsk_host.first = c;\no5_start_in(c, argc, argv, o5_types, o5_files);\no5_init(c);\n"); }
+    el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv, o5_types, o5_files);\no5_init();\n"); }
+    if !lib && p.tests.len > 0 {
+        g.w("static const O5Test tests[] = \{");
+        lop |t| p.tests { g.w("\{"); g.o.append(quote(t.n)); g.w(", f{t.f.id}\}, "); }
+        g.w("\};\no5_exit(C, o5_test(C, tests, {p.tests.len}));\n\}\n");
+    } lf !lib { g.w("f{p.main.id}({c});\n{g.tasks ? "tsk_exit(c);" : "o5_exit(C, 0);"}\n\}\n"); }
+
+    let all: []u8;
+    if lib { lop |f| p.exports { all.append("#define o5x_{f.n} f{f.id}\n"); } }
+    // Pasted C files may bring programs that do.
+    if !p.uses_mem && p.cs.len == 0 { all.append("#define O5_NO_REGIONS\n"); }
+    if g.tasks { all.append("#define O5_TASKS\n"); }
+    all.append(rt);
+    if g.tasks { all.append(Tsk); }
+    if !p.cs.has(Sys) && p.fns.any(fun(f) => f.ext_ && (f.n.starts("sys_") || f.n.starts("net_"))) { all.append(Sys); }
+    lop |x| p.cs { all.append(x); }
+    all.append("\n// ---- The program ----\n\nstatic const char *const o5_files[] = \{");
+    lop |s| p.srcs { all.append(quote(s.path)); all.append(", "); }
+    all.append("\};\nstatic const O5Type o5_types[] = \{O5_BASE_TYPES");
+    all.append(g.rt_text);
+    all.append("\};\n");
+    all.append(g.lits);
+    // The structs that the globals and signatures need come before those.
+    all.append(g.head);
+    all.append(protos);
+    all.append(g.o);
+    ret str(all);
+}

@@ -1,0 +1,205 @@
+# Embedding
+
+[Index](README.md) · Previous: [Command line](cli.md) · Next: [Examples](examples.md)
+
+[Scripts in a .NET program](#scripts-in-a-net-program) ·
+[Scripts in a C program](#scripts-in-a-c-program) ·
+[What a script may do](#what-a-script-may-do) ·
+[C code in a program](#c-code-in-a-program) ·
+[A library in O5Script](#a-library-in-o5script)
+
+## A script for a host
+
+A script says what it takes from the host and what it gives back:
+
+```text
+// Values the host sets.
+ext Bpm: num;
+ext Combo: int;
+// A function the host provides.
+ext fun beep(hz: num);
+
+// Stays from call to call.
+sta shown = 0.0;
+
+pub fun Pace(): str => Bpm >= 200 ? "FAST" : "NORMAL";
+
+pub fun Smooth(): str {
+    shown += (Bpm - shown) * 0.25;
+    ret "{shown:.0}";
+}
+
+pub fun Hit(good: bool) { if !good { beep(220); } }
+
+"{Combo}x"
+```
+
+- `ext Name: type;` is an input. It keeps its value until the host sets it again.
+- `ext fun name(...): type;` is a function the host provides.
+- `pub fun` is a function the host can call.
+- What stands outside of functions is the main program. Its last expression is
+  its value.
+- `int`, `num`, `bool` and `str` can cross the border.
+
+## Scripts in a .NET program
+
+The package targets .NET Standard 2.0 and 2.1 and .NET 10, and brings the native
+library for x86-64 Linux (glibc 2.17 or newer) and Windows.
+
+```csharp
+using O5Script;
+using O5Script.Common;
+
+using O5ScriptProgram hud = O5ScriptEngine.Compile(source, "hud.o5s");
+hud.Bind("beep", args => { Console.Beep((int)args[0].Num, 100); return default; });
+
+hud.SetInput("Bpm", 187.0);
+hud.SetInput("Combo", 12);
+Console.WriteLine(hud.Run());               // 12x
+Console.WriteLine(hud.Call("Pace"));        // NORMAL
+hud.Call("Hit", false);
+```
+
+Once per frame, look names up before and use the calls that do not throw:
+
+```csharp
+int bpm = hud.FindInput("Bpm");
+int smooth = hud.FindFunction("Smooth");
+
+// Every frame:
+hud.SetInput(bpm, song.Bpm);
+if (hud.TryCallText(smooth, out string text)) label.Text = text;
+else log.Warn(hud.LastError);
+```
+
+`TryCallText` gives the result of any function as text. It allocates nothing as
+long as the text stays the same. A call takes some 25 ns.
+
+| Member | |
+| :--- | :--- |
+| `O5ScriptEngine.Compile(source, name)` | Throws `O5CompileException` with all `Errors` |
+| `O5ScriptEngine.Eval(source)` | The value of a main program |
+| `SetInput(name or index, value)` | Refuses values of the wrong type; `int` fits `num` |
+| `Run()`, `Call(name or index, args)` | Throw `O5RunException` when the script fails |
+| `TryCall`, `TryCallText` | Return `false` instead; `LastError` has the reason |
+| `Bind(name, function)` | Provides an `ext fun`. An exception in it fails the script |
+| `Functions`, `Inputs`, `HostFunctions`, `Warnings` | What the script has |
+| `UsesInput(function, input)` | Whether a call may read an input. If not, the host need not work it out |
+| `SetLimit(steps)`, `Reset()`, `TakeOutput()` | See [below](#what-a-script-may-do) |
+
+Every member may be used from any thread; calls into the same program wait for
+each other. A host function cannot use the program that is calling it.
+
+## Scripts in a C program
+
+[include/o5script.h](../include/o5script.h) describes every function. The library
+is `src/O5Script/runtimes/libo5script.so` or `.dll`; `./bootstrap.sh --libs`
+makes both, and needs `zig` for it.
+
+```c
+#include "o5script.h"
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    const char *text = "ext Bpm: num;\npub fun Pace(): str => Bpm >= 200 ? \"FAST\" : \"NORMAL\";";
+    o5s_program *p = o5s_compile(text, strlen(text), "hud.o5s");
+    for (int i = 0; i < o5s_notes(p); i++) {
+        int line, col;
+        const char *what = o5s_note(p, i, &line, &col, 0);
+        printf("%d:%d: %s\n", line, col, what);
+    }
+    o5s_input_values(p)[0].num = 187;
+    o5s_value v;
+    // Function 0 is the main program, so the first `pub fun` is 1.
+    if (o5s_call(p, 1, 0, 0, &v) == O5S_OK) printf("%.*s\n", (int)v.len, v.str);
+    else puts(o5s_failure(p, 0, 0));
+    o5s_free(p);
+}
+```
+
+## What a script may do
+
+A script is one file that can import the standard library and nothing else. What
+reaches outside is refused while compiling: files, the network, input from the
+console, the time of day, other processes and C code. So are
+[tasks](language-guide.md#tasks) and channels. `Io.out` works: the host gets the
+text from `TakeOutput()` or `o5s_output`, up to 64 KB.
+
+| Limit | |
+| :--- | :--- |
+| Time | 100 million steps for each call. A step is a round of a loop or a call. `SetLimit` changes it, 0 turns it off |
+| Memory | 256 MB for each script. Each call works like a `mem` block, so only what the globals hold stays |
+| Depth | A call that goes too deep fails like any other mistake |
+
+After a failure the script can be called again. Its globals are as the failed call
+left them; `Reset()` starts them over.
+
+These limits stop scripts with mistakes. They are not a wall against somebody who
+attacks the compiler itself: run code from strangers in a process of its own.
+
+The machine code needs x86-64. Elsewhere `Compile` reports an error.
+
+## C code in a program
+
+`ext "file.c";` pastes a C file into a program, and `ext fun` says what is in it:
+
+```text
+ext "tools.c";
+ext fun twice(x: int): int;
+ext fun hello(name: str): str;
+```
+
+```c
+// tools.c
+static i64 twice(O5 *c, i64 x) { return 2 * x; }
+static void *hello(O5 *c, void *name) {
+    O5Str *s = name;
+    char text[100];
+    int n = snprintf(text, sizeof text, "hello %.*s", (int)s->n, s->b);
+    return o5_str(c, text, n);
+}
+```
+
+Every function gets the runtime `c` first. `int` and `bool` are `i64`, `num` is
+`double`, and `str` is a `void *` to an `O5Str` with the length `n` and the bytes
+`b`. `o5_str(c, bytes, length)` makes a new text. A `fun` parameter gets the
+address of the code, and takes only the name of a function or one that uses
+nothing from around it.
+
+Several tasks may be in the same C function at once, on different threads, so what
+is `static` there needs a lock.
+
+Programs with C files go through the C compiler, also with `o5s run`. An O5Script
+file that needs C code brings it along, so whoever imports it notices nothing.
+
+## A library in O5Script
+
+`o5s build --lib` makes a shared library. A C file is its interface: `o5_lib` sets
+the program up, and each `pub fun name` is there as `o5x_name`.
+
+```text
+// fib.o5s
+ext "fib.c";
+pub fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+```
+
+```c
+// fib.c
+static void o5_lib(void);
+static i64 o5x_fib(i64 n);
+__attribute__((visibility("default"))) int64_t fib(int64_t n) {
+    static int ready;
+    // The runtime gets its memory first: here at most 256 MB.
+    if (!ready) { o5_heap_open(C, 1 << 28); o5_lib(); ready = 1; }
+    return o5x_fib(n);
+}
+```
+
+```sh
+o5s build fib.o5s --lib -o libfib.so
+```
+
+There is one runtime for the whole library, so only one thread at a time may be in
+it, and it cannot have tasks or channels. `libo5script` itself is made this way,
+from `compiler/embed.o5s`.
