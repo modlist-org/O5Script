@@ -1,0 +1,493 @@
+// Talks to `o5s lsp` as an editor does: `bin/o5s test tests/lsp.o5s`. The tests
+// run in the directory of the project; O5S names the program to test.
+con Io = @("std.io");
+con Enc = @("std.enc");
+con Fs = @("std.fs");
+con Jsn = @("std.jsn");
+con Os = @("std.os");
+con Pth = @("std.pth");
+con Rng = @("std.rng");
+con Tim = @("std.tim");
+con Json = Jsn.Json;
+
+// ---- An editor ----
+
+stu Pos { line: int, character: int }
+stu Range { start: Pos, end: Pos }
+stu Edit { range: Range, newText: str }
+stu Doc { uri: str, version: int, languageId: str = "o5s", text: str }
+stu Change { range: Range, text: str }
+
+stu Editor {
+    dir: str,
+    p: Os.Process,
+    to: Fs.File,
+    from: Fs.File,
+    // What was read and not looked at yet, and where the rest starts.
+    rest: str,
+    at: int,
+    id: int,
+    // Columns count bytes, and not halves of UTF-16.
+    bytes: bool,
+    version: int,
+    texts: {str: str},
+    // The last diagnostics of each file, and for which version they are.
+    found: {str: Json},
+    checked: {str: int},
+    logs: []str,
+
+    path(name: str): str => Pth.join(slf.dir, name),
+    uri(name: str): str => uri_of(slf.path(name)),
+    raw(text: str) { slf.to.write(text); slf.to.flush(); }
+    send(text: str) { slf.raw("Content-Length: {text.len}\r\n\r\n{text}"); }
+    tell(what: str, params: str) { slf.send(`{"jsonrpc":"2.0","method":"` + what + `","params":` + params + "}"); }
+    // The next message of the server.
+    next(): Json {
+        let since = Tim.clock();
+        lop {
+            if |i| slf.rest.find("\r\n\r\n") {
+                let n = slf.rest[..i].strip_start("Content-Length: ").int() ?? panic("a bad header: {slf.rest[..i]}");
+                let end = i + 4 + n;
+                if slf.rest.len >= end {
+                    let j = Jsn.parse(slf.rest[i + 4..end]) ?? panic("{Jsn.why()} in {slf.rest[i + 4..end]}");
+                    slf.rest = slf.rest[end..];
+                    slf.note(j);
+                    ret j;
+                }
+            }
+            slf.from.seek(slf.at);
+            if |new| slf.from.read(1 << 20) { slf.at += new.len; slf.rest += new; skp; }
+            if |code| Io.read(slf.path("code")) { panic("the server has ended with {code}"); }
+            if Tim.clock() - since > 30 { panic("the server says nothing"); }
+            Tim.sleep(0.0002);
+        }
+    }
+    note(j: Json) {
+        jmp text(j, "method") {
+            "textDocument/publishDiagnostics" => {
+                let path = path_of(text(j, "params.uri"));
+                slf.found[path] = j.path("params.diagnostics")!;
+                slf.checked[path] = (j.path("params.version") ?? Json.Null).int() ?? -1;
+            }
+            "window/logMessage" => slf.logs.push(text(j, "params.message")),
+            _ => {}
+        }
+    }
+    // The whole answer to a request.
+    answer(what: str, params: str): Json {
+        slf.id += 1;
+        slf.send(`{"jsonrpc":"2.0","id":` + "{slf.id}" + `,"method":"` + what + `","params":` + params + "}");
+        ret slf.reply(slf.id);
+    }
+    reply(id: int): Json {
+        lop { let j = slf.next(); if (j.get("id") ?? skp).int() ?? -1 == id { ret j; } }
+    }
+    ask(what: str, params: str): Json {
+        let j = slf.answer(what, params);
+        ret j.get("result") ?? panic("{what}: {j}");
+    }
+    // Why it does not.
+    refuses(what: str, params: str): str => text(slf.answer(what, params), "error.message"),
+    doc(name: str): str => `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name) }) + "}",
+    // Parameters for a place in a file; `more` is `,"name":value`.
+    spot(name: str, at: int, more: str = ""): str => slf.spot_of(name, slf.pos(slf.texts[slf.path(name)], at), more),
+    spot_of(name: str, p: Pos, more: str = ""): str =>
+        `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name) }) + `,"position":` + Jsn.text(p) + more + "}",
+    pos(text: str, at: int): Pos {
+        let start = (text[..at].rfind("\n") ?? -1) + 1;
+        ret Pos { text[..start].count("\n"), slf.bytes ? at - start : units(text[start..at]) };
+    }
+    open(name: str, text: str) {
+        slf.version += 1;
+        slf.texts[slf.path(name)] = text;
+        slf.tell("textDocument/didOpen", `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name), version: slf.version, text: text }) + "}");
+    }
+    changes(name: str, list: str) {
+        slf.version += 1;
+        slf.tell("textDocument/didChange", `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name), version: slf.version }) + `,"contentChanges":[` + list + "]}");
+    }
+    write(name: str, text: str) {
+        slf.texts[slf.path(name)] = text;
+        slf.changes(name, `{"text":` + Jsn.text(text) + "}");
+    }
+    // Puts `new` where `from` to `end` is.
+    edit(name: str, from: int, end: int, new: str) {
+        let old = slf.texts[slf.path(name)];
+        slf.texts[slf.path(name)] = old[..from] + new + old[end..];
+        slf.changes(name, Jsn.text(Change { Range { slf.pos(old, from), slf.pos(old, end) }, new }));
+    }
+    close(name: str) { slf.texts.pop(slf.path(name)); slf.tell("textDocument/didClose", slf.doc(name)); }
+    // What is wrong with the last version of the file that was changed last.
+    wait(name: str): str {
+        let path = slf.path(name);
+        lop slf.checked.get(path) ?? -2 != slf.version { slf.next(); }
+        ret slf.told(name);
+    }
+    // Waits for news about another file.
+    news(name: str): str {
+        slf.found.pop(slf.path(name));
+        lop !slf.found.has(slf.path(name)) { slf.next(); }
+        ret slf.told(name);
+    }
+    told(name: str): str => (slf.found[slf.path(name)].list() ?? []).map(fun(d) {
+        let r: Range = Jsn.from(d.get("range")!)!;
+        ret "{r.start.line + 1}:{r.start.character + 1}-{r.end.character + 1} {text(d, "message")}";
+    }).join("\n"),
+    // Asks about the first `mark` in a file, `off` bytes behind its start.
+    about(what: str, name: str, mark: str, off: int = 0, more: str = ""): Json =>
+        slf.ask("textDocument/{what}", slf.spot(name, (slf.texts[slf.path(name)].find(mark) ?? panic("no {mark}")) + off, more)),
+    hover(name: str, mark: str, off: int = 0): str => text(slf.about("hover", name, mark, off), "contents.value"),
+    // A place, as the file and the line with its text.
+    line(j: Json): str {
+        let path = path_of(text(j, "uri"));
+        let n = ((j.path("range.start.line") ?? ret "nothing").int())!;
+        ret "{Pth.name(path)}:{n + 1} {(slf.texts.get(path) ?? Io.read(path)!).lines()[n].trim()}";
+    }
+    // The names that are offered at `¦`, the best first.
+    offers(name: str, code: str): []str {
+        let at = code.find("¦")!;
+        slf.write(name, code.replace("¦", ""));
+        let l = slf.ask("textDocument/completion", slf.spot(name, at)).list() ?? ret [];
+        l.sort_on(fun(x) => text(x, "sortText"));
+        ret l.map(fun(x) => text(x, "label"));
+    }
+    // What the edits of the server make of a file.
+    edited(name: str, edits: Json): str {
+        let s = slf.texts[slf.path(name)];
+        let l: []Edit = Jsn.from(edits) ?? panic(Jsn.why());
+        l.sort_by(fun(a, b) => a.range.start.line > b.range.start.line || a.range.start.line == b.range.start.line && a.range.start.character > b.range.start.character);
+        lop |e| l { s = s[..slf.offset(s, e.range.start)] + e.newText + s[slf.offset(s, e.range.end)..]; }
+        ret s;
+    }
+    offset(s: str, p: Pos): int {
+        let at = 0;
+        lop p.line { at = s.find("\n", at)! + 1; }
+        lop slf.pos(s, at).character < p.character { at += 1; lop at < s.len && s[at] & 0xC0 == 0x80 { at += 1; } }
+        ret at;
+    }
+    // Ends it in good order; gives its exit code.
+    end(): str {
+        asr slf.ask("shutdown", "null") == Json.Null;
+        slf.tell("exit", "null");
+        ret slf.gone();
+    }
+    gone(): str {
+        slf.to.close();
+        slf.p.wait();
+        slf.from.close();
+        let code = (Io.read(slf.path("code")) ?? "?").trim();
+        Fs.remove_all(Pth.dir(slf.dir));
+        ret code;
+    }
+}
+
+fun text(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
+// Halves of UTF-16.
+fun units(s: str): int => s.bytes().sum_by(fun(c) => c >= 0xF0 ? 2 : c & 0xC0 != 0x80 ? 1 : 0);
+fun uri_of(path: str): str => "file://" + path.split("/").map(Enc.percent).join("/");
+fun path_of(uri: str): str => Enc.unpercent(uri.strip_start("file://")) ?? panic("a bad address: {uri}");
+
+// A server for a new directory. What it reads comes through a named pipe, and what
+// it says goes to a file: so neither side ever waits for the other to read.
+fun server(): Editor {
+    let dir = "{Fs.temp_dir("o5s-lsp") ?? panic(Fs.why())}/내 project";
+    Fs.make_dir(dir);
+    // It writes the library there, for the editor to show.
+    Os.set_env("XDG_CACHE_HOME", "{Pth.dir(dir)}/cache");
+    let o5s = Os.quote(Fs.full(Io.env("O5S") ?? "bin/o5s") ?? "o5s");
+    let d = Os.quote(dir);
+    asr Os.sh("mkfifo {d}/in && touch {d}/out").ok();
+    // Whatever happens to the server, the pipe is read to its end.
+    let p = Os.start(["sh", "-c", "cd {d}; exec 3< in; {o5s} lsp <&3 > out & echo $! > {d}/pid; wait $!; echo $? > {d}/code; exec cat <&3 > /dev/null"]) ?? panic(Os.why());
+    // Only now, or the server would hold this end of the pipe too and never see it close.
+    let to = Fs.edit("{dir}/in")!;
+    ret Editor { dir, p, to, from: Fs.open("{dir}/out")! };
+}
+fun begin(e: Editor, more: str = ""): Json {
+    let j = e.ask("initialize", `{"rootUri":` + Jsn.text(uri_of(e.dir)) + `,"capabilities":{"general":{"positionEncodings":[` + (e.bytes ? `"utf-8",` : "") + `"utf-16"]},"textDocument":{"hover":{"contentFormat":["markdown"]},"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},"publishDiagnostics":{"relatedInformation":true}}}` + more + "}");
+    e.tell("initialized", "\{\}");
+    ret j;
+}
+fun started(bytes: bool = fls): Editor { let e = server(); e.bytes = bytes; begin(e); ret e; }
+
+// ---- The tests ----
+
+con Shapes = `con Io = @("std.io");
+con Fs = @("std.fs");
+
+// A point.
+stu Vec {
+    // How far right.
+    x: num,
+    y: num,
+    len2(): num => slf.x * slf.x + slf.y * slf.y,
+    scaled(by: num): Vec => Vec { slf.x * by, slf.y * by },
+}
+enm Color { Red, Green, Blue }
+
+// The area, more than once.
+fun area(w: num, h: num, times: int = 1): num => w * h * times;
+
+let v = Vec { 1, 2 };
+let 이름 = "한글 😀 {v.x}"; let end = v.scaled(2);
+Io.out(이름); Io.out(end.len2()); Io.out(area(2, 3, times: 2));
+Io.out(Color.Red); Io.out(Fs.temp());
+`;
+
+tst "mistakes while typing" {
+    let e = started();
+    e.open("main.o5s", "fun twice(n: int): int => n * 2;\ntwice(2);\n");
+    asr e.wait("main.o5s") == "";
+    e.edit("main.o5s", 39, 40, `"2"`);
+    asr e.wait("main.o5s") == "2:7-10 expected `int`, but this is `str`; `s.int()` reads a number from text";
+    let near = e.found[e.path("main.o5s")].path("0.relatedInformation.0") ?? panic("nothing is near");
+    asr e.line(near.get("location")!) == "main.o5s:1 fun twice(n: int): int => n * 2;";
+    // A string that is not closed yet says nothing about the lines below it.
+    e.write("main.o5s", "let a = 1;\nstr(a);\nlet b = 2;\nstr(b);\n");
+    asr e.wait("main.o5s") == "";
+    e.edit("main.o5s", 15, 16, "\"a");
+    asr e.wait("main.o5s").lines().len == 1;
+    // Neither does half a number, and what is on its left is known.
+    e.write("main.o5s", "let a = \"b\"; let n = 0x; a.trim();\nstu A \{ x: int \}\n");
+    asr e.wait("main.o5s") == "1:22-24 digits are missing";
+    asr e.hover("main.o5s", "a.trim").has("a: str") && e.ask("textDocument/documentSymbol", e.doc("main.o5s")).list()!.len == 1;
+    // The editor sends several changes at once, each for the text after the last.
+    e.changes("main.o5s", `{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":6}},"text":""},{"range":{"start":{"line":1,"character":4},"end":{"line":1,"character":4}},"text":"b"},{"range":null,"text":"let c = d;\n"}`);
+    asr e.wait("main.o5s") == "1:9-10 there is no `d`";
+    e.write("main.o5s", "");
+    asr e.wait("main.o5s") == "";
+    asr e.logs.len == 0 && e.end() == "0";
+}
+
+tst "files that need each other" {
+    let e = started();
+    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => n / 2;\n");
+    let main = "con Lib = @(\"lib.o5s\");\nstr(Lib.half(3));\n";
+    e.open("main.o5s", main);
+    asr e.wait("main.o5s") == "";
+    // Text that is not saved counts, in both directions.
+    e.open("lib.o5s", "pub fun halve(n: num): num => n / 2;\n");
+    asr e.wait("lib.o5s") == "";
+    asr e.news("main.o5s").starts("2:9-13 ") && e.told("main.o5s").ends(" declares no `half`");
+    asr e.line(e.about("definition", "main.o5s", "Lib.half", 1)) == "lib.o5s:1 pub fun halve(n: num): num => n / 2;";
+    asr e.line(e.about("declaration", "main.o5s", "Lib.half", 1)) == "main.o5s:1 con Lib = @(\"lib.o5s\");";
+    // Closed without being saved, the file on the disk counts again.
+    e.close("lib.o5s");
+    asr e.news("main.o5s") == "";
+    // A mistake in a closed file is shown there, until it is gone.
+    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => m / 2;\n");
+    e.tell("workspace/didChangeWatchedFiles", "\{\"changes\":[]\}");
+    asr e.news("lib.o5s") == "1:30-31 there is no `m`";
+    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => n / 2;\n");
+    e.tell("textDocument/didSave", e.doc("main.o5s"));
+    e.write("main.o5s", main);
+    asr e.news("lib.o5s") == "";
+    // One that is missing, and then there.
+    e.write("main.o5s", main.replace("lib.o5s", "new.o5s"));
+    asr e.wait("main.o5s").has("new.o5s");
+    e.open("new.o5s", "pub fun half(n: num): num => n / 2;\n");
+    asr e.news("main.o5s") == "";
+    asr e.end() == "0";
+}
+
+tst "what a name is" {
+    let e = started();
+    e.open("a.o5s", Shapes);
+    asr e.wait("a.o5s") == "";
+    asr e.hover("a.o5s", "area(2").has("fun area(w: num, h: num, times: int = 1): num") && e.hover("a.o5s", "area(2").has("The area, more than once.");
+    asr e.hover("a.o5s", "x\}").has("x: num") && e.hover("a.o5s", "x\}").has("How far right.");
+    asr e.hover("a.o5s", "end.len2").has("end: Vec") && e.hover("a.o5s", "이름)", 3).has("이름: str");
+    asr e.about("hover", "a.o5s", "// A point", 4) == Json.Null;
+    asr e.line(e.about("definition", "a.o5s", "len2())")) == "a.o5s:9 len2(): num => slf.x * slf.x + slf.y * slf.y,";
+    asr e.line(e.about("definition", "a.o5s", "times: 2")) == "a.o5s:15 fun area(w: num, h: num, times: int = 1): num => w * h * times;";
+    // The library is shown in files of its own, about which nothing is said.
+    let far = e.about("definition", "a.o5s", "out(이름");
+    asr e.line(far).starts("io.o5s:") && e.line(far).has("fun out(");
+    let io = path_of(text(far, "uri"));
+    e.open(io, Io.read(io)!);
+    asr e.hover(io, "fun out(", 5).has("fun out(") && !e.found.has(io);
+    e.close(io);
+
+    let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
+    asr tree.map(fun(x) => text(x, "name")).join(" ") == "Io Fs Vec Color area";
+    asr (tree[2].path("children")!.list())!.map(fun(x) => text(x, "name")).join(" ") == "x y len2 scaled";
+    asr e.about("documentHighlight", "a.o5s", "slf.x", 4).list()!.len == 5;
+    let all = e.about("references", "a.o5s", "v = Vec", 0, `,"context":{"includeDeclaration":true}`).list()!;
+    asr all.map(fun(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:17 a.o5s:18 a.o5s:18";
+    asr e.end() == "0";
+}
+
+tst "what could follow" {
+    let e = started();
+    e.open("a.o5s", Shapes);
+    asr e.offers("a.o5s", Shapes + "v.¦").join(" ").starts("x y len2 scaled");
+    asr e.offers("a.o5s", Shapes + "fun g(p: Vec) \{\n    if p.x > 1 && p.¦ \{\n    \}\n\}\n").join(" ").starts("x y len2 scaled");
+    asr e.offers("a.o5s", Shapes + `Io.out("{end.¦`).join(" ").starts("x y len2 scaled");
+    asr e.offers("a.o5s", Shapes + "let c: Color = .¦;\n").join(" ").starts("Blue Green Red");
+    asr e.offers("a.o5s", Shapes + "Fs.¦\n").has("is_dir");
+    asr e.offers("a.o5s", Shapes + "\"a\".¦\n").has("split");
+    asr e.offers("a.o5s", Shapes + "fun g(alpha: int) \{\n    let beta = 1;\n    ¦\n\}\n").same(e.offers("a.o5s", Shapes + "fun g(alpha: int) \{\n    let beta = 1;\n    ¦"));
+    asr e.offers("a.o5s", Shapes + "fun g(alpha: int) \{ ¦ \}\n").has("alpha") && !e.offers("a.o5s", Shapes + "fun g(alpha: int) \{ \}\n¦").has("alpha");
+    asr e.offers("a.o5s", "con A = @(\"std.¦").has("std.jsn") && e.offers("a.o5s", "// v.¦").len == 0;
+    let code = Shapes + "area(1, ";
+    e.write("a.o5s", code);
+    let s = e.ask("textDocument/signatureHelp", e.spot("a.o5s", code.len));
+    asr text(s, "signatures.0.label").has("area(w: num, h: num, times: int = 1): num") && s.path("activeParameter")!.int()! == 1;
+    asr e.end() == "0";
+}
+
+tst "columns behind Korean and emoji" {
+    lop |bytes| [fls, tru] {
+        let e = started(bytes);
+        let head = `let a = "한글 😀"; `;
+        e.open("한.o5s", head + "let b = a + 1;\n");
+        let n = bytes ? head.len : units(head);
+        asr e.wait("한.o5s").starts("1:{n + 11}-{n + 12} `+` joins two texts");
+        e.edit("한.o5s", head.len + 12, head.len + 13, `"😀" + a`);
+        asr e.wait("한.o5s").has("`b` is never used");
+        asr e.hover("한.o5s", "a;", 0).has("a: str");
+        // Behind the end of a line, and of the file.
+        asr e.ask("textDocument/hover", e.spot_of("한.o5s", Pos { 0, 999 })) == Json.Null;
+        asr e.ask("textDocument/hover", e.spot_of("한.o5s", Pos { 9, 9 })) == Json.Null;
+        asr e.end() == "0";
+    }
+}
+
+tst "formatting" {
+    let e = started();
+    let messy = "let  a=[1,2 ];\n\n\n\nif a.len>1\{\nstr( \"😀\" , a[0]);   // 한글\n\}\n\n\n";
+    lop |text| [messy, messy.replace("\n", "\r\n"), messy.trim(), "", "\n\n", "\r\n", "let a = 1;"] {
+        e.open("a.o5s", text);
+        Io.write(e.path("b.o5s"), text);
+        asr Os.sh("{Os.quote(Fs.full(Io.env("O5S") ?? "bin/o5s") ?? "o5s")} fmt {Os.quote(e.path("b.o5s"))} 2>&1").ok();
+        let new = e.edited("a.o5s", e.ask("textDocument/formatting", e.doc("a.o5s")));
+        asr Jsn.text(new.replace("\r\n", "\n")) == Jsn.text(Io.read(e.path("b.o5s"))!);
+        asr text.has("\r") ? !new.replace("\r\n", "").has("\n") : !new.has("\r");
+        e.write("a.o5s", new);
+        asr e.ask("textDocument/formatting", e.doc("a.o5s")).list()!.len == 0;
+        e.close("a.o5s");
+    }
+    // One with a mistake stays as it is. In CRLF, no column reaches the end of a line.
+    e.open("a.o5s", "let  a = (1;\r\nlet b = \"x\r\n");
+    asr e.ask("textDocument/formatting", e.doc("a.o5s")) == Json.Null;
+    e.write("a.o5s", "let a = b\r\n+ c;\r\n");
+    asr e.wait("a.o5s").lines()[0] == "1:9-10 there is no `b`";
+    asr e.end() == "0";
+}
+
+tst "renaming" {
+    let e = started();
+    let lib = "// 한글\npub stu Box \{ size: int, grow(by: int) \{ slf.size += by; \} \}\npub fun box(size: int): Box => Box \{ size \};\n";
+    let main = "con Lib = @(\"lib.o5s\");\nlet b = Lib.box(1);\nb.grow(2); str(\"😀 \{b.size\}\"); str(b.size);\n";
+    Io.write(e.path("lib.o5s"), lib);
+    Io.write(e.path("other.o5s"), "let size = 1;\nstr(size);\n");
+    e.open("main.o5s", main);
+    let change = e.about("rename", "main.o5s", "b.size", 2, `,"newName":"count"`).get("changes")!;
+    asr change.map()!.len == 2;
+    asr e.edited("main.o5s", change.map()![uri_of(e.path("main.o5s"))]) == main.replace("size", "count");
+    e.open("lib.o5s", lib);
+    // The parameter of `box` has the same name and stays.
+    asr e.edited("lib.o5s", change.map()![uri_of(e.path("lib.o5s"))]) == lib.replace("\{ size: int", "\{ count: int").replace("slf.size", "slf.count");
+    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"grow"`)).has("taken already");
+    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"if"`)) == "`if` is no name";
+    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("str")!, `,"newName":"text"`)).has("belongs to");
+    e.write("lib.o5s", lib + "fun f() => (;\n");
+    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"count"`)).has("mistakes in");
+    asr e.end() == "0";
+}
+
+tst "messages that make no sense" {
+    let e = server();
+    asr e.refuses("textDocument/hover", "\{\}") == "`initialize` comes first";
+    e.tell("textDocument/didOpen", "null");
+    asr text(begin(e), "serverInfo.name") == "o5s";
+    asr e.refuses("foo/bar", "null") == "there is no request `foo/bar`";
+    asr e.refuses("initialize", "\{\}") == "`initialize` comes only once";
+    e.tell("foo/bar", "3");
+    e.send(`{"a":`);
+    asr text(e.next(), "error.message").starts("this is no JSON");
+    lop |s| ["3", "[]", "\{\}", `{"id":7}`, `{"method":5}`, `{"id":"x","result":null}`] { e.send(s); }
+    lop |p| ["null", "[]", `{"textDocument":{"uri":5},"position":[]}`, `{"textDocument":{"uri":"file:///none"},"position":{"line":-3,"character":-9}}`, `{"textDocument":{"uri":"untitled:Untitled-1"},"position":{"line":1,"character":1}}`] {
+        lop |what| ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "rename", "prepareRename", "documentHighlight"] { asr e.answer("textDocument/{what}", p).get("result") ?? Json.Str("") == Json.Null; }
+        lop |what| ["didChange", "didSave", "didClose"] { e.tell("textDocument/{what}", p); }
+    }
+    // Other headers, and one message in pieces.
+    let ask = `{"jsonrpc":"2.0","id":"한","method":"foo"}`;
+    e.raw("Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: {ask.len}\r\n");
+    Tim.sleep(0.01);
+    e.raw("\r\n" + ask[..20]);
+    Tim.sleep(0.01);
+    e.raw(ask[20..]);
+    asr text(e.next(), "id") == "한";
+    // Taken back before it is looked at.
+    let twice = framed(`{"jsonrpc":"2.0","id":901,"method":"textDocument/hover","params":{}}`) + framed(`{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":901}}`);
+    e.raw(twice);
+    asr text(e.reply(901), "error.message") == "taken back";
+    asr e.logs.len == 0 && e.ask("shutdown", "null") == Json.Null;
+    asr e.refuses("textDocument/hover", "\{\}").starts("nothing comes after `shutdown`");
+    e.tell("exit", "null");
+    asr e.gone() == "0";
+    // An editor that vanished.
+    asr started().gone() == "1";
+}
+fun framed(s: str): str => "Content-Length: {s.len}\r\n\r\n{s}";
+
+// What somebody who types leaves behind for a moment, and worse.
+con Bits = ["\"", "`", "\{", "\}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "fun ", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B \}", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n\}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
+
+// The start of the character at `at`.
+fun edge(s: str, at: int): int {
+    let i = at.min(s.len);
+    lop i > 0 && i < s.len && s[i] & 0xC0 == 0x80 { i -= 1; }
+    ret i;
+}
+// Megabytes that the server has, or 0 where the system does not tell.
+fun held(e: Editor): int {
+    let pid = (Io.read(e.path("pid")) ?? "").trim();
+    let line = (Io.read("/proc/{pid}/status") ?? "").lines().first_by(fun(l) => l.starts("VmRSS:")) ?? "";
+    ret ((line.words().get(1) ?? "0").int() ?? 0) ~/ 1024;
+}
+
+tst "a long day of typing in the compiler" {
+    let e = started();
+    let names = ["compiler/lex.o5s", "compiler/parse.o5s", "compiler/check.o5s", "compiler/names.o5s", "std/jsn.o5s", "tests/lang/data.o5s"].map(fun(n) => Fs.full(n)!);
+    let first = names.map(fun(n) => (n, Io.read(n)!)).to_map();
+    lop |n| names { e.open(n, first[n]); }
+    let r = Rng.gen(7);
+    let what = ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "prepareRename", "rename", "documentHighlight"];
+    let n = names[0];
+    let most = 0;
+    lop |i| 1500 {
+        if r.chance(0.1) { n = r.pick(names); }
+        let s = e.texts[n];
+        let at = edge(s, r.between(0, s.len));
+        // Mostly where somebody would type.
+        if r.chance(0.5) { at = s.find(r.pick([".", "(", "\{", "\n"]), at).map(fun(k) => k + 1) ?? at; }
+        jmp r.between(0, 9) {
+            0..=4 => e.edit(n, at, at, r.pick(Bits)),
+            5 | 6 => e.edit(n, at, edge(s, at + r.pick([1, 2, 5, 40, 400])), ""),
+            7 => { let k = edge(s, r.between(0, s.len)); e.edit(n, at, at, s[k..edge(s, k + 200)]); }
+            _ => e.edit(n, at, edge(s, at + 2), r.pick(Bits)),
+        }
+        if r.chance(0.03) { e.write(n, first[n]); }
+        if r.chance(0.02) { e.tell("textDocument/didSave", e.doc(n)); }
+        if r.chance(0.02) { e.close(n); e.open(n, first[n]); }
+        if r.chance(0.5) {
+            let j = e.answer("textDocument/{r.pick(what)}", e.spot(n, edge(e.texts[n], r.between(0, e.texts[n].len)), `,"newName":"zork","context":{"includeDeclaration":true}`));
+            // It may refuse to rename; everything else is a mistake of its own.
+            asr (j.path("error.code") ?? Json.Int(-32803)).int()! == -32803;
+        }
+        if i % 100 == 0 { most = most.max(held(e)); }
+    }
+    asr most < 160;
+    asr e.logs.len == 0;
+    // After all that it knows what one does that has only seen the end.
+    let other = started();
+    lop |k| names { other.open(k, e.texts[k]); }
+    let ends = [e, other].map(fun(x) {
+        lop |k| names { x.write(k, x.texts[k]); x.wait(k); }
+        ret names.map(fun(k) { x.write(k, x.texts[k]); ret x.wait(k) + x.ask("textDocument/documentSymbol", x.doc(k)).show(); });
+    });
+    lop |k, i| names { asr ends[0][i].len > 100 && ends[0][i].replace(e.dir, "") == ends[1][i].replace(other.dir, ""); }
+    asr e.end() == "0" && other.end() == "0";
+}

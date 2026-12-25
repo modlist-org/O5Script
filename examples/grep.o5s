@@ -1,0 +1,129 @@
+// Searches files and whole directories for a pattern, on all processors.
+//
+//   o5s grep.o5s "fun \w+" std         every function in std/
+//   o5s grep.o5s -i -e .md todo .      only in files that end with .md
+//   ls | o5s grep.o5s txt              in what another program prints
+//
+// Like grep, it ends with 0 when there was something, with 1 when not, and with
+// 2 after a mistake. Names that start with a dot and binary files are left out.
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Fs = @("std.fs");
+con Pth = @("std.pth");
+con Rex = @("std.rex");
+con Ter = @("std.ter");
+con Tsk = @("std.tsk");
+con Txt = @("std.txt");
+
+stu Flags {
+    ignore_case: bool,
+    word: bool,
+    files: bool,
+    ending: []str,
+    rest: []str,
+}
+
+// What was found in one file: the lines as they are printed.
+stu Found { path: str, lines: []str, hits: int, bad: str }
+
+// The files below `path`, without what is hidden.
+fun collect(path: str, endings: []str, to: []str) {
+    lop |name| Fs.list(path) ?? [] {
+        if name.starts(".") { skp; }
+        let p = path == "." ? name : Pth.join(path, name);
+        // Links are left out, since they may lead back up.
+        jmp (Fs.link_info(p) ?? skp).kind {
+            .Dir => collect(p, endings, to),
+            .File => { if endings.len == 0 || endings.any(fun(e) => name.ends(e)) { to.push(p); } }
+            _ => {}
+        }
+    }
+}
+fun search(text: str, r: Rex.Regex, color: bool): []str {
+    let to: []str;
+    lop |line, i| text.lines() {
+        if !r.has(line) { skp; }
+        let number = "{i + 1}:";
+        to.push(color ? "{Ter.green(number)}{r.replace_by(line, fun(m) => Ter.style("1;31", m.text()))}" : number + line);
+    }
+    ret to;
+}
+fun look(path: str, r: Rex.Regex, color: bool): Found {
+    let text = Fs.read(path) ?? ret Found { path, bad: Fs.why() };
+    // A zero byte near the start is what no text has.
+    if text[..text.len.min(8000)].has("\0") { ret Found { path }; }
+    let lines = search(text, r, color);
+    ret Found { path, lines, lines.len };
+}
+fun fail(why: str): ! {
+    Io.err("{Ter.style("1;31", "error:")} {why}");
+    Io.exit(2);
+}
+
+let f = Arg.read(Flags { }, "Searches files for a pattern.", {
+    "ignore_case": "small and large letters are the same",
+    "word": "only whole words",
+    "files": "only the names of the files",
+    "ending": "only files that end like this",
+    "rest": "pattern, files and directories",
+});
+if f.rest.len == 0 { fail("what to search for? `--help` shows how"); }
+let pattern = f.rest[0];
+if f.word { pattern = `\b(?:` + pattern + `)\b`; }
+if f.ignore_case { pattern = "(?i)" + pattern; }
+let r = Rex.parse(pattern) ?? fail("the pattern `{f.rest[0]}`: {Rex.why()}");
+let color = Ter.has_colors();
+
+let places = f.rest[1..];
+if places.len == 0 && !Ter.is_tty_in() {
+    let lines = search(Io.all(), r, color);
+    lop |l| lines { Io.out(l.split_once(":")!.1); }
+    Io.exit(lines.len > 0 ? 0 : 1);
+}
+let paths: []str;
+let bad = fls;
+lop |p| places.len == 0 ? ["."] : places {
+    if Fs.is_dir(p) { collect(p, f.ending, paths); }
+    lf Fs.exists(p) { paths.push(p); }
+    el { Io.err("{p}: {Fs.why()}"); bad = tru; }
+}
+
+let from = Io.clock();
+let hits = 0;
+let files = 0;
+lop |x| Tsk.map(paths, fun(p) => look(p, r, color)) {
+    if x.bad != "" { Io.err("{x.path}: {x.bad}"); bad = tru; }
+    if x.hits == 0 { skp; }
+    hits += x.hits;
+    files += 1;
+    if f.files { Io.out(x.path); skp; }
+    if Ter.is_tty() {
+        // For people: the name once, and its lines below.
+        Io.out("{Ter.magenta(x.path)}\n{x.lines.join("\n")}\n");
+    } el {
+        lop |l| x.lines { Io.out("{x.path}:{l}"); }
+    }
+}
+if Ter.is_tty() {
+    Io.out(Ter.dim("{Txt.count(hits, "line")} in {files} of {Txt.count(paths.len, "file")}, {(Io.clock() - from) * 1000:.0} ms"));
+}
+Io.exit(bad ? 2 : hits > 0 ? 0 : 1);
+
+tst "lines with their numbers" {
+    let r = Rex.new(`b+`);
+    asr search("abc\nxyz\r\nbb", r, fls).same(["1:abc", "3:bb"]);
+}
+tst "each hit gets a colour, not the whole line" {
+    Ter.colors(tru);
+    asr Ter.plain(search("a b a", Rex.new("a"), tru)[0]) == "1:a b a";
+    asr search("a b a", Rex.new("a"), tru)[0].count("\x1b[1;31ma") == 2;
+}
+tst "files below a directory, without hidden ones" {
+    let dir = Fs.temp_dir()!;
+    fin Fs.remove_all(dir);
+    Fs.make_dir("{dir}/a/.b");
+    lop |n| ["x.txt", "a/y.txt", "a/z.md", "a/.b/no.txt", ".no.txt"] { Fs.write("{dir}/{n}", "hi"); }
+    let to: []str;
+    collect(dir, [".txt"], to);
+    asr to.map(fun(p) => p[dir.len + 1..]).same(["a/y.txt", "x.txt"]);
+}

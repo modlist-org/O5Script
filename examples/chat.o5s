@@ -1,0 +1,181 @@
+// A chat for everyone who can reach this machine: server and client in one.
+//
+//   o5s chat.o5s serve              waits for guests at port 7000
+//   o5s chat.o5s Ada                joins the chat on this machine as Ada
+//   o5s chat.o5s Ada 192.168.0.7    joins the one on another machine
+//
+// `/who` tells who is there, `/quit` or ctrl-d leaves. Nothing is encrypted, and
+// `serve` is only for this machine unless it gets a host: `serve ""` lets in
+// everyone.
+con Io = @("std.io");
+con Net = @("std.net");
+con Ter = @("std.ter");
+con Tsk = @("std.tsk");
+
+con Port = 7000;
+// The longest line and name, and how many lines may wait for a slow guest.
+con Longest = 1000;
+con LongestName = 20;
+con Waiting = 100;
+
+// ---- The server ----
+
+// What the task that knows all guests is told by the others.
+enm Event {
+    // A guest wants this name. `answer` says whether it is free, and `lines` is
+    // where lines for the guest go from then on.
+    Join(name: str, lines: Tsk.Chan[str], answer: Tsk.Chan[bool]),
+    Say(name: str, text: str),
+    Who(name: str),
+    Leave(name: str),
+}
+
+// Only this task has the list of guests, so nobody has to take turns.
+fun room(events: Tsk.Chan[Event]) {
+    let guests: {str: Tsk.Chan[str]};
+    let tell = fun(text: str) {
+        // Who does not read misses lines, instead of holding up the others.
+        lop |_, to| guests { to.offer(text); }
+    };
+    lop |e| events {
+        mem {
+            jmp e {
+                .Join(name, to, answer) => {
+                    let free = !guests.keys().any(fun(n) => n.alike(name));
+                    if free {
+                        tell("* {name} is here");
+                        guests[name] = to;
+                    }
+                    answer.send(free);
+                }
+                .Say(name, text) => tell("{name}: {text}"),
+                .Who(name) => { if |to| guests.get(name) { to.offer("* here: {guests.keys().join(", ")}"); } }
+                .Leave(name) => {
+                    if |to| guests.pop(name) { to.close(); }
+                    tell("* {name} has left");
+                }
+            }
+        }
+    }
+}
+// What is left of a line when it cannot do anything to a terminal.
+fun clean(s: str): str => str(s.bytes().keep(fun(c) => c >= ' ' && c != 127)).trim();
+fun is_name(s: str): bool => s != "" && s.char_count() <= LongestName && s.words().len == 1 && !s.starts("*") && !s.has(":");
+
+fun guest(c: Net.Conn, events: Tsk.Chan[Event]) {
+    fin c.close();
+    // Who says nothing at all does not get to stay.
+    c.limit(30);
+    let name = clean(c.line(Longest) ?? ret);
+    if !is_name(name) { c.write("! a name is one word of up to {LongestName} letters\n"); ret; }
+    let lines = Tsk.chan[str](Waiting);
+    let answer: Tsk.Chan[bool];
+    events.send(.Join(name, lines, answer));
+    if !(answer.next() ?? fls) { c.write("! the name {name} is taken\n"); ret; }
+    c.limit(0);
+    c.write("* hello, {name}\n");
+    let writer = asy { lop |l| lines { if !c.write(l + "\n") { out; } } };
+    lop {
+        mem {
+            let text = clean(c.line(Longest) ?? out);
+            jmp text {
+                "" => {}
+                "/who" => events.send(.Who(name)),
+                _ => events.send(.Say(name, text)),
+            }
+        }
+    }
+    events.send(.Leave(name));
+    writer.ok();
+}
+fun serve(s: Net.Server) {
+    let events = Tsk.chan[Event](Waiting);
+    asy room(events);
+    lop {
+        let c = s.accept() ?? out;
+        asy guest(c, events);
+    }
+}
+
+// ---- The client ----
+
+fun join(name: str, host: str) {
+    let c = Net.dial(host, Port, 10) ?? {
+        Io.err("no chat at {host}: {Net.why()}; `o5s chat.o5s serve` starts one");
+        Io.exit(1);
+    };
+    c.write(name + "\n");
+    // The first line says whether the name was fine.
+    let first = c.line() ?? "! the chat gave no answer";
+    if first.starts("! ") { Io.err(first[2..]); Io.exit(1); }
+    Io.out(Ter.dim(first));
+    // Closed once nobody types any more.
+    let over: Tsk.Chan[bool];
+    // Lines arrive while someone types.
+    let reader = asy {
+        lop { mem { show(c.line() ?? out); } }
+        if !over.closed() { Io.out(Ter.dim("* the chat is over, enter ends this")); }
+    };
+    lop {
+        let text = Io.line() ?? out;
+        if text.trim() == "/quit" || !c.write(text + "\n") { out; }
+    }
+    over.close();
+    // Nothing more to say, but answers that are on their way still arrive.
+    c.done();
+    wat reader;
+}
+fun show(line: str) {
+    if line.starts("* ") { Io.out(Ter.dim(line)); ret; }
+    let (name, text) = line.split_once(": ") ?? ("", line);
+    Io.out("{Ter.cyan(name)}: {text}");
+}
+
+let args = Io.args();
+if args.len == 0 || args.len > 2 {
+    Io.err("o5s chat.o5s serve [host]   or   o5s chat.o5s <name> [host]");
+    Io.exit(2);
+}
+let host = args.get(1) ?? "localhost";
+if args[0] == "serve" {
+    let s = Net.listen(host, Port) ?? { Io.err("port {Port}: {Net.why()}"); Io.exit(1); };
+    Io.out("the chat is open at port {s.port}, ctrl-c ends it");
+    serve(s);
+} el {
+    join(args[0], host);
+}
+
+// The next line that a guest gets, for tests.
+fun hears(c: Net.Conn): str { c.limit(5); ret c.line() ?? "nothing: {c.bad}"; }
+tst "two guests hear each other" {
+    let s = Net.listen("localhost", 0)!;
+    let running = asy serve(s);
+    let a = Net.dial("localhost", s.port)!;
+    a.write("Ada\n");
+    asr hears(a) == "* hello, Ada";
+    let b = Net.dial("localhost", s.port)!;
+    b.write("Bob\nhi\x1b[2J there\n");
+    asr hears(b) == "* hello, Bob";
+    asr hears(a) == "* Bob is here";
+    asr hears(a) == "Bob: hi[2J there";
+    asr hears(b) == "Bob: hi[2J there";
+    a.write("/who\n");
+    asr hears(a) == "* here: Ada, Bob";
+    b.close();
+    asr hears(a) == "* Bob has left";
+    running.stop();
+}
+tst "a name can only be there once" {
+    let s = Net.listen("localhost", 0)!;
+    let running = asy serve(s);
+    let a = Net.dial("localhost", s.port)!;
+    a.write("Ada\n");
+    hears(a);
+    let b = Net.dial("localhost", s.port)!;
+    b.write("ada\n");
+    asr hears(b) == "! the name ada is taken";
+    let c = Net.dial("localhost", s.port)!;
+    c.write("two words\n");
+    asr hears(c).starts("! a name is one word");
+    running.stop();
+}

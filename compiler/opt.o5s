@@ -17,7 +17,7 @@ con Large = 4000;
 fun node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
 
 // `h` with other nodes below it, in the order of `Hir.kids`.
-fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
+pub fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .Empty | .Var | .FunRef | .Out | .Skp => h.k,
     .Bin(op, l, r) => HK.Bin(op, ks[0], ks[1]),
     .And(l, r) => HK.And(ks[0], ks[1]),
@@ -130,6 +130,8 @@ stu Opt {
     shapes: {int: Shape},
     moved: {int: int},
     size: int,
+    // How many functions deep `shape` is.
+    deep: int,
 
     id(): int { slf.ids += 1; ret slf.ids; }
     copy(v: Var): Var => Var { id: slf.id(), n: v.n, ty: v.ty, k: v.k, con_: v.con_, region: v.region, assigned: v.assigned };
@@ -140,7 +142,7 @@ stu Opt {
         let tag = slf.moved.get(key) ?? {
             let old = slf.p.inlines[(pos >> 48) - 1];
             let call = old.pos >> 48 == 0 ? old.pos | outer << 48 : slf.again(old.pos, outer);
-            slf.p.inlines.push(Hir.Inline { old.n, call });
+            slf.p.inlines.push(Hir.Inline { old.n, call, old.at });
             slf.moved[key] = slf.p.inlines.len;
             slf.p.inlines.len
         };
@@ -153,7 +155,9 @@ stu Opt {
         if |s| slf.shapes.get(f.id) { ret s; }
         let s = Shape { busy: tru };
         slf.shapes[f.id] = s;
+        slf.deep += 1;
         slf.do_fn(f);
+        slf.deep -= 1;
         s.busy = fls;
         let b = f.body!;
         // Only a `ret` at the very end can turn into the value.
@@ -175,11 +179,14 @@ stu Opt {
         ret s;
     }
     call(h: HE, f: Fn, args: []HE): HE {
-        if f.ext_ || slf.size > Large || slf.p.inlines.len > 16000 { ret h; }
+        // A chain of very many functions would need a deep stack, and `list.wait`
+        // stays a call for `Hir.wait_place`.
+        if f.ext_ || slf.size > Large || slf.deep > 500 || f.n == "list.wait" { ret h; }
         let s = slf.shape(f);
-        if s.busy || s.body == nul { ret h; }
+        // Their numbers have to fit above the place of a node, see `again`.
+        if s.busy || s.body == nul || slf.p.inlines.len > 15000 { ret h; }
         slf.size += s.size;
-        slf.p.inlines.push(Hir.Inline { f.n, h.pos });
+        slf.p.inlines.push(Hir.Inline { f.n, h.pos, f.pos });
         let c = Copier { o: slf, tag: slf.p.inlines.len };
         let sts: []HE;
         lop |a, i| args {

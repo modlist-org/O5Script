@@ -1,0 +1,117 @@
+// std.xml: small trees of elements and text.
+con Io = @("std.io");
+con Xml = @("std.xml");
+con Rng = @("std.rng");
+con Tag = Xml.Tag;
+
+// The same as XML again, or why it cannot be read.
+fun says(text: str): str => if |t| Xml.parse(text) { "{t}" } el { Xml.why() };
+
+con Feed = `<?xml version="1.0" encoding="utf-8"?>
+<?xml-stylesheet href="a.css"?>
+<!DOCTYPE rss PUBLIC "-//A//B" "http://example.org/a.dtd">
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>News &amp; more</title>
+    <!-- <item> that is none -->
+    <item><title>한글 &#x1F600;</title><media:thumbnail url="a.png?x=1&amp;y=2" width = '10' /></item>
+    <item><title><![CDATA[1 < 2 & ]]>3</title><group><item><title>in it</title></item></group></item>
+  </channel>
+</rss>
+<!-- the end -->
+`;
+tst "looking things up" {
+    let t = Xml.parse(Feed)!;
+    asr t.name == "rss" && t.attr("version") == "2.0" && t.attr("none") == nul && t.attrs.len == 2;
+    asr t.child("channel/title")!.text() == "News & more" && t.child("title") == nul && t.child("channel/none/title") == nul;
+    let items = t.all("channel/item");
+    asr items.len == 2 && items[0].child("title")!.text() == "한글 😀" && items[1].child("title")!.text() == "1 < 2 & 3";
+    asr items[0].child("media:thumbnail")!.attr("url") == "a.png?x=1&y=2" && t.deep("item").len == 3 && t.deep("title").len == 4;
+    asr t.all("*/*").map(fun(x) => x.name).join(" ") == "title item item" && items[1].text() == "1 < 2 & 3in it" && items[1].all("title").len == 1;
+    // The first `item` has no `group`, the second one does.
+    asr t.child("channel/item/group/item/title")!.text() == "in it";
+}
+tst "text and values" {
+    asr says("<a>x<!--1-->y<![CDATA[<z>]]>w<?p q?>&lt;</a>") == "<a>xy&lt;z&gt;w&lt;</a>" && Xml.parse("<a>x<!--1-->y</a>")!.kids.len == 1;
+    // Line ends are the same from everywhere, and a value has none, unless it says so.
+    let t = Xml.parse("\u{FEFF}<a b='1\r\n2\t3&#10;4'>1\r\n2\r3&#13;<![CDATA[\r\n]]></a>")!;
+    asr t.attr("b") == "1 2 3\n4" && t.text() == "1\n2\n3\r\n" && Xml.parse(Xml.text(t))!.same(t);
+    asr says("<a  >  <b\n/> </a >") == "<a>  <b/> </a>" && says("<a></a>") == "<a/>" && says("<설정 이름='값'/>") == "<설정 이름=\"값\"/>";
+}
+tst "mistakes and where they are" {
+    let cases = [
+        ("", "line 1, column 1: there is no element"),
+        ("<a>\n  <b>\n</a>", "line 3, column 1: `</a>` does not close `<b>` from line 2, column 3"),
+        ("<a>한글<b>", "line 1, column 6: `<b>` is never closed"),
+        ("<a/><b/>", "line 1, column 5: there is another element behind the outermost one"),
+        ("<a/>x", "line 1, column 5: there is text behind the last element"),
+        ("<a x=1/>", "line 1, column 6: the value of `x` needs quotes"),
+        ("<a x='1' x='2'/>", "line 1, column 10: `x` is there already"),
+        ("<a>1 & 2</a>", "line 1, column 6: `&` has to be written as `&amp;`"),
+        ("<a>1 < 2</a>", "line 1, column 6: `<` has to be written as `&lt;` when it starts no element"),
+        ("<a>\x01</a>", "line 1, column 4: XML does not allow this character"),
+        ("<a>&#0;</a>", "line 1, column 4: XML does not allow the character with this number"),
+        ("<a>\xff</a>", "line 1, column 4: this is no UTF-8"),
+        ("\n<?xml version='1.0'?><a/>", "line 2, column 1: `<?xml` may only stand at the very start"),
+        ("<?xml version='1.0' encoding='EUC-KR'?><a>\xb0\xa1</a>", "line 1, column 1: this is written in `EUC-KR`; only UTF-8 can be read"),
+        ("\xff\xfe<\0a\0/\0>\0", "line 1, column 1: this is UTF-16; only UTF-8 can be read"),
+    ];
+    lop |(text, why)| cases { asr says(text) == why; }
+    lop |s| ["<", "<a", "<a b", "<a b='", "<a b='<'/>", "<a b='1'c='2'/>", "</a>", "<a>]]></a>", "<a>\u{FFFF}</a>", "<a>&#xD800;</a>", "<a>&#x110000;</a>", "<a>&#99999999999999999999;</a>", "<a>&#x;</a>", "<a>&;</a>", "<1/>", "< a/>", "<a><!-- -- --></a>", "<a><!--", "<a><![CDATA[</a>", "<![CDATA[]]><a/>", "<a/><!DOCTYPE a>", "<!DOCTYPE a", "<?xml version='2.0'?><a/>", "<?xml encoding='UTF-8'?><a/>", "<a/ >"] { asr Xml.parse(s) == nul, s; }
+}
+tst "a DOCTYPE brings nothing along" {
+    let bomb = `<!DOCTYPE a [ <!-- ' ]> --> <!ENTITY x "]>"> <!ENTITY y "&x;&x;&x;"> <!ENTITY z SYSTEM "file:///etc/passwd"> ]>`;
+    asr says(bomb + "<a>1</a>") == "<a>1</a>";
+    lop |n| ["y", "z", "nbsp"] { asr says("{bomb}<a>&{n};</a>").has("`&{n};` is not known"), n; asr says("{bomb}<a b='&{n};'/>").has("`&{n};` is not known"), n; }
+}
+tst "a place that is too deep is a mistake too" {
+    asr says("<a>".times(100000)).ends("this is nested too deeply") && says("<a>".times(1001) + "</a>".times(1001)).ends("this is nested too deeply");
+    let t = Xml.parse("<a>".times(1000) + "x" + "</a>".times(1000))!;
+    asr t.text() == "x" && Xml.parse("{t}")!.same(t) && t.deep("a").len == 999;
+}
+tst "how it is written" {
+    let t = Tag { "svg", { "viewBox": "0 0 1 1" }, [.Tag(Tag { "text", { "a": "\t\n\"'<&>" }, [.Text("1 < 2 & ]]>\r\n\t\"")] }), .Tag(Tag { "g" })] };
+    let s = `<svg viewBox="0 0 1 1"><text a="&#9;&#10;&quot;'&lt;&amp;&gt;">1 &lt; 2 &amp; ]]&gt;&#13;` + "\n\t\"</text><g/></svg>";
+    asr Xml.text(t) == s && Xml.parse(s)!.same(t);
+    // What must not be in XML.
+    let odd = Xml.text(Tag { "a", { "b": "\x00\xff" }, [.Text("한\u{FFFF}\u{FFFE}\u{FFFD}\x1b\xffx")] });
+    asr odd == "<a b=\"\u{FFFD}\u{FFFD}\">한{"\u{FFFD}".times(5)}x</a>" && Xml.parse(odd) != nul;
+    asr Xml.is_name("media:a-1.b_c") && Xml.is_name("한글") && !Xml.is_name("") && !Xml.is_name("1a") && !Xml.is_name("a b") && !Xml.is_name("a>");
+}
+tst "with lines for people" {
+    let t = Xml.parse("<a><b><c/>\n\n<c x='1'/></b><p>one <i>two</i> three</p><s> </s><pre xml:space='preserve'><i/><i/></pre></a>")!;
+    let s = Xml.pretty(t);
+    asr s == "<a>\n  <b>\n    <c/>\n    <c x=\"1\"/>\n  </b>\n  <p>one <i>two</i> three</p>\n  <s> </s>\n  <pre xml:space=\"preserve\"><i/><i/></pre>\n</a>";
+    asr Xml.pretty(Xml.parse(s)!) == s && Xml.pretty(t, "\t").has("\n\t\t<c/>");
+}
+tst "damaged text is refused, and never more than that" {
+    let bits = ["<", ">", "&", "\"", "'", "/", "=", " ", "\r", "\x00", "\xff", "\u{FFFF}", "<!--", "-->", "--", "<![CDATA[", "]]>", "<?", "?>", "<!DOCTYPE a [", "&lt;", "&#1;", "&#x41;", "</a>", "<a>", " x='1'", "한"];
+    Rng.seed(12);
+    let read = 0;
+    lop 4000 {
+        mem {
+            let s = Feed;
+            lop Rng.between(1, 2) {
+                let i = Rng.between(0, s.len);
+                s = s[..i] + (Rng.chance(0.6) ? Rng.pick(bits) : "") + s[(i + Rng.between(0, 3)).min(s.len)..];
+            }
+            if |t| Xml.parse(s) {
+                read += 1;
+                asr Xml.parse(Xml.text(t))!.same(t), s;
+            } el { asr Xml.why().starts("line "), s; }
+        }
+    }
+    asr read > 100 && read < 3000;
+}
+tst "long texts leave little behind" {
+    let to: []u8;
+    to.append("<r>");
+    lop |i| 20000 { to.append("<item id=\"{i}\"><!-- no -->n &amp; {i}<![CDATA[!]]></item>"); }
+    let s = str(to);
+    let before = Io.mem();
+    let t = Xml.parse(s + "</r>")!;
+    asr t.kids.len == 20000 && t.all("item").last().text() == "n & 19999!";
+    asr Io.mem() - before < s.len * 14;
+    before = Io.mem();
+    asr Xml.parse(s) == nul && Xml.why() == "line 1, column 1: `<r>` is never closed" && Io.mem() - before < s.len * 2;
+}

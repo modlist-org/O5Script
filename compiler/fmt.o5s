@@ -9,7 +9,8 @@ stu Piece {
     k: Tok,
     text: str,
     note: bool,
-    // Lines that ended since the piece before, and the spaces in front of it.
+    // Lines that ended since the piece before, and the spaces in front of it;
+    // the end of a line is one too.
     lines: int,
     gap: int,
 }
@@ -27,7 +28,7 @@ fun cut(src: Lex.Source): []Piece {
         if deep == 0 {
             lop at < t.pos {
                 let c = text[at];
-                if c != '/' { if c == '\n' { lines += 1; gap = 0; } lf c != '\r' { gap += 1; } at += 1; skp; }
+                if c != '/' { if c == '\n' { lines += 1; gap = 1; } lf c != '\r' { gap += 1; } at += 1; skp; }
                 let end = text[at + 1] == '/' ? text.find("\n", at) ?? text.len : text.find("*/", at)! + 2;
                 to.push(Piece { Tok.Eof, text[at..end].trim_end(), tru, lines, gap });
                 (at, lines, gap) = (end, 0, 0);
@@ -68,6 +69,8 @@ stu Frame {
     asks: int,
     // Between the bars of `|x|`.
     bars: bool,
+    // Part of a type like `[2](int, str)`.
+    array: bool,
 }
 // What the last piece was, apart from its kind.
 enm Role { Plain, Sign, Ask, Type, Else, Bar, Bars }
@@ -81,6 +84,8 @@ pub fun format(src: Lex.Source): str {
     let value = fls;
     let role = Role.Plain;
     let before = Tok.Eof;
+    // Since the last `[2]` there was nothing but a type.
+    let array = fls;
     let all = cut(src);
     lop |p, i| all {
         let f = open.last();
@@ -102,7 +107,7 @@ pub fun format(src: Lex.Source): str {
         }
         if p.note { now = Role.Plain; }
         // A `{` behind `[2]str` or `[]` goes on with that.
-        let typed = i > 1 && all[i - 1].gap == 0 && (all[i - 2].k == Tok.RBrack || last == Tok.RBrack && all[i - 2].k == Tok.LBrack);
+        let typed = array && p.gap == 0 || i > 1 && all[i - 1].gap == 0 && last == Tok.RBrack && all[i - 2].k == Tok.LBrack;
         if p.lines > 0 || i == 0 {
             if i > 0 { to.push('\n'); }
             if p.lines > 1 && i > 0 && !opens(before) && !closes(k) { to.push('\n'); }
@@ -114,18 +119,21 @@ pub fun format(src: Lex.Source): str {
         to.append(p.text);
         before = p.note ? Tok.Eof : k;
         if p.note { skp; }
+        array = array && p.gap == 0;
         if opens(k) {
             let next = i + 1 < all.len ? all[i + 1] : p;
             let block = value && !typed || is_word(last) && !value || last == Tok.Arrow || last == Tok.Bang;
-            open.push(Frame { k: k, indent: indent, tight: next.lines == 0 && next.gap == 0 && !(block && next.k != Tok.RBrace) });
-        } lf closes(k) && open.len > 1 { open.pop(); }
+            array = array || k == Tok.LBrack && !value && next.k != Tok.RBrack;
+            open.push(Frame { k: k, indent: indent, tight: next.lines == 0 && next.gap == 0 && !(block && next.k != Tok.RBrace), array: array });
+            array = fls;
+        } lf closes(k) && open.len > 1 { array = open.pop().array; } el { array = array && (k == Tok.Id || k == Tok.Dot || k == Tok.Quest); }
         value = is_value(k) || k == Tok.Bang && now == Role.Plain || now == Role.Bars;
         // The step of `0..9 by -1`, unless `by` is a variable.
         if p.text == "by" && i + 2 < all.len && all[i + 1].gap > 0 && all[i + 2].gap == 0 { value = fls; }
         role = now;
         last = k;
     }
-    to.push('\n');
+    if all.len > 0 { to.push('\n'); }
     ret str(to);
 }
 fun is_word(k: Tok): bool => int(k) >= int(Tok.Id) && int(k) <= int(Tok.Fin);
@@ -175,7 +183,8 @@ fun do_format(j: Job, x: ?int, y: ?int) {
 }
 // The text of a file in good order, or nul after a mistake, which is in
 // `Lex.diags` then.
-pub fun run(path: str, text: str): ?str {
+pub fun run(path: str, file: str): ?str {
+    let text = file.strip_start("\u{FEFF}");
     let j = Job { Lex.Source { path, text }, "" };
     if !try_format(do_format, j, nul, nul) { ret nul; }
     let a = Lex.scan(j.src);

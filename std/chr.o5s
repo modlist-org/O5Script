@@ -5,32 +5,55 @@ pub fun is_digit(c: int): bool => c >= '0' && c <= '9';
 pub fun is_lower(c: int): bool => c >= 'a' && c <= 'z';
 pub fun is_upper(c: int): bool => c >= 'A' && c <= 'Z';
 pub fun is_letter(c: int): bool => is_lower(c) || is_upper(c);
+// A letter, a digit or `_`.
 pub fun is_word(c: int): bool => is_letter(c) || is_digit(c) || c == '_';
+// A space, tab or line end.
 pub fun is_space(c: int): bool => c == ' ' || c >= 9 && c <= 13;
+// 0 to 9, a to f and A to F.
 pub fun is_hex(c: int): bool => is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
 // Neither a letter nor a digit, but something one can see.
 pub fun is_sign(c: int): bool => c > ' ' && c < 127 && !is_letter(c) && !is_digit(c);
+// Not to be seen, like a line end: 0 to 31 and 127.
 pub fun is_control(c: int): bool => c >= 0 && c < 32 || c == 127;
-// 7 for '7' and 10 for 'a'.
+// What a digit stands for, up to base 36: 7 for '7' and 10 for 'a'. nul for all
+// else.
 pub fun digit(c: int): ?int {
     if is_digit(c) { ret c - '0'; }
     if is_letter(c) { ret (c | 32) - 'a' + 10; }
     ret nul;
 }
 
-// Small and large letters, also Latin, Greek and Cyrillic ones.
+// The large letter for a small one, also for Latin, Greek and Cyrillic. All
+// else stays the same.
 pub fun upper(c: int): int {
-    if is_lower(c) || c >= 0xE0 && c <= 0xFE && c != 0xF7 || c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2 || c >= 0x430 && c <= 0x44F { ret c - 32; }
+    if is_lower(c) || c >= 0xE0 && c <= 0xFE && c != 0xF7 || c >= 0x3B1 && c <= 0x3CB && c != 0x3C2 || c >= 0x430 && c <= 0x44F { ret c - 32; }
     if c >= 0x450 && c <= 0x45F { ret c - 80; }
-    ret pairs(c) && c & 1 == 1 ? c - 1 : c;
+    if |i| Odd.find_by(fun(p) => p.1 == c) { ret Odd[i].0; }
+    let p = pair(c);
+    ret p >= 0 && c & 1 != p ? c - 1 : c;
 }
+// The small letter for a large one.
 pub fun lower(c: int): int {
-    if is_upper(c) || c >= 0xC0 && c <= 0xDE && c != 0xD7 || c >= 0x391 && c <= 0x3A9 || c >= 0x410 && c <= 0x42F { ret c + 32; }
+    if is_upper(c) || c >= 0xC0 && c <= 0xDE && c != 0xD7 || c >= 0x391 && c <= 0x3AB && c != 0x3A2 || c >= 0x410 && c <= 0x42F { ret c + 32; }
     if c >= 0x400 && c <= 0x40F { ret c + 80; }
-    ret pairs(c) && c & 1 == 0 ? c + 1 : c;
+    if |i| Odd.find_by(fun(p) => p.0 == c && c != 0x3A3) { ret Odd[i].1; }
+    let p = pair(c);
+    ret p >= 0 && c & 1 == p ? c + 1 : c;
 }
-// Where large letters have even numbers, and the small one comes right after.
-fun pairs(c: int): bool => c >= 0x100 && c <= 0x137 && c != 0x130 && c != 0x131 || c >= 0x14A && c <= 0x177 || c >= 0x460 && c <= 0x481 || c >= 0x48A && c <= 0x4BF || c >= 0x1E00 && c <= 0x1EFF;
+// Where the small letter comes right after the large one: 0 when the large ones
+// have even numbers, 1 for odd ones, -1 for all others.
+fun pair(c: int): int {
+    if c < 0x100 || c > 0x1EFF { ret -1; }
+    if c <= 0x137 && c != 0x130 && c != 0x131 || c >= 0x14A && c <= 0x177 || c >= 0x1A0 && c <= 0x1A5 || c >= 0x1DE && c <= 0x1EF || c >= 0x1F8 && c <= 0x21F
+        || c >= 0x222 && c <= 0x233 || c >= 0x246 && c <= 0x24F || c >= 0x460 && c <= 0x481 || c >= 0x48A && c <= 0x4BF || c >= 0x4D0 && c <= 0x52F || c >= 0x1E00 && c <= 0x1E95 || c >= 0x1EA0 { ret 0; }
+    ret c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17E || c == 0x1AF || c == 0x1B0 || c >= 0x1CD && c <= 0x1DC || c >= 0x4C1 && c <= 0x4CE ? 1 : -1;
+}
+// Those that follow no rule, large and small.
+con Odd = [
+    (0x178, 0xFF), (0x386, 0x3AC), (0x388, 0x3AD), (0x389, 0x3AE), (0x38A, 0x3AF), (0x38C, 0x3CC), (0x38E, 0x3CD), (0x38F, 0x3CE),
+    // At the end of a word the sigma looks different.
+    (0x3A3, 0x3C2), (0x4C0, 0x4CF),
+];
 
 // Adds a character to bytes as UTF-8.
 pub fun put(to: []u8, c: int) {
@@ -39,44 +62,88 @@ pub fun put(to: []u8, c: int) {
     lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
     el { to.push(0xF0 | c >> 18); to.push(0x80 | c >> 12 & 63); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
 }
-// A character, or a list of them, as text.
-pub fun text(c: int): str { let to: []u8; put(to, c); ret str(to); }
+// A character as text.
+pub fun text(c: int): str => c.char();
+// A list of characters as text: the way back from `s.chars()`.
 pub fun join(list: []int): str {
     let to: []u8;
     lop |c| list { put(to, c); }
     ret str(to);
 }
-// How many bytes a character takes, and the one that starts at byte `i`.
+// How many bytes a character takes in UTF-8, 1 to 4.
 pub fun size(c: int): int => c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+// The character that starts at byte `i`; U+FFFD where the text is broken.
 pub fun at(s: str, i: int): int {
     let c = s[i];
     ret c < 0x80 ? c : s[i..(i + 4).min(s.len)].chars()[0];
 }
-// Whether the bytes of a text are UTF-8.
-pub fun valid(s: str): bool {
+// How many bytes the character at byte `i` takes; 1 where the text is broken.
+pub fun size_at(s: str, i: int): int {
+    let c = at(s, i);
+    // U+FFFD itself may be there as well.
+    ret c == 0xFFFD && !(i + 3 <= s.len && s[i..i + 3] == "\u{FFFD}") ? 1 : size(c);
+}
+// Whether the bytes of a text are UTF-8, and the first one that is not.
+pub fun valid(s: str): bool => broken(s) == nul;
+pub fun broken(s: str): ?int {
     let i = 0;
     lop i < s.len {
         let c = s[i];
         if c < 0x80 { i += 1; skp; }
         let n = c < 0xC2 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : c < 0xF5 ? 3 : 0;
-        if n == 0 || i + n >= s.len { ret fls; }
+        if n == 0 || i + n >= s.len { ret i; }
         let v = c & 0x3F >> n;
         lop |k| 1..=n {
-            if s[i + k] & 0xC0 != 0x80 { ret fls; }
+            if s[i + k] & 0xC0 != 0x80 { ret i; }
             v = v << 6 | s[i + k] & 63;
         }
-        if size(v) != n + 1 || v >= 0xD800 && v < 0xE000 || v > 0x10FFFF { ret fls; }
+        if size(v) != n + 1 || v >= 0xD800 && v < 0xE000 || v > 0x10FFFF { ret i; }
         i += n + 1;
     }
-    ret tru;
+    ret nul;
+}
+// Where byte `i` is, as people look for it: "line 3, column 14".
+pub fun place(s: str, i: int): str {
+    let line = 1;
+    let column = 1;
+    lop |k| i {
+        if s[k] == '\n' { line += 1; column = 1; } lf s[k] & 0xC0 != 0x80 { column += 1; }
+    }
+    ret "line {line}, column {column}";
+}
+// First and last ones, by twos: characters that take two columns, and those that
+// take none, as far as many people use them.
+sta wide = [
+    0x1100, 0x115F, 0x231A, 0x231B, 0x2329, 0x232A, 0x23E9, 0x23EC, 0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2630, 0x2637,
+    0x2648, 0x2653, 0x267F, 0x267F, 0x268A, 0x268F, 0x2693, 0x2693, 0x26A1, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26CE,
+    0x26D4, 0x26D4, 0x26EA, 0x26EA, 0x26F2, 0x26F3, 0x26F5, 0x26F5, 0x26FA, 0x26FA, 0x26FD, 0x26FD, 0x2705, 0x2705, 0x270A, 0x270B, 0x2728, 0x2728,
+    0x274C, 0x274C, 0x274E, 0x274E, 0x2753, 0x2755, 0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50,
+    0x2B55, 0x2B55, 0x2E80, 0x3029, 0x302E, 0x303E, 0x3041, 0x3096, 0x309B, 0x3163, 0x3165, 0xA4C6, 0xA960, 0xA97C, 0xAC00, 0xD7A3, 0xF900, 0xFAD9,
+    0xFE10, 0xFE19, 0xFE30, 0xFE6B, 0xFF01, 0xFF60, 0xFFE0, 0xFFE6, 0x16FE0, 0x1B2FB, 0x1D300, 0x1D376, 0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF,
+    0x1F18E, 0x1F18E, 0x1F191, 0x1F19A, 0x1F200, 0x1F320, 0x1F32D, 0x1F335, 0x1F337, 0x1F37C, 0x1F37E, 0x1F393, 0x1F3A0, 0x1F3CA, 0x1F3CF, 0x1F3D3,
+    0x1F3E0, 0x1F3F0, 0x1F3F4, 0x1F3F4, 0x1F3F8, 0x1F43E, 0x1F440, 0x1F440, 0x1F442, 0x1F4FC, 0x1F4FF, 0x1F53D, 0x1F54B, 0x1F54E, 0x1F550, 0x1F567,
+    0x1F57A, 0x1F57A, 0x1F595, 0x1F596, 0x1F5A4, 0x1F5A4, 0x1F5FB, 0x1F64F, 0x1F680, 0x1F6C5, 0x1F6CC, 0x1F6CC, 0x1F6D0, 0x1F6D2, 0x1F6D5, 0x1F6DF,
+    0x1F6EB, 0x1F6EC, 0x1F6F4, 0x1F6FC, 0x1F7E0, 0x1F7F0, 0x1F90C, 0x1F93A, 0x1F93C, 0x1F945, 0x1F947, 0x1F9FF, 0x1FA70, 0x1FAF8, 0x20000, 0x3FFFD,
+];
+sta bare = [
+    0x300, 0x36F, 0x483, 0x489, 0x591, 0x5BD, 0x5BF, 0x5BF, 0x5C1, 0x5C2, 0x5C4, 0x5C5, 0x5C7, 0x5C7, 0x610, 0x61C, 0x64B, 0x65F, 0x670, 0x670,
+    0x6D6, 0x6DC, 0x6DF, 0x6E4, 0x6E7, 0x6E8, 0x6EA, 0x6ED, 0x900, 0x902, 0x93A, 0x93A, 0x93C, 0x93C, 0x941, 0x948, 0x94D, 0x94D, 0x951, 0x957,
+    0x962, 0x963, 0xE31, 0xE31, 0xE34, 0xE3A, 0xE47, 0xE4E, 0xEB1, 0xEB1, 0xEB4, 0xEBC, 0xEC8, 0xECE, 0x1160, 0x11FF, 0x1AB0, 0x1ACE, 0x1DC0, 0x1DFF,
+    0x200B, 0x200F, 0x2028, 0x202E, 0x2060, 0x206F, 0x20D0, 0x20F0, 0x302A, 0x302D, 0x3099, 0x309A, 0x3164, 0x3164, 0xD7B0, 0xD7FB, 0xFE00, 0xFE0F,
+    0xFE20, 0xFE2F, 0xFEFF, 0xFEFF, 0xFFA0, 0xFFA0,
+];
+fun among(c: int, list: []int): bool {
+    let lo = 0;
+    let hi = list.len ~/ 2;
+    lop lo < hi {
+        let mid = (lo + hi) ~/ 2;
+        if list[mid * 2 + 1] < c { lo = mid + 1; } el { hi = mid; }
+    }
+    ret lo * 2 < list.len && list[lo * 2] <= c;
 }
 // How many columns a terminal needs for it: 2 for '한' and most emoji, 0 for
 // accents that go on top of a letter.
 pub fun width(c: int): int {
-    if c < 32 || c == 127 || c >= 0x300 && c <= 0x36F || c >= 0x200B && c <= 0x200F || c >= 0xFE00 && c <= 0xFE0F || c >= 0x20D0 && c <= 0x20FF { ret 0; }
-    if c < 0x1100 { ret 1; }
-    let wide = c <= 0x115F || c >= 0x2E80 && c <= 0x303E || c >= 0x3041 && c <= 0xA4CF || c >= 0xAC00 && c <= 0xD7A3 || c >= 0xF900 && c <= 0xFAFF
-        || c >= 0xFE30 && c <= 0xFE6F || c >= 0xFF01 && c <= 0xFF60 || c >= 0xFFE0 && c <= 0xFFE6 || c >= 0x1F300 && c <= 0x1F64F || c >= 0x1F680 && c <= 0x1F6FF
-        || c >= 0x1F900 && c <= 0x1F9FF || c >= 0x20000 && c <= 0x3FFFD;
-    ret wide ? 2 : 1;
+    if c < 0x300 { ret c < 32 || c >= 127 && c < 160 ? 0 : 1; }
+    ret among(c, bare) ? 0 : among(c, wide) ? 2 : 1;
 }

@@ -26,38 +26,58 @@ pub stu Gen {
     // `lo` or more, less than `hi`.
     range(lo: num, hi: num): num => lo + (hi - lo) * slf.next(),
     // A whole number from `lo` to `hi`, both included.
-    between(lo: int, hi: int): int => lo + int(slf.next() * (hi - lo + 1)),
+    between(lo: int, hi: int): int => hi -% lo >> 53 == 0 ? lo + int(slf.next() * (hi - lo + 1)) : slf.far(lo, hi),
+    // The same where a `num` cannot tell all of them apart.
+    far(lo: int, hi: int): int {
+        if hi < lo { ret lo + int(slf.next() * (hi - lo + 1)); }
+        let n = hi -% lo;
+        // As many bits as `n` has, until they are not more than it. Both count
+        // without a sign.
+        let mask = n;
+        // With the highest bit set, `>>` fills it up all by itself.
+        lop |k| [1, 2, 4, 8, 16, 32] { mask = mask | mask >> k; }
+        lop {
+            let x = slf.bits() & mask;
+            if x ^ Mat.int_min <= n ^ Mat.int_min { ret lo +% x; }
+        }
+    }
     // `tru` in `p` of all cases: 0.25 is one of four.
     chance(p: num): bool => slf.next() < p,
     // Around `mean`, most of them not further than `dev` away: a bell curve.
     normal(mean: num = 0.0, dev: num = 1.0): num => mean + dev * Mat.sqrt(-2 * Mat.log(1 - slf.next())) * Mat.cos(Mat.tau * slf.next()),
-    // Any element, or an index that comes up as often as its number says.
+    // Any element. An empty list fails.
     pick(list) => list[slf.between(0, list.len - 1)],
+    // An index that comes up as often as the number there says: `[3, 1]` gives
+    // 0 in three of four cases.
     weighted(weights): int {
         let x = slf.next() * weights.sum();
         lop |w, i| weights { x -= w; if x < 0 { ret i; } }
         ret weights.len - 1;
     }
+    // Puts the elements into any order, in place.
     shuffle(list) {
         lop |i| list.len - 1..0 by -1 { list.swap(i, slf.between(0, i)); }
     }
-    // `n` different elements in any order.
+    // `n` different elements in any order; all of them when there are fewer.
     sample(list, n: int) {
         let l = list[..];
         lop |i| n.min(l.len) { l.swap(i, slf.between(i, l.len - 1)); }
         ret l.take(n);
     }
 }
+// One that starts with `seed`.
 pub fun gen(seed: num): Gen => Gen { start(seed) };
 fun start(seed: num): int { let b = o5_num_bits(seed); ret b == 0 ? Start : b; }
 
 asy sta all: Gen;
-// 0 starts over with the default sequence.
+// Starts the shared sequence with `n`; 0 is the one a program begins with.
 pub fun seed(n: num) { all.state = start(n); }
+// Starts one that nobody can repeat.
 pub fun seed_any() {
     all.state = 0;
     lop all.state == 0 { lop |c| sys_random(8) { all.state = all.state << 8 | c; } }
 }
+// These work as in `Gen`, all with the shared sequence.
 pub fun bits(): int => all.bits();
 pub fun next(): num => all.next();
 pub fun range(lo: num, hi: num): num => all.range(lo, hi);

@@ -11,7 +11,16 @@
 // and sleeps instead. An idle worker waits for sockets and timers; one more
 // thread, the watch, looks every few milliseconds whether all workers are stuck
 // in long work or in C code, and then adds a worker.
-#ifndef O5_TSK
+#ifdef __wasi__
+// There are no threads, and `o5s build` refuses programs with tasks. The compiler
+// itself still has to know the names.
+#define TSK_NAMES(X) \
+    X(tsk_go) X(tsk_give) X(tsk_wait) X(tsk_take) X(tsk_why) X(tsk_stop) X(tsk_any) X(tsk_yield) X(tsk_chan) \
+    X(tsk_put) X(tsk_get) X(tsk_close) X(tsk_size) X(tsk_count) X(tsk_add) X(tsk_cell) X(tsk_cell_get) \
+    X(tsk_cell_put) X(tsk_share) X(tsk_threads) X(tsk_inside) X(tsk_fell) X(tsk_let_go) X(tsk_finish) X(tsk_tests)
+#define TSK_NONE(name) UNUSED static u64 name() { return 0; }
+TSK_NAMES(TSK_NONE)
+#elif !defined O5_TSK
 #define O5_TSK
 #ifdef _WIN32
 #include <winsock2.h>
@@ -251,7 +260,8 @@ typedef struct Region Region;
 
 // One task in the list of those that wait for a thing. `ticket` is the number
 // of the wait: whoever wakes the task has to tell it, and only one can.
-typedef struct Wait { struct Wait *next, *prev; Thing *who; u64 ticket; int in; } Wait;
+// `look`: it does not take what it is woken for, so the next one hears of it too.
+typedef struct Wait { struct Wait *next, *prev; Thing *who; u64 ticket; int in, look; } Wait;
 typedef struct { Wait *first, *last; } Waits;
 
 struct Thing {
@@ -313,9 +323,15 @@ typedef struct {
     u64 *(*trace)(O5 *, i64 *n);
     void (*before)(O5 *, u64 *trace, i64 n);
     void (*close)(O5 *);
+    // A signal has stopped it at `pc`, in the frame `fp`.
+    void (*stopped)(O5 *, u64 pc, u64 fp);
+    // At the start (1) and the end (0) of a worker, for the profiler.
+    void (*thread)(int);
 } TaskHost;
 static int tsk_call_c(O5 *c, void *f) { ((void (*)(O5 *, void *))*(i64 *)f)(c, f); return 1; }
 static TaskHost tsk_host = {.context = sizeof(O5), .call = tsk_call_c};
+// What other C code has to do when a task ends, see sql.c. It may not wait.
+static void (*tsk_at_end)(O5 *);
 #define GLOBALS(c) ((u8 *)(c) + tsk_host.context)
 
 #define CHUNK 256
@@ -424,7 +440,8 @@ static void tsk_wait_off(Waits *l, Wait *w) {
     if (!w->in) return;
     if (w->prev) w->prev->next = w->next; else l->first = w->next;
     if (w->next) w->next->prev = w->prev; else l->last = w->prev;
-    w->in = 0;
+    // The last thing: from here on its task may use the place for something else.
+    __atomic_store_n(&w->in, 0, __ATOMIC_RELEASE);
 }
 // Wakes a task out of the wait `ticket`; 0 if it is not in that one any more.
 static int tsk_wake(Thing *t, u64 ticket) {
@@ -440,11 +457,12 @@ static void tsk_wake_from(Thing *t, Waits *l, int all) {
         if (!w) return;
         Thing *who = w->who;
         u64 ticket = w->ticket;
+        int look = w->look;
         tsk_wait_off(l, w);
         tsk_unlock(&t->lock);
         int ok = tsk_wake(who, ticket);
         tsk_lock(&t->lock);
-        if (ok && !all) return;
+        if (ok && !all && !look) return;
     }
 }
 
@@ -503,8 +521,11 @@ static void tsk_timer_out(Thing *t) {
     else if (!tsk.timer_n) PUT(&tsk.soonest, FOREVER);
 }
 static void tsk_kick(void);
+static void tsk_start_workers(void);
 static void tsk_timer_on(Thing *me, u64 ticket, i64 when) {
     if (when == FOREVER) return;
+    // They look after the timers, also in a program that has not started a task.
+    if (!tsk.base) tsk_start_workers();
     tsk_lock(&tsk.timers);
     if (tsk.timer_n == tsk.timer_cap) {
         tsk.timer_cap = tsk.timer_cap ? tsk.timer_cap * 2 : 64;
@@ -544,7 +565,9 @@ static void tsk_due(void) {
 // Which tasks wait to read from and to write to a socket.
 typedef struct { Thing *who; u64 ticket; } Who;
 #ifdef __linux__
-typedef struct { Lock lock; int known, want; Who who[2]; } Fd;
+// `gen` changes when it is closed: news of the old one are not for the next with
+// the same number.
+typedef struct { Lock lock; int known; unsigned gen; Waits who[2]; } Fd;
 static int tsk_epoll = -1, tsk_event = -1;
 static Fd *tsk_fds[1024];
 static void tsk_io_open(void) {
@@ -563,45 +586,63 @@ static Fd *tsk_fd(i64 fd) {
     return &f[fd & 1023];
 }
 static int tsk_fd_arm(Fd *f, i64 fd) {
-    struct epoll_event e = {.events = EPOLLONESHOT | (f->want & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (f->want & 2 ? EPOLLOUT : 0), .data.u64 = (u64)fd};
+    struct epoll_event e = {.events = EPOLLONESHOT | (f->who[0].first ? EPOLLIN | EPOLLRDHUP : 0) | (f->who[1].first ? EPOLLOUT : 0), .data.u64 = (u64)f->gen << 32 | (u64)fd};
     int r = epoll_ctl(tsk_epoll, f->known ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, (int)fd, &e);
     if (r && (errno == ENOENT || errno == EEXIST)) r = epoll_ctl(tsk_epoll, errno == ENOENT ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, (int)fd, &e);
     f->known = !r;
     return !r;
 }
 // 0 when it cannot be waited for, as a file.
-static int tsk_io_on(i64 fd, int w, Thing *me, u64 ticket) {
+static int tsk_io_on(i64 fd, int w, Wait *x) {
     Fd *f = tsk_fd(fd);
     if (!f) return 0;
     tsk_lock(&f->lock);
-    f->who[w] = (Who){me, ticket};
-    f->want |= 1 << w;
+    tsk_wait_on(&f->who[w], x);
     int ok = tsk_fd_arm(f, fd);
-    if (!ok) f->want &= ~(1 << w);
+    if (!ok) tsk_wait_off(&f->who[w], x);
     tsk_unlock(&f->lock);
     return ok;
 }
-static void tsk_io_off(i64 fd, int w, Thing *me) {
+static void tsk_io_off(i64 fd, int w, Wait *x) {
     Fd *f = tsk_fd(fd);
-    if (!f) return;
     tsk_lock(&f->lock);
-    if (f->who[w].who == me) f->want &= ~(1 << w);
+    tsk_wait_off(&f->who[w], x);
     tsk_unlock(&f->lock);
 }
-static void tsk_fd_event(i64 fd, int ready, int gone) {
+static void tsk_fd_event(i64 fd, unsigned gen, int ready) {
     Fd *f = tsk_fd(fd);
-    Who who[2];
+    Who who[2] = {0};
     if (!f) return;
     tsk_lock(&f->lock);
-    int hit = f->want & ready;
-    memcpy(who, f->who, sizeof who);
-    f->want &= ~hit;
-    if (gone) f->known = 0; else if (f->want) tsk_fd_arm(f, fd);
+    if (f->gen == gen) {
+        for (int w = 0; w < 2; w++) {
+            Wait *x = f->who[w].first;
+            if (!x || !(ready >> w & 1)) continue;
+            who[w] = (Who){x->who, x->ticket};
+            tsk_wait_off(&f->who[w], x);
+        }
+        // The next one hears of it only if this one leaves something.
+        if (f->who[0].first || f->who[1].first) tsk_fd_arm(f, fd);
+    }
     tsk_unlock(&f->lock);
-    for (int w = 0; w < 2; w++) if (hit >> w & 1) tsk_wake(who[w].who, who[w].ticket);
+    for (int w = 0; w < 2; w++) if (who[w].who) tsk_wake(who[w].who, who[w].ticket);
 }
-// Those that wait for a socket learn that it is closed now.
-UNUSED static void tsk_io_closed(i64 fd) { if (tsk_epoll >= 0) tsk_fd_event(fd, 3, 1); }
+// Those that wait for the socket learn that it is closed now. That is one step
+// for all others: nobody can begin to wait for it in between.
+UNUSED static void tsk_io_close(i64 fd) {
+    Fd *f = tsk_epoll < 0 ? 0 : tsk_fd(fd);
+    if (!f) { close((int)fd); return; }
+    tsk_lock(&f->lock);
+    close((int)fd);
+    f->known = 0;
+    f->gen++;
+    for (int w = 0; w < 2; w++) for (Wait *x; (x = f->who[w].first);) {
+        Who who = {x->who, x->ticket};
+        tsk_wait_off(&f->who[w], x);
+        tsk_wake(who.who, who.ticket);
+    }
+    tsk_unlock(&f->lock);
+}
 // Wakes tasks whose sockets are ready, after at most so long.
 static void tsk_poll(i64 until) {
     struct epoll_event e[64];
@@ -622,9 +663,13 @@ static void tsk_poll(i64 until) {
 have:
 #endif
     for (int i = 0; i < n; i++) {
-        if (e[i].data.u64 == ~0ull) continue;
+        if (e[i].data.u64 == ~0ull) {
+            // Only a look, but the call was for the one that waits.
+            if (!until && GET(&tsk.poller)) tsk_kick();
+            continue;
+        }
         int v = e[i].events, any = v & (EPOLLHUP | EPOLLERR);
-        tsk_fd_event((i64)e[i].data.u64, (any || v & (EPOLLIN | EPOLLRDHUP) ? 1 : 0) | (any || v & EPOLLOUT ? 2 : 0), 0);
+        tsk_fd_event(e[i].data.u64 & 0xFFFFFFFF, (unsigned)(e[i].data.u64 >> 32), (any || v & (EPOLLIN | EPOLLRDHUP) ? 1 : 0) | (any || v & EPOLLOUT ? 2 : 0));
     }
 }
 static void tsk_kick(void) { u64 one = 1; if (tsk_event >= 0) (void)!write(tsk_event, &one, 8); }
@@ -652,6 +697,7 @@ static void tsk_io_open(void) {
     getsockname(tsk_io.self, (struct sockaddr *)&a, &size);
     connect(tsk_io.self, (struct sockaddr *)&a, sizeof a);
     ioctlsocket(tsk_io.self, FIONBIO, &on);
+    SetHandleInformation((HANDLE)tsk_io.self, HANDLE_FLAG_INHERIT, 0);
 #else
     static int p[2];
     (void)!pipe(p);
@@ -668,33 +714,39 @@ static void tsk_kick(void) {
     (void)!write(tsk_io.self + 1, "", 1);
 #endif
 }
-static int tsk_io_on(i64 fd, int w, Thing *me, u64 ticket) {
+static int tsk_io_on(i64 fd, int w, Wait *x) {
     tsk_lock(&tsk_io.lock);
     if (tsk_io.n == tsk_io.cap) {
         tsk_io.cap = tsk_io.cap ? tsk_io.cap * 2 : 64;
         tsk_io.v = o5_space(tsk_io.v, tsk_io.cap * sizeof *tsk_io.v);
     }
-    tsk_io.v[tsk_io.n++] = (Fd){fd, w, {me, ticket}};
+    tsk_io.v[tsk_io.n++] = (Fd){fd, w, {x->who, x->ticket}};
     tsk_unlock(&tsk_io.lock);
     if (GET(&tsk_io.busy)) tsk_kick();
     return 1;
 }
-static void tsk_io_off(i64 fd, int w, Thing *me) {
+static void tsk_io_off(i64 fd, int w, Wait *x) {
     tsk_lock(&tsk_io.lock);
     for (i64 i = 0; i < tsk_io.n; i++)
-        if (tsk_io.v[i].fd == fd && tsk_io.v[i].w == w && tsk_io.v[i].who.who == me) { tsk_io.v[i] = tsk_io.v[--tsk_io.n]; break; }
+        if (tsk_io.v[i].fd == fd && tsk_io.v[i].w == w && tsk_io.v[i].who.who == x->who && tsk_io.v[i].who.ticket == x->ticket) { tsk_io.v[i] = tsk_io.v[--tsk_io.n]; break; }
     tsk_unlock(&tsk_io.lock);
 }
-UNUSED static void tsk_io_closed(i64 fd) {
-    for (;;) {
-        Who who = {0};
-        tsk_lock(&tsk_io.lock);
-        for (i64 i = 0; i < tsk_io.n; i++)
-            if (tsk_io.v[i].fd == fd) { who = tsk_io.v[i].who; tsk_io.v[i] = tsk_io.v[--tsk_io.n]; break; }
-        tsk_unlock(&tsk_io.lock);
-        if (!who.who) return;
+// One step for all others, as above: who is woken and looks again has to find the
+// socket closed, or it would wait for good.
+UNUSED static void tsk_io_close(i64 fd) {
+    tsk_lock(&tsk_io.lock);
+#ifdef _WIN32
+    closesocket((SOCKET)fd);
+#else
+    close((int)fd);
+#endif
+    for (i64 i = 0; i < tsk_io.n;) {
+        if (tsk_io.v[i].fd != fd) { i++; continue; }
+        Who who = tsk_io.v[i].who;
+        tsk_io.v[i] = tsk_io.v[--tsk_io.n];
         tsk_wake(who.who, who.ticket);
     }
+    tsk_unlock(&tsk_io.lock);
 }
 static void tsk_poll(i64 until) {
     if (SWAP(&tsk_io.busy, 1)) return;
@@ -718,9 +770,11 @@ static void tsk_poll(i64 until) {
 #else
         while (read(tsk_io.self, b, sizeof b) > 0);
 #endif
+        // Only a look, but the call was for the one that waits.
+        if (!until && GET(&tsk.poller)) tsk_kick();
     }
     if (r > 0) for (i64 i = 0; i < n; i++) if (p[i].revents) {
-        tsk_io_off(was[i].fd, was[i].w, was[i].who.who);
+        tsk_io_off(was[i].fd, was[i].w, &(Wait){.who = was[i].who.who, .ticket = was[i].who.ticket});
         tsk_wake(was[i].who.who, was[i].who.ticket);
     }
     PUT(&tsk_io.busy, 0);
@@ -732,7 +786,9 @@ static void tsk_poll(i64 until) {
 // From low to high: a page that must not be touched, the stack, this struct,
 // the context, the globals, the heap. All but a few pages of it are only
 // addresses until they are used.
-struct Region { Region *next; u8 *mem; u64 size, room; void *sp; O5 *c; Thing *task; };
+// On Windows the stack is that of a fiber, and `torn` says that the last task
+// left it in the middle.
+struct Region { Region *next; u8 *mem; u64 size, room; void *sp; O5 *c; Thing *task; int torn; };
 #define STACK (8ull << 20)
 #define GUARD 65536ull
 // What a heap has at once; more comes in `o5_more`.
@@ -809,12 +865,18 @@ typedef struct Worker {
 static __thread Worker *tsk_here;
 // Never inlined: after a wait the same function may go on in another thread.
 static __attribute__((noinline)) Worker *tsk_worker(void) { __asm__ volatile("" ::: "memory"); return tsk_here; }
+#ifndef _WIN32
+// The same for `errno`: compilers believe that it stays where it was.
+static __attribute__((noinline)) int *tsk_errno(void) { __asm__ volatile("" ::: "memory"); return &errno; }
+#undef errno
+#define errno (*tsk_errno())
+#endif
 
 static void tsk_body(Thing *me);
 static void tsk_first(Region *r) { for (;;) { tsk_body(r->task); tsk_leave(A_DONE); } }
 
 #ifdef _WIN32
-static void WINAPI tsk_fiber(void *r) { tsk_first(r); }
+static void WINAPI tsk_fiber(void *r) { o5_spare_stack(); tsk_first(r); }
 #endif
 // Takes a stack back to its start.
 static int tsk_rewind(Region *r) {
@@ -835,7 +897,10 @@ static int tsk_rewind(Region *r) {
 #endif
     r->sp = sp;
 #elif defined _WIN32
+    // It goes on in `tsk_first` with the next task, and making one takes long.
+    if (r->sp && !r->torn) return 1;
     if (r->sp) DeleteFiber(r->sp);
+    r->torn = 0;
     r->sp = CreateFiberEx(16384, STACK, FIBER_FLAG_FLOAT_SWITCH, tsk_fiber, r);
 #else
     ucontext_t *u = r->sp ? r->sp : o5_space(0, sizeof *u);
@@ -871,16 +936,18 @@ static __attribute__((noinline)) void tsk_leave(int act) {
 #endif
 }
 
+// What is in front of the heap.
+static u64 tsk_head(void) { return (sizeof(Region) + 15 + tsk_host.context + tsk_host.globals + 63) & ~63ull; }
 // Null when the system has no room for one more.
 static Region *tsk_region_new(void) {
-    u64 head = (sizeof(Region) + 15 + tsk_host.context + tsk_host.globals + 63) & ~63ull;
+    u64 head = tsk_head();
     u64 size = o5_heap_size(), n = (u64)ADD(&tsk.regions, 1);
     // Many tasks get smaller heaps, so that all of them fit in the addresses.
     while (size > tsk.space / (n + 64)) size >>= 1;
 #ifdef _WIN32
     size += STACK + GUARD;
     u8 *mem = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE);
-    if (!mem || !VirtualAlloc(mem, (head + FIRST_ROOM + 65535) & ~65535ull, MEM_COMMIT, PAGE_READWRITE)) { ADD(&tsk.regions, -1); return 0; }
+    if (!mem || !VirtualAlloc(mem, (head + FIRST_ROOM + 4095) & ~4095ull, MEM_COMMIT, PAGE_READWRITE)) { ADD(&tsk.regions, -1); return 0; }
     Region *r = (Region *)mem;
 #else
     u8 *mem = MAP_FAILED;
@@ -895,6 +962,11 @@ static Region *tsk_region_new(void) {
         ADD(&tsk.regions, -1);
         return 0;
     }
+#ifdef __linux__
+    // Newer systems know a kind that does not count. Only code from the C compiler
+    // needs it. 102 is MADV_GUARD_INSTALL.
+    if (n >= 16384 && !tsk_host.trace) madvise(mem, GUARD, 102);
+#endif
 #ifdef MADV_NOHUGEPAGE
     // Or each task could take 2 MB at once.
     madvise(mem, size, MADV_NOHUGEPAGE);
@@ -908,6 +980,9 @@ static Region *tsk_region_new(void) {
 }
 static void tsk_region_free(Region *r) {
     if (tsk_host.close) tsk_host.close(r->c);
+    free(r->c->log);
+    free(r->c->regs);
+    free(r->c->msg);
     ADD(&tsk.regions, -1);
 #ifdef _WIN32
     if (r->sp) DeleteFiber(r->sp);
@@ -921,15 +996,22 @@ static void tsk_region_free(Region *r) {
 }
 static u64 tsk_first_end(Region *r) {
 #ifdef _WIN32
-    return ((r->room + FIRST_ROOM - (u64)r->mem + 65535) & ~65535ull) + (u64)r->mem;
+    return (r->room + FIRST_ROOM + 4095) & ~4095ull;
 #else
     return r->room + FIRST_ROOM;
 #endif
 }
 static Region *tsk_region(Worker *w) {
-    Region *r = w->spare;
-    if (r) { w->spare = r->next; w->spares--; }
-    else if (!(r = tsk_region_new())) return 0;
+    Region *r;
+    // One from the program before, as of another file with tests, may have less
+    // room for globals.
+    while ((r = w->spare)) {
+        w->spare = r->next;
+        w->spares--;
+        if (r->room == (u64)r + tsk_head()) break;
+        tsk_region_free(r);
+    }
+    if (!r && !(r = tsk_region_new())) return 0;
     O5 *c = r->c, *root = tsk.main->c;
     // Kept from one task to the next: buffers of the system's own heap.
     void ***log = c->log;
@@ -971,14 +1053,74 @@ static void tsk_region_done(Worker *w, Region *r) {
     w->spare = r;
     w->spares++;
 }
-// The program touched the page below the stack of a task.
 #ifndef _WIN32
+// The program touched the page below the stack of a task.
 static int tsk_too_deep(char *at) {
     Worker *w = tsk_worker();
     Region *r = w && w->cur ? w->cur->region : 0;
     return r && (u8 *)at >= r->mem && (u8 *)at < r->mem + GUARD + 65536;
 }
 #endif
+static int tsk_fails(void *at, const char *why) {
+    Worker *w = tsk_worker();
+    Thing *t = w ? w->cur : 0;
+    if (!o5_reg(at, 0) || (w && !t)) return 0;
+    O5 *c = t ? t->c : tsk_host.first;
+    // Below what the function that was stopped may use without asking.
+    u64 sp = (*o5_reg(at, 1) - 256) & ~15ull;
+    if (tsk_host.stopped) tsk_host.stopped(c, *o5_reg(at, 0), *o5_reg(at, 2));
+#ifdef _WIN32
+    if (!strcmp(why, O5_DEEP)) {
+        if (tsk_host.trace) return 0;
+        // What `tsk_first` and `tsk_body` have there is still needed.
+        sp = t ? ((u64)((NT_TIB *)NtCurrentTeb())->StackBase - 8192) & ~15ull : (u64)(o5_last + sizeof o5_last);
+    }
+#else
+    if (t && sp < (u64)t->region->mem + GUARD + 65536) {
+        // Nothing left there. Code of the JIT looks for itself, so this was C code.
+        if (tsk_host.trace) return 0;
+        sp = ((u64)t->region & ~63ull) - 64;
+    }
+#endif
+    return o5_fail_after(at, c, sp, why);
+}
+
+INL u64 tsk_sp(void) {
+#if defined __x86_64__
+    u64 sp;
+    __asm__("movq %%rsp,%0" : "=r"(sp));
+    return sp;
+#elif defined __aarch64__
+    u64 sp;
+    __asm__("mov %0,sp" : "=r"(sp));
+    return sp;
+#else
+    return (u64)__builtin_frame_address(0);
+#endif
+}
+COLD static void tsk_deep(O5 *c) {
+    // Failing needs some of the stack too.
+    c->stack_lim = 0;
+    o5_trapf(c, 0, O5_DEEP);
+}
+// Code that went through the C compiler does not look at its stack: it runs into
+// the page below. That must not happen while a lock is held, here or in the C
+// library, so whatever may take one looks first.
+UNUSED INL void tsk_room(O5 *c) { if (UNLIKELY(tsk_sp() < c->stack_lim)) tsk_deep(c); }
+// What it goes by in the main program, which has the stack of the system.
+static void tsk_main_room(O5 *c) {
+#ifndef _WIN32
+    struct rlimit r;
+    if (!tsk_host.trace && !getrlimit(RLIMIT_STACK, &r) && r.rlim_cur != RLIM_INFINITY) c->stack_lim = (u64)o5_stack_top - r.rlim_cur + (192 << 10);
+#endif
+}
+// The same for the rest. It leaves more to those that have looked already.
+static void tsk_stack_left(void) {
+    Worker *w = tsk_worker();
+    O5 *c = !w ? tsk_host.first : w->cur ? w->cur->c : 0;
+    u64 sp = tsk_sp();
+    if (c && sp < c->stack_lim - (96 << 10) && sp > c->stack_lim - (192 << 10)) tsk_deep(c);
+}
 
 // ---- Workers ----
 
@@ -1217,6 +1359,7 @@ static void tsk_work(void *x) {
     w->sp = o5_space(0, sizeof(ucontext_t));
 #endif
 #endif
+    if (tsk_host.thread) tsk_host.thread(1);
     for (Thing *t; (t = tsk_next(w));) {
         if (!t->region) {
             Region *r = tsk_region(w);
@@ -1244,11 +1387,15 @@ static void tsk_work(void *x) {
         // Woken before it was asleep.
         else if (!CAS(&t->state, S_PARKING, S_PARKED)) tsk_push(w, t);
     }
+    if (tsk_host.thread) tsk_host.thread(0);
     for (Region *r; (r = w->spare);) { w->spare = r->next; tsk_region_free(r); }
     tsk_lock(&tsk.lock);
     for (int i = 0; i < tsk.count; i++) if (tsk.workers[i] == w) PUT(&tsk.workers[i], 0);
     tsk_unlock(&tsk.lock);
-#ifndef _WIN32
+#ifdef _WIN32
+    CloseHandle(SWAP(&w->thread, 0));
+    ConvertFiberToThread();
+#else
     sigaltstack(&(stack_t){.ss_flags = SS_DISABLE}, 0);
     free(alt);
 #endif
@@ -1283,12 +1430,13 @@ static void tsk_watch(void *x) {
     (void)x;
     u64 last = 0;
     int same = 0;
-    for (int quiet = 0;;) {
+    for (int quiet = 0, n = 0;;) {
         if (quiet > 40) {
             quiet = 0;
             PUT(&tsk.watch_sleeps, 1);
-            // All asleep, and one of them waits for sockets: nothing to watch.
-            tsk_sem_wait(&tsk.watch_sem, FOREVER);
+            // All asleep, and one of them waits for sockets: nothing to watch. One
+            // that was called just before did not see that this wants to sleep.
+            if ((GET(&tsk.idles) == n && GET(&tsk.poller)) || !SWAP(&tsk.watch_sleeps, 0)) tsk_sem_wait(&tsk.watch_sem, FOREVER);
         }
 #ifdef _WIN32
         Sleep(5);
@@ -1296,7 +1444,8 @@ static void tsk_watch(void *x) {
         nanosleep(&(struct timespec){0, 5000000}, 0);
 #endif
         u64 now = 0;
-        int n = 0, more = 0;
+        int more = 0;
+        n = 0;
         for (int i = 0; i < GET(&tsk.count); i++) {
             Worker *w = GET(&tsk.workers[i]);
             if (w) { now += GET(&w->tick); n++; more += w->extra; }
@@ -1311,7 +1460,8 @@ static void tsk_watch(void *x) {
         if (now != last || !left || GET(&tsk.idles)) { same = 0; last = now; continue; }
         // No worker has come to a new task since the last look. Those that sleep
         // in the system leave a processor to others; to those that compute, a few
-        // more are added in time, so that no task has to wait for ever.
+        // more are added soon, and then one each second: some may never end, and no
+        // task has to wait for ever.
         int busy = 0;
         for (int i = 0; i < GET(&tsk.count); i++) {
             Worker *w = GET(&tsk.workers[i]);
@@ -1319,7 +1469,7 @@ static void tsk_watch(void *x) {
             if (w && same && used - w->used > 1000000) busy++;
             if (w) w->used = used;
         }
-        if (same++ && (busy < tsk.base || same > 5 && more < tsk.base) && n < 1000) { tsk_add_worker(1); same = 0; }
+        if (same++ && (busy < tsk.base || same > (more < tsk.base ? 5 : 200)) && n < 1000) { tsk_add_worker(1); same = 0; }
     }
 }
 static int tsk_cores(void) {
@@ -1342,24 +1492,30 @@ static int tsk_cores(void) {
 // The task that runs in this context.
 static Thing *tsk_begin(O5 *c) {
     c->root = c;
-    tsk.soonest = FOREVER;
-    tsk.awake = 1;
-    tsk.space = 1ull << 44;
+    // A process may run several programs, as `o5s test` with many files. The
+    // workers stay, and may still have to do with tasks that were stopped.
+    if (!tsk.begun) {
+        tsk.soonest = FOREVER;
+        tsk.awake = 1;
+        tsk.space = 1ull << 44;
 #ifndef _WIN32
-    struct rlimit most;
-    if (!getrlimit(RLIMIT_AS, &most) && most.rlim_cur / 8 < tsk.space) tsk.space = most.rlim_cur / 8;
+        struct rlimit most;
+        if (!getrlimit(RLIMIT_AS, &most) && most.rlim_cur / 8 < tsk.space) tsk.space = most.rlim_cur / 8;
+        o5_too_deep = tsk_too_deep;
+        if (!tsk_host.trace) o5_stack_left = tsk_stack_left;
 #endif
+        o5_task_fails = tsk_fails;
+        tsk_sem_open(&tsk.main_sem);
+        tsk_sem_open(&tsk.watch_sem);
+        tsk_io_open();
+        tsk.begun = 1;
+    }
+    free(tsk.fixed);
     tsk.fixed = o5_zeros(tsk_host.globals / 8 + 1, sizeof *tsk.fixed);
-    tsk_sem_open(&tsk.main_sem);
-    tsk_sem_open(&tsk.watch_sem);
-    tsk_io_open();
     Thing *me = tsk_thing(K_MAIN, 0);
     me->c = c;
     tsk.main = me;
-    tsk.begun = 1;
-#ifndef _WIN32
-    o5_too_deep = tsk_too_deep;
-#endif
+    tsk_main_room(c);
     return c->task = me;
 }
 INL Thing *tsk_me(O5 *c) { return LIKELY(c->task != 0) ? c->task : tsk_begin(c); }
@@ -1385,7 +1541,7 @@ static void tsk_check(O5 *c, Thing *me) {
     if (UNLIKELY(GET(&me->stop)) && me->kind == K_TASK) tsk_quit(c, "the task was stopped");
     if (UNLIKELY(GET(&me->stuck))) {
         me->stuck = 0;
-        o5_trapf(c, 0, "all tasks wait for each other, and none can go on");
+        o5_trapf(c, c->at, "all tasks wait for each other, and none can go on");
     }
 }
 // Takes the lock of `t` and gives it back.
@@ -1445,6 +1601,8 @@ static void tsk_chan_free(Thing *t) {
     tsk_thing_free(t);
 }
 static void tsk_cell_drop(Thing *t);
+// Failed inside of a `with`: others may have the cells again.
+static void tsk_let_go(Thing *me) { for (Thing *t; (t = me->held);) tsk_cell_drop(t); }
 static void tsk_cell_free(Thing *t) {
     tsk_lock(&t->lock);
     // Whoever holds it frees it in the end.
@@ -1475,7 +1633,7 @@ static void tsk_fail_with(Thing *me, char *msg, i64 pos, u64 *trace, i64 n) {
 // reason is in `me` then.
 static int tsk_settle_things(Thing *me, int well) {
     unsigned gen;
-    for (Thing *t; (t = me->held);) tsk_cell_drop(t);
+    tsk_let_go(me);
     for (Thing *t; (t = tsk_next_thing(me, K_CHAN, &gen));) tsk_chan_free(t);
     while (well && GET(&me->kids)) {
         u64 ticket = tsk_prepare(me, 1);
@@ -1496,7 +1654,13 @@ static int tsk_settle_things(Thing *me, int well) {
         if (t->gen != gen || t->kind != K_TASK) { tsk_unlock(&t->lock); continue; }
         int over = t->over;
         // It frees itself at its end.
-        if (!over) { t->keep = 0; tsk_ask_to_stop(t); continue; }
+        if (!over) {
+            // In this order: a failure from here on is not one to tell about.
+            CAS(&t->stop, 0, 1);
+            PUT(&t->keep, 0);
+            tsk_ask_to_stop(t);
+            continue;
+        }
         PUT(&t->kind, K_NONE);
         tsk_unlock(&t->lock);
         if (ok && over == D_FAILED && !t->seen) {
@@ -1521,7 +1685,7 @@ static int tsk_settle_things(Thing *me, int well) {
 static void tsk_report(Thing *me) {
     PUT(&tsk.bad, 1);
     o5_flush(tsk.main->c);
-    fprintf(stderr, "%s\n    in a task that nobody waits for\n", me->msg);
+    o5_say(stderr, "%s\n    in a task that nobody waits for\n", me->msg);
 }
 // The rest of a task, on its own stack: `well` if its function came to its end.
 static void tsk_end(Thing *me, int well) {
@@ -1532,13 +1696,16 @@ static void tsk_end(Thing *me, int well) {
         tsk_fail_with(me, strdup(c->msg), c->pos, trace, n);
     }
     int ok = tsk_settle_things(me, well);
-    if (ok && me->keep) me->b = tsk_pack(c, (u64[]){(u64)c->result}, 1);
+    if (UNLIKELY(tsk_at_end != 0)) tsk_at_end(c);
+    if (ok && GET(&me->keep)) me->b = tsk_pack(c, (u64[]){(u64)c->result}, 1);
     if (!ok && !me->msg) me->msg = strdup("runtime error: the task was stopped");
     me->how = ok ? D_WELL : me->stop == 2 ? D_STOPPED : D_FAILED;
-    if (me->how == D_FAILED && !me->keep) tsk_report(me);
+    // When it was to stop, what it fails for may be that its owner is gone.
+    if (me->how == D_FAILED && !GET(&me->keep) && !GET(&me->stop)) tsk_report(me);
 }
 COLD static void tsk_fell(O5 *c) {
     tsk_end(c->task, 0);
+    ((Thing *)c->task)->region->torn = 1;
     tsk_leave(A_DONE);
 }
 INL u64 tsk_mix(u64 x) {
@@ -1663,9 +1830,13 @@ UNUSED static i64 tsk_go(O5 *c, void *f, const i64 *set, i64 keep) {
 // The last thing a task does: `x` is what it gives.
 UNUSED static void tsk_give(O5 *c, void *x) { c->result = x; }
 static void tsk_fail_like(O5 *c, Thing *t) {
-    u64 n = strlen(t->msg) + 1;
+    // What has no place, as a task that was stopped, gets that of the wait for it.
+    int bare = c->at && c->files && !strncmp(t->msg, "runtime error: ", 15);
+    const char *file = bare ? c->files[c->at >> 32] : "";
+    u64 n = strlen(t->msg) + strlen(file) + 32;
     if (n > c->msg_cap) { c->msg_cap = n + 4096; c->msg = o5_space(c->msg, c->msg_cap); }
-    memcpy(c->msg, t->msg, n);
+    if (bare) snprintf(c->msg, c->msg_cap, "%s:%d:%d: %s", file, (int)(c->at >> 10 & 0x3FFFFF), (int)(c->at & 1023), t->msg);
+    else strcpy(c->msg, t->msg);
     c->pos = t->pos;
     if (tsk_host.before) { tsk_host.before(c, t->trace, t->trace_n); t->trace = 0; }
 }
@@ -1674,6 +1845,10 @@ static void tsk_fail_like(O5 *c, Thing *t) {
 UNUSED static int tsk_finish(O5 *c, int well) {
     Thing *me = c->task;
     if (!me) return 0;
+    // No wait of the program itself.
+    c->at = 0;
+    // The next test may go too deep again.
+    tsk_main_room(c);
     int ok = tsk_settle_things(me, well), bad = SWAP(&tsk.bad, 0);
     if (ok || !well) return bad;
     tsk_fail_like(c, me);
@@ -1699,7 +1874,7 @@ UNUSED static void tsk_tests(O5 *c) {
 UNUSED __attribute__((noreturn)) static void tsk_exit(O5 *c) {
     int bad = tsk_finish(c, 1);
     o5_flush(c);
-    if (bad == 2) fprintf(stderr, "%s\n", c->msg);
+    if (bad == 2) o5_say(stderr, "%s\n", c->msg);
     o5_exit(c, bad != 0);
 }
 // The end of a test: what it started belongs to it.
@@ -1720,12 +1895,14 @@ UNUSED static O5 *tsk_self(void) {
 
 // Waits until one of `n` numbers has something: a task that is over, or a
 // channel with a value or closed. Gives its index, or -1 when the time is up.
-static i64 tsk_wait_any(O5 *c, const i64 *h, i64 n, i64 until) {
+// `look`: the caller may leave what it finds.
+static i64 tsk_wait_any(O5 *c, const i64 *h, i64 n, i64 until, int look) {
     Thing *me = tsk_me(c);
+    tsk_check(c, me);
     Wait few[8], *w = n <= 8 ? few : o5_space(0, n * sizeof *w);
     i64 hit = -1;
+    int stop = 0;
     for (int late = 0;;) {
-        tsk_check(c, me);
         u64 ticket = tsk_prepare(me, until == FOREVER);
         i64 i = 0;
         for (; i < n && hit < 0; i++) {
@@ -1734,7 +1911,7 @@ static i64 tsk_wait_any(O5 *c, const i64 *h, i64 n, i64 until) {
             if (!t) t = tsk_find(h[i], K_CHAN);
             if (!t) { hit = i; break; }
             if (t->kind == K_TASK ? t->over : t->n) hit = i;
-            else { w[i].who = me; w[i].ticket = ticket; tsk_wait_on(&t->waits, &w[i]); }
+            else { w[i].who = me; w[i].ticket = ticket; w[i].look = look; tsk_wait_on(&t->waits, &w[i]); }
             tsk_unlock(&t->lock);
         }
         if (hit < 0 && !late && !GET(&me->stop)) {
@@ -1742,7 +1919,7 @@ static i64 tsk_wait_any(O5 *c, const i64 *h, i64 n, i64 until) {
             tsk_park(me);
             tsk_timer_off(me);
         } else tsk_go_on(me, ticket);
-        for (i64 k = 0; k < i; k++) if (w[k].in) {
+        for (i64 k = 0; k < i; k++) if (__atomic_load_n(&w[k].in, __ATOMIC_ACQUIRE)) {
             // The place of a thing does not change, even when it is gone.
             Thing *t = &tsk_all.chunks[(unsigned)h[k] / CHUNK][(unsigned)h[k] % CHUNK];
             tsk_lock(&t->lock);
@@ -1750,14 +1927,21 @@ static i64 tsk_wait_any(O5 *c, const i64 *h, i64 n, i64 until) {
             tsk_unlock(&t->lock);
         }
         if (hit >= 0 || late) break;
+        if ((stop = GET(&me->stop) || GET(&me->stuck))) break;
         late = until != FOREVER && tsk_now() >= until;
     }
     if (w != few) free(w);
+    if (stop) {
+        // It may have been woken for a value that another one has to take now.
+        Thing *t = look ? 0 : tsk_find(h[0], K_CHAN);
+        if (t) { if (t->n) tsk_wake_from(t, &t->waits, 0); tsk_unlock(&t->lock); }
+        tsk_check(c, me);
+    }
     return hit;
 }
 // 0: the time was up, 1: over, 2: failed, 3: stopped, 4: someone has taken it.
 UNUSED static i64 tsk_wait(O5 *c, i64 h, double seconds) {
-    if (tsk_wait_any(c, &h, 1, tsk_until(seconds)) < 0) return 0;
+    if (tsk_wait_any(c, &h, 1, tsk_until(seconds), 1) < 0) return 0;
     Thing *t = tsk_find(h, K_TASK);
     if (!t) return 4;
     int r = t->over;
@@ -1780,7 +1964,7 @@ UNUSED static void *tsk_why(O5 *c, i64 h) {
 // What a task gave. It has to be over. Fails as the task did.
 UNUSED static void *tsk_take(O5 *c, i64 h) {
     Thing *t = tsk_find(h, K_TASK);
-    if (!t) o5_trapf(c, 0, "another task has waited for this one already");
+    if (!t) o5_trapf(c, c->at, "another task has waited for this one already");
     int over = t->over;
     // Nobody else gets it from here on.
     PUT(&t->kind, K_NONE);
@@ -1803,19 +1987,13 @@ UNUSED static void tsk_stop(O5 *c, i64 h) {
 // The index of the first in the list that is ready, or -1.
 UNUSED static i64 tsk_any(O5 *c, void *list, double seconds) {
     O5List *l = list;
-    if (!l->n) return -1;
-    // The list may move while the task waits.
-    i64 *h = o5_space(0, l->n * 8), n = l->n;
-    memcpy(h, l->d, n * 8);
-    i64 r = tsk_wait_any(c, h, n, tsk_until(seconds));
-    free(h);
-    return r;
+    return l->n ? tsk_wait_any(c, l->d, l->n, tsk_until(seconds), 1) : -1;
 }
 UNUSED static void tsk_nap(O5 *c, double seconds) {
     Thing *me = tsk_me(c);
     o5_flush(c);
     tsk_check(c, me);
-    for (i64 until = tsk_until(seconds < 0 ? 0 : seconds); until == FOREVER || tsk_now() < until;) {
+    for (i64 until = tsk_until(seconds > 0 ? seconds : 0); until == FOREVER || tsk_now() < until;) {
         u64 ticket = tsk_prepare(me, 0);
         if (GET(&me->stop)) tsk_go_on(me, ticket);
         else { tsk_timer_on(me, ticket, until); tsk_park(me); tsk_timer_off(me); }
@@ -1828,23 +2006,29 @@ UNUSED static void tsk_yield(O5 *c) {
     tsk_check(c, me);
     if (me->kind == K_TASK) tsk_leave(A_YIELD); else tsk_give_way();
 }
-// Waits for one of `n` sockets: to write if `w`. Gives 0 when the time is up.
+// Waits for one of `n` sockets: to write if `w`. Gives 0 when the time is up, and
+// -1 when the task has to stop: whoever asked gives back what it has and calls
+// `tsk_check`.
 UNUSED static int tsk_io_wait(O5 *c, const i64 *fd, i64 n, int w, i64 until) {
     Thing *me = tsk_me(c);
-    tsk_check(c, me);
+    Wait few[4], *x = n <= 4 ? few : o5_space(0, n * sizeof *x);
     u64 ticket = tsk_prepare(me, 0);
     i64 i = 0;
-    while (i < n && tsk_io_on(fd[i], w, me, ticket)) i++;
+    for (; i < n; i++) {
+        x[i] = (Wait){.who = me, .ticket = ticket};
+        if (!tsk_io_on(fd[i], w, &x[i])) break;
+    }
     if (i == n && !GET(&me->stop)) { tsk_timer_on(me, ticket, until); tsk_park(me); tsk_timer_off(me); }
     else tsk_go_on(me, ticket);
-    for (i64 k = 0; k < i; k++) tsk_io_off(fd[k], w, me);
-    tsk_check(c, me);
+    for (i64 k = 0; k < i; k++) tsk_io_off(fd[k], w, &x[k]);
+    if (x != few) free(x);
+    if (GET(&me->stop)) return -1;
     return until == FOREVER || tsk_now() < until;
 }
 
 UNUSED static i64 tsk_chan(O5 *c, i64 room) {
     Thing *me = tsk_me(c), *t = tsk_thing(K_CHAN, me);
-    if (!t || room > 1 << 28) o5_trapf(c, 0, t ? "a channel cannot have that much room" : "too many channels");
+    if (!t || room > 1 << 28) o5_trapf(c, c->at, t ? "a channel cannot have that much room" : "too many channels");
     if (room < 1) room = 1;
     tsk_lock(&t->lock);
     t->cap = room;
@@ -1884,10 +2068,13 @@ static i64 tsk_send(O5 *c, i64 h, void *x, i64 until) {
         tsk_unlock(&t->lock);
         if (GET(&me->stop)) tsk_go_on(me, w.ticket);
         else { tsk_timer_on(me, w.ticket, until); tsk_park(me); tsk_timer_off(me); }
+        int stop = GET(&me->stop) || GET(&me->stuck);
         tsk_lock(&t->lock);
         tsk_wait_off(&t->rooms, &w);
+        // The room it may have been woken for is for another one now.
+        if (stop && t->n < t->cap) tsk_wake_from(t, &t->rooms, 0);
         tsk_unlock(&t->lock);
-        if (GET(&me->stop) || GET(&me->stuck)) { if (packed) free(b.d); tsk_check(c, me); }
+        if (stop) { if (packed) free(b.d); tsk_check(c, me); }
         late = until != FOREVER && tsk_now() >= until;
     }
 }
@@ -1895,7 +2082,7 @@ UNUSED static i64 tsk_put(O5 *c, i64 h, void *x, double seconds) {
     i64 r = tsk_send(c, h, x, seconds == 0 ? 0 : tsk_until(seconds));
     if (r >= 0 || seconds >= 0) return r;
     if (((Thing *)c->task)->kind == K_TASK) tsk_quit(c, "the task was stopped: the channel it sends to is closed");
-    o5_trapf(c, 0, "the channel is closed, so nobody will ever get this");
+    o5_trapf(c, c->at, "the channel is closed, so nobody will ever get this");
 }
 // The next value, or null: the channel is closed and empty, or time is up.
 UNUSED static void *tsk_get(O5 *c, i64 h, double seconds) {
@@ -1918,7 +2105,7 @@ UNUSED static void *tsk_get(O5 *c, i64 h, double seconds) {
             return x;
         }
         tsk_unlock(&t->lock);
-        if (!until || tsk_wait_any(c, &h, 1, until) < 0) return 0;
+        if (!until || tsk_wait_any(c, &h, 1, until, 0) < 0) return 0;
     }
 }
 UNUSED static void tsk_close(O5 *c, i64 h) {
@@ -1945,14 +2132,14 @@ UNUSED static i64 tsk_size(O5 *c, i64 h) {
 // A number that all tasks can change.
 UNUSED static i64 tsk_count(O5 *c, i64 v) {
     Thing *t = tsk_thing(K_COUNT, tsk_me(c));
-    if (!t) o5_trapf(c, 0, "too many counters");
+    if (!t) o5_trapf(c, c->at, "too many counters");
     t->v = v;
     return tsk_number(t);
 }
 // Adds to it, or sets it. Gives the new and the old value.
 UNUSED static i64 tsk_add(O5 *c, i64 h, i64 v, i64 set) {
     Thing *t = tsk_find(h, K_COUNT);
-    if (!t) o5_trapf(c, 0, "the task that made this counter has ended");
+    if (!t) o5_trapf(c, c->at, "the task that made this counter has ended");
     i64 old = t->v;
     t->v = set ? v : (i64)((u64)old + (u64)v);
     i64 r = set ? old : t->v;
@@ -1963,7 +2150,7 @@ UNUSED static i64 tsk_add(O5 *c, i64 h, i64 v, i64 set) {
 // A value that tasks take turns with.
 UNUSED static i64 tsk_cell(O5 *c, void *x) {
     Thing *t = tsk_thing(K_CELL, tsk_me(c));
-    if (!t) o5_trapf(c, 0, "too many cells");
+    if (!t) o5_trapf(c, c->at, "too many cells");
     t->b = tsk_pack(c, (u64[]){(u64)x}, 1);
     t->holder = 0;
     return tsk_number(t);
@@ -1971,12 +2158,12 @@ UNUSED static i64 tsk_cell(O5 *c, void *x) {
 // A copy of what is in the cell. Nobody else gets one until `tsk_cell_put`.
 UNUSED static void *tsk_cell_get(O5 *c, i64 h) {
     Thing *me = tsk_me(c);
+    tsk_check(c, me);
     for (;;) {
-        tsk_check(c, me);
         Thing *t = tsk_find(h, K_CELL);
         if (t && t->over) { tsk_unlock(&t->lock); t = 0; }
-        if (!t) o5_trapf(c, 0, "the task that made this cell has ended");
-        if (t->holder == me) { tsk_unlock(&t->lock); o5_trapf(c, 0, "this cell is used inside of its own `with`"); }
+        if (!t) o5_trapf(c, c->at, "the task that made this cell has ended");
+        if (t->holder == me) { tsk_unlock(&t->lock); o5_trapf(c, c->at, "this cell is used inside of its own `with`"); }
         if (!t->holder) {
             t->holder = me;
             tsk_unlock(&t->lock);
@@ -1988,9 +2175,13 @@ UNUSED static void *tsk_cell_get(O5 *c, i64 h) {
         tsk_wait_on(&t->waits, &w);
         tsk_unlock(&t->lock);
         if (GET(&me->stop)) tsk_go_on(me, w.ticket); else tsk_park(me);
+        int stop = GET(&me->stop) || GET(&me->stuck);
         tsk_lock(&t->lock);
         tsk_wait_off(&t->waits, &w);
+        // The turn it may have been woken for is for another one now.
+        if (stop && !t->holder) tsk_wake_from(t, &t->waits, 0);
         tsk_unlock(&t->lock);
+        if (stop) tsk_check(c, me);
     }
 }
 // Lets others have it, with what was in it before.
@@ -1998,6 +2189,7 @@ static void tsk_cell_drop(Thing *t) {
     Thing **p = &t->holder->held;
     while (*p != t) p = &(*p)->held;
     *p = t->held;
+    t->held = 0;
     tsk_lock(&t->lock);
     t->holder = 0;
     int over = t->over;

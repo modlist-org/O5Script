@@ -25,7 +25,9 @@ pub fun setup(how: str) {
 pub fun to(fd: int) {
     let env = Io.env("COLORTERM") ?? "";
     deep = env == "truecolor" || env == "24bit" || set("WT_SESSION");
-    let forced = mode == "always" || mode == "auto" && (set("CLICOLOR_FORCE") || set("FORCE_COLOR"));
+    // `0` is a way to say no, and who wants no colours wins.
+    let wants = fun(name: str): bool => set(name) && Io.env(name)! != "0";
+    let forced = mode == "always" || mode == "auto" && !set("NO_COLOR") && (wants("CLICOLOR_FORCE") || wants("FORCE_COLOR"));
     rich = forced || sys_tty(fd) && (Io.env("TERM") ?? "") != "dumb";
     color = forced || rich && mode == "auto" && !set("NO_COLOR");
 }
@@ -34,7 +36,7 @@ fun set(name: str): bool => (Io.env(name) ?? "") != "";
 // How many columns there are to fill.
 pub fun cols(): int {
     let n = Ter.size().cols;
-    ret (n > 0 ? n : 100).clamp(48, 120);
+    ret (n > 0 ? n : 100).clamp(20, 120);
 }
 
 fun paint(code: str, s: str): str => color && s != "" ? "\x1b[{code}m{s}\x1b[0m" : s;
@@ -56,7 +58,61 @@ pub fun warn(s: str): str => paint("1;38;5;221", s);
 pub fun prose(s: str, style: str = ""): str {
     if !color { ret s; }
     let to: []u8;
-    lop |part, i| s.split("`") { to.append(i % 2 == 0 ? (style == "" ? part : paint(style, part)) : paint(style == "" ? "38;5;117" : "{style};38;5;117", part)); }
+    let parts = s.split("`");
+    // One without a second one is only a character.
+    if parts.len % 2 == 0 { let last = parts.pop(); parts[parts.len - 1] += "`{last}"; }
+    lop |part, i| parts { to.append(i % 2 == 0 ? (style == "" ? part : paint(style, part)) : paint(style == "" ? "38;5;117" : "{style};38;5;117", part)); }
+    ret str(to);
+}
+// The same in lines of at most `n` columns, which end between words if they can.
+pub fun lines(s: str, n: int, style: str = ""): []str {
+    let to: []str;
+    lop |par| s.split("\n") {
+        let l = prose(plain(par), style);
+        // The colour that goes on in the next line.
+        let now = "";
+        lop {
+            // How much fits, and where the last word before that ends.
+            let col = 0;
+            let i = 0;
+            let code = now;
+            let gap = (0, "");
+            lop i < l.len {
+                if l[i] == 27 {
+                    let end = (l.find("m", i) ?? l.len - 1) + 1;
+                    code = l[i..end] == "\x1b[0m" ? "" : l[i..end];
+                    i = end;
+                    skp;
+                }
+                let c = Chr.at(l, i);
+                if col > 0 && col + Chr.width(c) > n { out; }
+                if col > 0 && c == ' ' { gap = (i, code); }
+                col += Chr.width(c);
+                i += Chr.size(c);
+            }
+            if i < l.len && l[i] != ' ' && gap.0 > 0 { (i, code) = gap; }
+            to.push("{now}{l[..i]}{code == "" ? "" : "\x1b[0m"}");
+            now = code;
+            lop i < l.len && l[i] == ' ' { i += 1; }
+            if i == l.len { out; }
+            l = l[i..];
+        }
+    }
+    ret to;
+}
+// Text from a program as something that every terminal shows in the same way: with
+// a sign for what cannot be seen or would move the cursor, and without what puts
+// several characters into one.
+pub fun plain(s: str): str {
+    if s.bytes().all(fun(c) => c >= ' ' && c < 127) { ret s; }
+    let to: []u8;
+    lop |c| s.chars() {
+        if c == '\t' { to.append("    "); }
+        // Tones of skin and signs between and behind emoji.
+        lf c == 0x200D || c >= 0xFE00 && c <= 0xFE0F || c >= 0x1F3FB && c <= 0x1F3FF { skp; }
+        lf c < ' ' || c >= 127 && c < 160 || c >= 0x200B && c <= 0x200F || c >= 0x2028 && c <= 0x202E || c >= 0x2060 && c <= 0x206F || c == 0xFEFF || c >= 0xD800 && c < 0xE000 || c > 0x10FFFF { Chr.put(to, 0xFFFD); }
+        el { Chr.put(to, c); }
+    }
     ret str(to);
 }
 

@@ -36,6 +36,7 @@ examples; this is the short reference.
 | `tru` `fls` | `bool` |
 | `nul` | A missing value |
 | `[1, 2]` | List |
+| `[a..b]` `[a..=b by k]` | List of what `lop \|i\| a..b` counts |
 | `[2]int{ 1, 2 }` | Array |
 | `{ "a": 1 }` | Map |
 | `(1, "a")` | Tuple |
@@ -115,7 +116,7 @@ At the top of a file, in any order:
 | :--- | :--- |
 | `add(o)` `sub(o)` `mul(o)` `div(o)` `rem(o)` | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; also when only `b` has it and `a` is a number |
 | `neg()` | `-a` |
-| `cmp(o): int` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0 |
+| `cmp(o): int` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0. Tuples and plain enums can do that without it |
 | `same(o): bool` | `==` and `!=` |
 | `show(): str` | Text: `"{a}"`, `str(a)` |
 | `next(): ?T` | `lop \|x\| a { }` |
@@ -148,7 +149,7 @@ the block is worked out before. A `fin` cannot leave itself with `ret`, nor a lo
 outside of it. After a failure it does not run.
 
 **Loops.** The parts of the head are evaluated once, before the first round,
-except for a condition.
+except for a condition and an optional, which are evaluated before every round.
 
 | | |
 | :--- | :--- |
@@ -159,6 +160,7 @@ except for a condition.
 | `lop \|i\| a..b by k { }` | In steps of `k`, which may be negative |
 | `lop \|x, i\| e { }` | Elements of a list or array, bytes of a text, and the index |
 | `lop \|k, v\| m { }` | Entries of a map, in the order in which the keys were added |
+| `lop \|x\| o { }` | `?T`: while it has a value, which is `x` |
 | `lop \|x\| s { }` | What `s.next()` gives, until that is `nul` |
 | `lop \|name, x\| s { }` | The fields of a struct: a round of its own for each, in which `x` has the type of the field and stands for it |
 
@@ -200,9 +202,11 @@ what they need.
 - **`==`** compares numbers, texts, `bool`s, plain enums and tuples by value,
   structs by identity unless they have a method `same`, and any `?T` with `nul`.
   An enum with fields can be compared with a variant that has none. Functions
-  cannot be compared, lists, arrays and maps only with `a.same(b)`. `<` and the
-  others work on numbers and texts; texts compare byte by byte. NaN is not equal
-  to anything.
+  cannot be compared, lists, arrays, maps and enums with fields only with
+  `a.same(b)`. NaN is not equal to anything.
+- **`< <= > >=`** compare numbers, texts byte by byte, plain enums by their
+  numbers, and tuples of such parts: the first part that differs decides. Both
+  sides have the same type, but for `int` and `num`.
 - **`a ?? b`** is the value of `a`, or `b` if `a` is `nul`. **`e!`** is the value of
   `e` and fails for `nul`.
 - **`e[i]`** counts from 0 and fails outside of the length; on a map it fails for a
@@ -212,8 +216,11 @@ what they need.
   without one. This works for declared functions and methods, not for functions
   as values. They are evaluated in the order of the parameters.
 - **`(e, e)`** makes a tuple, and `t.0` is its first part.
-- **`Name { x: e, e }`** makes a struct, with fields by name or in order. In the
-  head of `if`, `lop` and `jmp` it needs parentheses.
+- **`Name { e, x: e }`** makes a struct: fields in order, by name, or the first
+  ones in order and the others by name. In the head of `if`, `lop` and `jmp` it
+  needs parentheses.
+- **`[a..b]`**, **`[a..=b]`**, **`[a..b by k]`** make a new list of `int`s, or of
+  `num`s or `u8`s where such a list is wanted. An empty range gives an empty list.
 - **`Enum.Variant`**, **`Enum.Variant(e)`**; `.Variant` where the type is known.
   `Enum(n)` is the plain variant with the number `n` and fails if there is none.
 - **`int(e)`** takes `num`, `bool` and plain enums, and fails for a `num` that does
@@ -401,7 +408,8 @@ stmt      = ( "let" | "con" | "sta" ) name [ ":" type ] [ "=" expr ] ";"
           | "fin" ( block | expr [ assignop expr ] ";" )
           | [ label ":" ] "lop" [ "|" names [ "," names ] "|" ] [ head ] block
           | if | jmp | "mem" block | block | ";"
-head      = expr [ ( ".." | "..=" ) expr [ "by" expr ] ]
+head      = expr | range
+range     = expr ( ".." | "..=" ) expr [ "by" expr ]
 assignop  = "=" | "+=" | "-=" | "*=" | "/=" | "~/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 
 expr      = binary [ "?" expr ":" expr ]
@@ -412,7 +420,7 @@ postfix   = "." ( name | integer ) | "(" ( [ name ":" ] expr ) % "," ")" | "!"
           | "{" ( [ name ":" ] expr ) % "," "}" | "[" type % "," "]"
           | "[" expr "]" | "[" [ expr ] ".." [ expr ] "]"
 primary   = literal | name | "." name | "(" expr % "," ")" | block | if | jmp | "mem" block
-          | "[" expr % "," "]" | "[" expr "]" type "{" expr % "," "}"
+          | "[" expr % "," "]" | "[" range "]" | "[" expr "]" type "{" expr % "," "}"
           | "{" ( expr ":" expr ) % "," "}"
           | "fun" params [ ":" type ] ( block | "=>" expr )
           | "@" "(" string ")" | "@str" "(" string ")"

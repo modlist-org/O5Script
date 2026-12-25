@@ -6,6 +6,8 @@ con Diag = @("diag.o5s");
 
 ext "tsk.c";
 ext "sys.c";
+ext "sql.c";
+ext "con.c";
 ext "jit.c";
 ext fun j_abi(): int;
 ext fun j_known(name: str): int;
@@ -19,6 +21,7 @@ ext fun j_message(h: int): str;
 ext fun j_trace(h: int): []int;
 ext fun j_args(h: int, from: int);
 ext fun j_heap(h: int): int;
+ext fun j_byte(h: int, at: int): int;
 
 pub fun library(): {str: str} => {
     "std.core": @str("../std/core.o5s"),
@@ -29,6 +32,7 @@ pub fun library(): {str: str} => {
     "std.os": @str("../std/os.o5s"),
     "std.tim": @str("../std/tim.o5s"),
     "std.ter": @str("../std/ter.o5s"),
+    "std.tui": @str("../std/tui.o5s"),
     "std.arg": @str("../std/arg.o5s"),
     "std.log": @str("../std/log.o5s"),
     "std.net": @str("../std/net.o5s"),
@@ -37,8 +41,12 @@ pub fun library(): {str: str} => {
     "std.jsn": @str("../std/jsn.o5s"),
     "std.csv": @str("../std/csv.o5s"),
     "std.ini": @str("../std/ini.o5s"),
+    "std.tom": @str("../std/tom.o5s"),
+    "std.xml": @str("../std/xml.o5s"),
+    "std.sql": @str("../std/sql.o5s"),
     "std.enc": @str("../std/enc.o5s"),
     "std.bin": @str("../std/bin.o5s"),
+    "std.zip": @str("../std/zip.o5s"),
     "std.txt": @str("../std/txt.o5s"),
     "std.chr": @str("../std/chr.o5s"),
     "std.rex": @str("../std/rex.o5s"),
@@ -71,9 +79,10 @@ pub fun missing(p: Hir.Program): ?Hir.Fn {
     ret nul;
 }
 // The program as code in memory, or nul when the system does not let us.
-pub fun make(p: Hir.Program): ?Loaded {
+// `lines`: with `im.lines`.
+pub fun make(p: Hir.Program, lines: bool = fls): ?Loaded {
     Opt.run(p);
-    let im = Jit.emit(p, Jit.Opts { win: j_abi() == 2, tasks: p.tasks });
+    let im = Jit.emit(p, Jit.Opts { win: j_abi() == 2, tasks: p.tasks, lines: lines });
     let h = j_open(im.code.len + im.data.len, 0, im.slots.len);
     ret h != 0 && add(h, im, p) ? Loaded { h, im, p } : nul;
 }
@@ -132,5 +141,6 @@ pub fun can(): bool => j_abi() != 0;
 pub fun windows(): bool => j_abi() == 2;
 pub fun args(l: Loaded, from: int) { j_args(l.h, from); }
 pub fun heap(l: Loaded): int => j_heap(l.h);
+pub fun byte(l: Loaded, at: int): int => j_byte(l.h, at);
 // For the REPL: with room for as many globals as anyone will type.
 pub fun open(size: int): int => j_open(size, 0, 1 << 17);

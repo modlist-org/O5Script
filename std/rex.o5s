@@ -150,6 +150,7 @@ stu Reader {
                     let old = [slf.fold, slf.lines, slf.dot_all];
                     lop slf.here() != ')' && slf.here() != ':' {
                         jmp slf.here() {
+                            -1 => { ret slf.fail("a `(` is never closed"); }
                             'i' => { slf.fold = on; }
                             'm' => { slf.lines = on; }
                             's' => { slf.dot_all = on; }
@@ -281,6 +282,7 @@ enm Op { Char, Any, Class, Split, Go, Save, Start, End, LineStart, LineEnd, Word
 stu Step { op: Op, a: int, b: int }
 
 stu Maker {
+    // From here to `search` is how it works inside; the rest is for use.
     steps: []Step,
     classes: []Class,
     big: bool,
@@ -370,12 +372,15 @@ pub fun quote(s: str): str {
     ret str(to);
 }
 
+// A place that a pattern was found at.
 pub stu Match {
     // The whole text, and where in it each group starts and ends, or -1.
     from: str,
     at: []int,
+    // By name, which group it is; and how many there are with the whole.
     names: {str: int},
 
+    // At which bytes it starts, and before which it ends.
     start(): int => slf.at[0],
     end(): int => slf.at[1],
     text(): str => slf.from[slf.at[0]..slf.at[1]],
@@ -390,6 +395,7 @@ pub stu Match {
         lop |i| 1..slf.at.len ~/ 2 { to.push(slf.group(i)); }
         ret to;
     }
+    // What is in front of it, and what follows.
     before(): str => slf.from[..slf.at[0]],
     after(): str => slf.from[slf.at[1]..],
     show(): str => slf.text()
@@ -416,6 +422,7 @@ pub stu Regex {
     first: []bool,
     // It can only be at the start of the text.
     fixed: bool,
+    // What the search has to remember from one character to the next.
     now: Places,
     next: Places,
     round: int,
@@ -424,6 +431,7 @@ pub stu Regex {
 
     show(): str => slf.pattern,
 
+    // Prepares all this, once.
     start() {
         lop |p| [slf.now, slf.next] {
             p.seen.resize(slf.steps.len, 0);
@@ -534,7 +542,7 @@ pub stu Regex {
             let end = at >= s.len;
             let c = end ? -1 : s[at];
             let size = 1;
-            if c >= 0x80 { c = Chr.at(s, at); size = c == 0xFFFD && s[at] != 0xEF ? 1 : Chr.size(c); }
+            if c >= 0x80 { c = Chr.at(s, at); size = Chr.size_at(s, at); }
             slf.round += 1;
             next.l.clear();
             lop |i| now.l {
@@ -563,15 +571,16 @@ pub stu Regex {
         ret found;
     }
 
-    // Whether the pattern is somewhere in the text, and whether it is all of it.
+    // Whether the pattern is somewhere in the text, and whether it is all of
+    // it.
     has(text: str): bool => slf.search(text, 0, fls, 0) != nul,
     fits(text: str): bool => slf.search(text, 0, tru, 0) != nul,
-    // The first place, from byte `from` on.
+    // The first place, from byte `from` on, or nul.
     find(text: str, from: int = 0): ?Match {
         let at = slf.search(text, from, fls, slf.groups * 2) ?? ret nul;
         ret Match { text, at, slf.names };
     }
-    // The match when the pattern is all of the text.
+    // The match when the pattern is all of the text, or nul.
     match(text: str): ?Match {
         let at = slf.search(text, 0, tru, slf.groups * 2) ?? ret nul;
         ret Match { text, at, slf.names };
@@ -587,6 +596,7 @@ pub stu Regex {
         }
         ret to;
     }
+    // How many that are.
     count(text: str): int => slf.all(text).len,
     // What is between the places.
     split(text: str): []str {

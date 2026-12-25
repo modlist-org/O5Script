@@ -1,20 +1,37 @@
 # Command line
 
-[Index](README.md) · Previous: [Standard library](standard-library.md) · Next: [Embedding](embedding.md)
+[Index](README.md) · Previous: [Standard library](standard-library.md) · Next: [Packages](packages.md)
 
 `o5s` is one executable with the compiler, the standard library and the runtime in
 it. `o5s help <command>` shows what is on this page.
+
+## A program in a directory
+
+```sh
+o5s new game      # or o5s init, for the directory you are in
+cd game
+o5s run           # o5s r
+o5s test          # o5s t
+o5s build         # o5s b, makes bin/game
+```
+
+`run`, `build` and `bench` without a file take the `main.o5s` of this directory,
+or of the closest one above that has one. There is nothing to configure.
+`o5s c` is short for `o5s check`.
 
 ## Commands
 
 Where a command takes `[files]`, a directory stands for every `.o5s` file below
 it, and nothing at all for the current directory. What is hidden is left out, and
-so are `node_modules`, `bin` and `obj`.
+so are `node_modules`, `bin` and `obj`; links to directories are not followed.
+Behind `--` everything is a file, also a name that starts with `-`. Only for `run`
+it belongs to the program.
 
 ### run
 
 ```text
-o5s run <file> [args]        or just: o5s <file> [args]
+o5s run [file] [args]        or just: o5s <file> [args]
+o5s run -- [args]
 ```
 
 Compiles the program to machine code in memory and runs it. What follows the file
@@ -24,8 +41,10 @@ from the standard input; `o5s check -` does the same.
 
 | Flag | |
 | :--- | :--- |
-| `-w`, `--watch` | Runs it again whenever one of its source files changes |
+| `-w`, `--watch` | Runs it again whenever one of its files changes, also those from `@str` and `ext`. Ctrl-c ends both |
 | `-t`, `--time` | Shows how long checking, compiling and running took, each one where it was on the way |
+| `-p`, `--profile` | Shows which functions and lines took the time |
+| `--stacks <file>` | The same as a file with one line for each chain of calls, as programs for flame graphs read it |
 | `--native` | Goes through the C compiler: slower to start, faster to run |
 
 Programs that bring C files with `ext "file.c";` always take the way of
@@ -34,14 +53,31 @@ Programs that bring C files with `ext "file.c";` always take the way of
 As many tasks compute at the same time as there are processors. The variable
 `O5S_THREADS` sets another number, for every program with tasks.
 
+`--profile` looks every millisecond where the program is, in all of its tasks. The
+table comes when the program ends, also after a failure or ctrl-c:
+
+```text
+profile: 819ms of computing, 822ms in all
+  self           total
+  100%  819ms    100%  819ms  turn  busy.o5s:2
+    0%           100%  819ms  main
+    0%            81%  663ms  most  busy.o5s:3
+    0%            19%  156ms  less  busy.o5s:4
+```
+
+`self` is the time in the function itself, `total` also that in everything it calls.
+Waiting does not count. This works on Linux with x86-64, and without `--native`.
+
 ### build
 
 ```text
-o5s build <file>
+o5s build [file]
 ```
 
-Makes an executable with the C compiler `cc`, or the one in `--cc` or the
-variable `CC`.
+Makes an executable with the C compiler `cc` (on Windows `gcc`), or the one in `--cc` or the
+variable `CC`. It lies beside the file. Without a file it is called like the
+directory of the program and goes to `bin/` there. The place of a file that
+belongs to the program is refused.
 
 | Flag | |
 | :--- | :--- |
@@ -49,13 +85,15 @@ variable `CC`.
 | `--emit c` | Stops at the C code |
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script) |
 | `--cc <command>` | The C compiler, with flags if you like |
-| `--debug` | No optimization, with symbols for a debugger |
+| `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
 
 `zig cc` can build for other systems:
 
 ```sh
 o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
 ```
+
+With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
 
 ### test
 
@@ -65,12 +103,14 @@ o5s test [files]
 
 Runs the `tst` blocks of the files. The exit code is 1 when one fails. On a
 terminal several files get one line each, and only failed tests are named; one
-file by itself, or a pipe, shows every test.
+file by itself, or a pipe, shows every test. A test that ends the program, as with
+`Io.exit`, counts as failed, and nothing after it runs.
 
 | Flag | |
 | :--- | :--- |
 | `-f`, `--filter <text>` | Only tests with this in their name |
-| `-w`, `--watch` | Again after every change |
+| `-c`, `--cover` | Shows how much of each file ran, and which lines did not. Not with `--native` |
+| `-w`, `--watch` | Again after every change, and when there is a new file |
 | `--native` | Goes through the C compiler, and shows the same |
 
 ### check
@@ -85,6 +125,50 @@ Finds mistakes without running anything.
 | :--- | :--- |
 | `-w`, `--watch` | Again after every change |
 | `--json` | One JSON object per message, for editors: `kind`, `file`, `line`, `column`, `offset` and `message`; `related` is another place that has to do with it, with the same fields |
+
+### doc
+
+```text
+o5s doc [names]
+o5s doc --md <file>
+```
+
+Shows what modules offer, taken from their source: the heads of everything that is
+`pub`, and the comments above them.
+
+| | |
+| :--- | :--- |
+| `o5s doc` | All modules in a line each, those of the program here first |
+| `o5s doc std.fs` | A module of the standard library |
+| `o5s doc shapes.o5s` | A file of yours; `-` is the standard input |
+| `o5s doc std.fs.read`, `o5s doc str.split` | One function, type, field or value |
+| `o5s doc split` | Everything with that name, in the library and in the program here |
+| `o5s doc jmp` | What a keyword does, with an example |
+
+What is longer than the screen goes through the program in the variable `PAGER`, or
+through `less`. `--md` writes Markdown for one file or module instead:
+`o5s doc --md shapes.o5s > shapes.md`.
+
+It reads comments like this:
+
+```o5s
+// Areas of simple shapes. The first comment of a file is about all of it.
+
+// ---- Flat ones ----
+
+// The area of a rectangle. A comment belongs to what is right below it, and also
+// to single lines that follow without a gap.
+pub fun area(w: num, h: num): num => w * h;
+
+pub stu Box {
+    w: num, // or behind a field
+    h: num,
+}
+```
+
+A line like the third one starts a section. What is further to the right than the
+rest of a comment is code, `- ` begins the entry of a list, and `code` can stand
+between backquotes.
 
 ### fmt
 
@@ -102,10 +186,15 @@ and writes the result to the standard output.
 | :--- | :--- |
 | `--check` | Changes nothing, only names the files that would change. The exit code is 1 if there are any |
 
+### lsp
+
+`o5s lsp` is for editors: a language server that talks over the standard input and
+output. [Editors](editors.md) tells what it can do and how to start it.
+
 ### bench
 
 ```text
-o5s bench <files>
+o5s bench [files]
 ```
 
 Runs one program or several, each both ways, and shows the time of whole
@@ -129,11 +218,23 @@ stay. Input goes on over several lines while a bracket is open.
 Tab completes names, and the arrow keys go through earlier lines. They are kept
 in `~/.o5s_history`.
 
-### new, doctor, completions
+### add, remove, fetch, update
 
 | | |
 | :--- | :--- |
-| `o5s new <name>` | A directory with a first program and a test |
+| `o5s add <url>[@version]` | Brings in a package from a git repository, or a directory as it is |
+| `o5s remove <name>` | Takes it out |
+| `o5s fetch` | Gets the packages that `o5s.lock` names |
+| `o5s update [name]` | Takes the newest versions that do not break anything |
+
+[Packages](packages.md) tells the rest.
+
+### new, init, doctor, completions
+
+| | |
+| :--- | :--- |
+| `o5s new <name>` | A directory with a first program and a test. The name can be a path |
+| `o5s init` | The same in this directory. A `.gitignore` that is there gets a line for `bin/` |
 | `o5s doctor` | What works on this machine |
 | `o5s completions <shell>` | Completions for bash, zsh or fish: commands, their flags and files |
 
@@ -143,7 +244,7 @@ in `~/.o5s_history`.
 | :--- | :--- |
 | `-h`, `--help` | Help, also for one command |
 | `-V`, `--version` | |
-| `--color <when>` | `auto`, `always` or `never`. `auto` looks for a terminal and at `NO_COLOR` |
+| `--color <when>` | `auto`, `always` or `never`. `auto` looks for a terminal, and at `NO_COLOR` and `CLICOLOR_FORCE`, of which the first one wins |
 
 ## Messages
 
@@ -164,7 +265,8 @@ it does not fit:
 ```
 
 A program that fails while running shows the same for every call on the way there,
-from the inside out.
+from the inside out. Of a line that is too long there is the part around the mark,
+and `�` stands for what a terminal cannot show.
 
 Pipes and files get one line for each mistake that every editor can read, with the
 source below it. The other place follows as a `note`:
@@ -187,5 +289,6 @@ shapes.o5s:2:10: note: `w` of `area` has the type `num`
 | :--- | :--- |
 | 0 | Everything went well |
 | 1 | A mistake in the source, a failed test, a program or a task that failed, or something to do for `fmt --check` |
-| 2 | `o5s` could not do what the command line says |
-| other | What the program gave to `Io.exit(code)` |
+| 2 | `o5s` could not do what the command line says: a file is missing, the C compiler fails, or no test fits `--filter` |
+| 130 | Someone stopped it with ctrl-c |
+| other | What the program gave to `Io.exit(code)`, or 128 and the number of the signal that ended it |

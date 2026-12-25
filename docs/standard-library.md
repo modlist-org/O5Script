@@ -16,10 +16,11 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 | | |
 | :--- | :--- |
 | Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.tim`](#stdtim) |
-| Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.log`](#stdlog) |
+| Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.tui`](#stdtui) [`std.log`](#stdlog) |
 | Tasks | [`std.tsk`](#stdtsk) |
 | Network | [`std.net`](#stdnet) [`std.web`](#stdweb) [`std.url`](#stdurl) |
-| Data formats | [`std.jsn`](#stdjsn) [`std.csv`](#stdcsv) [`std.ini`](#stdini) [`std.enc`](#stdenc) [`std.bin`](#stdbin) |
+| Data formats | [`std.jsn`](#stdjsn) [`std.tom`](#stdtom) [`std.xml`](#stdxml) [`std.csv`](#stdcsv) [`std.ini`](#stdini) [`std.enc`](#stdenc) [`std.bin`](#stdbin) [`std.zip`](#stdzip) |
+| Databases | [`std.sql`](#stdsql) |
 | Text | [`std.txt`](#stdtxt) [`std.chr`](#stdchr) [`std.rex`](#stdrex) [`std.ver`](#stdver) |
 | Collections | [`std.col`](#stdcol) |
 | Numbers | [`std.mat`](#stdmat) [`std.big`](#stdbig) [`std.vec`](#stdvec) [`std.bit`](#stdbit) [`std.rng`](#stdrng) [`std.nos`](#stdnos) [`std.hsh`](#stdhsh) |
@@ -170,6 +171,7 @@ be 2
 | `x.min(y)` `x.max(y)` `x.clamp(lo, hi)` | |
 | `x.mod(n)` | The remainder that is never negative: `(-1).mod(7)` is 6 |
 | `x.pow(n)` `x.in(base)` | Of an `int`: `255.in(16)` is `ff` |
+| `c.char()` | The character with the number `c` as text: `'a'.char()` is `a` |
 | `x.is_nan()` `x.is_finite()` `x.near(y, off = 1e-9)` | Of a `num` |
 
 ## Optionals
@@ -233,10 +235,10 @@ Files and directories.
 | `exists` `is_file` `is_dir` | `bool` |
 | `size(path)` | `?int` |
 | `list(path)`, `walk(path)` | The names in a directory; the paths of all files below it. Sorted |
-| `glob("src/**/*.c")` | The paths that fit a pattern |
+| `glob("src/**/*.c")` | The paths that fit a pattern. Names that start with a dot only fit one that says so |
 | `make_dir(path)` | With those around it |
 | `remove(path)`, `remove_all(path)` | |
-| `copy(from, to)`, `copy_all(from, to)`, `rename(from, to)` | |
+| `copy(from, to)`, `copy_all(from, to)`, `rename(from, to)` | `copy_all` takes a whole directory; links in it stay links |
 | `link(to, path)`, `chmod(path, "755")` | |
 | `full(path)`, `cwd()`, `cd(path)` | |
 | `temp()`, `temp_dir(name)` | Where files belong that nobody needs for long; a new directory there |
@@ -359,11 +361,98 @@ The terminal.
 | `rgb(r, g, b, s)`, `back(r, g, b, s)` | Any colour, for the text or behind it |
 | `plain(s)` | Without all that |
 | `is_tty()`, `has_colors()`, `colors(yes)` | Colours are off without a terminal and with `NO_COLOR` |
+| `is_tty_in()`, `is_tty_err()` | The same as `is_tty()` for the input and the error output |
 | `size()` | `cols` and `rows` |
 | `Clear` `ClearLine` `Hide` `Show` `Enter` `Leave` `move(x, y)` `up(n)` | To be printed with `Io.put` |
 | `bar(part)`, `progress(done, all, what)` | |
-| `raw(yes)`, `key(seconds)` | Single keys as `?str`: `a`, `enter`, `up`, `ctrl_c` |
+| `raw(yes)`, `key(seconds)` | Single keys as `?str`: `a`, `한`, `enter`, `up`, `f1`, `ctrl_c`, `alt_x`; `unknown` for those without a name |
+| `Mouse`, `NoMouse`, `mouse()` | To be printed: clicks and the wheel come as the keys `click`, `right_click`, `wheel_up` and `wheel_down`, or no more; where that was |
 | `yes(question, usual)` | Asks until the answer is yes or no |
+
+## std.tui
+
+Programs that fill the terminal. Each round of the loop draws the whole picture,
+and only what differs from the last one is written. So there is nothing to keep
+up to date but the data of the program.
+
+```text
+con Io = @("std.io");
+con Tui = @("std.tui");
+
+let files = ["a.txt", "b.txt", "한글.txt"];
+let at = 0;
+let s = Tui.open() ?? panic("this needs a terminal");
+fin s.close();
+lop |key| s {
+    jmp key {
+        "up" => { at = (at - 1).max(0); }
+        "down" => { at = (at + 1).min(files.len - 1); }
+        "q" => { out; }
+        _ => {}
+    }
+    let parts = s.area().rows([0, 1]);
+    parts[0].box("Files").list(files, at);
+    parts[1].put(1, 0, "q ends", Tui.Gray);
+}
+```
+
+| | |
+| :--- | :--- |
+| `open(every = nul, mouse = fls)` | `?Screen`, `nul` without a terminal. `every` is the time between two rounds in seconds; without it only keys start one |
+| `lop \|key\| s { }` | The key as `Ter.key` names it, `""` in the first round and when it is time for the next, `resize` when the window has another size. Ends with ctrl-c |
+| `s.close()` | Gives the terminal back. The end of the program does so too, also when it fails or is stopped |
+| `s.pause(f)` | Gives it back while `f` runs, for an editor or a shell |
+| `s.w`, `s.h`, `s.every` | `every` can change while it runs |
+| `s.area()` | All of the screen as an `Area` |
+
+An `Area` is a rectangle. Places in it count from 0, and nothing gets out of it.
+
+| Of an `Area` | |
+| :--- | :--- |
+| `a.rows(sizes)`, `a.cols(sizes)` | Areas below each other and side by side. Sizes from 1 on are lines or columns, those below are a share of all, and those with 0 get what is left: `[1, 0.3, 0]` |
+| `a.part(x, y, w, h)`, `a.middle(w, h)` | |
+| `a.box(title, look)` | A frame; gives the area inside |
+| `a.fill(look)` | Clears it, for something on top of others |
+| `a.put(x, y, text, look)` | One line; gives the column behind it |
+| `a.text(text, look, from = 0)` | As many lines as it takes, from line `from` on; gives their number |
+| `a.list(items, at = -1, mark)` | One on each line, with number `at` marked and in sight; gives the number of the first one shown |
+| `a.table(names, sizes, rows, at = -1, mark)` | The same with columns |
+| `a.meter(part, colors)` | A bar from 0 to 1 |
+| `a.graph(values, most = 1, colors)` | The last values, two in each column; one line high or many |
+| `a.input(i, look)` | A line that is being typed: `let i = Tui.Input {};`, `i.key(key)`, `i.text` |
+| `a.cursor(x, y)`, `a.mouse()` | Shows the cursor there; `?(int, int)`, where the last click was |
+
+A look is a number: `Tui.Bold | Tui.Red | Tui.on(Tui.Blue)`. There are `Black` `Red`
+`Green` `Yellow` `Blue` `Magenta` `Cyan` `White` `Gray`, any other colour as
+`rgb(0xFF8800)`, `on(color)` for the one behind the text, and `Bold` `Dim` `Italic`
+`Under` `Invert`. `blend(colors, part)` is a colour between others, which are plain
+numbers like those of `Tui.Heat`. Texts may also have the colours of `std.ter` in
+them. Without `has_colors()` only the styles are left.
+
+`screen(w, h)` is a screen without a terminal, for tests: `s.row(y)` is the text of
+a line, `s.look(x, y)` the look at a place, and `s.frame()` what would be written.
+
+```o5s
+con Tui = @("std.tui");
+let s = Tui.screen(24, 4);
+let parts = s.area().cols([12, 0]);
+parts[0].box("파일").list(["a.txt", "한글.txt"], 1);
+parts[1].box().text("Words go to the next line.");
+lop |y| s.h { Io.out(s.row(y)); }
+```
+
+```text
+╭─ 파일 ───╮╭──────────╮
+│a.txt     ││Words go  │
+│한글.txt  ││to the    │
+╰──────────╯╰──────────╯
+```
+
+What takes long belongs into a task that sends it through a channel. The loop asks
+in each round with `chan.within(0)`, which does not wait. A program that runs for
+hours puts the body of its loop into `mem { }`.
+[monitor.o5s](../examples/monitor.o5s) does both, and
+[snake.o5s](../examples/snake.o5s) is a game.
 
 ## std.log
 
@@ -433,7 +522,7 @@ only the task that does it.
 | `listen(host, port)` | `?Server`; with the host `localhost` only this machine can call, with `""` everyone. Port 0 is any free one, see `s.port` |
 | `s.accept()`, `s.close()` | `?Conn` |
 | `c.read()`, `c.line()`, `c.take(n)`, `c.all()` | What has arrived; a line; `n` bytes; everything up to the end. `nul` at the end |
-| `c.write(text)` | `bool` |
+| `c.write(text)` | `bool`. Several tasks may write: each text arrives in one piece |
 | `c.limit(seconds)` | How long reading and writing may wait |
 | `c.done()`, `c.close()` | Nothing more to write; the end |
 | `c.peer()` | The address of the other side |
@@ -454,21 +543,57 @@ c.write("hello\n");
 Io.out(c.line()!); // => you said: hello
 ```
 
+Encrypted (TLS), where nobody in between can read or change anything:
+
+| | |
+| :--- | :--- |
+| `tls(host, port, seconds = 30, trust = "")` | A `dial` where the other side has proven to be `host` |
+| `c.encrypt(host, seconds = 30, trust = "")` | The same for a connection that began in the open |
+| `cert(file, key = "")` | `?Cert`: who a server is, from files in the PEM format. Without `key` both are in the first one |
+| `c.encrypt_as(cert, seconds = 30)` | For the side that was called |
+| `can_encrypt()` | Whether there is OpenSSL |
+
+The proof is a certificate that the system trusts, or, when `trust` names a file,
+one that those in the file vouch for. Without it there is no connection, and
+nothing that switches this off; for a server of your own, give its certificate as
+`trust`. The library is OpenSSL, 1.1.1 or newer, which nearly every Linux has. A
+program looks for it when it encrypts for the first time, so all others do without.
+On Windows this part is not there yet.
+
+A server calls `encrypt_as` in the task of the visitor, so that one who takes his
+time holds up nobody:
+
+```o5s
+con Net = @("std.net");
+fun visit(c: Net.Conn, me: Net.Cert) {
+    if !c.encrypt_as(me, 10) { ret; }
+    c.write("you said: {c.line() ?? ""}\n");
+    c.close();
+}
+let me = Net.cert("site.pem", "site.key");
+if me == nul { Io.out(Net.why().has("site.pem") || !Net.can_encrypt()); } // => tru
+```
+
 ## std.web
 
 | Asking | |
 | :--- | :--- |
 | `get(url, headers = {}, seconds = 30)` | `?Reply` with `status`, `headers`, `body`, `cookies` and `ok()` |
 | `post(url, body, type, headers = {}, seconds = 30)` | |
-| `send(Request { ... })` | Any `method`, with `most` bytes and `jumps` to other addresses |
+| `send(Request { ... })` | Any `method`, with `most` bytes, `jumps` to other addresses, and `trust` as in [`std.net`](#stdnet) |
 
-A 404 is a reply too; `nul` means that none came. For `https://` the program
-`curl` does the work, which every current system has.
+A 404 is a reply too; `nul` means that none came. `https://` needs OpenSSL. Where
+that is missing, as on Windows, the program `curl` does the work, and also where
+the environment names a proxy for it (`https_proxy` or `all_proxy`, with `no_proxy`
+for what goes past it). `http://` never takes a proxy. Pages come packed with gzip
+where the server can do that, and `body` is what was in them; whoever asks with an
+`accept-encoding` of their own gets the answer as it is.
 
 | Answering | |
 | :--- | :--- |
 | `serve(host, port, f)` | Calls `f(request)` for each request, for ever |
 | `listen(host, port)` | `?Server` with `port`, `run(f)` and `close()` |
+| `serve(host, port, f, cert, key)` `listen(host, port, cert, key)` | The same for `https://`, with the files of a [certificate](#stdnet) |
 | `r.path()` `r.query()` `r.form()` `r.cookies()` | Of a request, next to `method`, `url`, `headers`, `body` and `peer` |
 | `text(s)` `page(html)` `json(x)` `typed(type, body)` | Replies; the last argument can be a `status` |
 | `file(dir, path)` | A file of a directory; nothing outside of it can be reached |
@@ -496,11 +621,49 @@ Io.out(Web.get("{at}/none")!.status); // => 404
 running.stop();
 ```
 
+For `https://` on your own machine, make a certificate and name it as `trust`:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout site.key -out site.pem
+```
+
+A server reads its certificate at the start, so start it again after a new one.
+
+| Web sockets | |
+| :--- | :--- |
+| `upgrade(request, f, origins = [])` | The reply that makes the connection a `Socket` and calls `f` with it |
+| `socket(url, headers = {}, seconds = 30, trust = "")` | `?Socket`, for `ws://` and `wss://` |
+| `s.send(text)`, `s.send(bytes, tru)` | `bool`. Other tasks may send too |
+| `s.next()`, `lop \|m\| s { }` | The next message, `nul` at the end. `s.binary` tells whether it was bytes. Only one task can receive |
+| `s.close(code = 1000, reason = "")` | From any task; `s.code` and `s.reason` tell how it ended |
+| `s.most`, `s.quiet` | The largest message; after how many quiet seconds it asks whether the other side is still there |
+
+```o5s
+con Web = @("std.web");
+let server = Web.listen("localhost", 0) ?? panic(Web.why());
+let running = asy server.run(fun(r) => Web.upgrade(r, fun(s) {
+    lop { mem { s.send("you said: {s.next() ?? out}"); } }
+}));
+let s = Web.socket("ws://localhost:{server.port}/") ?? panic(Web.why());
+s.send("hello");
+Io.out(s.next()!); // => you said: hello
+s.close();
+running.stop();
+```
+
+A socket may live for days, so what it receives needs `mem` around it, as above.
+Browsers let any page call any server. `upgrade` therefore refuses pages from
+elsewhere; `origins` names those that may, like `"https://example.com"`, and
+`["*"]` is all. To send to everyone, keep the sockets in a `Tsk.cell`. A web socket
+never takes a proxy.
+
 ## std.url
 
 `parse(text)` gives a `?Url` with `scheme`, `user`, `host`, `port`, `path`,
-`query` and `hash`; `"{url}"` puts it together again. `join(base, link)` says
-where a link leads. `query(map)` and `read_query(text)` are for `a=1&b=2` alone.
+`query` and `hash`; `"{url}"` puts it together again. `query` is a map: of a name
+that comes twice it has the last value. `join(base, link)` says where a link leads.
+`query(map)` and `read_query(text)` are for `a=1&b=2` alone.
 
 ## std.jsn
 
@@ -526,6 +689,88 @@ Io.out("{bad} {Jsn.why()}"); // => nul `name`: expected a text, but found 5
 
 A type can say itself how it is written and read, with `put_json` and `get_json`.
 
+## std.tom
+
+TOML 1.0, the format of many configuration files. It works like `std.jsn`.
+
+| | |
+| :--- | :--- |
+| `read(text)` | `?T`, straight into structs, lists, maps, enums and optionals |
+| `parse(text)` | `?Toml`, whatever is in it |
+| `why()` | What was wrong, and where |
+| `text(x)` | A struct, a map or a `Toml` as TOML. A field that is `nul` is left out |
+| `t.get(name)` `t.at(i)` `t.path("servers.0.name")` | `?Toml` |
+| `t.str()` `t.int()` `t.num()` `t.bool()` `t.when()` `t.list()` `t.map()` | The value, or `nul` when it is something else |
+
+```o5s
+con Tom = @("std.tom");
+stu Server { host: str = "localhost", port: int = 80 }
+stu Config { title: str, servers: []Server }
+let c: ?Config = Tom.read(`
+title = "Home"
+[[servers]]
+port = 8080
+[[servers]]
+host = "example.org"
+`);
+Io.out(c!.servers[1]); // => Server { host: example.org, port: 80 }
+Io.out(Tom.parse("day = 2026-12-25")!.get("day")!.when()!.date.year); // => 2026
+c = Tom.read("title = \"Home\"\ntitle = 5");
+Io.out(Tom.why()); // => line 2, column 1: `title` is there already
+c = Tom.read("title = 5");
+Io.out(Tom.why()); // => `title`: expected a text, but found 5
+```
+
+A date can go into a `Tim.Date`; without a zone it is UTC there. A `Tom.When` also
+remembers in its `kind` what was written: `Full` with a zone, `Local` without,
+only the `Day` or only the `Time`. Comments are lost when a file is read and written
+again. A type can say itself how it is written and read, with `to_toml` and
+`get_toml`.
+
+## std.xml
+
+Feeds, SVG, configuration files and other XML as a small tree. A `Tag` has a
+`name`, a map `attrs` and a list `kids`, each of them a `.Tag(t)` or a `.Text(s)`.
+
+| | |
+| :--- | :--- |
+| `parse(text)` | `?Tag`, the outermost element |
+| `why()` | What was wrong, and where |
+| `text(tag)`, `pretty(tag)` | As XML: exactly as it is, or with a line for each element |
+| `t.child("channel/title")` | `?Tag`, the first one there; `*` is any name |
+| `t.all("channel/item")` | `[]Tag`, every one there |
+| `t.deep("path")` | `[]Tag`, those with this name at any depth |
+| `t.attr(name)` | `?str` |
+| `t.text()` | All text in it, also from the elements in it |
+| `is_name(s)` | Whether an element can be called so. Writing one that cannot stops the program |
+
+```o5s
+con Xml = @("std.xml");
+let feed = Xml.parse(`<rss><channel>
+  <item id="1"><title>Bread &amp; butter</title></item>
+  <item id="2"><title>Tea</title></item>
+</channel></rss>`) ?? panic(Xml.why());
+lop |item| feed.all("channel/item") {
+    Io.out("{item.attr("id")!}: {item.child("title")!.text()}");
+}
+let svg = Xml.Tag { "svg", { "width": "9" } };
+svg.kids.push(.Tag(Xml.Tag { "text", {}, [.Text("a < b")] }));
+Io.out(svg);
+if Xml.parse("<a>\n<b></a>") == nul { Io.out(Xml.why()); }
+```
+
+```text
+1: Bread & butter
+2: Tea
+<svg width="9"><text>a &lt; b</text></svg>
+line 2, column 4: `</a>` does not close `<b>` from line 2, column 1
+```
+
+Only UTF-8 can be read. Names keep the part before their colon, as in
+`media:thumbnail`. Comments and instructions like `<?php ?>` are left out, and CDATA
+is plain text. A DOCTYPE is skipped: nothing is loaded or expanded, and an entity
+from there is a mistake where it is used.
+
 ## std.csv
 
 `parse(text, by = ',')` gives rows of cells and `text(rows)` writes them.
@@ -536,6 +781,102 @@ A type can say itself how it is written and read, with `put_json` and `get_json`
 
 `parse(text)` gives the sections by their names, each a map; `text(sections)`
 writes them. `fill(struct, section)` puts the values into fields.
+
+## std.sql
+
+SQLite databases, through the library that the system has. Windows from 10 on and
+macOS bring it along, and so does nearly every Linux; without it `open` gives `nul`
+and `why()` says so.
+
+```o5s
+con Sql = @("std.sql");
+stu User { id: int, name: str, age: ?int }
+
+let db = Sql.memory() ?? panic(Sql.why()); // or Sql.open("app.db")
+db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER)");
+db.run("INSERT INTO users (name, age) VALUES (?, ?)", ("Ada", 36));
+db.run("INSERT INTO users (name) VALUES (?)", "Alan");
+Io.out(Sql.last_id()); // => 2
+
+let users: []User = db.all("SELECT * FROM users ORDER BY name") ?? panic(Sql.why());
+Io.out(users[0]); // => User { id: 1, name: Ada, age: 36 }
+let old: ?str = db.one("SELECT name FROM users WHERE age > ?", 30);
+Io.out(old!); // => Ada
+
+let ok = db.atomic(fun() => db.run("DELETE FROM users") && db.run("INSERT INTO user VALUES (1)"));
+Io.out("{ok}, {Sql.why()}"); // => fls, no such table: user
+let rows: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users");
+lop |(id, name)| rows { Io.put("{id} {name}; "); }
+Io.out("all still there"); // => 1 Ada; 2 Alan; all still there
+db.close();
+```
+
+| | |
+| :--- | :--- |
+| `open(path, read_only = fls, seconds = 5)` | `?Db`. Makes the file if there is none, unless it is `read_only`. Statements wait so many seconds when others have locked it |
+| `memory()` | `?Db` without a file, gone when it is closed |
+| `db.run(sql, values)` | `bool`. For what changes something; without values also several statements with `;` between |
+| `db.all(sql, values)` | `?[]T`, all rows of a query; `nul` when it fails |
+| `db.one(sql, values)` | `?T`, the first row; `nul` when there is none too |
+| `db.each(sql, values)` | `Rows[T]`, one row after the other, for `lop` |
+| `db.atomic(f)` | Runs `f` as one transaction: all of it counts, or nothing |
+| `db.close()` | `bool`. A second time does nothing |
+| `last_id()`, `changes()` | The number of the row that the last `INSERT` of this task added; how many rows its last `run` changed |
+| `trust(text)` | SQL that the program has put together |
+| `why()` | |
+
+**Values** go behind the SQL, one alone, several as a tuple, and each `?` takes the
+next one. A struct gives its fields in their order to `?`, or by their names to
+`:name`. They are never part of the SQL, where a name with a quote in it could turn
+into a command. That is why the SQL has to be a constant: a text that was put
+together while the program runs stops it.
+
+```o5s
+con Sql = @("std.sql");
+let db = Sql.memory()!;
+let name = "x' OR 'x' = 'x";
+let n: ?int = db.one("SELECT ? = 'x'", name);
+Io.out(n!); // => 0
+db.run("SELECT '{name}' = 'x'"); // error: this SQL was put together while the program runs
+```
+
+Where a table or a column only gets its name while running, `Sql.trust("SELECT *
+FROM {table}")` allows it; nothing from outside may be in there. A list needs no
+such thing: `WHERE id IN (SELECT value FROM json_each(?))` takes `Jsn.text(ids)`.
+
+**Rows** become the type that is wanted. A struct gets the columns with the names of
+its fields and needs one for each; other columns are left out. A tuple takes all
+columns in their order, a map such as `{str: Sql.Value}` takes them by name, and any
+other type takes the only one.
+
+| SQLite | O5Script |
+| :--- | :--- |
+| `INTEGER` | `int`; `num` up to 2^53; `bool` for 0 and 1 |
+| `REAL` | `num`; `int` when it is whole |
+| `TEXT` | `str`; a plain enum by the text of its variant |
+| `BLOB` | `[]u8` |
+| `NULL` | `nul` of any `?T` |
+| All of them | `Sql.Value`: `Null`, `Int(v)`, `Num(v)`, `Str(v)`, `Bytes(v)` |
+
+What does not fit is a failure, and `why()` names the column, the row and what was
+there. After a loop over `Rows`, `rows.bad` is `""` if it came to the end. Whoever
+leaves such a loop early calls `rows.close()`, or other programs cannot change the
+database. For very many rows, `lop { mem { let r = rows.next() ?? out; ... } }` keeps
+the memory small.
+
+**Transactions.** The function for `atomic` gives a `bool` or an optional: with `fls`
+or `nul` everything is as before, and so it is when the task fails in there. One
+`atomic` inside of another goes back alone. Many `run`s in one are also much faster
+than each by itself, which waits for the disk every time.
+
+**Tasks** can all use one `Db`. They take turns with each statement and with each
+transaction, and whoever waits, also for another program, leaves its thread to the
+others. With a database of its own for each task, several can read at once, and after
+`db.run("PRAGMA journal_mode = WAL")` also while one writes. What a task has opened
+is closed at its end.
+
+A statement that was used stays ready for the next time, and rules between tables
+(`REFERENCES`) are checked, which SQLite only does when asked to.
 
 ## std.enc
 
@@ -553,6 +894,55 @@ Numbers and texts as bytes, for files and other programs. `writer()` has `u8`,
 bytes, `raw`, `text`, `align` and `done()`; `reader(s)` has the same to read, and
 `ok`, which is `fls` once something was missing. With `big = tru` the highest byte
 comes first.
+
+## std.zip
+
+Compression, and archives of files.
+
+| | |
+| :--- | :--- |
+| `gzip(s)`, `gunzip(s)` | For files and the web. What is in several that were put together comes out as one |
+| `zlib(s)`, `unzlib(s)` | What PNG, PDF and git have inside |
+| `deflate(s)`, `inflate(s)` | The same without a checksum |
+| `pack(from, to)` | `bool`; a directory as a `.zip`, `.tar`, `.tar.gz` or `.tgz` |
+| `unpack(from, to)` | `bool`; an archive into a directory, whichever kind it is |
+| `open(path)`, `parse(bytes)` | `?Archive`, to look into it |
+
+| `Archive` | |
+| :--- | :--- |
+| `a.list` | Every `Entry`, with `name`, `kind`, `size`, `time`, `mode` and `link` |
+| `a.get(name)`, `a.read(name)`, `e.read()` | `?Entry`; `?str`, the contents |
+| `a.add(name, text)` | One more file, and an empty directory if the name ends with `/`; `time` and `mode` can follow |
+| `a.add_all(path, name = "")` | `bool`; a file or directory from the disk, below `name` |
+| `a.save(path)`, `a.unpack(dir)` | `bool` |
+| `a.zip()`, `a.tar()` | `?str`, the bytes of the file |
+
+```o5s
+con Zip = @("std.zip");
+let page = "<li>one</li>".times(1000);
+let small = Zip.gzip(page);
+Io.out("{page.len} {small.len < 100} {Zip.gunzip(small) == page}"); // => 12000 tru tru
+
+let a = Zip.Archive {};
+a.add("readme.txt", "Hello!");
+a.add("site/index.html", page);
+let b = Zip.parse(a.zip()!) ?? panic(Zip.why());
+Io.out(b.list); // => [readme.txt, site/index.html]
+Io.out("{b.get("site/index.html")!.size} {b.read("readme.txt")!}"); // => 12000 Hello!
+if Zip.gunzip("what?") == nul { Io.out(Zip.why()); } // => this is no gzip data
+```
+
+Archives and packed data from strangers are safe to open:
+
+- What is damaged or cut off gives `nul` or `fls`.
+- Nothing gets larger than 1,000,000,000 bytes, unless the last argument `most` of
+  `gunzip`, `open`, `unpack` and the others says so.
+- `unpack` writes nothing at all when a name or a link would lead out of the
+  directory, and never writes through a link that is there already.
+
+An archive is in memory as a whole. Encrypted files, sparse files in a tar and
+other methods than deflate are listed, but cannot be read; `unpack` leaves out
+devices. Unpacked files have the time at which they were written.
 
 ## std.txt
 
@@ -587,7 +977,8 @@ Characters as numbers. `is_digit` `is_letter` `is_upper` `is_lower` `is_word`
 `is_space` `is_hex` `is_sign` `is_control` only know ASCII; `upper` and `lower`
 also know Latin, Greek and Cyrillic letters. `text(c)` and `join(chars)` make text,
 `at(s, i)` reads the character at a byte, `size(c)` and `width(c)` are its bytes and
-columns, and `valid(s)` says whether a text is UTF-8.
+columns. `valid(s)` says whether a text is UTF-8, `broken(s)` where it is not, and
+`place(s, i)` names the line and column of a byte.
 
 ## std.rex
 
@@ -616,7 +1007,8 @@ Io.out(date.replace("2026-12-25", "$3.$2.$1")); // => 25.12.2026
 ## std.ver
 
 Version numbers. `parse("1.4.0-beta.2")` gives a `?Version`; they compare with `<`
-and `==`. `fits(version, "^1.2 || >=3")` says whether a rule allows it.
+and `==`. `fits(version, "^1.2 || >=3")` says whether a rule allows it. A version
+like `2.0.0-rc.1` only fits a rule that names such a one, as `>=2.0.0-beta` does.
 
 ## std.col
 

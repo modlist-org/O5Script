@@ -19,13 +19,15 @@ con Ter = @("std.ter");
 // mistake it says so and ends the program.
 pub fun read(into, about: str = "", help: {str: str} = {}) {
     let args = Io.args();
-    if args.has("--help") || args.has("-h") {
+    // Behind a `--` there are no flags.
+    let flags = args.take(args.find("--") ?? args.len);
+    if flags.has("--help") || flags.has("-h") {
         Io.out(usage(into, about, help));
         Io.exit(0);
     }
     let bad = parse(into, args);
     if bad != "" {
-        Io.err("{Ter.style("1;31", "error:")} {bad}; `--help` shows what there is");
+        Io.err("{Ter.style("1;31", "error:")} {bad}{bad.ends("?") ? "" : ";"} `--help` shows what there is");
         Io.exit(2);
     }
     ret into;
@@ -49,20 +51,24 @@ pub fun parse(into, args: []str): str {
         lop |n, x| into {
             if n == "rest" { skp; }
             if hit { skp; }
-            if field == "no_" + n && !x.needs_value() { hit = tru; x = x.switched(fls); }
+            if field == "no_" + n && !x.needs_value() {
+                if kv != nul { ret "`{name}` takes no value"; }
+                hit = tru;
+                x = x.switched(fls);
+            }
             if field != n { skp; }
             hit = tru;
             if !x.needs_value() && kv == nul { x = x.switched(tru); skp; }
             if kv == nul && i == args.len { ret "`{a}` needs a value"; }
             let text = kv == nul ? args[i] : kv!.1;
             if kv == nul { i += 1; }
-            x = x.with_arg(text) ?? ret "`{text}` is no {x.what()} for `{name}`";
+            x = x.with_arg(text) ?? ret text == "" ? "`{name}` needs a value" : "`{text}` is no {x.what(name)}";
         }
         if !hit {
             let all: []str;
             lop |n, x| into { if n != "rest" { all.push(flag(n)); } }
             let near = Txt.nearest(name, all);
-            ret "there is no flag `{name}`{near == nul ? "" : ", did you mean `{near!}`?"}";
+            ret "there is no flag `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}";
         }
     }
     let taken = rest.len == 0;
@@ -106,13 +112,17 @@ fun list.with_arg(s: str): ?slf {
 }
 fun elem[T](list: []T, s: str): ?T => T.from(s);
 
-fun bool.what(): str => "yes or no";
-fun int.what(): str => "whole number";
-fun num.what(): str => "number";
-fun str.what(): str => "text";
-fun enm.what(): str => "value (there are {variants(slf).join(", ")})";
-fun opt.what(): str => "value";
-fun list.what(): str => "value";
+// What the flag `name` takes.
+fun bool.what(name: str): str => "value for `{name}`: it takes yes or no";
+fun int.what(name: str): str => "whole number for `{name}`";
+fun num.what(name: str): str => "number for `{name}`";
+fun str.what(name: str): str => "text for `{name}`";
+fun enm.what(name: str): str => "value for `{name}`: it takes {either(variants(slf))}";
+fun opt.what(name: str): str => what_in(slf, name);
+fun list.what(name: str): str => what_of(slf, name);
+fun what_in[T](x: ?T, name: str): str { let y: T; ret y.what(name); }
+fun what_of[T](list: []T, name: str): str { let y: T; ret y.what(name); }
+fun either(l: []str): str => l.len < 2 ? l.join("") : "{l[..l.len - 1].join(", ")} or {l.last()}";
 fun variants[T](x: T): []str => T.all().map(fun(v) => "{v}");
 
 // The text for `--help`.
@@ -128,7 +138,7 @@ pub fun usage(into, about: str = "", help: {str: str} = {}): str {
         rows.push([left, "{help.get(n) ?? ""}{usual == "" ? "" : " ({usual})"}".trim()]);
     }
     rows.push(["  -h, --help", "show this"]);
-    ret "{about}\n\n{Ter.bold("Usage:")} {Pth.name(Pth.clean(o5_arg(0)))} [flags]{more}\n\n{Ter.bold("Flags:")}\n{Txt.table(rows)}";
+    ret "{about == "" ? "" : about + "\n\n"}{Ter.bold("Usage:")} {Pth.name(Pth.clean(o5_arg(0)))} [flags]{more}\n\n{Ter.bold("Flags:")}\n{Txt.table(rows)}";
 }
 ext fun o5_arg(i: int): str;
 fun bool.usual(): str => slf ? "on, `--no-...` turns it off" : "";
@@ -143,5 +153,7 @@ fun int.hint(): str => "number";
 fun num.hint(): str => "number";
 fun str.hint(): str => "text";
 fun enm.hint(): str => variants(slf).join("|");
-fun opt.hint(): str => "value";
-fun list.hint(): str => "value";
+fun opt.hint(): str => hint_in(slf);
+fun list.hint(): str => hint_of(slf);
+fun hint_in[T](x: ?T): str { let y: T; ret y.hint(); }
+fun hint_of[T](list: []T): str { let y: T; ret y.hint(); }

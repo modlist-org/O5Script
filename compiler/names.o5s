@@ -1,0 +1,612 @@
+// What the names in a file stand for, as far as that shows without types, for
+// the language server. This goes over the tokens and not over the syntax tree,
+// because most of the time the code in an editor is not complete.
+con Lex = @("lex.o5s");
+con Tok = Lex.Tok;
+con Token = Lex.Token;
+
+pub enm Kind { Let, Con, Sta, Par, Bind, Type, Slf, Fun, Method, Stu, Enm, Field, Variant, Label, Test }
+// Something that has a name.
+pub stu Def {
+    n: str, k: Kind,
+    // Where the name is, and the place that the checker knows it by.
+    pos: int, id: int,
+    // The declaration, where its body or value starts, and where all of it ends.
+    from: int, head: int, to: int,
+    // Fields, variants, methods, or parameters.
+    kids: []Def,
+    // The type that this is a part of.
+    owner: str,
+    // The path, when it is a module.
+    path: str,
+}
+// How a name is used: `Field` in `Vec { x: 1 }`, `Arg` in `f(x: 1)`, `Path` for
+// what is in quotes after `@`.
+pub enm How { Name, Member, Field, Arg, Path }
+// `dot`: where the dot in front of a member is. `of`: the number of the use that
+// this one belongs to: what is left of the dot, the type, or the function.
+pub stu Use { n: str, pos: int, end: int, how: How, def: ?Def, dot: int = -1, of: int = -1 }
+// What is around the end of the text, for one that ends at the cursor.
+pub stu Spot {
+    found: bool,
+    scope: []Def,
+    // What would have to follow to make the code complete.
+    needs: []str,
+    // The innermost call, the number of the argument, and its name if it has one.
+    call: int = -1, arg: int, arg_name: str,
+    // The type of the struct whose fields are being written.
+    lit: int = -1,
+    // Whether a type belongs here.
+    typing: bool,
+}
+pub stu Names {
+    src: Lex.Source,
+    toks: []Token,
+    // In the order of the file.
+    uses: []Use,
+    tops: []Def,
+    // By the place that the checker knows them by.
+    all: {int: Def},
+    by_name: {str: Def},
+    spot: Spot,
+}
+
+stu Call { f: int, arg: int, name: str }
+stu Walker {
+    to: Names,
+    toks: []Token,
+    at: int,
+    t: Token,
+    scope: []Def,
+    needs: []str,
+    calls: []Call,
+    lits: []int,
+    typing: bool,
+
+    // A declaration at the start of a line ends whatever is still open.
+    starts(i: int): bool {
+        let t = slf.toks[i];
+        if t.pos > 0 && slf.to.src.text[t.pos - 1] != '\n' { ret fls; }
+        ret jmp t.k { .Stu | .Enm | .Pub | .Ext | .Tst => tru, .Fun => slf.toks[i + 1].k != Tok.LParen, _ => fls };
+    }
+    look() {
+        let s = slf.to.spot;
+        if s.found || slf.at < slf.toks.len - 1 { ret; }
+        s.found = tru;
+        s.scope = slf.scope[..];
+        s.needs = slf.needs[..];
+        s.typing = slf.typing;
+        if slf.calls.len > 0 { let c = slf.calls.last(); (s.call, s.arg, s.arg_name) = (c.f, c.arg, c.name); }
+        if slf.lits.len > 0 { s.lit = slf.lits.last(); }
+    }
+    adv() {
+        if slf.t.k == Tok.Eof { ret; }
+        slf.at += 1;
+        slf.look();
+        slf.t = slf.starts(slf.at) ? Token { k: Tok.Eof, pos: slf.toks[slf.at].pos, end: slf.toks[slf.at].pos } : slf.toks[slf.at];
+    }
+    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
+    is(k: Tok): bool => slf.t.k == k;
+    eat(k: Tok): bool { if slf.t.k != k { ret fls; } slf.adv(); ret tru; }
+    // After a dot and for fields, keywords are names too.
+    word(): bool => slf.t.s != "" && !slf.is(Tok.Str) && !slf.is(Tok.StrBeg) && !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd);
+    // Where the last token ended.
+    end(): int => slf.at == 0 ? 0 : slf.toks[slf.at - 1].end;
+    closes(): bool => jmp slf.t.k { .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Eof => tru, _ => fls };
+
+    // ---- Names ----
+
+    // The current token as a use; gives its number.
+    use(how: How, dot: int = -1, of: int = -1): int {
+        let u = Use { n: slf.t.s, pos: slf.t.pos, end: slf.t.end, how: how, dot: dot, of: of };
+        if how == How.Name {
+            let i = slf.scope.len;
+            lop i > 0 && u.def == nul { i -= 1; if slf.scope[i].n == u.n { u.def = slf.scope[i]; } }
+        }
+        slf.to.uses.push(u);
+        slf.adv();
+        ret slf.to.uses.len - 1;
+    }
+    // The current token as the name of something new.
+    def(k: Kind, from: int): Def {
+        let d = Def { n: slf.t.s, k: k, pos: slf.t.pos, id: slf.t.pos, from: from, head: slf.t.end, to: slf.t.end };
+        slf.to.uses.push(Use { n: d.n, pos: d.pos, end: slf.t.end, how: How.Name, def: d });
+        slf.to.all[d.id] = d;
+        slf.adv();
+        ret d;
+    }
+    // A name, or several in parentheses.
+    new_names(k: Kind, from: int, to: []Def) {
+        if slf.is(Tok.Id) { to.push(slf.def(k, from)); ret; }
+        if !slf.eat(Tok.LParen) { ret; }
+        lop slf.is(Tok.Id) || slf.is(Tok.LParen) { slf.new_names(k, from, to); if !slf.eat(Tok.Comma) { out; } }
+        slf.eat(Tok.RParen);
+    }
+    // `|a, b|` in front of what the names stand for.
+    caught(): []Def {
+        let to: []Def;
+        if !slf.is(Tok.Pipe) { ret to; }
+        slf.adv();
+        lop slf.is(Tok.Id) || slf.is(Tok.LParen) { slf.new_names(Kind.Bind, slf.t.pos, to); if !slf.eat(Tok.Comma) { out; } }
+        slf.eat(Tok.Pipe);
+        ret to;
+    }
+
+    // ---- Types ----
+
+    // `: type`, if there is one.
+    typed() {
+        let was = slf.typing;
+        slf.typing = tru;
+        if slf.eat(Tok.Colon) { slf.type(); }
+        slf.typing = was;
+    }
+    type() {
+        jmp slf.t.k {
+            .Quest | .QQ => { slf.adv(); slf.type(); }
+            .Bang => slf.adv(),
+            .LBrack => {
+                slf.adv();
+                if !slf.is(Tok.RBrack) { slf.run(tru); }
+                if slf.eat(Tok.RBrack) { slf.type(); }
+            }
+            .LBrace => {
+                slf.adv();
+                slf.type();
+                if slf.eat(Tok.Colon) { slf.type(); }
+                slf.eat(Tok.RBrace);
+            }
+            .Fun => {
+                slf.adv();
+                if slf.is(Tok.LParen) { slf.types(Tok.RParen); }
+                if slf.eat(Tok.Colon) { slf.type(); }
+            }
+            .LParen => slf.types(Tok.RParen),
+            .Id => {
+                let i = slf.use(How.Name);
+                if slf.is(Tok.Dot) {
+                    let dot = slf.t.pos;
+                    slf.adv();
+                    if slf.word() { slf.use(How.Member, dot, i); }
+                }
+                if slf.is(Tok.LBrack) { slf.types(Tok.RBrack); }
+            }
+            _ => {}
+        }
+    }
+    types(close: Tok) {
+        slf.needs.push(close == Tok.RParen ? ")" : "]");
+        slf.adv();
+        lop !slf.closes() { slf.type(); if !slf.eat(Tok.Comma) { out; } }
+        slf.needs.pop();
+        slf.eat(close);
+    }
+    // The `[K, V]` behind the name of something generic.
+    type_names() {
+        if !slf.eat(Tok.LBrack) { ret; }
+        lop slf.is(Tok.Id) { slf.scope.push(slf.def(Kind.Type, slf.t.pos)); if !slf.eat(Tok.Comma) { out; } }
+        slf.eat(Tok.RBrack);
+    }
+
+    // ---- Expressions ----
+
+    // Goes over one or more expressions, up to a bracket that was not opened
+    // here, a `;`, or a `:` that belongs to something around them. `one`: only up
+    // to a comma. `head`: a `{` starts a body.
+    run(one: bool, head: bool = fls) {
+        let asks = 0;
+        // Whether a value has just ended, the use that did so, and whether that
+        // looks like the name of a type.
+        let value = fls;
+        let last = -1;
+        let type = fls;
+        lop {
+            let (was, i, typ) = (value, last, type);
+            (value, last, type) = (fls, -1, fls);
+            jmp slf.t.k {
+                .Eof | .Semi | .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Arrow | .Let | .Con | .Sta => { ret; }
+                .Comma => { if one { ret; } slf.adv(); }
+                .Colon => { if asks == 0 { ret; } asks -= 1; slf.adv(); }
+                .Quest => { if was { asks += 1; } slf.adv(); }
+                .Id => {
+                    // `lop 0..9 by 2`.
+                    if head && was && slf.t.s == "by" { slf.adv(); skp; }
+                    type = is_type(slf.t.s);
+                    last = slf.use(How.Name);
+                    value = tru;
+                }
+                .Dot => {
+                    let dot = slf.t.pos;
+                    slf.adv();
+                    if !slf.word() { skp; }
+                    type = typ && is_type(slf.t.s);
+                    last = slf.use(How.Member, dot, i);
+                    value = tru;
+                }
+                .LParen => { if was { slf.call(i); } el { slf.items(Tok.RParen); } value = tru; }
+                .LBrack => { slf.items(Tok.RBrack); value = tru; (last, type) = (i, typ); }
+                .LBrace => {
+                    if head { ret; }
+                    if typ { slf.fields(i); } lf !was && slf.starts_map() { slf.map(); } el { slf.block([]); }
+                    value = tru;
+                }
+                .StrBeg => { slf.string(); value = tru; }
+                .If | .Lf => slf.if_(),
+                .Lop => slf.if_(),
+                .Jmp => { slf.jmp_(); value = tru; }
+                .Fun => slf.lambda(),
+                .El | .Mem | .Asy | .Fin => { slf.adv(); if slf.is(Tok.LBrace) { slf.block([]); } }
+                .At => { last = slf.import(); value = tru; }
+                .Label => { if slf.ahead(1) == Tok.Colon { slf.scope.push(slf.def(Kind.Label, slf.t.pos)); slf.adv(); } el { slf.use(How.Name); } }
+                .Int | .Num | .Str | .Tru | .Fls | .Nul => { slf.adv(); value = tru; }
+                .Bang => { slf.adv(); value = was; }
+                _ => slf.adv(),
+            }
+        }
+    }
+    // Whatever stands in brackets, with commas between.
+    items(close: Tok) {
+        slf.needs.push(close == Tok.RParen ? ")" : "]");
+        slf.adv();
+        lop !slf.is(close) {
+            let from = slf.at;
+            slf.run(tru);
+            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.eat(close);
+    }
+    call(f: int) {
+        let c = Call { f };
+        slf.calls.push(c);
+        slf.needs.push(")");
+        slf.adv();
+        lop !slf.is(Tok.RParen) {
+            let from = slf.at;
+            if slf.is(Tok.Id) && slf.ahead(1) == Tok.Colon {
+                c.name = slf.t.s;
+                slf.use(How.Arg, -1, f);
+                slf.adv();
+            }
+            slf.run(tru);
+            c.name = "";
+            if slf.is(Tok.Comma) { c.arg += 1; slf.adv(); } lf slf.at == from { if slf.closes() { out; } slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.calls.pop();
+        slf.eat(Tok.RParen);
+    }
+    // `{ x: 1, y: 2 }` behind the type with the number `of`.
+    fields(of: int) {
+        slf.needs.push("}");
+        slf.lits.push(of);
+        slf.adv();
+        lop !slf.is(Tok.RBrace) {
+            let from = slf.at;
+            if slf.word() && slf.ahead(1) == Tok.Colon { slf.use(How.Field, -1, of); slf.adv(); }
+            slf.lits.push(-1);
+            slf.run(tru);
+            slf.lits.pop();
+            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.lits.pop();
+        slf.eat(Tok.RBrace);
+    }
+    // Looks for `{ key:`, as the parser does.
+    starts_map(): bool {
+        let k = slf.ahead(1);
+        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
+        let n = 1;
+        lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
+        ret n > 1 && slf.ahead(n) == Tok.Colon;
+    }
+    map() {
+        slf.needs.push("}");
+        slf.adv();
+        lop !slf.is(Tok.RBrace) {
+            let from = slf.at;
+            slf.needs.push(": 0");
+            slf.run(tru);
+            slf.needs.pop();
+            if slf.eat(Tok.Colon) { slf.run(tru); }
+            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.eat(Tok.RBrace);
+    }
+    string() {
+        slf.needs.push("}\"");
+        slf.adv();
+        lop !slf.is(Tok.Eof) {
+            let from = slf.at;
+            slf.run(fls);
+            // What follows a colon is no code.
+            if slf.is(Tok.Colon) { lop !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) && !slf.is(Tok.Eof) { slf.adv(); } }
+            if slf.is(Tok.StrEnd) { out; }
+            if slf.is(Tok.StrMid) || slf.at == from { slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.eat(Tok.StrEnd);
+    }
+    // `if`, `lf` and `lop`.
+    if_() {
+        slf.adv();
+        let names = slf.caught();
+        slf.needs.push(` {}`);
+        slf.run(fls, tru);
+        slf.needs.pop();
+        if slf.is(Tok.LBrace) { slf.block(names); }
+    }
+    jmp_() {
+        slf.adv();
+        slf.needs.push(` {}`);
+        slf.run(fls, tru);
+        slf.needs.pop();
+        if !slf.is(Tok.LBrace) { ret; }
+        slf.needs.push("}");
+        slf.adv();
+        lop !slf.is(Tok.RBrace) {
+            let from = slf.at;
+            let names: []Def;
+            slf.needs.push(" => 0");
+            slf.patterns(names);
+            slf.needs.pop();
+            if slf.is(Tok.Arrow) {
+                let mark = slf.scope.len;
+                slf.scope.append(names);
+                slf.adv();
+                if !slf.is(Tok.LBrace) { slf.run(tru); } lf slf.starts_map() { slf.map(); } el { slf.block([]); }
+                slf.scope.cut(mark);
+            }
+            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.eat(Tok.RBrace);
+    }
+    // Up to the arrow; what the names in them stand for goes into `names`.
+    patterns(names: []Def) {
+        lop !slf.is(Tok.Arrow) && !slf.is(Tok.Comma) && !slf.is(Tok.Semi) && !slf.closes() {
+            if slf.is(Tok.StrBeg) { slf.string(); skp; }
+            let of = -1;
+            if slf.is(Tok.Id) { if slf.t.s == "_" { slf.adv(); } el { of = slf.use(How.Name); } if !slf.is(Tok.Dot) { skp; } }
+            if !slf.is(Tok.Dot) { slf.adv(); skp; }
+            let dot = slf.t.pos;
+            slf.adv();
+            if !slf.word() { skp; }
+            slf.use(How.Member, dot, of);
+            if !slf.is(Tok.LParen) { skp; }
+            slf.needs.push(")");
+            slf.adv();
+            lop slf.is(Tok.Id) { names.push(slf.def(Kind.Bind, slf.t.pos)); if !slf.eat(Tok.Comma) { out; } }
+            slf.needs.pop();
+            slf.eat(Tok.RParen);
+        }
+    }
+    lambda() {
+        slf.adv();
+        let mark = slf.scope.len;
+        let names: []Def;
+        if slf.is(Tok.LParen) { names = slf.params(); }
+        slf.typed();
+        if slf.is(Tok.LBrace) { slf.block(names); ret; }
+        slf.scope.append(names);
+        if slf.eat(Tok.Arrow) { slf.run(tru); }
+        slf.scope.cut(mark);
+    }
+    params(): []Def {
+        let to: []Def;
+        slf.needs.push(")");
+        slf.adv();
+        lop !slf.closes() {
+            let from = slf.at;
+            let pos = slf.t.pos;
+            slf.eat(Tok.Con);
+            let first = to.len;
+            slf.new_names(Kind.Par, pos, to);
+            slf.typed();
+            if slf.eat(Tok.Eq) { slf.run(tru); }
+            lop |d| to[first..] { d.head = slf.end(); d.to = d.head; }
+            if to.len > first { to[first].id = pos; slf.to.all[pos] = to[first]; }
+            if !slf.eat(Tok.Comma) && slf.at == from { slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.eat(Tok.RParen);
+        ret to;
+    }
+    // Gives the number of the path.
+    import(): int {
+        slf.adv();
+        let file = slf.eat(Tok.Id);
+        if !slf.eat(Tok.LParen) { ret -1; }
+        let i = -1;
+        if slf.is(Tok.Str) { if file { slf.adv(); } el { i = slf.use(How.Path); } }
+        slf.eat(Tok.RParen);
+        ret i;
+    }
+
+    // ---- Statements ----
+
+    // `names` can be seen in all of it.
+    block(names: []Def) {
+        let mark = slf.scope.len;
+        slf.scope.append(names);
+        slf.needs.push(";}");
+        slf.calls.push(Call { -1 });
+        slf.lits.push(-1);
+        slf.adv();
+        lop !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) {
+            let from = slf.at;
+            slf.stmt();
+            if slf.at == from { slf.adv(); }
+        }
+        slf.needs.pop();
+        slf.calls.pop();
+        slf.lits.pop();
+        slf.scope.cut(mark);
+        slf.eat(Tok.RBrace);
+    }
+    stmt() {
+        jmp slf.t.k {
+            .Let => slf.bind(Kind.Let),
+            .Con => slf.bind(Kind.Con),
+            .Sta => slf.bind(Kind.Sta),
+            .Semi => slf.adv(),
+            _ => {
+                if slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta { slf.adv(); ret; }
+                slf.run(fls);
+                slf.eat(Tok.Semi);
+            }
+        }
+    }
+    bind(k: Kind) {
+        let from = slf.t.pos;
+        slf.adv();
+        let names: []Def;
+        slf.new_names(k, from, names);
+        slf.typed();
+        let head = slf.end();
+        if slf.eat(Tok.Eq) { slf.run(tru); }
+        lop |d| names { d.head = head; d.to = slf.end(); }
+        slf.scope.append(names);
+        slf.eat(Tok.Semi);
+    }
+
+    // ---- Declarations ----
+
+    top(d: Def) {
+        slf.to.tops.push(d);
+        if d.owner == "" && d.k != Kind.Test && !slf.to.by_name.has(d.n) { slf.to.by_name[d.n] = d; }
+    }
+    item() {
+        slf.t = slf.toks[slf.at];
+        let from = slf.t.pos;
+        // Declarations do not see the variables of the main program.
+        let main = slf.scope;
+        slf.eat(Tok.Pub);
+        if slf.is(Tok.Ext) {
+            slf.adv();
+            if slf.is(Tok.Str) { slf.adv(); slf.eat(Tok.Semi); ret; }
+            if !slf.is(Tok.Fun) { slf.global(Kind.Con, from); ret; }
+        }
+        jmp slf.t.k {
+            .Fun => {
+                slf.adv();
+                if !slf.word() { ret; }
+                slf.scope = [];
+                slf.top(slf.fun_(from, nul));
+            }
+            .Stu | .Enm => {
+                let k = slf.is(Tok.Stu) ? Kind.Stu : Kind.Enm;
+                slf.adv();
+                if !slf.is(Tok.Id) { ret; }
+                slf.scope = [];
+                let d = slf.def(k, from);
+                slf.top(d);
+                slf.type_names();
+                d.head = slf.end();
+                if slf.is(Tok.LBrace) { slf.parts(d); }
+                d.to = slf.end();
+            }
+            .Con => { slf.adv(); slf.global(Kind.Con, from); }
+            .Sta => { slf.adv(); slf.global(Kind.Sta, from); }
+            .Asy => { if slf.ahead(1) == Tok.Sta { slf.adv(); slf.adv(); slf.global(Kind.Sta, from); } el { slf.stmt(); } }
+            .Tst => {
+                slf.adv();
+                let d = Def { n: slf.t.s, k: Kind.Test, pos: slf.t.pos, id: -1, from: from, head: slf.t.end };
+                slf.eat(Tok.Str);
+                slf.scope = [];
+                if slf.is(Tok.LBrace) { slf.block([]); }
+                d.to = slf.end();
+                slf.top(d);
+            }
+            _ => slf.stmt(),
+        }
+        slf.scope = main;
+    }
+    // From its name on.
+    global(k: Kind, from: int) {
+        if !slf.is(Tok.Id) { ret; }
+        let d = slf.def(k, from);
+        slf.top(d);
+        slf.typed();
+        d.head = slf.end();
+        if slf.eat(Tok.Eq) {
+            if slf.is(Tok.At) && slf.ahead(1) == Tok.LParen && slf.ahead(2) == Tok.Str { d.path = slf.toks[slf.at + 2].s; }
+            slf.run(tru);
+        }
+        d.to = slf.end();
+        slf.eat(Tok.Semi);
+    }
+    // `owner`: the type whose braces this is in.
+    fun_(from: int, owner: ?Def): Def {
+        let mark = slf.scope.len;
+        let id = slf.t.pos;
+        let type = owner;
+        if owner == nul && slf.ahead(1) == Tok.Dot {
+            type = Def { n: slf.t.s, k: Kind.Type, pos: id };
+            slf.use(How.Name);
+            slf.adv();
+        }
+        let d = slf.def(type == nul ? Kind.Fun : Kind.Method, from);
+        d.id = id;
+        if |o| type { d.owner = o.n; }
+        slf.to.all[id] = d;
+        slf.type_names();
+        slf.needs.push(` {}`);
+        if slf.is(Tok.LParen) { d.kids = slf.params(); }
+        slf.typed();
+        slf.needs.pop();
+        d.head = slf.end();
+        if |o| type { slf.scope.push(Def { n: "slf", k: Kind.Slf, pos: o.pos, id: o.pos, from: o.pos, head: o.pos, to: o.pos }); }
+        if slf.is(Tok.LBrace) { slf.block(d.kids); }
+        el {
+            slf.scope.append(d.kids);
+            if slf.eat(Tok.Arrow) { slf.run(tru); }
+        }
+        slf.scope.cut(mark);
+        d.to = slf.end();
+        if !slf.eat(Tok.Comma) { slf.eat(Tok.Semi); }
+        ret d;
+    }
+    // What is in the braces of `stu` and `enm`.
+    parts(d: Def) {
+        slf.needs.push("}");
+        slf.adv();
+        lop !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) {
+            let from = slf.t.pos;
+            if slf.is(Tok.Fun) && slf.ahead(1) != Tok.Colon { slf.adv(); }
+            if !slf.word() { slf.adv(); skp; }
+            let next = slf.ahead(1);
+            if d.k == Kind.Stu && (next == Tok.LParen || next == Tok.LBrack) { d.kids.push(slf.fun_(from, d)); skp; }
+            let x = slf.def(d.k == Kind.Stu ? Kind.Field : Kind.Variant, from);
+            x.owner = d.n;
+            d.kids.push(x);
+            if slf.is(Tok.LParen) { x.kids = slf.params(); }
+            slf.typed();
+            if slf.eat(Tok.Eq) { slf.run(tru); }
+            x.head = slf.end();
+            x.to = x.head;
+            slf.eat(Tok.Comma);
+        }
+        slf.needs.pop();
+        slf.eat(Tok.RBrace);
+    }
+}
+fun is_type(n: str): bool => n != "" && n[0] >= 'A' && n[0] <= 'Z';
+
+pub fun read(src: Lex.Source, toks: []Token): Names {
+    let to = Names { src, toks };
+    let w = Walker { to: to, toks: toks, t: toks[0] };
+    w.look();
+    lop toks[w.at].k != Tok.Eof {
+        let from = w.at;
+        w.item();
+        if w.at == from { w.at += 1; }
+    }
+    // Behind a whole declaration there is the main program again.
+    if toks.len > 1 && to.spot.needs.len == 0 { jmp toks[toks.len - 2].k { .RBrace | .Semi => { to.spot.scope = w.scope; } _ => {} } }
+    // What is declared further down can be used too.
+    lop |u| to.uses { if u.def == nul && u.how == How.Name { u.def = to.by_name.get(u.n); } }
+    ret to;
+}

@@ -51,6 +51,7 @@ con CSp = 40;
 con CRet = 48;
 con CRetNum = 56;
 con CFp = 64;
+con CAt = 72;
 
 enm Alu { Add = 0x03, Or = 0x0B, And = 0x23, Sub = 0x2B, Xor = 0x33, Cmp = 0x3B }
 // Condition codes.
@@ -74,6 +75,8 @@ pub stu Opts {
     embedded: bool,
     // Each task has globals of its own, behind the context.
     tasks: bool,
+    // Note which code belongs to which place in the source.
+    lines: bool,
     // For the REPL: the places of these globals by the variable's id, and the
     // object types of earlier lines.
     slots: {int: int},
@@ -101,6 +104,10 @@ pub stu Image {
     names_of: []str,
     starts: []int,
     sites: []int,
+    // Pairs of a code offset and the place in the source of what starts there.
+    lines: []int,
+    // Where the byte is that says whether a place was reached, by its number.
+    hits: {int: int},
     // Data offsets of host inputs.
     inputs: []int,
     // Data offsets of the globals that are references.
@@ -237,6 +244,8 @@ stu Jit {
     f: ?Fn,
     // The statement being made.
     now: int,
+    // The place in the source of the code being made, for `im.lines`.
+    line: int,
     // The register that the next expression should end up in, or -1. It may be
     // written once the operands have been read, and `goal` holds it then.
     want: int,
@@ -443,18 +452,16 @@ stu Jit {
     // Operands from left to right, each safe from what the later ones do.
     args(hs: []HE): []Opd {
         let list: []Opd;
+        // The last ones that make a call, or change something.
+        let call = -1;
+        let fx = -1;
+        lop |h, i| hs { if calls(h) { call = i; } if Hir.fx(h) { fx = i; } }
         lop |h, i| hs {
             let o = slf.ex(h);
-            let call = fls;
-            let fx = fls;
-            lop |j| i + 1..hs.len {
-                if calls(hs[j]) { call = tru; }
-                if Hir.fx(hs[j]) { fx = tru; }
-            }
             let still = jmp h.k { .Int | .Bool | .Nul | .Num => tru, .Var => Hir.fixed(h), _ => fls };
             if !still && i + 1 < hs.len {
-                if call || slf.low() { o = slf.spill(o); }
-                lf fx {
+                if call > i || slf.low() { o = slf.spill(o); }
+                lf fx > i {
                     if is_num(h.ty) { o = Opd.X(slf.wxreg(o)); } el { o = Opd.R(slf.wreg(o)); }
                 }
             }
@@ -588,6 +595,15 @@ stu Jit {
         slf.keep(fls);
     }
     site(pos: int) { slf.im.sites.push(slf.c.len); slf.im.sites.push(pos); }
+    // What follows belongs to `pos`. Gives the place from before.
+    mark(pos: int): int {
+        let was = slf.line;
+        if pos == was || !slf.o.lines { ret was; }
+        let list = slf.im.lines;
+        slf.line = pos;
+        if list.len > 0 && list[list.len - 2] == slf.c.len { list[list.len - 1] = pos; } el { list.push(slf.c.len); list.push(pos); }
+        ret was;
+    }
     result(t: Type): Opd {
         if is_num(t) { let x = slf.spotx(); slf.movx(x, Opd.R(Rax)); ret Opd.X(x); }
         let r = slf.spot();
@@ -603,6 +619,13 @@ stu Jit {
         if f.ext_ {
             let m = math_of(f);
             if m >= 0 { let o = slf.ex(hs[0]); slf.goal = goal; ret slf.math(m, o); }
+            if f.n == Hir.Hit {
+                let n = jmp hs[0].k { .Int(v) => v, _ => 0 };
+                // mov byte [at], 1
+                slf.op(0, 0, 0, 0xC6, 0, Opd.D(slf.im.hits.get(n) ?? { let at = slf.word(0); slf.im.hits[n] = at; at }), 1);
+                slf.b(1);
+                ret Opd.I(0);
+            }
             let os = slf.args(hs);
             slf.goal = goal;
             if f.host {
@@ -612,13 +635,22 @@ stu Jit {
                 slf.rt("j_host", [Opd.I(f.at), Opd.LM(Rsp, 64)]);
             } el {
                 if f.n == "tsk_go" { os[1] = slf.set(hs[1]); }
+                slf.waits(h, f);
                 slf.rt(f.n, os);
             }
             ret h.ty == Hir.Void || h.ty == Hir.Never ? Opd.I(0) : slf.result(h.ty);
         }
         let os = slf.args(hs);
         slf.goal = goal;
+        slf.waits(h, f);
         ret slf.jit_call(h, os, slf.fn_labels[f.id], Opd.I(0));
+    }
+    // Notes the place of a call that may wait for other tasks.
+    waits(h: HE, f: Fn) {
+        let at = Hir.wait_place(slf.p, h.pos, f);
+        if at == 0 { ret; }
+        slf.mov(Rax, Opd.I(at));
+        slf.store(Opd.M(Ctx, CAt), Rax);
     }
     // The globals that a task starts with, as `tsk_go` takes them.
     set(h: HE): Opd {
@@ -691,6 +723,11 @@ stu Jit {
     pop(r: int) { if r >= 8 { slf.b(0x41); } slf.b(0x58 | r & 7); }
     emit_stub(s: Stub) {
         slf.here(s.label);
+        if slf.o.lines {
+            // Without a place of its own it belongs to where it goes on.
+            let list = slf.im.lines;
+            slf.mark(s.raw < 1 << 62 ? s.raw : list[last(list, slf.labels[s.back]) + 1]);
+        }
         jmp s.what {
             "note" => {
                 // Not a failure: tells the runtime about a store and goes on.
@@ -821,6 +858,12 @@ stu Jit {
         ret Opd.R(r);
     }
     ex(h: HE): Opd {
+        let up = slf.mark(h.pos);
+        let o = slf.ex_of(h);
+        slf.mark(up);
+        ret o;
+    }
+    ex_of(h: HE): Opd {
         let t = h.ty;
         let goal = slf.want;
         slf.want = -1;
@@ -1270,7 +1313,7 @@ stu Jit {
                 ret;
             }
             .Bin(op, l, r) => {
-                if h.ty == Hir.Bool { slf.compare(op, l, r, to, sense); ret; }
+                if h.ty == Hir.Bool { let up = slf.mark(h.pos); slf.compare(op, l, r, to, sense); slf.mark(up); ret; }
             }
             _ => {}
         }
@@ -1449,6 +1492,11 @@ stu Jit {
         }
     }
     st(h: HE) {
+        let up = slf.mark(h.pos);
+        slf.st_of(h);
+        slf.mark(up);
+    }
+    st_of(h: HE) {
         slf.now = h.pos;
         jmp h.k {
             .Let(v, e) => {
@@ -1461,7 +1509,10 @@ stu Jit {
                 slf.free(o);
             }
             .Set(v, e) => {
-                if slf.in_place(v, e) { ret; }
+                let up = slf.mark(e.pos);
+                let done = slf.in_place(v, e);
+                slf.mark(up);
+                if done { ret; }
                 let p = slf.place(v);
                 slf.set_place(p, e);
                 if v.k != Hir.VarKind.Local && Hir.is_ref(v.ty) { slf.note(p); }
@@ -1563,11 +1614,12 @@ stu Jit {
         slf.homes[v.id] = -slf.frame;
         -slf.frame
     };
-    // Ends the innermost region. `extra` is a slot with one more reference.
+    // Ends the innermost region. `extra` is a slot with one more reference, or
+    // `nul`, which has nothing to keep.
     mem_end(roots: []Var, extra: ?Opd) {
         let ps: []Opd;
         lop |v| roots { ps.push(slf.place(v)); }
-        if |x| extra { ps.push(slf.same(x)); }
+        if |x| extra { jmp x { .I => {}, _ => ps.push(slf.same(x)) } }
         if ps.len == 0 { slf.rt("o5_mem_end", [Opd.I(0), Opd.I(0)]); ret; }
         // A block of its own at the end of the frame.
         slf.frame += ps.len * 8;
@@ -1757,6 +1809,7 @@ stu Jit {
         slf.frame = saves.len * 8;
         slf.im.names_of.push(f.n);
         slf.im.starts.push(slf.c.len);
+        slf.mark(f.pos);
         // push rbp; mov rbp, rsp; sub rsp, frame
         slf.b(0x55);
         slf.mov(Rbp, Opd.R(Rsp));
@@ -1791,11 +1844,28 @@ stu Jit {
         lop i < slf.stubs.len { slf.emit_stub(slf.stubs[i]); i += 1; }
         // Outgoing arguments: at least what a call into the runtime needs.
         let size = (slf.frame + slf.done.max(16) * 8 + 15) ~/ 16 * 16;
-        lop |k| 4 { slf.c[size_at + k] = size >> k * 8 & 255; }
+        slf.patch(size_at, size);
+        if slf.win && size > 4096 { slf.probes(size, size_at); }
         lop |k| first_jump..slf.jumps.len {
             let j = slf.jumps[k];
             if j.to == 0 { slf.patch(j.at, out_at - j.at - 4); j.to = -1; }
         }
+    }
+    // Windows gives a stack its pages one by one, when the one below the last is
+    // touched. A frame that is larger has to do so before it is used: the jump
+    // to this takes the place of `sub rsp, size`.
+    probes(size: int, size_at: int) {
+        let from = slf.c.len;
+        lop |k| 1..=size ~/ 4096 { slf.op(0, 0, 0, 0x85, Rax, Opd.M(Rsp, -4096 * k), 0); }
+        slf.b(0x48); slf.b(0x81); slf.b(0xEC);
+        slf.i32(size);
+        slf.b(0xE9);
+        slf.i32(size_at - slf.c.len);
+        // Seven bytes: the last two do nothing.
+        slf.c[size_at - 3] = 0xE9;
+        slf.patch(size_at - 2, from - size_at - 2);
+        slf.c[size_at + 2] = 0x66;
+        slf.c[size_at + 3] = 0x90;
     }
     recurses(h: HE): bool {
         let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
@@ -1883,6 +1953,17 @@ stu Jit {
     }
 }
 
+// Where in a list of pairs, sorted by the first of them, the last one is that
+// starts at `at` or before.
+pub fun last(list: []int, at: int): int {
+    let lo = 0;
+    let hi = list.len ~/ 2;
+    lop lo < hi {
+        let mid = (lo + hi) ~/ 2;
+        if list[mid * 2] <= at { lo = mid + 1; } el { hi = mid; }
+    }
+    ret (lo - 1) * 2;
+}
 fun makes_calls(h: HE): bool {
     let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
     if call { ret tru; }
@@ -1906,7 +1987,7 @@ fun int_cc(op: Tok): Cc => jmp op {
 ext fun o5_num_bits(x: num): int;
 
 pub fun emit(p: Hir.Program, o: Opts): Image {
-    let j = Jit { want: -1, goal: -1, p: p, o: o, win: o.win, fuel: o.fuel, regions: o.embedded || p.uses_mem, rts: o.rts };
+    let j = Jit { want: -1, goal: -1, line: -1, p: p, o: o, win: o.win, fuel: o.fuel, regions: o.embedded || p.uses_mem, rts: o.rts };
     let im = j.im;
     im.types = o.types[0..];
     im.slots = o.slots;

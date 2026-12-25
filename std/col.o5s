@@ -17,9 +17,11 @@ pub stu Set[T] {
         slf.map[x] = tru;
         ret tru;
     }
+    // Those that are there already stay where they are.
     add_all(list: []T) { lop |x| list { slf.map[x] = tru; } }
     // Whether it was there.
     del(x: T): bool => slf.map.del(x),
+    // Whether it is there; how many there are.
     has(x: T): bool => slf.map.has(x),
     len(): int => slf.map.len,
     clear() { slf.map.clear(); }
@@ -28,21 +30,24 @@ pub stu Set[T] {
         lop |x, _| slf.map { to.push(x); }
         ret to;
     }
+    // Those that `f` says `tru` to, as a new set.
     keep(f): Set[T] {
         let to: Set[T];
         lop |x, _| slf.map { if f(x) { to.map[x] = tru; } }
         ret to;
     }
-    // What is in either, in both, or only in this one.
+    // What is in either of them, as a new set.
     or(other: Set[T]): Set[T] {
         let to = slf.keep(fun(x) => tru);
         lop |x, _| other.map { to.map[x] = tru; }
         ret to;
     }
+    // What is in both, and what is only in this one.
     and(other: Set[T]): Set[T] => slf.keep(fun(x) => other.map.has(x)),
     minus(other: Set[T]): Set[T] => slf.keep(fun(x) => !other.map.has(x)),
     // Whether everything in here is in `other` too.
     within(other: Set[T]): bool => slf.map.all(fun(x, _) => other.map.has(x)),
+    // Whether both have the same values, in whatever order.
     same(other: Set[T]): bool => slf.len() == other.len() && slf.within(other),
     show(): str => "\{{slf.list().join(", ")}\}"
 }
@@ -54,20 +59,26 @@ pub stu Queue[T] {
 
     of(list: []T): Queue[T] => Queue[T] { items: list[..] },
     len(): int => slf.items.len - slf.head,
-    // Behind the last one, and the first one out again.
+    // Puts one behind the last.
     push(x: T) { slf.items.push(x); }
+    // Takes out the first one; nul when there is none.
     pop(): ?T {
         if slf.len() == 0 { ret nul; }
         let x = slf.items[slf.head];
         slf.head += 1;
         if slf.head == slf.items.len { slf.clear(); }
-        lf slf.head > 32 && slf.head * 2 > slf.items.len {
-            slf.items = slf.items[slf.head..];
-            slf.head = 0;
-        }
+        // Not much sooner: `push_first` fills up to half of it with free room.
+        lf slf.head > 32 && slf.head * 4 > slf.items.len * 3 { slf.pack(); }
         ret x;
     }
-    // The same at the other ends.
+    // Moves everything to the start again, when there is much free room.
+    pack() {
+        let n = slf.len();
+        lop |i| n { slf.items[i] = slf.items[slf.head + i]; }
+        slf.items.cut(n);
+        slf.head = 0;
+    }
+    // Puts one in front of the first.
     push_first(x: T) {
         if slf.head == 0 {
             // Room for as many more in front.
@@ -80,13 +91,15 @@ pub stu Queue[T] {
         slf.head -= 1;
         slf.items[slf.head] = x;
     }
+    // Takes out the last one; nul when there is none. The two below only look.
     pop_last(): ?T => slf.len() == 0 ? nul : slf.items.pop(),
     first(): ?T => slf.len() == 0 ? nul : slf.items[slf.head],
     last(): ?T => slf.len() == 0 ? nul : slf.items.last(),
-    // Counted from the first one.
+    // Counted from the first one, which is 0. Fails when there is none.
     at(i: int): T => i >= 0 ? slf.items[slf.head + i] : panic("index {i} of a queue"),
+    // All of them, the first one first.
     list(): []T => slf.items[slf.head..],
-    clear() { slf.items = []; slf.head = 0; }
+    clear() { slf.items.clear(); slf.head = 0; }
     show(): str => "{slf.list()}"
 }
 
@@ -108,7 +121,9 @@ pub stu Heap[T] {
         }
         slf.items[i] = x;
     }
+    // The next one, which stays in.
     first(): ?T => slf.items.len == 0 ? nul : slf.items[0],
+    // Takes out the next one; nul when there is none.
     pop(): ?T {
         if slf.items.len == 0 { ret nul; }
         let top = slf.items[0];
@@ -147,6 +162,7 @@ pub stu Tree[K, V] {
         }
         ret (lo - 1).max(0);
     }
+    // The value at `k`, or nul.
     get(k: K): ?V {
         if slf.n == 0 { ret nul; }
         let b = slf.blocks[slf.block(k)];
@@ -154,6 +170,7 @@ pub stu Tree[K, V] {
         ret b.vals[i];
     }
     has(k: K): bool => slf.n > 0 && slf.blocks[slf.block(k)].keys.search(k) != nul,
+    // Puts it there, also in the place of an old one.
     set(k: K, v: V) {
         if slf.n == 0 { slf.blocks.push(Block[K, V] { [k], [v] }); slf.n = 1; ret; }
         let at = slf.block(k);
@@ -181,9 +198,10 @@ pub stu Tree[K, V] {
         slf.n -= 1;
         ret tru;
     }
+    // The smallest and the largest key, or nul.
     first(): ?K => slf.n == 0 ? nul : slf.blocks[0].keys[0],
     last(): ?K => slf.n == 0 ? nul : slf.blocks.last().keys.last(),
-    // The largest key up to `k`, and the smallest one from `k` on.
+    // The largest key up to `k`, or nul.
     up_to(k: K): ?K {
         if slf.n == 0 { ret nul; }
         let b = slf.blocks[slf.block(k)];
@@ -191,6 +209,7 @@ pub stu Tree[K, V] {
         if i < b.keys.len && b.keys[i] == k { ret k; }
         ret i == 0 ? nul : b.keys[i - 1];
     }
+    // The smallest key from `k` on, or nul.
     from(k: K): ?K {
         if slf.n == 0 { ret nul; }
         let at = slf.block(k);
@@ -211,6 +230,7 @@ pub stu Tree[K, V] {
     }
     // Calls `f(key, value)` for each entry.
     each(f) { lop |b| slf.blocks { lop |k, i| b.keys { f(k, b.vals[i]); } } }
+    // All of them, in the order of the keys.
     keys(): []K { let to: []K; lop |b| slf.blocks { to.append(b.keys); } ret to; }
     vals(): []V { let to: []V; lop |b| slf.blocks { to.append(b.vals); } ret to; }
     clear() { slf.blocks = []; slf.n = 0; }
@@ -236,13 +256,16 @@ pub stu Lru[K, V] {
     newest: int = -1,
 
     len(): int => slf.at.len,
+    // Whether it is there; asking so does not count as using it.
     has(k: K): bool => slf.at.has(k),
+    // The value at `k`, or nul. It is the newest one from now on.
     get(k: K): ?V {
         let i = slf.at.get(k) ?? ret nul;
         slf.unlink(i);
         slf.link(i);
         ret slf.vals[i];
     }
+    // Puts it there. When there is no room the oldest one goes.
     set(k: K, v: V) {
         if slf.most < 1 { panic("a cache for {slf.most} entries"); }
         let i = slf.at.get(k) ?? {
@@ -267,6 +290,7 @@ pub stu Lru[K, V] {
         slf.unlink(i);
         slf.link(i);
     }
+    // Out of the order of use, and in again as the newest.
     unlink(i: int) {
         let a = slf.older[i];
         let b = slf.newer[i];
@@ -287,6 +311,8 @@ pub stu Bits {
 
     of(list: []int): Bits { let b = Bits { }; lop |i| list { b.set(i); } ret b; }
     has(i: int): bool => i >= 0 && i >> 6 < slf.words.len && slf.words[i >> 6] >> (i & 63) & 1 == 1,
+    // Puts `i` in, takes it out, or does whichever changes something. A number
+    // below 0 cannot be in it: `set` fails.
     set(i: int) {
         if i < 0 { panic("bit {i}"); }
         if i >> 6 >= slf.words.len { slf.words.resize((i >> 6) + 1, 0); }
@@ -308,6 +334,7 @@ pub stu Bits {
         }
         ret at * 64 + o5_trail(w);
     }
+    // All of them, the smallest first.
     list(): []int {
         let to: []int;
         lop |w, at| slf.words {
@@ -316,12 +343,14 @@ pub stu Bits {
         }
         ret to;
     }
+    // For the four below: 64 of the bits, and `f` of both for all of them.
     word(i: int): int => i < slf.words.len ? slf.words[i] : 0,
     join(other: Bits, f): Bits {
         let to = Bits { };
         lop |i| slf.words.len.max(other.words.len) { to.words.push(f(slf.word(i), other.word(i))); }
         ret to;
     }
+    // What is in either, in both, or only in this one.
     or(other: Bits): Bits => slf.join(other, fun(a, b) => a | b),
     and(other: Bits): Bits => slf.join(other, fun(a, b) => a & b),
     minus(other: Bits): Bits => slf.join(other, fun(a, b) => a & ~b),
@@ -337,13 +366,17 @@ pub stu Grid[T] {
     h: int,
     cells: []T,
 
+    // With `x` in every cell.
     new(w: int, h: int, x: T): Grid[T] {
         let g = Grid[T] { w, h };
         g.cells.resize(w * h, x);
         ret g;
     }
+    // Whether there is such a cell; and where it is in `cells`. Both count from
+    // 0.
     has(x: int, y: int): bool => x >= 0 && x < slf.w && y >= 0 && y < slf.h,
     index(x: int, y: int): int => slf.has(x, y) ? y * slf.w + x : panic("{x}, {y} is outside of a grid with {slf.w} columns and {slf.h} rows"),
+    // These fail outside of the board.
     at(x: int, y: int): T => slf.cells[slf.index(x, y)],
     set(x: int, y: int, v: T) { slf.cells[slf.index(x, y)] = v; }
     row(y: int): []T => slf.cells[slf.index(0, y)..][..slf.w],

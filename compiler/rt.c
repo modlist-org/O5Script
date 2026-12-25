@@ -11,9 +11,8 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include <locale.h>
 #include <math.h>
-#include <setjmp.h>
-#include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -25,14 +24,51 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <direct.h>
 #include <io.h>
 #include <fcntl.h>
+#include <locale.h>
 #else
+#include <langinfo.h>
 #include <sched.h>
+#include <unistd.h>
+#endif
+#ifndef __wasi__
+#include <setjmp.h>
+#if defined _WIN32 && defined __x86_64__
+// With a frame there, `longjmp` would ask every function on the way whether it has
+// something to tidy up, and those of the JIT are not known to the system.
+#undef setjmp
+#define setjmp(b) _setjmp(b, 0)
+#endif
+#include <signal.h>
+#ifndef _WIN32
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
-#include <unistd.h>
+#endif
+#else
+// WebAssembly has one memory that only grows, and what is not used of it costs
+// nothing. There are no signals and no other processes.
+#define MAP_FAILED ((void *)0xFFFF0000)
+#define mmap(at, size, ...) ((void *)(__builtin_wasm_memory_grow(0, (size) >> 16) << 16))
+#define munmap(at, size) 0
+#define mprotect(at, size, how) (-1)
+#define system(cmd) ((void)(cmd), errno = ENOSYS, o5_fault(c) - 1)
+#define WIFEXITED(r) 0
+#define WEXITSTATUS(r) 0
+#define WTERMSIG(r) 0
+#ifdef __wasm_exception_handling__
+#include <setjmp.h>
+// What a jump throws. The library of zig counts on somebody else to have it.
+__asm__(".globl __c_longjmp\n.tagtype __c_longjmp i32\n__c_longjmp:\n");
+#else
+// Then a failure ends the program, also in a test.
+typedef int jmp_buf[1];
+#define setjmp(b) 0
+#define longjmp(b, x) abort()
+#define O5_NO_JUMPS
+#endif
 #endif
 
 typedef int64_t i64;
@@ -50,7 +86,7 @@ enum { T_RAW, T_STR, T_REFS, T_LIST, T_MAP, T_ENT, T_ENT_K, T_ENT_V, T_ENT_KV, T
 
 typedef struct { u64 mark, log; } O5Region;
 typedef struct O5 {
-    // JIT code reads the fields up to `fp` by offset.
+    // JIT code reads the fields up to `at` by offset.
     u64 top, lim, mark;
     i64 fuel;
     u64 stack_lim, sp;
@@ -58,6 +94,9 @@ typedef struct O5 {
     double ret_num;
     // The frame that called the runtime last.
     u64 fp;
+    // Where the program itself has called something last that may wait for other
+    // tasks.
+    i64 at;
     u64 base, end;
     const O5Type *types;
     void ***log;
@@ -91,17 +130,19 @@ typedef struct O5 {
     void *task, *result;
 } O5;
 
+// Objects consist of words, also where an address needs only half of one.
+#define O5_WORD _Alignas(8)
 typedef struct { i64 n; u8 b[]; } O5Str;
 typedef struct { void *d; i64 n, cap; } O5List;
 typedef struct { u64 h, k, v; } O5Ent;
 // `m.get(k)` is often followed by `m[k] = v`: `last` is where key `last_k` was.
-typedef struct { O5Ent *ent; uint32_t *idx; i64 n, used, mask, kind; u64 last_k; i64 last; } O5Map;
+typedef struct { O5_WORD O5Ent *ent; O5_WORD uint32_t *idx; i64 n, used, mask, kind; u64 last_k; i64 last; } O5Map;
 #define O5_MAP_KIND offsetof(O5Map, kind)
 // Elements sit behind their own struct types so that the C compiler can tell
 // them from list headers and keep lengths in registers.
 typedef struct { i64 v; } EInt;
 typedef struct { double v; } ENum;
-typedef struct { void *v; } ERef;
+typedef struct { O5_WORD void *v; } ERef;
 typedef struct { u8 v; } EU8;
 
 // The first word of a sum value: which variant it is.
@@ -120,17 +161,52 @@ static void o5_flush(O5 *c);
 
 // ---- Failures ----
 
+#ifdef _WIN32
+// Text for a person, all at once. The C library there would give some or all of
+// it to a console byte by byte, and letters would fall apart.
+static u64 o5_send(FILE *f, const void *p, u64 n) {
+    u64 all = n;
+    fflush(f);
+    for (int k; n && (k = _write(_fileno(f), p, n > 1 << 30 ? 1 << 30 : (unsigned)n)) > 0; n -= k) p = (const u8 *)p + k;
+    return all - n;
+}
+UNUSED __attribute__((format(printf, 2, 3))) static void o5_say(FILE *f, const char *fmt, ...) {
+    va_list a, b;
+    va_start(a, fmt);
+    va_copy(b, a);
+    int n = vsnprintf(0, 0, fmt, a);
+    char *s = malloc(n + 1);
+    if (s) { vsnprintf(s, n + 1, fmt, b); o5_send(f, s, n); }
+    free(s);
+    va_end(a);
+    va_end(b);
+}
+#else
+#define o5_send(f, p, n) fwrite(p, 1, n, f)
+#define o5_say fprintf
+#endif
+
 // Small things of the runtime itself are not on the heap of the program.
 // Without room for them nothing can go on.
 COLD static void *o5_no_room(void) { fprintf(stderr, "out of memory: the system gives no more\n"); exit(1); }
-UNUSED static void *o5_space(void *p, u64 n) { p = realloc(p, n ? n : 1); return p ? p : o5_no_room(); }
-UNUSED static void *o5_zeros(u64 n, u64 size) { void *p = calloc(n, size); return p ? p : o5_no_room(); }
+// Fails when a task has so little left of its stack that the C library could be
+// stopped in the middle of something.
+static void (*o5_stack_left)(void);
+UNUSED static void *o5_space(void *p, u64 n) { if (o5_stack_left) o5_stack_left(); p = n > SIZE_MAX ? 0 : realloc(p, n ? n : 1); return p ? p : o5_no_room(); }
+UNUSED static void *o5_zeros(u64 n, u64 size) { if (o5_stack_left) o5_stack_left(); void *p = calloc(n, size); return p ? p : o5_no_room(); }
+
+// Gives the terminal back when the program has taken it, so that the message
+// of a failure is seen. A task that fails may not be the end of the program.
+static void (*o5_put_back)(void);
 
 COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
+    if (o5_put_back && (!c->root || c->root == c)) { o5_flush(c); o5_put_back(); }
     if (c->unwind) c->unwind(c);
+#ifndef O5_NO_JUMPS
     if (c->trap) longjmp(*c->trap, 1);
+#endif
     o5_flush(c);
-    fprintf(stderr, "%s\n", c->msg);
+    o5_say(stderr, "%s\n", c->msg);
     exit(1);
 }
 
@@ -138,8 +214,15 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
     va_list ap;
     char buf[1024];
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    // No half of a character at the end of a long message.
+    if (n >= (int)sizeof buf) {
+        n = sizeof buf - 1;
+        while (n && (buf[n - 1] & 0xC0) == 0x80) n--;
+        if (n && (u8)buf[n - 1] >= 0xC0) n--;
+        buf[n] = 0;
+    }
     if (!c->msg) { c->msg_cap = 4096; c->msg = o5_space(0, c->msg_cap); }
     c->pos = pos;
     if (pos && c->files) snprintf(c->msg, c->msg_cap, "%s:%d:%d: runtime error: %s", c->files[pos >> 32], (int)(pos >> 10 & 0x3FFFFF), (int)(pos & 1023), buf);
@@ -153,11 +236,46 @@ COLD UNUSED __attribute__((noreturn)) static void o5_oob(O5 *c, i64 pos, i64 i, 
 COLD UNUSED __attribute__((noreturn)) static void o5_ovf(O5 *c, i64 pos) { o5_trapf(c, pos, "integer overflow"); }
 COLD UNUSED __attribute__((noreturn)) static void o5_div0(O5 *c, i64 pos) { o5_trapf(c, pos, "integer division by zero"); }
 COLD UNUSED __attribute__((noreturn)) static void o5_null(O5 *c, i64 pos) { o5_trapf(c, pos, "unwrapped a nul value"); }
+// What the C library writes and reads as the decimal point. A program around
+// this one may have chosen a language that has a comma there.
+INL const char *o5_point(void) {
+#ifdef _WIN32
+    return localeconv()->decimal_point;
+#else
+    return nl_langinfo(RADIXCHAR);
+#endif
+}
+// Puts a point there again and gives the new length.
+static int o5_repoint(char *s, int n) {
+    const char *p = o5_point();
+    if (LIKELY(*p == '.')) return n;
+    char *at = strstr(s, p);
+    if (!at) return n;
+    size_t k = strlen(p);
+    *at = '.';
+    memmove(at + 1, at + k, s + n + 1 - at - k);
+    return n + 1 - (int)k;
+}
 COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, i64 pos, double v) {
     // The sign of "not a number" is up to the processor.
     if (v != v) o5_trapf(c, pos, "nan does not fit in an int");
-    o5_trapf(c, pos, "%g does not fit in an int", v);
+    char text[32];
+    o5_repoint(text, sprintf(text, "%g", v));
+    o5_trapf(c, pos, "%s does not fit in an int", text);
 }
+
+// Calls that go too deep: elsewhere the end of the stack is seen without
+// looking. Here each function that calls others says how many bytes it takes, see
+// `frame` in hir.o5s. Browsers and node have a million of them.
+#ifdef __wasi__
+#define O5_STACK_MOST 860000
+static int o5_depth;
+COLD static void o5_stack_end(void) { o5_trapf(C, 0, "stack overflow (too much recursion)"); }
+UNUSED INL void o5_up(int *size) { o5_depth -= *size; }
+#define O5_STACK(size) __attribute__((cleanup(o5_up))) int o5_size = size; if (UNLIKELY((o5_depth += o5_size) > O5_STACK_MOST)) o5_stack_end()
+#else
+#define O5_STACK(size)
+#endif
 
 // Ends the program with a message of its own: no "runtime error" prefix.
 COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
@@ -170,7 +288,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
 }
 COLD UNUSED __attribute__((noreturn)) static void o5_panic(O5 *c, i64 pos, void *msg) {
     O5Str *s = msg;
-    o5_trapf(c, pos, "%.*s", (int)(s->n > 1000 ? 1000 : s->n), (const char *)s->b);
+    o5_trapf(c, pos, "%s", (const char *)s->b);
 }
 
 // ---- Heap ----
@@ -178,7 +296,8 @@ COLD UNUSED __attribute__((noreturn)) static void o5_panic(O5 *c, i64 pos, void 
 static int o5_heap_open(O5 *c, u64 size) {
     size = (size + 0xFFFF) & ~0xFFFFull;
 #ifdef _WIN32
-    void *p = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE);
+    void *p = 0;
+    for (; size >= 1 << 16 && !(p = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE)); size >>= 1);
     if (!p) return 0;
     c->base = c->top = c->lim = (u64)p;
 #else
@@ -212,14 +331,22 @@ COLD static void o5_more(O5 *c, u64 size) {
         u64 to = (need + 0xFFFFF) & ~0xFFFFFull;
         if (to > c->end) to = c->end;
 #ifdef _WIN32
-        if (VirtualAlloc((void *)c->lim, to - c->lim, MEM_COMMIT, PAGE_READWRITE))
+        // There memory is promised only as far as there is some.
+        if (!VirtualAlloc((void *)c->lim, to - c->lim, MEM_COMMIT, PAGE_READWRITE)) o5_trapf(c, 0, "out of memory: the system gives no more");
 #endif
-        { c->lim = to; return; }
+        c->lim = to;
+        return;
     }
     o5_trapf(c, 0, "out of memory: more than %llu MB are in use (a mem { } block frees what it allocated)",
              (unsigned long long)((c->end - c->base) >> 20));
 }
 
+// The room for `n` elements. A size that does not fit in 64 bits is one that no
+// heap has, instead of a small one.
+INL u64 o5_size(i64 n, i64 elem) {
+    i64 size;
+    return UNLIKELY(__builtin_mul_overflow(n, elem, &size)) ? 1ull << 62 : ROUND8(size);
+}
 // `n` is the payload size, a multiple of 8 and not 0. Contents are undefined.
 INL void *o5_alloc(O5 *c, u64 type, u64 n) {
     u64 at = c->top;
@@ -256,6 +383,14 @@ INL void o5_set(O5 *c, void **slot, void *v) {
     if (UNLIKELY((u64)slot < c->mark)) o5_note(c, slot);
 #endif
 }
+// The same for the words of a map, which are not always references: the C
+// compiler may take it that a `void *` and a `u64` are never the same place.
+INL void o5_set_word(O5 *c, u64 *slot, u64 v) {
+    *slot = v;
+#ifndef O5_NO_REGIONS
+    if (UNLIKELY((u64)slot < c->mark)) o5_note(c, (void **)slot);
+#endif
+}
 // The same for a global, wherever the linker put it.
 INL void o5_set_sta(O5 *c, void **slot, void *v) {
     *slot = v;
@@ -274,6 +409,8 @@ UNUSED static void o5_mem_begin(O5 *c) {
 }
 
 #define FORWARDED (1ull << 63)
+// Any word that is a reference, whatever the rest of the code takes it for.
+typedef struct { O5_WORD void *v; } __attribute__((may_alias)) O5Word;
 
 typedef struct { O5 *c; u64 mark, top, to; } O5Move;
 
@@ -303,26 +440,26 @@ static void o5_mem_end(O5 *c, void **roots, i64 n) {
     // Where the outermost of the regions around this one starts.
     u64 first = c->reg_n > 1 ? c->regs[1].mark : r.mark;
     for (u64 i = r.log; i < c->log_n; i++) {
-        void **slot = c->log[i];
-        if ((u64)*slot - m.mark < by) *slot = (u8 *)o5_forward(&m, *slot) + by;
+        O5Word *slot = (O5Word *)c->log[i];
+        if ((u64)slot->v - m.mark < by) slot->v = (u8 *)o5_forward(&m, slot->v) + by;
     }
     for (u64 i = r.log; i < c->log_n; i++) {
-        void **slot = c->log[i];
-        if ((u64)*slot - m.top < m.to - m.top) *slot = (u8 *)*slot - by;
+        O5Word *slot = (O5Word *)c->log[i];
+        if ((u64)slot->v - m.top < m.to - m.top) slot->v = (u8 *)slot->v - by;
         // The region around this one still has to know about slots older than
         // itself, and pass that on: the value may belong further out.
-        if (r.mark && (u64)*slot >= first && ((u64)slot < r.mark || (u64)slot >= c->end)) c->log[kept++] = slot;
+        if (r.mark && (u64)slot->v >= first && ((u64)slot < r.mark || (u64)slot >= c->end)) c->log[kept++] = (void **)slot;
     }
     c->log_n = kept;
     for (u64 at = m.top; at < m.to;) {
         u64 h = *(u64 *)at, size = HDR_SIZE(h);
         O5Type t = c->types[HDR_TYPE(h)];
         if (t.refs) {
-            void **w = (void **)(at + 8);
+            O5Word *w = (O5Word *)(at + 8);
             for (u64 i = 0; i < size / 8; i += t.stride)
                 for (u64 bits = t.refs; bits; bits &= bits - 1) {
                     u64 k = i + __builtin_ctzll(bits);
-                    if (k < size / 8) w[k] = o5_forward(&m, w[k]);
+                    if (k < size / 8) w[k].v = o5_forward(&m, w[k].v);
                 }
         }
         at += size + 8;
@@ -403,12 +540,12 @@ UNUSED static void *o5_copy(O5 *c, void *root) {
     for (u64 at = s.from; at < c->top; at += HDR_SIZE(*(u64 *)at) + 8) {
         u64 words = HDR_SIZE(*(u64 *)at) / 8;
         O5Type t = c->types[HDR_TYPE(*(u64 *)at)];
-        void **w = (void **)(at + 8);
+        O5Word *w = (O5Word *)(at + 8);
         if (t.refs)
             for (u64 i = 0; i < words; i += t.stride)
                 for (u64 bits = t.refs; bits; bits &= bits - 1) {
                     u64 k = i + __builtin_ctzll(bits);
-                    if (k < words) w[k] = o5_copy_one(c, &s, w[k]);
+                    if (k < words) w[k].v = o5_copy_one(c, &s, w[k].v);
                 }
     }
     for (u64 i = 0; i < s.n; i++) HDR(s.v[i].p) = s.v[i].h;
@@ -441,7 +578,9 @@ UNUSED static i64 o5_steps(O5 *c, i64 pos, i64 a, i64 b, i64 k, i64 incl) {
     if (UNLIKELY(!k)) o5_trapf(c, pos, "a step of 0 never ends");
     if (k > 0 ? a > b : a < b) return 0;
     u64 span = k > 0 ? (u64)b - (u64)a : (u64)a - (u64)b, step = k > 0 ? (u64)k : -(u64)k;
-    return incl ? span / step + 1 : (span + step - 1) / step;
+    if (!span && !incl) return 0;
+    u64 n = (span - !incl) / step;
+    return n < INT64_MAX ? (i64)n + 1 : INT64_MAX;
 }
 INL i64 o5_n2i(O5 *c, i64 pos, double v) {
     if (UNLIKELY(!(v > -9223372036854777856.0 && v < 9223372036854775808.0))) o5_badint(c, pos, v);
@@ -593,7 +732,7 @@ static int o5_num_text(char *out, double v) {
         n = sprintf(out, "%.*g", digits, v);
         if (strtod(out, 0) == v) break;
     }
-    return n;
+    return o5_repoint(out, n);
 }
 static void o5_fn(O5 *c, O5Buf *f, double v) { f->n += o5_num_text((char *)o5_room(c, f, 40), v); }
 UNUSED static void o5_pad(O5 *c, O5Buf *f, u64 from, i64 width, int left, int zero) {
@@ -617,7 +756,7 @@ UNUSED static void o5_pad(O5 *c, O5Buf *f, u64 from, i64 width, int left, int ze
 UNUSED static void o5_fixed(O5 *c, O5Buf *f, double v, i64 prec) {
     if (v - v != 0) { o5_fn(c, f, v); return; }
     char *p = (char *)o5_room(c, f, 340 + prec);
-    int n = snprintf(p, 340 + prec, "%.*f", (int)prec, v);
+    int n = o5_repoint(p, snprintf(p, 340 + prec, "%.*f", (int)prec, v));
     // "-0.00" helps nobody.
     if (p[0] == '-' && strspn(p + 1, "0.") == (size_t)n - 1) memmove(p, p + 1, n--);
     f->n += n;
@@ -627,11 +766,30 @@ UNUSED static void o5_hex(O5 *c, O5Buf *f, i64 v) { f->n += sprintf((char *)o5_r
 // Null unless the whole text is a number.
 UNUSED static void *o5_parse_num(O5 *c, void *p) {
     O5Str *s = p;
-    char *end;
-    if (!s->n || s->b[0] <= ' ') return 0;
-    double v = strtod((char *)s->b, &end);
-    if (end != (char *)s->b + s->n) return 0;
-    return o5_box(c, o5_bits(v));
+    char *text = (char *)s->b, *end, *copy = 0;
+    const char *point = o5_point();
+    i64 n = s->n;
+    if (!n || s->b[0] <= ' ') return 0;
+    // C also takes "0x1p3" and "nan(1)".
+    const u8 *d = s->b + (s->b[0] == '-' || s->b[0] == '+');
+    if ((d[0] == '0' && (d[1] | 32) == 'x') || s->b[n - 1] == ')') return 0;
+    if (UNLIKELY(*point != '.')) {
+        if (strstr(text, point)) return 0;
+        char *at = strchr(text, '.');
+        if (at) {
+            u64 k = strlen(point), before = at - text;
+            copy = o5_space(0, n + k);
+            memcpy(copy, text, before);
+            memcpy(copy + before, point, k);
+            memcpy(copy + before + k, at + 1, n - before);
+            text = copy;
+            n += k - 1;
+        }
+    }
+    double v = strtod(text, &end);
+    int all = end == text + n;
+    free(copy);
+    return all ? o5_box(c, o5_bits(v)) : 0;
 }
 
 // ---- Lists ----
@@ -641,14 +799,14 @@ UNUSED static void *o5_list(O5 *c, u64 type, i64 elem, i64 n, i64 cap) {
     l->n = n;
     l->cap = cap;
     l->d = 0;
-    if (cap) l->d = o5_alloc(c, type, ROUND8(cap * elem));
+    if (cap) l->d = o5_alloc(c, type, o5_size(cap, elem));
     return l;
 }
 static __attribute__((noinline)) void o5_grow(O5 *c, O5List *l, u64 type, i64 elem, i64 want) {
     i64 cap = l->cap * 2 < 4 ? 4 : l->cap * 2;
     if (elem == 1 && cap < 32) cap = 32;
     if (cap < want) cap = want;
-    u64 old = l->d ? HDR_SIZE(HDR(l->d)) : 0, size = ROUND8((u64)cap * elem);
+    u64 old = l->d ? HDR_SIZE(HDR(l->d)) : 0, size = o5_size(cap, elem);
     if (l->d && (u64)l->d + old == c->top && (u64)l->d >= c->mark && size - old <= c->lim - c->top) {
         // The buffer is the newest object, and as old as this region: let it
         // grow in place. In an older one the new part would end with the region.
@@ -710,7 +868,7 @@ UNUSED static void o5_append(O5 *c, void *p, u64 type, i64 elem, const void *src
     if (l->n + n > l->cap) o5_grow(c, l, type, elem, l->n + n);
     if (n) memmove((u8 *)l->d + l->n * elem, own ? l->d : src, n * elem);
     if (type == T_REFS && c->mark && (u64)l->d < c->mark)
-        for (i64 i = 0; i < n; i++) o5_note(c, (void **)l->d + l->n + i);
+        for (i64 i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[l->n + i].v);
     l->n += n;
 }
 UNUSED static void *o5_list_slice(O5 *c, i64 pos, void *p, u64 type, i64 elem, i64 a, i64 b) {
@@ -808,7 +966,7 @@ UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k) {
     e = &m->ent[m->used++];
     e->h = h;
     e->v = 0;
-    if (m->kind & KEY_STR) o5_set(c, (void **)&e->k, (void *)k); else e->k = k;
+    if (m->kind & KEY_STR) o5_set_word(c, &e->k, k); else e->k = k;
     u64 at = h & m->mask;
     while (m->idx[at]) at = (at + 1) & m->mask;
     m->idx[at] = m->used;
@@ -817,7 +975,7 @@ UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k) {
 }
 UNUSED static void o5_map_set(O5 *c, void *p, u64 k, u64 v) {
     u64 *slot = o5_map_slot(c, p, k);
-    if (((O5Map *)p)->kind & 2) o5_set(c, (void **)slot, (void *)v); else *slot = v;
+    if (((O5Map *)p)->kind & 2) o5_set_word(c, slot, v); else *slot = v;
 }
 // Null when missing.
 UNUSED static u64 *o5_map_get(void *p, u64 k) {
@@ -884,13 +1042,20 @@ UNUSED static void *o5_narrow(O5 *c, const wchar_t *w) {
     return o5_fend(c, &b);
 }
 #endif
+// Text for the system, which only reads up to a zero byte. A name with one in it
+// would mean another file there; the empty name means none.
+UNUSED static int o5_torn(void *text) { O5Str *s = text; return memchr(s->b, 0, s->n) != 0; }
+UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((O5Str *)text)->b; }
 UNUSED static FILE *o5_fopen(const char *path, const char *mode) {
 #ifdef _WIN32
     wchar_t m[8] = {0};
     for (int i = 0; i < 7 && mode[i]; i++) m[i] = mode[i];
     return _wfopen(o5_wide(path), m);
 #else
-    return fopen(path, mode);
+    // Programs that are started from here do not get the file.
+    char m[8];
+    snprintf(m, sizeof m, "%se", mode);
+    return fopen(path, m);
 #endif
 }
 
@@ -907,11 +1072,41 @@ static void o5_hold(int *l) {
     }
 }
 static void o5_let_go(int *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+// Why some of the output never arrived, as on a full disk.
+static int o5_lost;
 static void o5_print_out(O5 *c) {
-    fwrite(c->out, 1, c->out_n, stdout);
-    fflush(stdout);
+    if ((o5_send(stdout, c->out, c->out_n) != c->out_n) | (fflush(stdout) != 0)) o5_lost = errno;
     c->out_n = 0;
 }
+#ifdef _WIN32
+// Whether input comes from a console.
+static int o5_by_hand(FILE *f) {
+    static int yes = -1;
+    DWORD mode;
+    if (f != stdin) return 0;
+    if (yes < 0) yes = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+    return yes;
+}
+// Appends the next line that is typed, or gives 0 at the end. The C library
+// would lose all letters that the old encoding of the system does not have.
+static int o5_typed(O5 *c, O5Buf *b) {
+    wchar_t w[1024];
+    DWORD n, half = 0;
+    u64 from = b->n;
+    while (ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), w + half, 1024 - half, &n, 0) && n) {
+        // Ctrl-Z at the start of a line.
+        if (b->n == from && !half && w[0] == 26) break;
+        n += half;
+        half = IS_HIGH_SURROGATE(w[n - 1]);
+        b->n += WideCharToMultiByte(CP_UTF8, 0, w, n - half, (char *)o5_room(c, b, n * 3), n * 3, 0, 0);
+        if (half) { w[0] = w[n - 1]; continue; }
+        if (w[n - 1] != '\n') continue;
+        if (b->n > from + 1 && b->b[b->n - 2] == '\r') b->b[--b->n - 1] = '\n';
+        break;
+    }
+    return b->n > from;
+}
+#endif
 static void o5_flush(O5 *c) {
     if (c->root) c = c->root;
     if (c->capture || !__atomic_load_n(&c->out_n, __ATOMIC_RELAXED)) return;
@@ -945,28 +1140,33 @@ UNUSED static void o5_write_err(O5 *c, void *p) {
     O5Str *s = p;
     if (c->capture) { o5_write(c, p); return; }
     o5_flush(c);
-    fwrite(s->b, 1, s->n, stderr);
+    o5_send(stderr, s->b, s->n);
 }
 UNUSED static void *o5_slurp(O5 *c, FILE *f) {
     O5Buf b = o5_fbegin(c);
     size_t n;
+#ifdef _WIN32
+    if (o5_by_hand(f)) { while (o5_typed(c, &b)); return o5_fend(c, &b); }
+#endif
     while ((n = fread(o5_room(c, &b, 65536), 1, 65536, f)) > 0) b.n += n;
     return o5_fend(c, &b);
 }
 UNUSED static void *o5_read_file(O5 *c, void *path) {
-    FILE *f = o5_fopen((char *)((O5Str *)path)->b, "rb");
+    FILE *f = o5_fopen(o5_name(path), "rb");
     if (!f) { o5_fault(c); return 0; }
     // Opening a directory works, reading it does not.
     int first = fgetc(f);
     if (first == EOF && ferror(f)) { o5_fault(c); fclose(f); return 0; }
     if (first != EOF) ungetc(first, f);
     void *s = o5_slurp(c, f);
+    // Half of a file is not the file.
+    if (ferror(f)) { o5_fault(c); s = 0; }
     fclose(f);
     return s;
 }
 static int o5_put_file(O5 *c, void *path, void *text, const char *mode) {
     O5Str *s = text;
-    FILE *f = o5_fopen((char *)((O5Str *)path)->b, mode);
+    FILE *f = o5_fopen(o5_name(path), mode);
     if (!f) return o5_fault(c);
     int ok = fwrite(s->b, 1, s->n, f) == (size_t)s->n || o5_fault(c);
     return (fclose(f) == 0 || o5_fault(c)) && ok;
@@ -976,6 +1176,13 @@ UNUSED static int o5_append_file(O5 *c, void *path, void *text) { return o5_put_
 // Without its end, or null when nothing is left.
 UNUSED static void *o5_line(O5 *c, FILE *f) {
     O5Buf b = o5_fbegin(c);
+#ifdef _WIN32
+    if (o5_by_hand(f)) {
+        if (!o5_typed(c, &b)) return 0;
+        if (b.b[b.n - 1] == '\n') b.n--;
+        return o5_fend(c, &b);
+    }
+#endif
     int ch = getc(f);
     if (ch == EOF) return 0;
     for (; ch != EOF && ch != '\n'; ch = getc(f)) { *o5_room(c, &b, 1) = ch; b.n++; }
@@ -989,19 +1196,40 @@ UNUSED static i64 o5_arg_count(O5 *c) { return c->argc; }
 UNUSED static void *o5_arg(O5 *c, i64 i) { return i >= 0 && i < c->argc ? o5_str(c, c->argv[i], strlen(c->argv[i])) : O5_EMPTY; }
 UNUSED static void *o5_env(O5 *c, void *name) {
 #ifdef _WIN32
-    const wchar_t *v = _wgetenv(o5_wide((char *)((O5Str *)name)->b));
-    return v ? o5_narrow(c, v) : 0;
+    wchar_t *n = o5_wide(o5_name(name)), few[256], *v = few;
+    DWORD room = 256, got;
+    SetLastError(0);
+    // It may grow between two looks.
+    while ((got = GetEnvironmentVariableW(n, v, room)) >= room) v = o5_space(v == few ? 0 : v, (room = got + 1) * sizeof *v);
+    void *s = got || !GetLastError() ? o5_narrow(c, got ? v : L"") : 0;
+    if (v != few) free(v);
+    return s;
 #else
     o5_hold(&o5_in_env);
-    const char *v = getenv((char *)((O5Str *)name)->b);
+    const char *v = getenv(o5_name(name));
     void *s = v ? o5_str(c, v, strlen(v)) : 0;
     o5_let_go(&o5_in_env);
     return s;
 #endif
 }
-UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) { o5_flush(c); exit((int)code); }
+#ifndef __wasi__
+// At its end the C library closes all files, and waits for good if a task is
+// just reading a line from one. So the program leaves before that.
+static int o5_leaves, o5_code;
+static void o5_leave(void) { if (o5_leaves) { fflush(stdout); fflush(stderr); _exit(o5_code); } }
+#endif
+UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) {
+    o5_flush(c);
+    if (o5_lost && !code) { fprintf(stderr, "cannot write the output: %s\n", strerror(o5_lost)); code = 1; }
+#ifndef __wasi__
+    o5_leaves = 1;
+    o5_code = (int)code;
+#endif
+    exit((int)code);
+}
 UNUSED static i64 o5_system(O5 *c, void *cmd) {
     o5_flush(c);
+    if (o5_torn(cmd)) return 127;
 #ifdef _WIN32
     // The shell there drops the first and the last quote of a line.
     O5Str *s = cmd;
@@ -1012,17 +1240,34 @@ UNUSED static i64 o5_system(O5 *c, void *cmd) {
     return r;
 #else
     int r = system((char *)((O5Str *)cmd)->b);
-    return WIFEXITED(r) ? WEXITSTATUS(r) : r;
+    return WIFEXITED(r) ? WEXITSTATUS(r) : r < 0 ? r : 128 + WTERMSIG(r);
 #endif
 }
 UNUSED static i64 o5_remove(O5 *c, void *path) {
 #ifdef _WIN32
-    int r = _wremove(o5_wide((char *)((O5Str *)path)->b));
+    wchar_t *w = o5_wide(o5_name(path));
+    int r = _wremove(w);
+    // Links to directories count as such there.
+    if (r && GetFileAttributesW(w) & FILE_ATTRIBUTE_DIRECTORY) r = _wrmdir(w);
 #else
-    int r = remove((char *)((O5Str *)path)->b);
+    int r = remove(o5_name(path));
 #endif
     if (r) o5_fault(c);
     return r;
+}
+// Where a link leads, as it was written.
+UNUSED static void *o5_link_to(O5 *c, void *path) {
+#ifdef _WIN32
+    // `sys_stat` calls nothing a link there, so nobody asks.
+    (void)path;
+    errno = EINVAL;
+#else
+    char s[4096];
+    ssize_t n = readlink((char *)((O5Str *)path)->b, s, sizeof s);
+    if (n >= 0) return o5_str(c, s, n);
+#endif
+    o5_fault(c);
+    return 0;
 }
 UNUSED static double o5_clock(O5 *c) {
     (void)c;
@@ -1076,12 +1321,13 @@ typedef struct { const char *name; void (*run)(void); } O5Test;
 #endif
 // Runs every test, even after a failure, and gives how many failed. `o5s test`
 // says whether there may be colors (1 or 0) and whether only failures are of
-// interest (q), and then which tests to run.
+// interest (q), then which tests to run, and a file for the number: a test may
+// end the program before that.
 UNUSED static int o5_test(O5 *c, const O5Test *t, int n) {
     int failed = 0;
     int color = c->argc > 1 && c->argv[1][0] == '1';
     int brief = c->argc > 1 && strchr(c->argv[1], 'q');
-    const char *only = c->argc > 2 ? c->argv[2] : "";
+    const char *only = c->argc > 2 ? c->argv[2] : "", *to = c->argc > 3 ? c->argv[3] : 0;
     c->argc = 1;
     jmp_buf here;
     O5_TEST_BEGIN(c);
@@ -1092,50 +1338,169 @@ UNUSED static int o5_test(O5 *c, const O5Test *t, int n) {
         int bad = 1;
         volatile double from = o5_clock(c);
         if (!setjmp(here)) { t[i].run(O5_TEST_ARG); bad = O5_TEST_END(c, 1); }
-        else { i = at; (void)O5_TEST_END(c, 0); }
+        else {
+            i = at;
+            (void)O5_TEST_END(c, 0);
+#ifdef _WIN32
+            // The next one that goes too deep has to be noticed again.
+            _resetstkoflw();
+#endif
+        }
         double took = o5_clock(c) - from;
         o5_flush(c);
         if (brief && !bad) continue;
-        fprintf(stderr, "    %s%s%s %s", !color ? "" : bad ? "\x1b[38;5;203m" : "\x1b[38;5;114m", bad ? "\u2717" : "\u2713", color ? "\x1b[0m" : "", t[i].name);
+        o5_say(stderr, "    %s%s%s %s", !color ? "" : bad ? "\x1b[38;5;203m" : "\x1b[38;5;114m", bad ? "\u2717" : "\u2713", color ? "\x1b[0m" : "", t[i].name);
         if (took >= .001) fprintf(stderr, took < 1 ? "  %s%.*fms%s" : "  %s%.*fs%s", color ? "\x1b[38;5;244m" : "", took < .01 ? 1 : took < 1 ? 0 : 2, took < 1 ? took * 1e3 : took, color ? "\x1b[0m" : "");
         fprintf(stderr, "\n");
         if (bad) {
             failed++;
-            fprintf(stderr, "%s\n", c->msg);
+            o5_say(stderr, "%s\n", c->msg);
             c->reg_n = c->log_n = c->mark = 0;
         }
     }
     c->trap = 0;
-    return failed < 250 ? failed : 250;
+    FILE *f = to ? fopen(to, "wb") : 0;
+    if (f) { fprintf(f, "%d", failed); fclose(f); }
+    return failed > 0;
 }
 
 // ---- Start ----
 
-#ifndef _WIN32
+#ifndef __wasi__
+#define O5_DEEP "stack overflow (too much recursion)"
+#define O5_KEPT "a value that all tasks share cannot be changed; `|x|` is a copy that can"
+static const char o5_deep[] = "runtime error: " O5_DEEP "\n";
+static const char o5_bad[] = "crash: a wrong address was used. C code that the program calls may do that; otherwise this is a mistake in O5Script\n";
+static const char o5_kept[] = "runtime error: " O5_KEPT "\n";
+// Registers of what a signal has stopped: where it was, its stack and its frame,
+// and the first two arguments of a function. Null where nobody knows them.
+static u64 *o5_reg(void *at, int k) {
+#ifdef _WIN32
+    CONTEXT *u = at;
+    return (u64 *)(k == 0 ? &u->Rip : k == 1 ? &u->Rsp : k == 2 ? &u->Rbp : k == 3 ? &u->Rcx : &u->Rdx);
+#else
+    ucontext_t *u = at;
+#if defined __linux__ && defined __x86_64__
+    return (u64 *)&u->uc_mcontext.gregs[(int[]){REG_RIP, REG_RSP, REG_RBP, REG_RDI, REG_RSI}[k]];
+#elif defined __linux__ && defined __aarch64__
+    return (u64 *)(k == 0 ? &u->uc_mcontext.pc : k == 1 ? &u->uc_mcontext.sp : &u->uc_mcontext.regs[k == 2 ? 29 : k - 3]);
+#elif defined __APPLE__ && defined __x86_64__
+    __typeof__(u->uc_mcontext->__ss) *s = &u->uc_mcontext->__ss;
+    return (u64 *)(k == 0 ? &s->__rip : k == 1 ? &s->__rsp : k == 2 ? &s->__rbp : k == 3 ? &s->__rdi : &s->__rsi);
+#elif defined __APPLE__ && defined __aarch64__ && !defined __arm64e__
+    __typeof__(u->uc_mcontext->__ss) *s = &u->uc_mcontext->__ss;
+    return (u64 *)(k == 0 ? &s->__pc : k == 1 ? &s->__sp : k == 2 ? &s->__fp : &s->__x[k - 3]);
+#else
+    (void)u; (void)k;
+    return 0;
+#endif
+#endif
+}
+static void o5_fail_here(O5 *c, const char *why) { o5_trapf(c, 0, "%s", why); }
+// A signal handler cannot fail itself or leave for another stack. So it comes back
+// as usual, but to a failure on the stack `sp`.
+static int o5_fail_after(void *at, O5 *c, u64 sp, const char *why) {
+    if (!o5_reg(at, 0)) return 0;
+#ifdef __x86_64__
+    // As if a call had put its place there.
+    sp -= 8;
+#ifdef _WIN32
+    // And above it the room that every function gets from its caller.
+    sp -= 32;
+#endif
+#endif
+    *o5_reg(at, 0) = (u64)o5_fail_here;
+    *o5_reg(at, 1) = sp;
+    *o5_reg(at, 3) = (u64)c;
+    *o5_reg(at, 4) = (u64)why;
+    return 1;
+}
+static O5 *o5_main;
+// Lets only the task fail that was stopped there; 0 if that cannot be done.
+static int (*o5_task_fails)(void *at, const char *why);
+#ifdef _WIN32
+// What the console was like before: it stays when this program is gone.
+static struct { HANDLE h[2]; DWORD mode[2]; UINT code; } o5_was;
+static void o5_console_back(void) {
+    for (int i = 0; i < 2; i++) if (o5_was.h[i]) SetConsoleMode(o5_was.h[i], o5_was.mode[i]);
+    if (o5_was.code) SetConsoleOutputCP(o5_was.code);
+}
+static BOOL WINAPI o5_on_ctrl(DWORD what) { (void)what; o5_console_back(); return 0; }
+// UTF-8, and colours and the like as in any terminal.
+static void o5_console(void) {
+    o5_was.code = GetConsoleOutputCP();
+    if (o5_was.code == CP_UTF8 || !SetConsoleOutputCP(CP_UTF8)) o5_was.code = 0;
+    for (int i = 0; i < 2; i++) {
+        HANDLE h = GetStdHandle(i ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+        DWORD *m = &o5_was.mode[i];
+        if (GetConsoleMode(h, m) && !(*m & 4) && SetConsoleMode(h, *m | 4)) o5_was.h[i] = h;
+    }
+    atexit(o5_console_back);
+    SetConsoleCtrlHandler(o5_on_ctrl, 1);
+}
+// Room on the stack for `o5_on_fault`. Every thread and fiber asks for itself, but
+// Wine gives little more than a hundred bytes. So nothing fails on a full stack:
+// the main program has this one for that, and tasks the start of their own.
+static u8 o5_last[65536] __attribute__((aligned(16)));
+static void o5_spare_stack(void) { ULONG n = 65536; SetThreadStackGuarantee(&n); }
+// What `o5_on_segv` does elsewhere. Windows calls this before it looks for a
+// handler on the stack, where it would get lost in code from the JIT.
+static LONG CALLBACK o5_on_fault(EXCEPTION_POINTERS *e) {
+    EXCEPTION_RECORD *r = e->ExceptionRecord;
+    int full = r->ExceptionCode == EXCEPTION_STACK_OVERFLOW;
+    if (!full && r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    int kept = !full && o5_is_frozen(r->ExceptionInformation[1]);
+    if (full || kept) {
+        const char *why = full ? O5_DEEP : O5_KEPT;
+        u64 sp = full ? (u64)(o5_last + sizeof o5_last) : (e->ContextRecord->Rsp - 256) & ~15ull;
+        if (o5_task_fails ? o5_task_fails(e->ContextRecord, why) : o5_fail_after(e->ContextRecord, o5_main, sp, why)) return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    const char *s = full ? o5_deep : kept ? o5_kept : o5_bad;
+    DWORD n;
+    // What was printed before still counts, unless a task is just adding to it.
+    if (!o5_main->task || !__atomic_exchange_n(&o5_printing, 1, __ATOMIC_ACQUIRE)) WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), o5_main->out, (DWORD)o5_main->out_n, &n, 0);
+    if (o5_put_back) o5_put_back();
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), s, (DWORD)strlen(s), &n, 0);
+    o5_console_back();
+    TerminateProcess(GetCurrentProcess(), full || kept ? 1 : 128 + SIGSEGV);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#else
 static char *o5_stack_top;
 // Whether an address is below the stack of a task.
 static int (*o5_too_deep)(char *);
 static void o5_on_segv(int sig, siginfo_t *info, void *at) {
-    (void)at;
     // Generated code checks everything else, so this is the guard page below
     // the stack, unless something is broken.
-    static const char deep[] = "runtime error: stack overflow (too much recursion)\n";
-    static const char bad[] = "crash: a wrong address was used. C code that the program calls may do that; otherwise this is a mistake in O5Script\n";
     struct rlimit r;
-    static const char kept[] = "runtime error: a value that all tasks share cannot be changed; `|x|` is a copy that can\n";
-    if (o5_is_frozen((u64)info->si_addr)) { (void)!write(2, kept, sizeof kept - 1); _exit(1); }
-    u64 below = o5_stack_top - (char *)info->si_addr;
-    int full = !getrlimit(RLIMIT_STACK, &r) && r.rlim_cur != RLIM_INFINITY && below < r.rlim_cur + (1u << 20);
-    if (o5_too_deep && o5_too_deep(info->si_addr)) full = 1;
-    (void)!write(2, full ? deep : bad, full ? sizeof deep - 1 : sizeof bad - 1);
-    _exit(128 + sig);
+    int frozen = o5_is_frozen((u64)info->si_addr), full = 0;
+    if (frozen) {
+        if (o5_task_fails && o5_task_fails(at, O5_KEPT)) return;
+    } else {
+        u64 below = o5_stack_top - (char *)info->si_addr;
+        full = !getrlimit(RLIMIT_STACK, &r) && r.rlim_cur != RLIM_INFINITY && below < r.rlim_cur + (1u << 20);
+        // The stack is full, and a test wants to go on with what is at its start.
+        static u8 last[65536] __attribute__((aligned(16)));
+        if (full && o5_fail_after(at, o5_main, (u64)(last + sizeof last), O5_DEEP)) return;
+        if (o5_too_deep && o5_too_deep(info->si_addr)) {
+            full = 1;
+            if (o5_task_fails(at, O5_DEEP)) return;
+        }
+    }
+    // What was printed before still counts, unless a task is just adding to it.
+    if (!o5_main->task || !__atomic_exchange_n(&o5_printing, 1, __ATOMIC_ACQUIRE)) (void)!write(1, o5_main->out, o5_main->out_n);
+    if (o5_put_back) o5_put_back();
+    if (frozen) (void)!write(2, o5_kept, sizeof o5_kept - 1);
+    else (void)!write(2, full ? o5_deep : o5_bad, full ? sizeof o5_deep - 1 : sizeof o5_bad - 1);
+    _exit(frozen || full ? 1 : 128 + sig);
 }
+#endif
 #endif
 
 // All of the machine's memory, at most 64 GB: a program that never frees
 // should fail before everything else on the machine slows down.
 static u64 o5_heap_size(void) {
-    u64 all = 0, most = 1ull << 36;
+    u64 all = 0, most = sizeof(void *) == 4 ? 1ull << 31 : 1ull << 36;
 #ifdef _WIN32
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (GlobalMemoryStatusEx(&m)) all = m.ullTotalPhys;
@@ -1151,8 +1516,11 @@ UNUSED static void o5_start_in(O5 *c, int argc, char **argv, const O5Type *types
     c->types = types;
     c->files = files;
 #ifdef _WIN32
-    _setmode(_fileno(stdout), _O_BINARY);
-    SetConsoleOutputCP(CP_UTF8);
+    for (int i = 0; i < 3; i++) _setmode(i, _O_BINARY);
+    o5_console();
+    o5_spare_stack();
+    o5_main = c;
+    AddVectoredExceptionHandler(1, o5_on_fault);
     // The C library has the arguments in the old encoding of the system.
     LPWSTR *w = CommandLineToArgvW(GetCommandLineW(), &argc);
     c->argc = argc;
@@ -1162,13 +1530,18 @@ UNUSED static void o5_start_in(O5 *c, int argc, char **argv, const O5Type *types
         c->argv[i] = malloc(n + 1);
         WideCharToMultiByte(CP_UTF8, 0, w[i], -1, c->argv[i], n, 0, 0);
     }
-#else
+#elif !defined __wasi__
     static u8 alt[65536];
     sigaltstack(&(stack_t){.ss_sp = alt, .ss_size = sizeof alt}, 0);
     struct sigaction sa = {.sa_sigaction = o5_on_segv, .sa_flags = SA_ONSTACK | SA_SIGINFO};
     o5_stack_top = (char *)&sa;
+    o5_main = c;
     sigaction(SIGSEGV, &sa, 0);
     sigaction(SIGBUS, &sa, 0);
+#endif
+#ifndef __wasi__
+    // Before all others, so it comes after them.
+    atexit(o5_leave);
 #endif
     if (!o5_heap_open(c, o5_heap_size())) { fprintf(stderr, "cannot reserve memory\n"); exit(1); }
 }

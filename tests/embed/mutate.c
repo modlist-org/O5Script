@@ -89,5 +89,6 @@ int main(int argc, char **argv) {
         o5s_free(p);
     }
     printf("%llu sources, %ld of them compiled, %ld functions ran\n", (unsigned long long)count, compiled, ran);
+    free(text);
     return 0;
 }

@@ -38,7 +38,15 @@ fun first(words: []str): ?str {
     }
     ret nul;
 }
+// `nul` itself, on the way out and as the value of the block.
+fun some(n: int): ?str => mem {
+    let s = "x".times(n);
+    if n == 0 { ret nul; }
+    n > 3 ? nul : s
+};
+fun none(n: int): ?str { mem { let s = "x".times(n); if s.len > 0 { ret nul; } ret s; } }
 tst "leaving early keeps the returned value" {
+    asr some(0) == nul && some(2) == "xx" && some(4) == nul && none(1) == nul && none(0) == "";
     asr first(["a", "abc", "zzzz"]) == "ABC!";
     asr first(["a", "no", "zzzz"]) == nul;
 }
@@ -126,4 +134,21 @@ tst "a value of the outermost region survives a store in the innermost" {
     }
     let _over = [9, 9, 9].map(fun(x) => x * 9);
     asr "{far}" == "[5, 28, 40]";
+}
+
+fun early(n: int): ?str {
+    lop |i| 3 {
+        mem {
+            let s = "number {i}";
+            if n < 0 { ret nul; }
+            mem { if i == n { ret s; } if n > 5 { ret nul; } }
+        }
+    }
+    ret "none";
+}
+tst "a function leaves a region with nothing" {
+    asr early(-1) == nul && early(9) == nul;
+    asr early(1)! == "number 1" && early(4)! == "none";
+    let v: ?str = mem { nul };
+    asr v == nul;
 }

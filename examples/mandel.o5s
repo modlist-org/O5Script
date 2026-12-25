@@ -1,0 +1,153 @@
+// A flight into the Mandelbrot set, computed on all processors.
+//
+//   o5s mandel.o5s         flies to the first place
+//   o5s mandel.o5s 2       starts at another one, from 1 to 4
+//
+// Space stops the flight and goes on, the arrows move, `+` and `-` zoom, `1` to
+// `4` go to a place, `q` ends.
+con Io = @("std.io");
+con Mat = @("std.mat");
+con Ter = @("std.ter");
+con Tsk = @("std.tsk");
+con Txt = @("std.txt");
+
+// Where there is something to see, however close one gets.
+con Places = [
+    (-0.743643887037151, 0.13182590420533),
+    (-0.10109636384562, 0.95628651080914),
+    (-1.25066, 0.02012),
+    (0.2549870375144766, -0.0005679790528465),
+];
+// Closer than this a `num` has too few digits.
+con Closest = 1e-13;
+con Colors = [0x0B1026, 0x1F4E9E, 0x6FC3DF, 0xFFF4D6, 0xF2A541, 0x8C2F39, 0x0B1026];
+
+// The part of the plane that is shown: its middle, and half of its height.
+stu View { x: num, y: num, r: num }
+
+// How many steps a point takes to run away, with a fraction so that the colours
+// have no borders. -1 for one that stays.
+fun escape(cx: num, cy: num, most: int): num {
+    let (x, y, xx, yy) = (0.0, 0.0, 0.0, 0.0);
+    lop |i| most {
+        y = 2 * x * y + cy;
+        x = xx - yy + cx;
+        xx = x * x;
+        yy = y * y;
+        if xx + yy > 256 { ret i + 1 - Mat.log2(Mat.log2(xx + yy) / 2); }
+    }
+    ret -1;
+}
+// The colour for a number of steps, as red, green and blue in one `int`.
+fun paint(n: num): int {
+    if n < 0 { ret 0; }
+    let at = Mat.sqrt(n.max(0)) * 0.6 % (Colors.len - 1);
+    let i = int(at);
+    let t = at - i;
+    let mix = fun(by: int) => {
+        let from = Colors[i] >> by & 255;
+        int(from + ((Colors[i + 1] >> by & 255) - from) * t) << by
+    };
+    ret mix(16) | mix(8) | mix(0);
+}
+// One line of text, which shows two rows of points.
+fun line(v: View, cols: int, rows: int, row: int): str {
+    let most = 200 + int(60 * Mat.log2(1.5 / v.r).max(0));
+    let size = 2 * v.r / rows;
+    let at = fun(col: int, y: int) => paint(escape(v.x + (col - cols / 2) * size, v.y + (y - rows / 2) * size, most));
+    let to: []u8;
+    let (old_a, old_b) = (-1, -1);
+    lop |col| cols {
+        let a = at(col, row * 2);
+        let b = at(col, row * 2 + 1);
+        // Neighbours often have the same colours.
+        if a != old_a { to.append("\x1b[38;2;{a >> 16};{a >> 8 & 255};{a & 255}m"); old_a = a; }
+        if b != old_b { to.append("\x1b[48;2;{b >> 16};{b >> 8 & 255};{b & 255}m"); old_b = b; }
+        to.append("▀");
+    }
+    to.append("\x1b[0m");
+    ret str(to);
+}
+fun picture(v: View, cols: int, lines: int): str {
+    let rows: []int;
+    lop |i| lines { rows.push(i); }
+    ret Tsk.map(rows, fun(row) => line(v, cols, lines * 2, row)).join("\n");
+}
+
+fun fly(place: int) {
+    let (x, y) = Places[place];
+    let v = View { x, y, 1.5 };
+    let still = fls;
+    let closer = tru;
+    let was = Io.clock();
+    lop {
+        mem {
+            let now = Io.clock();
+            // Twice as close every two seconds, however fast the machine is.
+            let step = Mat.pow(2, -(now - was) / 2);
+            was = now;
+            if !still { v.r = closer ? v.r * step : v.r / step; }
+            if v.r < Closest { closer = fls; }
+            if v.r > 1.5 { closer = tru; }
+
+            let s = Ter.size();
+            let lines = (s.rows - 1).max(1);
+            let text = picture(v, s.cols, lines);
+            let info = " {1.5 / v.r:.0}x, {(Io.clock() - now) * 1000:.1} ms on {Tsk.threads()} threads{still ? ", stopped" : ""}";
+            Io.put("\x1b[H{text}\n{Ter.dim(Txt.short(info, s.cols - 1))}\x1b[K");
+
+            let key = Ter.key(still ? nul : (1 / 30 - (Io.clock() - now)).max(0)) ?? "";
+            // Waiting for a key is no part of the flight.
+            if still { was = Io.clock(); }
+            jmp key {
+                "q" | "escape" | "ctrl_c" => { ret; }
+                " " => { still = !still; }
+                "left" => { v.x -= v.r / 5; }
+                "right" => { v.x += v.r / 5; }
+                "up" => { v.y -= v.r / 5; }
+                "down" => { v.y += v.r / 5; }
+                "+" | "=" => { v.r = (v.r * 0.8).max(Closest); }
+                "-" => { v.r = (v.r / 0.8).min(1.5); }
+                "1" | "2" | "3" | "4" => { (v.x, v.y) = Places[key[0] - '1']; v.r = 1.5; closer = tru; }
+                _ => {}
+            }
+        }
+    }
+}
+
+let place = (Io.args().get(0) ?? "1").int() ?? 0;
+if place < 1 || place > Places.len {
+    Io.err("the places have the numbers 1 to {Places.len}");
+    Io.exit(2);
+}
+if !Ter.is_tty() {
+    // Without a terminal there are no colours: stars for what stays.
+    lop |row| 24 {
+        let to: []u8;
+        lop |col| 72 { to.push(escape(col / 24 - 2.2, row / 10 - 1.15, 200) < 0 ? '*' : ' '); }
+        Io.out(str(to).trim_end());
+    }
+} el {
+    Ter.raw(tru);
+    Io.put(Ter.Enter + Ter.Hide);
+    // In a task of its own, so that the screen comes back even if it fails.
+    let flight = asy fly(place - 1);
+    let fine = flight.ok();
+    Io.put(Ter.Show + Ter.Leave);
+    if !fine { Io.err(flight.why()); Io.exit(1); }
+}
+
+tst "the middle stays, and what is far away leaves at once" {
+    asr escape(0, 0, 500) == -1;
+    asr escape(-1, 0, 500) == -1;
+    asr escape(3, 3, 500) < 3;
+}
+tst "every place is at the edge of the set" {
+    lop |(x, y)| Places {
+        let near = [escape(x, y, 3000), escape(x + 0.01, y, 3000), escape(x, y + 0.01, 3000), escape(x - 0.01, y, 3000)];
+        asr near.max() > 0;
+    }
+}
+tst "a line has one sign for each column" {
+    asr Txt.width(line(View { 0, 0, 1.5 }, 30, 20, 4)) == 30;
+}

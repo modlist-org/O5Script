@@ -1,4 +1,5 @@
 // Version numbers like "1.4.0-beta.2" (semver.org).
+con Chr = @("std.chr");
 
 pub stu Version {
     major: int,
@@ -18,25 +19,31 @@ pub stu Version {
         let a = slf.pre.split(".");
         let b = o.pre.split(".");
         lop |i| a.len.min(b.len) {
-            if a[i] == b[i] { skp; }
-            let x = a[i].int();
-            let y = b[i].int();
-            if x != nul && y != nul { ret (x! - y!).sign(); }
+            let x = is_number(a[i]);
             // Numbers come before words.
-            ret x != nul ? -1 : y != nul ? 1 : a[i].cmp(b[i]);
+            if x != is_number(b[i]) { ret x ? -1 : 1; }
+            // They may be too large for an `int`, but not for this.
+            let n = x ? a[i].len.max(b[i].len) : 0;
+            let c = a[i].pad_start(n, "0").cmp(b[i].pad_start(n, "0"));
+            if c != 0 { ret c; }
         }
         ret (a.len - b.len).sign();
     }
     same(o: Version): bool => slf.cmp(o) == 0
 }
 
-// Parts that are left out are 0, and a `v` in front is fine.
+fun is_number(s: str): bool => s != "" && s.bytes().all(fun(c) => Chr.is_digit(c));
+// Letters, digits and dashes, with dots between them.
+fun is_label(s: str): bool => s.split(".").all(fun(p) => p != "" && p.bytes().all(fun(c) => Chr.is_letter(c) || Chr.is_digit(c) || c == '-'));
+
+// Parts that are left out are 0, and a `v` in front is fine. nul when it is no
+// version.
 pub fun parse(text: str): ?Version {
     let v = Version { };
     let s = text.trim().strip_start("v");
-    if |(a, b)| s.split_once("+") { s = a; v.build = b; }
-    if |(a, b)| s.split_once("-") { s = a; v.pre = b; if b == "" { ret nul; } }
-    let n = s.split(".").map(fun(x) => x == "" || x[0] == '-' || x[0] == '+' ? -1 : x.int() ?? -1);
+    if |(a, b)| s.split_once("+") { s = a; v.build = b; if !is_label(b) { ret nul; } }
+    if |(a, b)| s.split_once("-") { s = a; v.pre = b; if !is_label(b) { ret nul; } }
+    let n = s.split(".").map(fun(x) => is_number(x) ? x.int() ?? -1 : -1);
     if n.len > 3 || n.any(fun(x) => x < 0) { ret nul; }
     v.major = n[0];
     v.minor = n.get(1) ?? 0;
@@ -51,33 +58,35 @@ pub fun fits(v: Version, rule: str): ?bool {
     let any = fls;
     lop |alt| rule.split("||") {
         let all = tru;
+        // A test version has to be asked for.
+        let asked = v.pre == "";
         lop |w| alt.replace(",", " ").words() {
             let op = w;
             lop |o| [">=", "<=", ">", "<", "=", "^", "~", ""] { if w.starts(o) { op = o; out; } }
             let rest = w[op.len..];
-            let free = rest.replace("X", "x").replace("*", "x").split(".");
-            let known = free.keep(fun(x) => x != "x");
-            if op == "" && known.len < free.len || known.len < 3 && (op == "" || op == "=") {
-                // "1.x" and "1" are everything that starts like this.
-                op = known.len < 2 ? "major" : "~";
-            }
+            let end = (rest.find("-") ?? rest.len).min(rest.find("+") ?? rest.len);
+            let free = rest[..end].split(".");
+            let known = free.take(free.find_by(fun(x) => ["x", "X", "*"].has(x)) ?? free.len);
             if known.len == 0 { skp; }
-            let r = parse(known.join(".")) ?? ret nul;
-            let c = v.cmp(r);
+            let r = parse(known.join(".") + rest[end..]) ?? ret nul;
+            if r.pre != "" { asked = tru; }
+            // "1.x" and "1" are everything that starts like this: "=1.2" allows
+            // 1.2.5, so "<=1.2" does too, and ">1.2" does not.
+            if known.len < 3 && (op == "" || op == "=") { op = "~"; }
+            let within = known.len < 3 && v.major == r.major && (known.len < 2 || v.minor == r.minor);
+            let c = within && (op == "<=" || op == ">") ? 0 : v.cmp(r);
             let ok = jmp op {
                 ">=" => c >= 0,
                 "<=" => c <= 0,
                 ">" => c > 0,
                 "<" => c < 0,
                 "^" => c >= 0 && v.major == r.major && (r.major > 0 || known.len < 2 || v.minor == r.minor && (r.minor > 0 || known.len < 3 || v.patch == r.patch)),
-                "~" => c >= 0 && v.major == r.major && v.minor == r.minor,
-                "major" => c >= 0 && v.major == r.major,
+                "~" => c >= 0 && v.major == r.major && (known.len < 2 || v.minor == r.minor),
                 _ => c == 0,
             };
-            // A test version has to be asked for.
-            if !ok || v.pre != "" && r.pre == "" { all = fls; }
+            if !ok { all = fls; }
         }
-        if all { any = tru; }
+        if all && asked { any = tru; }
     }
     ret any;
 }

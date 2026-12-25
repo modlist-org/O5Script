@@ -7,13 +7,14 @@
 // Names and numbers both work as a host; "" is this machine for `dial`, and
 // everyone may come for `listen`. What fails gives nul or `fls`, and `why`
 // tells the reason.
+//
+// `tls` is a `dial` where nobody in between can read or change anything, and
+// where the other side has proven to be the host.
 con Io = @("std.io");
 ext fun net_lookup(host: str): ?[]str;
 ext fun net_dial(host: str, port: int, seconds: num): int;
 ext fun net_open(host: str, port: int, kind: int): int;
 ext fun net_accept(h: int): int;
-ext fun net_send(h: int, text: str): bool;
-ext fun net_recv(h: int, most: int): ?str;
 ext fun net_send_to(h: int, host: str, port: int, text: str): bool;
 ext fun net_recv_from(h: int): ?str;
 ext fun net_from(): str;
@@ -22,12 +23,25 @@ ext fun net_peer(h: int): str;
 ext fun net_port(h: int): int;
 ext fun net_limit(h: int, seconds: num);
 ext fun net_ready(list: []int, seconds: num): []int;
-ext fun net_done(h: int);
 ext fun net_close(h: int);
+ext fun con_new(h: int): int;
+ext fun con_fd(h: int): int;
+ext fun con_limit(h: int, seconds: num);
+ext fun con_send(h: int, text: str, last: bool): bool;
+ext fun con_done(h: int);
+ext fun con_recv(h: int, most: int): ?str;
+ext fun con_reads(h: int): bool;
+ext fun con_waits(h: int, plain: bool): bool;
+ext fun con_can(): bool;
+ext fun con_ask(h: int, host: str, trust: str, seconds: num, early: bool): bool;
+ext fun con_answer(h: int, cert: int, seconds: num, early: bool): bool;
+ext fun con_cert(cert: str, key: str): int;
+ext fun con_close(h: int);
 
 pub con why = Io.why;
 
 pub stu Conn {
+    // What the system knows it by, and whether it was not closed yet.
     h: int,
     open: bool = tru,
     // What arrived last. Everything before `at` has been asked for.
@@ -36,7 +50,9 @@ pub stu Conn {
     // Why reading failed; "" when the other side was simply done.
     bad: str,
 
-    write(text: str): bool => slf.open && net_send(slf.h, text),
+    // Several tasks may write to one connection: each text arrives in one piece.
+    // After the `last` one nobody can write any more.
+    write(text: str, last: bool = fls): bool => con_send(slf.h, text, last),
     // Whatever comes next, at least one byte. nul when the other side is done.
     read(): ?str {
         if !slf.waits() && !slf.more() { ret nul; }
@@ -45,15 +61,19 @@ pub stu Conn {
     // One line without its end. nul when there is none any more, and when it
     // is longer than `most` bytes.
     line(most: int = 1000000): ?str {
-        let to = "";
+        let to: []u8;
         lop slf.waits() || slf.more() {
             let end = slf.got.find("\n", slf.at);
             let s = slf.part(end ?? slf.got.len);
-            to = to == "" ? s : to + s;
-            if to.len > most { slf.bad = "a line has more than {most} bytes"; ret nul; }
-            if end != nul { slf.at += 1; ret to.strip_end("\r"); }
+            if to.len + s.len > most { slf.bad = "a line has more than {most} bytes"; ret nul; }
+            if end != nul {
+                slf.at += 1;
+                if to.len > 0 { to.append(s); s = str(to); }
+                ret s.strip_end("\r");
+            }
+            to.append(s);
         }
-        ret to == "" ? nul : to;
+        ret to.len == 0 ? nul : str(to);
     }
     // Exactly `n` bytes, or nul when it ends before that.
     take(n: int): ?str {
@@ -64,14 +84,18 @@ pub stu Conn {
         }
         ret str(to);
     }
-    // Whether something has arrived already that was not asked for yet.
+    // Whether another task is waiting for something to read.
+    awaited(): bool => con_reads(slf.h),
+    // Whether something has arrived already that was not asked for yet; and
+    // waits until there is, or gives `fls` at the end.
     waits(): bool => slf.at < slf.got.len,
     more(): bool {
         if !slf.open { ret fls; }
-        slf.got = net_recv(slf.h, 65536) ?? { slf.bad = why(); "" };
+        slf.got = con_recv(slf.h, 65536) ?? { slf.bad = why(); "" };
         slf.at = 0;
         ret slf.got != "";
     }
+    // What has arrived up to byte `end` of `got`.
     part(end: int): str {
         let s = slf.at == 0 && end == slf.got.len ? slf.got : slf.got[slf.at..end];
         slf.at = end;
@@ -84,36 +108,65 @@ pub stu Conn {
         ret str(to);
     }
     // Reading and writing give up after so many seconds; 0 waits for ever.
-    limit(seconds: num) { net_limit(slf.h, seconds); }
+    limit(seconds: num) { con_limit(slf.h, seconds); }
     // Tells the other side that nothing more will come, but still listens.
-    done() { if slf.open { net_done(slf.h); } }
+    done() { if slf.open { con_done(slf.h); } }
     // The address of the other side.
-    peer(): str => net_peer(slf.h),
-    close() { if slf.open { net_close(slf.h); slf.open = fls; } }
+    peer(): str => net_peer(con_fd(slf.h)),
+    // The end in both directions.
+    close() { if slf.open { con_close(slf.h); slf.open = fls; } }
+    // From here on everything is encrypted, and the other side has proven to be
+    // `host` with a certificate that the system trusts, or, if `trust` names a
+    // file, with one that those in the file vouch for. There is no way without
+    // that proof: when it fails the connection is closed. For what begins in the
+    // open, as some mail servers do; otherwise `tls` is shorter.
+    encrypt(host: str, seconds: num = 30.0, trust: str = ""): bool => slf.sealed(con_ask(slf.h, host, trust, seconds, slf.waits())),
+    // The same for the side that was called, which shows its certificate.
+    encrypt_as(cert: Cert, seconds: num = 30.0): bool => slf.sealed(con_answer(slf.h, cert.id, seconds, slf.waits())),
+    // What failed half way is of no use.
+    sealed(ok: bool): bool { if !ok { slf.close(); } ret ok; }
 }
 
-// Connects to a host. It gives up after so many seconds.
+// Connects to a host, or gives nul, also after so many seconds.
 pub fun dial(host: str, port: int, seconds: num = 30.0): ?Conn {
-    let h = net_dial(host == "" ? "localhost" : host, port, seconds);
+    let h = con_new(net_dial(host == "" ? "localhost" : host, port, seconds));
     ret h < 0 ? nul : Conn { h };
 }
-// The addresses of a name, like "127.0.0.1".
+// The same, encrypted (TLS), see `encrypt`.
+pub fun tls(host: str, port: int, seconds: num = 30.0, trust: str = ""): ?Conn {
+    let c = dial(host, port, seconds) ?? ret nul;
+    ret c.encrypt(host == "" ? "localhost" : host.strip_start("[").strip_end("]"), seconds, trust) ? c : nul;
+}
+// Whether there is what `encrypt` needs: OpenSSL.
+pub fun can_encrypt(): bool => con_can();
+// What a server proves with who it is, for `encrypt_as`: files with its
+// certificate, followed by those between it and one that everybody knows, and
+// with its key, both as PEM. Without a second name both are in the first file.
+pub stu Cert { id: int }
+pub fun cert(file: str, key: str = ""): ?Cert {
+    let id = con_cert(file, key == "" ? file : key);
+    ret id == 0 ? nul : Cert { id };
+}
+// The addresses of a name, like "127.0.0.1". None when nobody knows it.
 pub fun lookup(host: str): []str => (net_lookup(host) ?? ret []).uniq();
 
+// A port at which others call.
 pub stu Server {
     h: int,
     port: int,
     open: bool = tru,
 
-    // Waits for the next one who calls.
+    // Waits for the next one who calls. nul when it is closed, or when that
+    // failed.
     accept(): ?Conn {
-        let h = slf.open ? net_accept(slf.h) : -1;
+        let h = slf.open ? con_new(net_accept(slf.h)) : -1;
         ret h < 0 ? nul : Conn { h };
     }
     close() { if slf.open { net_close(slf.h); slf.open = fls; } }
 }
-// Waits for calls at a port; 0 takes one that is free, see `port` of the result.
-// With the host "localhost" only this machine can call.
+// Waits for calls at a port; 0 takes one that is free, see `port` of the
+// result. With the host "localhost" only this machine can call. nul when the
+// port is taken.
 pub fun listen(host: str, port: int): ?Server {
     let h = net_open(host, port, 0);
     ret h < 0 ? nul : Server { h, net_port(h) };
@@ -124,10 +177,17 @@ pub fun listen(host: str, port: int): ?Server {
 // but this also works where there are none.
 pub fun ready(list: []Conn, seconds: ?num = nul): []Conn {
     // What was read already needs no waiting.
-    let now = list.keep(fun(c) => c.waits());
-    if now.len > 0 { ret now; }
-    let hs = net_ready(list.map(fun(c) => c.h), seconds ?? -1.0);
-    ret list.keep(fun(c) => hs.has(c.h));
+    let now = list.keep(fun(c) => c.waits() || con_waits(c.h, fls));
+    let until = Io.clock() + (seconds ?? 0.0);
+    let left = seconds ?? -1.0;
+    lop now.len == 0 {
+        let hs = net_ready(list.map(fun(c) => con_fd(c.h)), left);
+        if hs.len == 0 { out; }
+        // What arrives may be for the encryption alone.
+        now = list.keep(fun(c) => hs.has(con_fd(c.h)) && con_waits(c.h, tru));
+        if seconds != nul { left = (until - Io.clock()).max(0.0); }
+    }
+    ret now;
 }
 // Whether someone calls at the server.
 pub fun called(s: Server, seconds: ?num = nul): bool => net_ready([s.h], seconds ?? -1.0).len > 0;
@@ -137,6 +197,7 @@ pub fun called(s: Server, seconds: ?num = nul): bool => net_ready([s.h], seconds
 // A packet arrives whole or not at all, and nobody hears about the latter
 // (UDP).
 pub stu Packet { host: str, port: int, text: str }
+// A port that packets come to and leave from.
 pub stu Box {
     h: int,
     port: int,
@@ -146,9 +207,12 @@ pub stu Box {
         let s = net_recv_from(slf.h) ?? ret nul;
         ret Packet { net_from(), net_from_port(), s };
     }
+    // `read` gives up after so many seconds; 0 waits for ever.
     limit(seconds: num) { net_limit(slf.h, seconds); }
+    // Gives the port back.
     close() { net_close(slf.h); }
 }
+// Takes a port for packets, as `listen` does for calls.
 pub fun packets(host: str, port: int): ?Box {
     let h = net_open(host, port, 1);
     ret h < 0 ? nul : Box { h, net_port(h) };

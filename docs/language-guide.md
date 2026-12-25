@@ -94,7 +94,7 @@ Io.out(big +% 1); // => -9223372036854775808
 Io.out(big + 1); // error: integer overflow
 ```
 
-`'a'` is an `int` too: the number of a character.
+`'a'` is an `int` too: the number of a character. `c.char()` is the text of it.
 
 ## Text
 
@@ -127,11 +127,13 @@ and other languages:
 Io.out(`C:\new\{x} "as it is"`); // => C:\new\{x} "as it is"
 ```
 
-Lengths, indexes and slices count bytes. `chars()` gives the characters:
+Lengths, indexes and slices count bytes. A single one is a number, and `char()`
+makes text of it again. `chars()` gives the characters:
 
 ```o5s
 let s = "hello";
 Io.out("{s.len} {s[1..3]} {s[2..]} {s[0] == 'h'}"); // => 5 el llo tru
+Io.out("{s[0]} {s[0].char()}"); // => 104 h
 Io.out("{"é".len} {"é".chars().len}"); // => 2 1
 Io.out("a,b,c".split(",").join(" + ")); // => a + b + c
 ```
@@ -188,6 +190,7 @@ Io.out(n); // => hi hi 0 1 2 1 2 3 10 5 a b a0 b1 Ada=36 1
 | `lop \|i\| a..b by k { }` | In steps of `k` |
 | `lop \|x\| list { }`, `\|x, i\|` | Over a list, an array or the bytes of a text |
 | `lop \|k\| map { }`, `\|k, v\|` | Over a map, in the order the keys came in |
+| `lop \|x\| optional { }` | As long as there is a value |
 
 `out` leaves a loop, `skp` goes on with the next round. A label names the loop
 that is meant:
@@ -202,6 +205,25 @@ $rows: lop |y| 5 {
 }
 Io.out(""); // => 00 01 02 10 11 12 
 ```
+
+`if |x| value { }` runs once when there is a value, `lop |x| value { }` again and
+again: it works the value out before each round and ends at `nul`. That empties a
+queue and follows a chain:
+
+```o5s
+con Col = @("std.col");
+let todo: Col.Queue[int];
+todo.push(3);
+lop |n| todo.pop() { Io.put("{n} "); if n > 0 { todo.push(n - 1); } }
+Io.out(""); // => 3 2 1 0 
+
+let boss = { "Ada": "Grace", "Grace": "Alan" };
+let who = "Ada";
+lop |next| boss.get(who) { who = next; }
+Io.out(who); // => Alan
+```
+
+Something in the loop has to change the value, or it never ends.
 
 A struct with a method `next` that gives an optional can be looped over too, until
 that is `nul`:
@@ -367,6 +389,13 @@ Io.out(words.len); // => 0
 - `let xs = [];` is fine as well: the first `push` decides the type.
 - An index out of range stops the program and names the place.
 - `==` does not work on lists. `a.same(b)` compares the elements.
+- `[a..b]` is the list of what `lop |i| a..b` counts, also with `..=` and `by`:
+
+```o5s
+Io.out("{[0..5]} {[1..=3]} {[10..0 by -5]}"); // => [0, 1, 2, 3, 4] [1, 2, 3] [10, 5]
+let board = [0..2].map(fun(y) => [0..3].map(fun(x) => x * y));
+Io.out(board); // => [[0, 0, 0], [0, 1, 2]]
+```
 
 [Standard library](standard-library.md#lists-and-arrays) has all methods.
 
@@ -432,6 +461,15 @@ Io.out("{a} {b}"); // => 2 1
 Io.out((1, "x") == (1, "x")); // => tru
 ```
 
+`==` and `<` look at the values. The first part that differs decides, so a tuple
+sorts by several things at once:
+
+```o5s
+let words = ["pear", "fig", "kiwi"];
+words.sort_on(fun(w) => (w.len, w));
+Io.out(words); // => [fig, kiwi, pear]
+```
+
 The parts can get names wherever a variable begins: in `let` and `con`, in loops,
 in `if |...|` and in parameters. `_` leaves one out.
 
@@ -466,8 +504,8 @@ Io.out(Vec.unit().dot(v)); // => 3
 ```
 
 - Type names start with a capital letter.
-- Fields come by name or in order. One that is left out gets its default, or the
-  empty value of its type.
+- Fields come by name or in order, those in order first. One that is left out gets
+  its default, or the empty value of its type.
 - Methods stand in the struct or outside as `fun Vec.dot(...)`. `slf` is the value
   before the dot. A method that never mentions `slf` is called on the type:
   `Vec.unit()`.
@@ -513,7 +551,8 @@ Io.out("{c} {int(c)} {Color(5)}"); // => Blue 6 Green
 Io.out(c == .Blue); // => tru
 ```
 
-Where the type is known, `.Blue` is enough. An enum can also stand for text:
+Where the type is known, `.Blue` is enough. `<` and sorting go by the numbers, as in
+`c > .Red`. An enum can also stand for text:
 `enm Op { Add = "+", Sub = "-" }` shows `Op.Add` as `+`.
 
 Variants may carry fields, and `jmp` takes them out:

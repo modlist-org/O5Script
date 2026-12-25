@@ -19,11 +19,46 @@ fun cases(path: str): []Case {
     }
     ret to;
 }
+// `o5s repl`: a mistake changes nothing, and what earlier lines declared has a
+// settled type.
+con Lines = `sta total = 0;
+fun add(x: num) { total += x; }
+let (a, b) = (1, "x"); nope;
+let (a, b) = (2, "y");
+(a, b) = (a + 1, b + "z");
+(a, b)
+fun add(x: int = { let k = 2; k * 2 }) { fin total += 1; total += x; }
+add(); add(x: 1); total
+`;
+con Shown = "(3, yz)  (int, str)\n7  int\n";
+fun lines(o5s: str, dir: str): str {
+    Io.write("{dir}/lines", Lines);
+    let got = Os.sh(for_shell("{o5s} repl < {dir}/lines 2> {dir}/lines.err"));
+    let near = Io.read("{dir}/lines.err")!.has("note: `total` has the type `int`\n    sta total = 0;");
+    ret got.out == Shown && near ? "" : "FAIL `o5s repl` gives\n{got.out}";
+}
+// Programs of a size that nobody writes, but a program may.
+fun huge(): []Case {
+    let open: []str;
+    lop |i| 1100 { open.push("fun f{i}(x) => f{i + 1}(x);"); }
+    open.push("fun f1100(x) => x; f0(1);");
+    let known: []str;
+    lop |i| 3000 { known.push("fun f{i}(): int => f{i + 1}() + 1;"); }
+    known.push("fun f3000(): int => 0; panic(f0());");
+    ret [
+        Case { "error: a thousand functions wait here for what `f1000` returns", fls, open },
+        Case { "runtime error: 3000", tru, known },
+        Case { "error: this expression is far too long; split it up", fls, ["let x = 1; x" + " + x".times(10001) + ";"] },
+        Case { "error: this `jmp` has far too many arms", fls, ["jmp \"\" \{ " + "\"a\" => 1, ".times(10001) + "_ => 2 };"] },
+        Case { "error: this is nested too deeply", fls, ["let x: " + "[]".times(300) + "int;"] },
+        Case { "runtime error: 100001", tru, ["let l = [1" + ", 1".times(100000) + "]; panic(l.len);"] },
+    ];
+}
 // What is wrong with it, or "".
 fun judge(o5s: str, file: str, c: Case): str {
     let body = c.body.join("\n") + "\n";
     Io.write(file, body);
-    let got = Os.sh("{o5s} {c.runs ? "run" : "check"} {file} 2>&1").out;
+    let got = Os.sh(for_shell("{o5s} {c.runs ? "run" : "check"} {file} 2>&1")).out;
     ret got.has(c.want) ? "" : "FAIL expected: {c.want}\n     got: {got.trim()}\n     from: {body.replace("\n", "\n           ")}";
 }
 
@@ -52,6 +87,9 @@ let m:{str:[]int}={"a":[1,2],"b":[]};
 let s = Io.args()
    .map(fun(a)=>a.len)
         .keep(fun(n) => n>1);
+let one=[tru][0]
+?1
+:2;
 `;
 con Neat = `con Io = @("std.io");
 fun f(a: int, b: int = 2): int => a + b * -1;   // stays here
@@ -76,13 +114,22 @@ let m: {str: []int} = {"a": [1, 2], "b": []};
 let s = Io.args()
     .map(fun(a) => a.len)
     .keep(fun(n) => n > 1);
+let one = [tru][0]
+    ? 1
+    : 2;
 `;
 fun formats(o5s: str, dir: str): str {
     Io.write("{dir}/messy.o5s", Messy);
-    let got = Os.sh("{o5s} fmt - < {dir}/messy.o5s 2>&1").out;
+    let got = Os.sh(for_shell("{o5s} fmt - < {dir}/messy.o5s 2>&1")).out;
     if got != Neat { ret "FAIL `o5s fmt` gives\n{Txt.diff(Neat, got).join("\n")}"; }
-    let rest = Os.sh("{o5s} fmt --check compiler std tests bench 2>&1").out;
+    let rest = Os.sh(for_shell("{o5s} fmt --check compiler std tests bench examples 2>&1")).out;
     ret rest == "" ? "" : "FAIL `o5s fmt` would change\n{rest}";
+}
+
+// The examples are what people read first, so not even a warning is fine there.
+fun examples(o5s: str): str {
+    let got = Os.sh(for_shell("{o5s} check examples 2>&1"));
+    ret got.ok() && got.out == "" ? "" : "FAIL `o5s check examples` says\n{got.out}";
 }
 
 // How a mistake looks on a terminal, and for an editor.
@@ -123,46 +170,409 @@ con Calls = `
      ╵
 
 `;
+// The compiler for any directory and shell: that of Windows would take `bin/o5s`
+// for the program `bin` with a switch.
+fun whole(o5s: str): str {
+    let path = Fs.is_file(o5s) ? o5s : o5s + ".exe";
+    ret Fs.is_file(path) ? Fs.full(path)! : o5s;
+}
+// A line for `sh`, turned into one for the shell of this system.
+fun for_shell(cmd: str): str {
+    if Os.name() != "windows" { ret cmd; }
+    ret cmd.replace("/", `\`).replace("; ", " & ").replace("cd ", "cd /d ").replace("mkdir -p", "mkdir").replace("cat ", "type ");
+}
 fun frames(o5s: str, dir: str): str {
     Io.write("{dir}/shapes.o5s", Wrong);
     Io.write("{dir}/crash.o5s", Crash);
-    let exe = o5s.has("/") ? Fs.full(o5s) : o5s;
     let bad = "";
     lop |t| [("check shapes.o5s", Frame), ("run crash.o5s", Calls)] {
         let (cmd, want) = t;
-        let got = Ter.plain(Os.sh("cd {Os.quote(dir)} && {exe} --color always {cmd} 2>&1").out);
+        let got = Ter.plain(Os.sh(for_shell("cd {dir} && {o5s} --color always {cmd} 2>&1")).out);
         if got != want { bad += "FAIL the frame of `{cmd}` differs
 {Txt.diff(want, got).join("
 ")}
 "; }
     }
-    let got = Os.sh("{o5s} check --json {dir}/shapes.o5s").out;
+    let got = Os.sh(for_shell("{o5s} check --json {dir}/shapes.o5s")).out;
     let j = Jsn.parse(got) ?? Jsn.Json.Null;
     if (j.path("line") ?? j).int() != 3 || (j.path("related.line") ?? j).int() != 2 { bad += "FAIL `check --json` gives {got}"; }
     ret bad.trim();
 }
 
+// A program with a directory of its own needs no file names, also from below.
+fun project(o5s: str, dir: str): str {
+    let sub = "{dir}/game/deep/er";
+    Fs.make_dir("{dir}/other");
+    Fs.make_dir("{dir}/args");
+    Io.write("{dir}/other/.gitignore", "*.log\n");
+    Io.write("{dir}/args/main.o5s", "con Io = @(\"std.io\"); Io.out(Io.args());");
+    Io.write("{dir}/args/one.o5s", "pub fun one(): str => \"from beside\";");
+    Io.write("{dir}/args/use.o5s", "con Io = @(\"std.io\"); con One = @(\"one.o5s\"); Io.out(One.one());");
+    let bad = "";
+    let cmds = [
+        ("cd {dir}; {o5s} new game", "game"),
+        ("mkdir -p {sub}; cd {sub}; {o5s} run", "Hello, world!"),
+        ("cd {sub}; {o5s} r --native", "Hello, world!"),
+        ("cd {sub}; {o5s} build; ../../bin/game", "Hello, world!"),
+        ("cd {dir}/game; {o5s} init", "already"),
+        ("cd {dir}/game; {o5s} t", "1 passed"),
+        ("cd {dir}/other; {o5s} init; cat .gitignore", "*.log\n/bin/\n"),
+        ("cd {dir}/args; {o5s} run; {o5s} run -- -w 2; {o5s} run main.o5s 3 --", "[]\n[-w, 2]\n[3, --]"),
+        ("cd {dir}/args; {o5s} run --native -- a; {o5s} run --native", "[a]\n[]"),
+        ("cd {dir}; {o5s} run args/use.o5s", "from beside"),
+        ("cd /; {o5s} run", "no `main.o5s` here or above"),
+    ];
+    lop |c| cmds {
+        let (cmd, want) = c;
+        let got = Os.sh(for_shell("({cmd}) 2>&1")).out;
+        if !got.has(want) { bad += "FAIL {cmd}\n     expected: {want}\n     got: {got}\n"; }
+    }
+    ret bad.trim();
+}
+
+// Marks between everything that is not one column wide: a byte order mark, a tab,
+// signs that move the cursor, letters and emoji of two columns, and Windows' line
+// ends.
+con Wide = "\u{FEFF}con Io = @(\"std.io\");\r\n\tIo.out(\"✅ 한글 e\u{301} \x1b[31m❤️👍🏽\" + nme);\r\n";
+con Marked = `
+  error there is no nme
+     ╭─ wide.o5s:2:31
+   1 │ con Io = @("std.io");
+   2 │     Io.out("✅ 한글 é �[31m❤👍" + nme);
+     │                                   ━━━
+     ╵
+
+  ✗ 1 error
+
+`;
+// What once went wrong: a command in a directory of its own, and what it has to
+// say.
+fun mishaps(o5s: str, dir: str): str {
+    let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
+    let bin = Os.quote(exe);
+    let home = "{dir}/mishaps";
+    Fs.make_dir("{home}/tmp");
+    let files = {
+        "twice.c": "static i64 twice(O5 *c, i64 x) \{ return x * TWO; \}\n",
+        "two.h": "#define TWO 2\n",
+        "twice.o5s": "con Io = @(\"std.io\");\next \"twice.c\";\next fun twice(x: int): int;\nIo.out(twice(21));\n",
+        "wide.o5s": Wide,
+        "none.o5s": "",
+        "silent.o5s": "panic(\"\");\n",
+        "lines.o5s": "con A = @(\"a\\nb\");\n",
+        "leaves.o5s": "con Io = @(\"std.io\");\ntst \"a\\nb\\\\\" \{ asr 1 == 1; \}\ntst \"leaves\" \{ Io.exit(0); \}\n",
+        "loop.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); con Os = @(\"std.os\"); con Part = @(\"part.o5s\");\nIo.out(\"\{Part.word()\} \{Os.pid()\}\");\nlop \{ Tim.sleep(0.01); \}\n",
+        "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _t = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
+        "tested.o5s": "fun helper(): int => 1;\nfun other(): int => 1;\ntst \"x\" \{ asr helper() == 1; \}\n",
+        "part.o5s": "pub fun word(): str => \"one\";\n",
+        "values.o5s": "fun f(a: str, b: str) \{ asr a == b; \}\nf(\"x (y\", \"z\");\n",
+    };
+    files["twice.c"] = "#include \"two.h\"\n" + files["twice.c"];
+    lop |name, text| files { Io.write("{home}/{name}", text); }
+    // Waits for a word in the output.
+    let til = fun(word: str): str => "for i in $(seq 500); do grep -q {word} out && break; sleep 0.02; done";
+    let cmds = [
+        // A C file of the program that is called like it.
+        ("o5s build twice.o5s; ./twice; cat twice.c; o5s build twice.o5s --emit c; o5s build twice.o5s -o ./twice.o5s; o5s twice.o5s", "42\n{files["twice.c"]}"),
+        ("o5s build twice.o5s --emit c; echo $?", "belongs to the program itself; name another place with `-o`\n2\n"),
+        ("o5s --color always check wide.o5s", Marked),
+        ("o5s --color always run silent.o5s", "crash"),
+        ("o5s --color always run values.o5s", "╰─ x (y == z is false"),
+        ("o5s check lines.o5s", "error: there is no package `a\\nb`;"),
+        ("o5s fmt --check none.o5s; echo $?", "0\n"),
+        ("cat part.o5s | o5s /dev/stdin; echo 'con Io = @(\"std.io\"); Io.out(5);' | o5s /dev/stdin", "5\n"),
+        ("NO_COLOR=1 CLICOLOR_FORCE=1 o5s check lines.o5s", "lines.o5s:1:9: error: "),
+        ("o5s help --color never repl", "Try things out"),
+        // Tests that end the program, and none at all.
+        ("o5s test leaves.o5s; echo $?", "the test `leaves` ended the program, so nothing after it ran\n1\n"),
+        ("o5s test --native leaves.o5s; echo $?", "0 passed, 2 failed"),
+        ("o5s test leaves.o5s -f other; echo $?", "no test has `other` in its name; there are 2 others\n2\n"),
+        ("o5s test nowhere.o5s; echo $?", "cannot read `nowhere.o5s`\n2\n"),
+        ("mkdir ring; cd ring; ln -s . a; ln -s . b; cp ../part.o5s .; o5s check; echo $?", "0\n"),
+        ("o5s new ''; echo $?", "the name is empty; as in `o5s new game`\n2\n"),
+        ("o5s init x; echo $?", "`o5s init` takes no `x`; `o5s new x` makes a directory\n2\n"),
+        ("o5s new 'a b/c d/'", "◆ c d is ready\n\n    $ cd 'a b/c d'\n"),
+        ("o5s bench silent.o5s -n 0; echo $?", "`0` is not a count; as in `o5s bench -n 20`\n2\n"),
+        ("o5s build none.o5s -o no/where; echo $?", "there is no directory `no`\n2\n"),
+        ("o5s check tested.o5s 2>&1 | grep -c warning", "1\n"),
+        ("mkfifo pipe; exec 9<>pipe; {bin} run waits.o5s < pipe; echo $?; {bin} run --native waits.o5s < pipe; echo $?", "3\n3\n"),
+        // Nothing stays behind.
+        ("mkdir t3; TMPDIR=$PWD/t3 {bin} build twice.o5s --cc false; ls -A t3; echo done", "shows what it got\ndone\n"),
+        ("mkdir t1; TMPDIR=$PWD/t1 {bin} run --native loop.o5s > out 2>&1 & p=$!; {til("one")}; kill $p; wait; sleep 0.1; kill -0 $(cut -c5- out) 2> /dev/null && echo alive; ls -A t1; echo done", "done\n"),
+        ("mkdir t2 w; cp loop.o5s part.o5s w; cd w; TMPDIR=$PWD/../t2 {bin} run -w --native loop.o5s > out 2>&1 & p=$!; {til("one")}; sed s/one/two/ ../part.o5s > part.o5s; {til("two")}; kill $p; wait; ls -A ../t2; grep -v ◆ out | cut -d' ' -f1", "one\n\ntwo\n"),
+        ("command -v bash > /dev/null || \{ echo init; exit; \}; o5s completions bash > c.sh; bash -c '. ./c.sh; COMP_WORDS=(o5s ini); COMP_CWORD=1; _o5s; echo $COMPREPLY'", "init\n"),
+    ];
+    let found = wat cmds.map(fun((cmd, want)) => asy {
+        let got = Ter.plain(Os.sh("(cd {home}; export TMPDIR=$PWD/tmp; o5s() \{ {bin} \"$@\"; \}; {cmd}) 2>&1").out);
+        got.has(want) && !got.has("alive") ? "" : "FAIL {cmd}\n     expected: {want}\n     got: {got}"
+    });
+    ret found.keep(fun(s) => s != "").join("\n");
+}
+// A program gets its input as it is: some systems change line ends, or stop at
+// what was once the sign for the end.
+fun input(o5s: str, dir: str): str {
+    let all = "a\r\nb\u{1a}c\n";
+    Io.write("{dir}/input.o5s", "con Io = @(\"std.io\"); Io.put(Io.all());");
+    Io.write("{dir}/input.txt", all);
+    let got = Os.sh(for_shell("{o5s} run {dir}/input.o5s < {dir}/input.txt")).out;
+    ret got == all ? "" : "FAIL input arrives as {got.bytes()}";
+}
+// Functions with more variables than a page of the stack holds.
+fun large(o5s: str, dir: str): str {
+    let vars = "";
+    let sums = "";
+    lop |i| 1000 {
+        vars += "let v{i} = d + {i};\n";
+        sums += "sum += v{i};\n";
+    }
+    Io.write("{dir}/large.o5s", "fun big(d: int): int \{\n{vars}let sum = d == 0 ? 0 : big(d - 1);\n{sums}ret sum;\n}\ncon Io = @(\"std.io\");\nIo.out(big(1) + wat asy big(1));\n");
+    let got = Os.sh(for_shell("{o5s} run {dir}/large.o5s 2>&1")).out;
+    ret got == "2000000\n" ? "" : "FAIL large functions give {got}";
+}
+
+con Shapes = `// Areas of simple shapes, in metres. What has no area
+// gives 0.
+con Unit = @("lib/unit.o5s");
+
+// ---- Flat ones ----
+
+// The area of a rectangle; a square needs one side only.
+pub fun area(w: num, h: num = 1): num => w * h * factor();
+fun factor(): num => 1; // nothing that others can see
+pub stu Box {
+    w: num, // in metres
+    // Whether anything fits in.
+    is_empty(): bool => slf.w == 0,
+}
+pub con Feet = Unit.Feet;
+let hidden = area(1);
+`;
+con Page = `
+  ◆ shapes.o5s
+
+  Areas of simple shapes, in metres. What has no area gives 0.
+
+  ── Flat ones
+
+  fun area(w: num, h: num = 1): num
+      The area of a rectangle; a square needs one side only.
+
+  stu Box
+      w: num
+          in metres
+
+      is_empty(): bool
+          Whether anything fits in.
+
+  con Feet = 0.3048
+      How long a foot is.
+
+`;
+con Written = "# shapes
+
+Areas of simple shapes, in metres. What has no area
+gives 0.
+
+## Flat ones
+
+### area
+
+```o5s
+fun area(w: num, h: num = 1): num
+```
+
+The area of a rectangle; a square needs one side only.
+
+### Box
+
+```o5s
+stu Box \{
+    // in metres
+    w: num,
+
+    // Whether anything fits in.
+    is_empty(): bool,
+\}
+```
+
+### Feet
+
+```o5s
+con Feet = 0.3048
+```
+
+How long a foot is.
+";
+// `o5s doc` in a directory with a program, and in one without.
+fun pages(o5s: str, dir: str): str {
+    let exe = o5s.has("/") ? Fs.full(o5s) : o5s;
+    let here = "{dir}/doc";
+    Fs.make_dir("{here}/lib");
+    Io.write("{here}/main.o5s", `con Shapes = @("shapes.o5s"); con Io = @("std.io"); Io.out(Shapes.area(2));`);
+    Io.write("{here}/shapes.o5s", Shapes);
+    Io.write("{here}/lib/unit.o5s", "// How long a foot is.\npub con Feet = 0.3048;\n");
+    Io.write("{here}/bad.o5s", "pub fun f(: int;");
+    let bad = "";
+    lop |t| [("shapes.o5s", Page), ("--md shapes.o5s", Written)] {
+        let (cmd, want) = t;
+        let got = Os.sh("cd {Os.quote(here)} && {exe} doc {cmd} 2>&1").out;
+        if got != want { bad += "FAIL `doc {cmd}` differs\n{Txt.diff(want, got).join("\n")}\n"; }
+    }
+    // What has to be there, and the exit code.
+    let cmds = [
+        ("cd {here}/lib; {exe} doc", ["This program", "../shapes.o5s ", " Areas of simple shapes, in metres\n", "../lib/unit.o5s ", " Files and directories\n"], 0),
+        ("cd /; {exe} doc std.fs", ["◆ std.fs  con Fs = @(\"std.fs\");", "── ", "fun read(path: str): ?str\n      A whole file"], 0),
+        ("cd /; {exe} doc std.fs.read", ["◆ std.fs", "fun read(path: str): ?str"], 0),
+        ("cd /; {exe} doc split", ["fun str.split(by: str): []str", "fun Regex.split("], 0),
+        ("cd /; {exe} doc str.split list.map list.push", ["fun str.split(", "fun list.map(f)", "fun list.push(x)"], 0),
+        ("cd {here}; {exe} doc area Box.w", ["fun area(w: num, h: num = 1): num", "Box.w: num\n      in metres"], 0),
+        ("cd /; {exe} doc splti", ["nothing here is called `splti`; did you mean `split`?"], 2),
+        ("cd /; {exe} doc Feet", ["nothing here is called `Feet`"], 2),
+        ("cd {here}; {exe} doc bad.o5s", ["bad.o5s:1:11: error"], 1),
+        ("cd /; {exe} doc --md std.core", ["# std.core", "### str.split_once", "## Conversions"], 0),
+        ("cd /; {exe} doc --md", ["needs one file or module"], 2),
+    ];
+    lop |c| cmds {
+        let (cmd, want, code) = c;
+        let r = Os.sh("({cmd}) 2>&1");
+        let miss = want.keep(fun(w) => !r.out.has(w));
+        if miss.len > 0 || r.code != code { bad += "FAIL {cmd}\n     expected: {code} {miss}\n     got: {r.code} {r.out}\n"; }
+    }
+    // Every keyword of the language has a page.
+    let spec = Io.read("SPEC.md")!;
+    let words = spec.split_once("- Keywords: `")!.1.split("`")[0].words();
+    let got = Os.sh("{exe} doc {words.join(" ")}").out;
+    let miss = words.keep(fun(w) => !got.has("◆ {w}  keyword"));
+    if words.len < 20 || miss.len > 0 { bad += "FAIL `o5s doc` does not know {miss}"; }
+    ret bad.trim();
+}
+
+// Where the time goes: one function has four times the work of the other. The
+// samples have to arrive however the program ends.
+con Busy = `con Io = @("std.io");
+fun turn(n: int): int {
+    let x = 1;
+    lop |i| n { x = x *% 31 +% i; }
+    ret x;
+}
+fun most(): int { let s = 0; lop |_| 8 { s += turn(1000000) & 1; } ret s; }
+fun less(): int { let s = 0; lop |_| 2 { s += turn(1000000) & 1; } ret s; }
+fun down(n: int): int => n == 0 ? most() + less() : down(n - 1) + 0;
+let how = Io.args()[0];
+let s = 0;
+if how == "tasks" { s = (wat [asy down(9), asy down(5)]).sum(); }
+lop |_| 12 { s += down(30000); }
+Io.out(s >= 0);
+if how == "exit" { Io.exit(7); }
+if how == "crash" { Io.out([1][s + 5]); }
+if how == "ever" { lop { turn(1000); } }
+`;
+fun profiles(o5s: str, dir: str): str {
+    let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
+    let bad = "";
+    if Os.name() != "linux" { ret ""; }
+    Io.write("{dir}/busy.o5s", Busy);
+    let ways = [("well", 0, ""), ("tasks", 0, ""), ("exit", 7, ""), ("crash", 1, "out of range"), ("ever", 124, "")];
+    lop |t| ways {
+        let (how, code, more) = t;
+        // The program that never ends gets a signal as from ctrl-c.
+        let r = Os.sh("cd {Os.quote(dir)} && {how == "ever" ? "timeout -s INT 1 " : ""}{exe} run --stacks {how}.txt busy.o5s {how} 2>&1");
+        // The share of all the time below a function, by the file for flame graphs.
+        let all = 0;
+        let below = {"most": 0, "less": 0, "down": 0};
+        lop |line| Fs.lines("{dir}/{how}.txt") ?? [] {
+            let (way, n) = line.rsplit_once(" ") ?? skp;
+            all += n.int() ?? 0;
+            lop |name| below.keys() { if way.split(";").has(name) { below.add(name, n.int() ?? 0); } }
+        }
+        let part = below["most"] / (below["most"] + below["less"]).max(1);
+        let fine = r.code == code && r.out.has(more) && r.out.has("profile: ") && r.out.has("busy.o5s:4 ") && below["down"] <= all && part > 0.7 && part < 0.9;
+        if !fine { bad += "FAIL profile of a program that ends like `{how}`: code {r.code}, {below} of {all}\n{r.out}\n"; }
+    }
+    ret bad.trim();
+}
+
+// Lines that ran and that did not, also in a file that is only imported, in
+// arms and in a generic function that nobody calls.
+con Parts = `pub fun name(n: int): str {
+    ret jmp n {
+        0 => "none",
+        1 => "one",
+        _ => "many",
+    };
+}
+pub fun kind(s: str): int {
+    jmp s {
+        "a" => { ret 1; }
+        "b" => { ret 2; }
+        _ => {}
+    }
+    ret 0;
+}
+pub fun twice[T](x: T): []T {
+    let list = [x];
+    list.push(x);
+    ret list;
+}
+`;
+con Uses = `con Parts = @("parts.o5s");
+fun sign(n: int): int {
+    if n < 0 {
+        ret -1;
+    } lf n > 0 {
+        ret 1;
+    }
+    ret [0, 1, 2]
+        .keep(fun(x) => x > 5)
+        .len;
+}
+tst "some" {
+    asr sign(3) == 1;
+    asr Parts.name(1) == "one" && Parts.kind("b") == 2;
+    if sign(2) == 5 {
+        asr fls;
+    }
+}
+`;
+fun covers(o5s: str, dir: str): str {
+    let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
+    Io.write("{dir}/parts.o5s", Parts);
+    Io.write("{dir}/uses.o5s", Uses);
+    let got = Os.sh("cd {Os.quote(dir)} && {exe} test --cover uses.o5s 2>&1").out;
+    let want = "coverage:
+  parts.o5s   36%       4 of 11  not 3, 5, 10, 14-19
+  uses.o5s    40%        2 of 5  not 4, 8-9
+";
+    ret got.has(want) ? "" : "FAIL `test --cover` gives\n{got}";
+}
+
 let args = Io.args();
-let o5s = args.get(0) ?? "bin/o5s";
+let path = whole(args.get(0) ?? "bin/o5s");
+let o5s = Os.quote(path);
 let native = args.get(1) ?? "";
 // Some tests start it themselves.
-Os.set_env("O5S", o5s);
+Os.set_env("O5S", path);
 let dir = Fs.temp_dir("o5s-tests") ?? panic(Fs.why());
 fin Fs.remove_all(dir);
 
-let work = [asy formats(o5s, dir), asy frames(o5s, dir)];
+let work = [asy formats(o5s, dir), asy examples(o5s), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir), asy lines(o5s, dir)];
+if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir), asy profiles(o5s, dir), asy covers(o5s, dir)]); }
 lop |c, i| cases("tests/errors.txt") { work.push(asy judge(o5s, "{dir}/{i}.o5s", c)); }
+lop |c, i| huge() { work.push(asy judge(o5s, "{dir}/huge{i}.o5s", c)); }
 let bad = (wat work).keep(fun(s) => s != "");
 lop |s| bad { Io.out(s); }
 Io.out("{work.len - bad.len} of {work.len} small checks are fine");
 let failed = bad.len;
 
-let runs = ["core", "data", "types", "lists", "mem", "flow", "std_text", "std_data", "std_sys", "tasks"].map(fun(name) =>
-    asy Os.sh("{o5s} test {native} tests/lang/{name}.o5s 2>&1")
-);
+let files = Fs.glob("\{tests/lang,examples\}/*.o5s");
+let runs = files.map(fun(path) => asy Os.sh(for_shell("{o5s} test {native} {path} 2>&1")));
+if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} run {native} tests/pkg.o5s {o5s} {native} 2>&1")); }
+// It needs named pipes.
+if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} test {native} tests/lsp.o5s 2>&1")); }
 lop |r| wat runs {
     Io.put(r.out);
     if !r.ok() { failed += 1; }
 }
 Io.out(failed == 0 ? "all is well" : "{failed} failed");
-if failed > 0 { Io.exit(1); }
+// Leaving this way skips the `fin` above.
+if failed > 0 { Fs.remove_all(dir); Io.exit(1); }

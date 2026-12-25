@@ -340,15 +340,14 @@ venus   4
 
 ## Game of Life
 
-Every generation is a new board, and `mem` gives back the old ones.
+Two boards take turns, so no generation needs new memory.
 
 ```o5s
 con Io = @("std.io");
 con W = 8;
 con H = 6;
 
-fun next(old: []bool): []bool {
-    let new: []bool;
+fun next(old: []bool, new: []bool) {
     lop |i| W * H {
         let near = 0;
         lop |dy| -1..=1 {
@@ -358,15 +357,15 @@ fun next(old: []bool): []bool {
                 if (dx != 0 || dy != 0) && old[y * W + x] { near += 1; }
             }
         }
-        new.push(near == 3 || near == 2 && old[i]);
+        new[i] = near == 3 || near == 2 && old[i];
     }
-    ret new;
 }
 
 // A glider, which moves one step down and right every 4 generations.
 let start = ".#......" + "..#....." + "###....." + "........".times(3);
 let board = start.bytes().map(fun(c) => c == '#');
-lop 8 { mem { board = next(board); } }
+let spare = board[..];
+lop 8 { next(board, spare); (board, spare) = (spare, board); }
 lop |row| board.chunks(W) { Io.out(row.map(fun(on) => on ? "#" : ".").join("")); }
 ```
 

@@ -35,6 +35,8 @@ pub con num_max = 1.7976931348623157e308;
 // The distance from 1 to the next `num`.
 pub con eps = 2.220446049250313e-16;
 
+// Angles are in radians: a full circle is `tau`. `atan2` gives that of the
+// point `x`, `y`, from -pi to pi.
 pub fun sin(x: num): num => o5_sin(x);
 pub fun cos(x: num): num => o5_cos(x);
 pub fun tan(x: num): num => o5_tan(x);
@@ -45,24 +47,37 @@ pub fun atan2(y: num, x: num): num => o5_atan2(y, x);
 pub fun sinh(x: num): num => o5_sinh(x);
 pub fun cosh(x: num): num => o5_cosh(x);
 pub fun tanh(x: num): num => o5_tanh(x);
+// The second and the third root. That of a number below 0 is NaN for `sqrt`.
 pub fun sqrt(x: num): num => o5_sqrt(x);
 pub fun cbrt(x: num): num => o5_cbrt(x);
 // The root of x * x + y * y, also where that itself would be too large.
 pub fun hypot(x: num, y: num): num => o5_hypot(x, y);
+// The whole number below, and the one above. It is a `num` as well; `int` makes
+// an `int` of it.
 pub fun floor(x: num): num => o5_floor(x);
 pub fun ceil(x: num): num => o5_ceil(x);
-// Halves go away from zero.
+// To the closest whole number. Halves go away from zero.
 pub fun round(x: num): num => o5_round(x);
+// Without what is behind the point.
 pub fun trunc(x: num): num => o5_trunc(x);
+// `x` to the power of `y`.
 pub fun pow(x: num, y: num): num => o5_pow(x, y);
+// The logarithm to the base `e`, and those to 2 and 10. That of 0 is -Infinity,
+// below it is NaN.
 pub fun log(x: num): num => o5_log(x);
 pub fun log2(x: num): num => o5_log2(x);
 pub fun log10(x: num): num => o5_log10(x);
+// `e` to the power of `x`.
 pub fun exp(x: num): num => o5_exp(x);
 // What is behind the point, with the sign of `x`.
 pub fun fract(x: num): num => x - o5_trunc(x);
 // With `n` digits behind the point: `round_to(2.345, 1)` is 2.3.
-pub fun round_to(x: num, n: int): num { let k = o5_pow(10, n); ret o5_round(x * k) / k; }
+pub fun round_to(x: num, n: int): num {
+    let k = o5_pow(10, n);
+    let v = o5_round(x * k) / k;
+    // What is too large for that has no such digits.
+    ret v - v == 0 ? v : x;
+}
 
 // These work on `int` and on `num` and return the same type.
 pub fun abs(x) => x < 0 ? -x : x;
@@ -71,6 +86,7 @@ pub fun max(a, b) => b > a ? b : a;
 pub fun clamp(x, lo, hi) => x < lo ? lo : x > hi ? hi : x;
 pub fun sign(x): int => x > 0 ? 1 : x < 0 ? -1 : 0;
 
+// From `a` to `b`: `a` for a `t` of 0, `b` for 1, and halfway for 0.5.
 pub fun lerp(a: num, b: num, t: num): num => a + (b - a) * t;
 // Where `x` is between `a` and `b`, as `t` of `lerp`.
 pub fun unlerp(a: num, b: num, x: num): num => (x - a) / (b - a);
@@ -89,15 +105,16 @@ pub fun turn(a: num, b: num): num => (b - a + pi).mod(tau) - pi;
 
 // ---- Whole numbers ----
 
-// The largest number that divides both, and the smallest that both divide.
+// The largest number that divides both.
 pub fun gcd(a: int, b: int): int {
     let x = a.abs();
     let y = b.abs();
     lop y != 0 { let r = x % y; x = y; y = r; }
     ret x;
 }
+// The smallest number that both divide; 0 if one of them is 0.
 pub fun lcm(a: int, b: int): int => a == 0 || b == 0 ? 0 : (a ~/ gcd(a, b) * b).abs();
-// The whole part of a square root.
+// The whole part of a square root. Fails below 0.
 pub fun isqrt(x: int): int {
     if x < 0 { panic("the square root of {x}"); }
     let r = int(o5_sqrt(x)).min(3037000499);
@@ -117,6 +134,7 @@ pub fun is_prime(n: int): bool {
 }
 // `a` to the power of `n`, divided by `m`: what is left.
 pub fun pow_mod(a: int, n: int, m: int): int {
+    if n < 0 { panic("a whole number to the power of {n}"); }
     let v = 1 % m;
     let x = a.mod(m);
     let left = n;
@@ -143,8 +161,9 @@ pub fun mul_mod(a: int, b: int, m: int): int {
 
 // ---- Lists of numbers ----
 
+// All added up, divided by how many there are. NaN for an empty list.
 pub fun mean(list): num => list.sum() / list.len;
-// The one in the middle, or halfway between the two there.
+// The one in the middle, or halfway between the two there. An empty list fails.
 pub fun median(list): num {
     let l = list.sorted();
     let mid = l.len ~/ 2;
@@ -157,7 +176,8 @@ pub fun dev(list): num {
     lop |x| list { v += (x - m) * (x - m); }
     ret o5_sqrt(v / list.len);
 }
-// The number below which a part `p` of the list lies: 0.5 is the middle.
+// The number below which a part `p` of the list lies: 0.5 is the middle. An
+// empty list fails.
 pub fun quantile(list, p: num): num {
     let l = list.sorted();
     let at = clamp(p, 0.0, 1.0) * (l.len - 1);

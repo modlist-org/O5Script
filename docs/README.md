@@ -6,7 +6,10 @@
 | [Language guide](language-guide.md) | The whole language, step by step, with examples |
 | [Standard library](standard-library.md) | Methods of the built-in types and the `std` modules |
 | [Command line](cli.md) | Every command and flag of `o5s` |
+| [Packages](packages.md) | Using code of others, and sharing yours |
+| [Editors](editors.md) | The language server, and how to start it from Neovim, Helix and others |
 | [Embedding](embedding.md) | Scripts in C and .NET programs, and C code in scripts |
+| [WebAssembly](webassembly.md) | Programs and the compiler in a browser or in node |
 | [Examples](examples.md) | Complete programs |
 | [Limits and errors](limits-and-errors.md) | What fails when, and what the limits are |
 

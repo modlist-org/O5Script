@@ -1,6 +1,6 @@
 # Embedding
 
-[Index](README.md) · Previous: [Command line](cli.md) · Next: [Examples](examples.md)
+[Index](README.md) · Previous: [Editors](editors.md) · Next: [Examples](examples.md)
 
 [Scripts in a .NET program](#scripts-in-a-net-program) ·
 [Scripts in a C program](#scripts-in-a-c-program) ·
@@ -51,13 +51,13 @@ using O5Script;
 using O5Script.Common;
 
 using O5ScriptProgram hud = O5ScriptEngine.Compile(source, "hud.o5s");
-hud.Bind("beep", args => { Console.Beep((int)args[0].Num, 100); return default; });
+hud.Bind("beep", args => { Console.WriteLine($"beep {args[0].Num}"); return default; });
 
 hud.SetInput("Bpm", 187.0);
 hud.SetInput("Combo", 12);
 Console.WriteLine(hud.Run());               // 12x
 Console.WriteLine(hud.Call("Pace"));        // NORMAL
-hud.Call("Hit", false);
+hud.Call("Hit", false);                     // beep 220
 ```
 
 Once per frame, look names up before and use the calls that do not throw:
@@ -73,7 +73,7 @@ else log.Warn(hud.LastError);
 ```
 
 `TryCallText` gives the result of any function as text. It allocates nothing as
-long as the text stays the same. A call takes some 25 ns.
+long as the text stays the same. A call takes some 20 ns.
 
 | Member | |
 | :--- | :--- |
@@ -88,7 +88,12 @@ long as the text stays the same. A call takes some 25 ns.
 | `SetLimit(steps)`, `Reset()`, `TakeOutput()` | See [below](#what-a-script-may-do) |
 
 Every member may be used from any thread; calls into the same program wait for
-each other. A host function cannot use the program that is calling it.
+each other. A host function cannot use the program that is calling it, and must
+not wait for another thread that does.
+
+`Compile` throws `DllNotFoundException` when there is no native library that fits,
+and says where it looked: next to `O5Script.dll` and the program, there in
+`runtimes`, and where NuGet puts it. The variable `O5SCRIPT_PATH` can name a file.
 
 ## Scripts in a C program
 
@@ -129,11 +134,13 @@ text from `TakeOutput()` or `o5s_output`, up to 64 KB.
 | Limit | |
 | :--- | :--- |
 | Time | 100 million steps for each call. A step is a round of a loop or a call. `SetLimit` changes it, 0 turns it off |
-| Memory | 256 MB for each script. Each call works like a `mem` block, so only what the globals hold stays |
-| Depth | A call that goes too deep fails like any other mistake |
+| Memory | 256 MB for each script. Each call works like a `mem` block, so only what the globals hold stays; that can be up to half of it |
+| Depth | A call that goes too deep for the stack of its thread fails like any other mistake |
+| Parameters | 32 for each function that crosses the border |
 
 After a failure the script can be called again. Its globals are as the failed call
-left them; `Reset()` starts them over.
+left them; `Reset()` starts them over. When memory ran out, they may have started
+over already.
 
 These limits stop scripts with mistakes. They are not a wall against somebody who
 attacks the compiler itself: run code from strangers in a process of its own.
@@ -201,5 +208,6 @@ o5s build fib.o5s --lib -o libfib.so
 ```
 
 There is one runtime for the whole library, so only one thread at a time may be in
-it, and it cannot have tasks or channels. `libo5script` itself is made this way,
+it, and it cannot have tasks or channels. A failure in it ends the whole program.
+`libo5script` itself is made this way,
 from `compiler/embed.o5s`.

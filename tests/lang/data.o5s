@@ -74,6 +74,28 @@ tst "the type of an empty list comes from its first use" {
     asr m["a"] == 1.5;
 }
 
+tst "an empty list tells nothing about another" {
+    let xs = [];
+    let ys = [];
+    xs.append(ys);
+    xs.append([]);
+    xs.push(2);
+    asr xs.same([2]) && ys.len == 0;
+    let m = {};
+    let n = {};
+    m.merge(n);
+    m["a"] = 1;
+    asr m.len == 1;
+}
+tst "a list that never gets anything" {
+    let xs = [];
+    xs.sort();
+    lop |x, i| xs { asr i > x; }
+    asr xs.map(fun(x) => x + 1).same([]) && xs.reversed().len == 0;
+    let m = {};
+    lop |k, v| m { asr k == v; }
+    asr m.keys().len == 0;
+}
 tst "sorting is stable and handles long lists" {
     let xs: []int;
     let seed = 7;
@@ -99,6 +121,8 @@ tst "arrays" {
     asr sum == 24.0;
     let ones = [5]int{ 1 };
     asr ones.sum() == 5;
+    let below = [2]num{ -0.0 };
+    asr 1.0 / below[1] < 0.0;
     let b = a;
     b[0] = 1;
     asr a[0] == 1;
@@ -110,6 +134,9 @@ tst "arrays" {
     asr n == 3;
     let bytes = [3]u8{ 1, 2, 300 };
     asr bytes[2] == 44;
+    let pairs = [2](int, str){ (1, "a"), (2, "b") };
+    let some = [2]?int{ nul, 3 };
+    asr pairs[1].1 == "b" && some[0] == nul && [2]{str: int}{ { "a": 1 } }[1]["a"] == 1;
 }
 
 tst "maps" {
@@ -298,4 +325,31 @@ tst "a map stays right while entries come and go" {
         asr m.len == keys.len && m.get(k) == (keys.find(k) == nul ? nul : vals[keys.find(k)!]);
     }
     asr m.keys().same(keys) && m.vals().same(vals) && s.vals().same(vals);
+}
+tst "the length of a row" {
+    asr rows()[1].len == 3 && asked == 1;
+    let x = rows();
+    asr x[asked - 1].len == 3 && asked == 2;
+}
+sta asked = 0;
+fun rows(): [2][3]int { asked += 1; let x: [2][3]int; ret x; }
+
+enm Grade { Low, Mid = 5, High = 3 }
+stu Release { n: int, cmp(o: Release): int => slf.n - o.n }
+fun least[T](a: T, b: T): T => a < b ? a : b;
+tst "tuples and enums have an order" {
+    asr (1, "b") > (1, "a") && (1, "a") < (2, "") && (1, 2) <= (1, 2) && (1, 2) >= (1, 2) && !((1, 2) < (1, 2));
+    asr ((1, 2), 3) > ((1, 1), 9) && (1.5, 0) < (1.5, 1) && (Release { 2 }, 0) < (Release { 3 }, -1);
+    asr [(2, "x"), (1, "y"), (1, "b")].sorted().map(fun((n, s)) => "{n}{s}").join(" ") == "1b 1y 2x";
+    asr [(2, "x"), (1, "y")].max() == (2, "x") && least((1, 2), (1, 1)) == (1, 1);
+    let words = "pear fig apple kiwi".words();
+    words.sort_on(fun(w) => (w.len, w));
+    asr words.join(" ") == "fig kiwi pear apple";
+    // By number, not by place.
+    asr Grade.Mid > .High && .Low < Grade.High && [Grade.Mid, .Low, .High].sorted().same([Grade.Low, .High, .Mid]);
+    asr (Grade.Mid, 1) > (Grade.High, 2) && least(Grade.Mid, .High) == .High;
+}
+tst "characters as text" {
+    asr 'a'.char() == "a" && 'é'.char() + '한'.char() + '😀'.char() == "é한😀" && "hey"[1].char() == "e";
+    asr "né".chars().reversed().map(fun(c) => c.char()).join("") == "én";
 }

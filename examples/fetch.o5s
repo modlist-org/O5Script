@@ -1,0 +1,110 @@
+// Asks many addresses at once and tells how each of them answered.
+//
+//   o5s fetch.o5s example.com https://go.dev/
+//   o5s fetch.o5s -o pages < list.txt      one address in each line, and keeps
+//                                          what came in the directory `pages`
+//   o5s fetch.o5s -m 4 -s 5 ...            4 at a time, 5 seconds for each
+//
+// It ends with 1 when one of them did not answer with something good.
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Chr = @("std.chr");
+con Fs = @("std.fs");
+con Ter = @("std.ter");
+con Tsk = @("std.tsk");
+con Txt = @("std.txt");
+con Url = @("std.url");
+con Web = @("std.web");
+
+stu Flags { most: int = 16, seconds: num = 20, output: str, rest: []str }
+// `status` is 0 when no answer came; then `why` tells the reason.
+stu Got { url: str, status: int, size: int, time: num, why: str, ok(): bool => slf.status >= 200 && slf.status < 300 }
+
+fun full(address: str): str => address.has("://") ? address : "http://" + address;
+
+// The name of a file for an address. The number keeps apart what is otherwise
+// the same.
+fun file_name(url: str, i: int): str {
+    let u = Url.parse(url) ?? ret "{i + 1:03}";
+    let name = (u.host + u.path).bytes();
+    lop |c, k| name { if !Chr.is_word(c) && c != '.' { name[k] = '_'; } }
+    ret "{i + 1:03}_{str(name.take(100))}";
+}
+
+fun fetch(url: str, i: int, seconds: num, dir: str): Got {
+    let from = Io.clock();
+    let r = Web.get(url, seconds: seconds) ?? ret Got { url: url, time: Io.clock() - from, why: Web.why() };
+    let got = Got { url, r.status, r.body.len, Io.clock() - from };
+    if !r.ok() { got.why = Web.status_name(r.status); }
+    lf dir != "" && !Fs.write("{dir}/{file_name(url, i)}", r.body) { got.status = 0; got.why = "not saved: {Fs.why()}"; }
+    ret got;
+}
+// All of them, `most` at a time, in the order of the list. `each` gets every
+// answer as soon as it is there.
+fun fetch_all(urls: []str, most: int, seconds: num, dir: str, each: fun(Got, int)): []Got {
+    let jobs: Tsk.Chan[(int, str)];
+    let done: Tsk.Chan[(int, Got)];
+    lop most.min(urls.len) {
+        // A task keeps nothing of an answer but what it sends on.
+        asy { lop |(i, url)| jobs { mem { done.send((i, fetch(url, i, seconds, dir))); } } };
+    }
+    asy { lop |url, i| urls { jobs.send((i, url)); } jobs.close(); };
+    let to = urls.map(fun(u) => Got { u });
+    lop |n| urls.len {
+        let (i, got) = done.next()!;
+        to[i] = got;
+        each(got, n + 1);
+    }
+    ret to;
+}
+fun row(g: Got): []str => [
+    g.ok() ? Ter.green("✓") : Ter.red("✗"),
+    g.status == 0 ? "-" : "{g.status}",
+    "{g.time * 1000:.0} ms",
+    g.status == 0 ? "" : Txt.size(g.size),
+    g.url + (g.why == "" ? "" : "  " + Ter.dim(g.why)),
+];
+
+let f = Arg.read(Flags { }, "Asks many addresses at once.", {
+    "most": "how many at a time",
+    "seconds": "how long to wait for each",
+    "output": "a directory for what comes",
+    "rest": "addresses, or none to read them from the input",
+});
+if f.most < 1 || f.seconds <= 0 { Io.err("both --most and --seconds have to be more than 0"); Io.exit(2); }
+let urls = f.rest;
+if urls.len == 0 {
+    if Ter.is_tty_in() { Io.err("which addresses? `--help` shows how"); Io.exit(2); }
+    urls = Io.all().lines().map(fun(l) => l.trim()).keep(fun(l) => l != "" && !l.starts("#"));
+}
+urls = urls.map(full);
+if f.output != "" && !Fs.make_dir(f.output) { Io.err("{f.output}: {Fs.why()}"); Io.exit(1); }
+
+let from = Io.clock();
+let count = urls.len;
+let list = fetch_all(urls, f.most, f.seconds, f.output, fun(g, n) { Ter.progress(n, count, Txt.short(g.url, 40)); });
+let time = Io.clock() - from;
+if list.len > 0 { Io.out(Txt.table(list.map(row))); }
+let good = list.count(fun(g) => g.ok());
+Io.out(Ter.dim("{good} of {Txt.count(count, "answer")} good, {Txt.size(list.sum_by(fun(g) => g.size))} in {time:.2} s"));
+Io.exit(good == count ? 0 : 1);
+
+tst "answers come in the order of the list" {
+    let s = Web.listen("localhost", 0)!;
+    let running = asy s.run(fun(r) => r.path() == "/no" ? Web.fail(404) : Web.text(r.path()));
+    let at = "localhost:{s.port}";
+    let seen = Tsk.Count { };
+    let list = fetch_all(["/a", "/no", "/long"].map(fun(p) => full(at + p)), 2, 5, "", fun(g, n) { seen.add(1); });
+    asr list.map(fun(g) => g.status).same([200, 404, 200]);
+    asr list.map(fun(g) => g.size).same([2, 14, 5]);
+    asr seen.get() == 3;
+    running.stop();
+}
+tst "who does not answer has a reason" {
+    let list = fetch_all(["http://localhost:1/", "ftp://x/"], 4, 5, "", fun(g, n) { });
+    asr list.all(fun(g) => g.status == 0 && g.why != "");
+}
+tst "names for files" {
+    asr file_name("http://a.org/x/y?z=1", 0) == "001_a.org_x_y";
+    asr !file_name("http://a/../../etc", 6).has("/");
+}

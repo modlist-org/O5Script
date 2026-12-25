@@ -66,6 +66,10 @@ fun spread_all(d: FunD) {
     spread(d.ps, d.body!);
 }
 
+// The list that `[a..b]` makes, and what goes into it. Nobody can write these.
+pub con Fill = "[]";
+pub con Fill_x = "[x]";
+
 stu Parser {
     src: Source,
     toks: []Token,
@@ -83,6 +87,8 @@ stu Parser {
     // The names in the current function, for one that is a value.
     names: []str,
     depth: int,
+    // How high the tree for the current expression is so far.
+    height: int,
 
     adv() {
         slf.at += 1;
@@ -101,7 +107,18 @@ stu Parser {
         if slf.t.k == k { slf.adv(); ret; }
         // A forgotten `;` belongs to the end of the line before.
         let at = k == Tok.Semi && slf.at > 0 ? slf.toks[slf.at - 1].end : slf.t.pos;
-        slf.fail(at, "expected `{k}` but found {slf.found()}");
+        slf.fail(at, "expected `{k}` but found {slf.found()}{slf.abroad()}");
+    }
+    // A word of another language right here, or in front of it.
+    abroad(): str {
+        lop |t| [slf.t, slf.toks[(slf.at - 1).max(0)]] {
+            if t.k == Tok.Id { if |x| Lex.here(t.s) { ret "; `{t.s}` is `{x}` here"; } }
+        }
+        ret "";
+    }
+    // `=> x = 1` looks like it could be.
+    no_assign() {
+        if slf.is(Tok.Eq) || compound(slf.t.k) != Tok.Eof { slf.fail(slf.t.pos, "an assignment is a statement, so it needs braces here: `=> \{ x = 1; \}`"); }
     }
     found(): str => jmp slf.t.k {
         .Eof | .StrEnd => str(slf.t.k),
@@ -117,7 +134,7 @@ stu Parser {
     }
     // After a dot, keywords are names too: `Io.out(x)`.
     member(): str {
-        if slf.t.s == "" || slf.t.k == Tok.Str { slf.fail(slf.t.pos, "expected a name after `.` but found {slf.found()}"); }
+        if slf.t.s == "" || slf.t.k == Tok.Str { slf.fail(slf.t.pos, "expected a name but found {slf.found()}"); }
         let s = slf.t.s;
         slf.adv();
         ret s;
@@ -126,12 +143,21 @@ stu Parser {
         slf.depth += 1;
         if slf.depth > 200 { slf.fail(slf.t.pos, "this is nested too deeply"); }
     }
+    // Something goes around the expression so far, as in `a + b + c`. All that
+    // walks through the tree needs a stack for its height.
+    higher() {
+        slf.height += 1;
+        if slf.height > 10000 { slf.fail(slf.t.pos, "this expression is far too long; split it up"); }
+    }
 
     // ---- Types ----
 
     type(): TyEx {
         let pos = slf.t.pos;
-        ret TyEx { pos: pos, k: slf.type_kind() };
+        slf.deeper();
+        let k = slf.type_kind();
+        slf.depth -= 1;
+        ret TyEx { pos, k };
     }
     type_kind(): TyK {
         if slf.eat(Tok.Quest) { ret TyK.Opt(slf.type()); }
@@ -196,7 +222,10 @@ stu Parser {
 
     expr(): Ex {
         slf.deeper();
+        let saved = slf.height;
+        slf.height = 0;
         let e = slf.ternary();
+        slf.height = slf.height.max(saved);
         slf.depth -= 1;
         ret e;
     }
@@ -224,8 +253,12 @@ stu Parser {
     ternary(): Ex {
         let c = slf.binary(1);
         if !slf.is(Tok.Quest) { ret c; }
+        // `x?.name`, and not `c ? .Red : .Blue`.
+        let pos = slf.t.pos;
+        let chain = slf.ahead(1) == Tok.Dot && slf.toks[slf.at + 1].pos == slf.t.end;
         slf.adv();
-        let a = slf.expr();
+        let a = chain && slf.ahead(1) == Tok.LParen ? c : slf.expr();
+        if chain && !slf.is(Tok.Colon) { slf.fail(pos, "there is no `?.`; `x.map(fun(v) => v.name)` looks into an optional, and so does `if |v| x \{ \}`"); }
         slf.need(Tok.Colon);
         let b = slf.expr();
         ret slf.ex(c.pos, ExK.If(c, "", slf.as_block(a), b, tru));
@@ -236,6 +269,7 @@ stu Parser {
             let op = slf.t.k;
             let lv = level(op);
             if lv < min || lv == 0 || op == Tok.Pipe && slf.in_copy { ret l; }
+            slf.higher();
             let pos = slf.t.pos;
             slf.adv();
             // `a ?? b ?? c` tries them in order.
@@ -288,19 +322,19 @@ stu Parser {
             _ => { ret slf.postfix(slf.primary()); }
         }
     }
-    // The body of a function without a name.
+    // The body of a function without a name; `d.names` has those of its head.
     lambda(pos: int, d: FunD): Ex {
         let saved = slf.gives;
         let names = slf.names;
         slf.gives = fls;
         slf.names = [];
-        if slf.eat(Tok.Arrow) { d.arrow = slf.expr(); } el { d.body = slf.block(); }
+        if slf.eat(Tok.Arrow) { d.arrow = slf.expr(); slf.no_assign(); } el { d.body = slf.block(); }
         spread_all(d);
         d.gives = slf.gives;
-        d.names = slf.names;
+        d.names.append(slf.names);
+        names.append(slf.names);
         slf.gives = saved;
         slf.names = names;
-        names.append(d.names);
         ret slf.ex(pos, ExK.Fun(d));
     }
     args(): []Ex {
@@ -349,6 +383,7 @@ stu Parser {
                 }
                 _ => { ret e; }
             }
+            slf.higher();
         }
         ret e;
     }
@@ -409,7 +444,11 @@ stu Parser {
             .Mem => { slf.adv(); ret slf.ex(pos, ExK.Mem(slf.block())); }
             .Fun => {
                 slf.adv();
-                ret slf.lambda(pos, slf.fun_head(pos, "", "fun", fls, fls));
+                if slf.is(Tok.Id) { slf.fail(slf.t.pos, "a function inside of another one has no name: `let {slf.t.s} = fun(...) \{ \};`; one that calls itself belongs at the top of the file"); }
+                let before = slf.names.len;
+                let d = slf.fun_head(pos, "", "fun", fls, fls);
+                d.names = slf.names[before..];
+                ret slf.lambda(pos, d);
             }
             .At => { ret slf.import(); }
             .Quest => { ret slf.ex(pos, ExK.Type(slf.type())); }
@@ -421,7 +460,11 @@ stu Parser {
             }
             .Out => { slf.adv(); ret slf.ex(pos, ExK.Out(slf.label())); }
             .Skp => { slf.adv(); ret slf.ex(pos, ExK.Skp(slf.label())); }
-            _ => { slf.fail(pos, "expected an expression but found {slf.found()}"); }
+            _ => {
+                let twice = fun(k: Tok, a: int, b: int) => a >= 0 && slf.toks[a].k == k && slf.toks[b].k == k && slf.toks[a].end == slf.toks[b].pos;
+                if twice(Tok.Plus, slf.at - 1, slf.at) || twice(Tok.Plus, slf.at, slf.at + 1) || twice(Tok.Minus, slf.at - 2, slf.at - 1) { slf.fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
+                slf.fail(pos, "expected an expression but found {slf.found()}");
+            }
         }
     }
     ends_value(): bool => jmp slf.t.k {
@@ -455,6 +498,8 @@ stu Parser {
             slf.adv();
             if last { ret slf.ex(pos, ExK.Fmt(parts)); }
             let e = slf.inner();
+            // `"{" + x + "}"` is one text with a value in it.
+            let odd = jmp e.k { .Str(s) => !slf.is(Tok.Colon), _ => fls };
             let spec = "";
             if slf.is(Tok.Colon) {
                 let from = slf.t.end;
@@ -462,7 +507,7 @@ stu Parser {
                 spec = slf.src.text[from..slf.t.pos];
             }
             parts.push(Ast.Part { e, spec });
-            if !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) { slf.fail(slf.t.pos, "expected `\}` but found {slf.found()}"); }
+            if !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) { slf.fail(slf.t.pos, "expected `\}` but found {slf.found()}", odd ? Lex.Spot { slf.src, e.pos - 1, Lex.Brace } : nul); }
         }
         ret slf.ex(pos, ExK.Nul);
     }
@@ -481,24 +526,58 @@ stu Parser {
         if slf.ahead(1) == Tok.RBrack && (slf.ahead(2) == Tok.Id || slf.ahead(2) == Tok.LBrack || slf.ahead(2) == Tok.Quest) { ret slf.ex(pos, ExK.Type(slf.type())); }
         slf.adv();
         let items: []Ex;
-        lop !slf.is(Tok.RBrack) { items.push(slf.inner()); if !slf.eat(Tok.Comma) { out; } }
+        lop !slf.is(Tok.RBrack) {
+            items.push(slf.inner());
+            if items.len == 1 && (slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq)) {
+                let l = Ast.LopD { a: items[0], v: Fill_x };
+                slf.range(l, fun() => slf.inner());
+                slf.need(Tok.RBrack);
+                let push = slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name(Fill)), "push"));
+                l.body = Block { pos: pos, end: pos };
+                l.body.sts.push(St { pos, StK.Expr(slf.ex(pos, ExK.Call(push, [slf.ex(pos, ExK.Name(Fill_x))]))) });
+                ret slf.ex(pos, ExK.Span(l));
+            }
+            if !slf.eat(Tok.Comma) { out; }
+        }
         slf.need(Tok.RBrack);
         ret slf.ex(pos, ExK.List(items));
     }
+    // What follows the start of a range: `..b` or `..=b by k`.
+    range(l: Ast.LopD, part: fun(): Ex) {
+        l.k = slf.is(Tok.DotDot) ? LopK.Range : LopK.RangeIncl;
+        slf.adv();
+        let open = slf.is(Tok.LBrace);
+        if slf.is(Tok.RBrack) { slf.fail(slf.t.pos, "a range needs its end"); }
+        l.b = part();
+        // The body of the loop was taken for it.
+        if open && !slf.is(Tok.LBrace) { slf.fail(l.b!.pos, "a range needs its end; without one, count up in a `lop \{ \}`"); }
+        if slf.is(Tok.Id) && slf.t.s == "by" { slf.adv(); l.by = part(); }
+    }
     // Looks for a type and `{` after the matching bracket.
-    typed_array(): bool {
-        let n = 0;
-        lop slf.ahead(n) == Tok.LBrack {
-            let open = 0;
-            lop tru {
-                let k = slf.ahead(n);
-                n += 1;
-                if k == Tok.LBrack { open += 1; }
-                if k == Tok.RBrack { open -= 1; if open == 0 { out; } }
-                if k == Tok.Eof { ret fls; }
-            }
+    typed_array(): bool => !slf.no_new && slf.ahead(slf.after_type(0)) == Tok.LBrace;
+    // How far ahead a type that begins at `n` would end.
+    after_type(n: int): int => jmp slf.ahead(n) {
+        .Quest => slf.after_type(n + 1),
+        .LBrack => slf.after_type(slf.after_pair(n)),
+        .LBrace | .LParen => slf.after_pair(n),
+        .Id => {
+            n += slf.ahead(n + 1) == Tok.Dot ? 3 : 1;
+            slf.ahead(n) == Tok.LBrack ? slf.after_pair(n) : n
         }
-        ret slf.ahead(n) == Tok.Id && slf.ahead(n + 1) == Tok.LBrace && !slf.no_new;
+        _ => n,
+    };
+    // How far ahead the bracket at `n` is closed.
+    after_pair(n: int): int {
+        let from = slf.ahead(n);
+        let to = from == Tok.LParen ? Tok.RParen : from == Tok.LBrace ? Tok.RBrace : Tok.RBrack;
+        let open = 0;
+        lop {
+            let k = slf.ahead(n);
+            n += 1;
+            if k == from { open += 1; }
+            if k == to { open -= 1; if open == 0 { ret n; } }
+            if k == Tok.Eof { ret n; }
+        }
     }
     // Looks for `{ key:`, where the key is a literal or a dotted name.
     starts_map(): bool {
@@ -550,7 +629,7 @@ stu Parser {
         let a = slf.block();
         spread(cap, a);
         let b: ?Ex;
-        if slf.is(Tok.Lf) { b = slf.if_(); }
+        if slf.is(Tok.Lf) { slf.higher(); b = slf.if_(); }
         lf slf.is(Tok.El) {
             slf.adv();
             if slf.is(Tok.If) { slf.fail(slf.t.pos, "else-if is one word: `lf`"); }
@@ -572,6 +651,7 @@ stu Parser {
             // A block ends the arm: the `.` after it starts the next pattern.
             let is_block = slf.is(Tok.LBrace);
             let body = is_block ? slf.primary() : slf.inner();
+            slf.no_assign();
             arms.push(Ast.Arm { at, pats, body });
             if !slf.eat(Tok.Comma) && !is_block { out; }
         }
@@ -587,7 +667,11 @@ stu Parser {
             let n = slf.member();
             let binds: []str;
             if slf.eat(Tok.LParen) {
-                lop !slf.is(Tok.RParen) { binds.push(slf.name()); if !slf.eat(Tok.Comma) { out; } }
+                lop !slf.is(Tok.RParen) {
+                    if !slf.is(Tok.Id) { slf.fail(slf.t.pos, "a pattern gives the fields of a variant names, and {slf.found()} is none; compare it in the arm"); }
+                    binds.push(slf.name());
+                    if !slf.eat(Tok.Comma) { out; }
+                }
                 slf.need(Tok.RParen);
             }
             ret Pat { pos, PatK.Variant(ty, n, binds) };
@@ -691,6 +775,7 @@ stu Parser {
     statement(): Ex {
         let pos = slf.t.pos;
         if slf.is(Tok.LBrace) { ret slf.primary(); }
+        jmp slf.t.k { .Let | .Con | .Sta | .Lop | .Label | .Asr | .Fin => { slf.fail(pos, "this needs braces around it: `fin \{ ... \}`"); } _ => {} }
         let e = slf.expr();
         let op = slf.t.k;
         if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
@@ -704,22 +789,15 @@ stu Parser {
         if label != "" { slf.need(Tok.Colon); }
         slf.need(Tok.Lop);
         let vs = slf.caught(2);
-        let k = LopK.While;
-        let a: ?Ex;
-        let b: ?Ex;
-        let by: ?Ex;
+        if vs.len > 0 && slf.is(Tok.LBrace) { slf.fail(slf.t.pos, "expected what to loop over; a map needs parentheses here"); }
+        let l = Ast.LopD { label: label, v: vs.len > 0 ? vs[0].n : "", v2: vs.len > 1 ? vs[1].n : "" };
         if !slf.is(Tok.LBrace) {
-            a = slf.head();
-            if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) {
-                k = slf.is(Tok.DotDot) ? LopK.Range : LopK.RangeIncl;
-                slf.adv();
-                b = slf.head();
-                if slf.is(Tok.Id) && slf.t.s == "by" { slf.adv(); by = slf.head(); }
-            }
+            l.a = slf.head();
+            if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) { slf.range(l, fun() => slf.head()); }
         }
-        let body = slf.block();
-        spread(vs, body);
-        ret StK.Lop(Ast.LopD { label, k, v: vs.len > 0 ? vs[0].n : "", v2: vs.len > 1 ? vs[1].n : "", a, b, by, body });
+        l.body = slf.block();
+        spread(vs, l.body);
+        ret StK.Lop(l);
     }
 
     // ---- Declarations ----
@@ -821,6 +899,7 @@ stu Parser {
                 }
             }
             d.vars.push(v);
+            if slf.is(Tok.Colon) || slf.is(Tok.Arrow) || slf.is(Tok.LBrace) { slf.fail(v.pos, "a method of an enum stands outside of it: `fun {d.n}.{v.n}(...)`"); }
             if !slf.eat(Tok.Comma) { out; }
         }
         slf.need(Tok.RBrace);
@@ -858,7 +937,7 @@ stu Parser {
             if slf.at == start && !slf.is(Tok.Eof) { slf.adv(); }
             lop !slf.is(Tok.Eof) && !slf.fresh() { slf.adv(); }
         }
-        if failed { o5_fail(""); }
+        if failed && !lax { o5_fail(""); }
     }
     fresh(): bool {
         if slf.t.pos > 0 && slf.src.text[slf.t.pos - 1] != '\n' { ret fls; }
@@ -898,6 +977,7 @@ stu Parser {
                 .Stu => { let d = slf.stu_(pub_); slf.declare(d.pos, d.n, Decl.Stu(d)); }
                 .Enm => { let d = slf.enm_(pub_); slf.declare(d.pos, d.n, Decl.Enm(d)); }
                 .Sta | .Con => {
+                    if !pub_ && slf.ahead(1) == Tok.LParen { slf.stmt(m.main); ret; }
                     let d = slf.global(pub_);
                     m.vars.push(d);
                     slf.declare(d.pos, d.n, Decl.Var(d));
@@ -923,8 +1003,10 @@ ext fun try_item(f: fun(Parser, ?int, ?int), p: Parser, x: ?int, y: ?int): bool;
 ext fun o5_fail(msg: str): !;
 fun do_item(p: Parser, x: ?int, y: ?int) { p.item(); }
 
+// For the language server: what can be read counts, also after a mistake.
+pub sta lax: bool;
 pub fun parse(src: Source): Module {
-    let toks = Lex.scan(src);
+    let toks = lax ? Lex.some(src) : Lex.scan(src);
     let m = Module { id: src.id, src: src, main: Block { pos: 0, end: src.text.len } };
     let p = Parser { src: src, toks: toks, t: toks[0], m: m };
     p.file();

@@ -59,26 +59,34 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 - **Tasks that share nothing.** `asy f(x)` runs beside the rest, on all
   processors, and `wat` takes the result. There can be hundreds of thousands, and
   no data races.
-- **A large standard library.** Files, a web server, JSON, regular expressions, big
-  numbers and more, in 30 modules. Only what a program uses gets into it.
+- **A large standard library.** Files, a web server with https and web sockets,
+  JSON, SQLite, screens in the terminal, regular expressions, big numbers and more,
+  in 35 modules. Only what a program uses gets into it.
+- **Everything in one file.** `o5s` also formats, tests, measures, shows where the
+  time goes, brings in packages and helps editors while you type.
 - **Fits into other programs.** A C library and a .NET package compile scripts at
   run time, with limits on time and memory.
 
 **Documentation:** [Overview](docs/overview.md) ·
 [Language guide](docs/language-guide.md) ·
 [Standard library](docs/standard-library.md) · [Command line](docs/cli.md) ·
+[Packages](docs/packages.md) · [Editors](docs/editors.md) ·
 [Embedding](docs/embedding.md) · [Examples](docs/examples.md) ·
+[Programs to try](examples/README.md) ·
 [Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
 
 ## Get started
 
-You need a C compiler (`cc`) once, to build the compiler from its own output:
+You need a C compiler (`cc`, or `gcc` on Windows) once, to build the compiler from its own output:
 
 ```sh
 ./bootstrap.sh          # makes bin/o5s
 bin/o5s doctor          # shows what works on this machine
-bin/o5s new hello       # a first program
-bin/o5s hello/main.o5s
+ln -s "$PWD/bin/o5s" ~/.local/bin/o5s    # so that `o5s` works everywhere
+
+o5s new hello           # a first program
+cd hello
+o5s run
 ```
 
 `o5s run` and `o5s test` need an x86-64 processor with Linux or Windows. On other
@@ -87,13 +95,17 @@ machines `o5s build`, and `o5s run --native`, go through a C compiler.
 ## The command line
 
 ```text
-o5s game.o5s                 run a program
-o5s run -w game.o5s          run it again after every change
-o5s build game.o5s -o game   make an executable
+o5s new game                 start a program; `o5s init` does it in this directory
+o5s run                      run the program here, or one file: o5s game.o5s
+o5s run -w                   run it again after every change
+o5s build                    make bin/game, an executable
 o5s test                     run the `tst` blocks of every file here
 o5s check                    find mistakes without running anything
 o5s fmt                      put files in good order
 o5s bench a.o5s b.o5s        compare how long programs take
+o5s run -p                   show which functions and lines take the time
+o5s doc fs.read              show what a module or a function does
+o5s add <url>                bring in a package from a git repository
 o5s repl                     try things out, line by line
 ```
 
@@ -114,17 +126,17 @@ a Ryzen 9 9950X with GCC 16. Above 1x, O5Script is faster.
 
 | Program | `o5s build` | `o5s run` | LuaJIT | build | run |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| calls | 83 ms | 118 ms | 721 ms | 8.7x | 6.1x |
-| sieve | 115 ms | 150 ms | 686 ms | 6.0x | 4.6x |
-| mandelbrot | 121 ms | 138 ms | 345 ms | 2.9x | 2.5x |
-| nbody | 158 ms | 200 ms | 344 ms | 2.2x | 1.7x |
-| spectral | 66 ms | 72 ms | 70 ms | 1.1x | 1.0x |
-| fannkuch | 97 ms | 114 ms | 193 ms | 2.0x | 1.7x |
-| matmul | 134 ms | 138 ms | 143 ms | 1.1x | 1.0x |
-| trees | 19 ms | 35 ms | 471 ms | 24.2x | 13.6x |
-| strings | 58 ms | 100 ms | 327 ms | 5.6x | 3.3x |
-| maps | 142 ms | 176 ms | 220 ms | 1.6x | 1.3x |
-| structs | 95 ms | 112 ms | 103 ms | 1.1x | 0.9x |
+| calls | 82 ms | 119 ms | 711 ms | 8.7x | 6.0x |
+| sieve | 114 ms | 151 ms | 687 ms | 6.0x | 4.6x |
+| mandelbrot | 121 ms | 138 ms | 348 ms | 2.9x | 2.5x |
+| nbody | 157 ms | 204 ms | 349 ms | 2.2x | 1.7x |
+| spectral | 67 ms | 71 ms | 70 ms | 1.0x | 1.0x |
+| fannkuch | 90 ms | 115 ms | 196 ms | 2.2x | 1.7x |
+| matmul | 133 ms | 137 ms | 146 ms | 1.1x | 1.1x |
+| trees | 19 ms | 37 ms | 457 ms | 24.5x | 12.5x |
+| strings | 56 ms | 101 ms | 331 ms | 5.9x | 3.3x |
+| maps | 144 ms | 181 ms | 217 ms | 1.5x | 1.2x |
+| structs | 96 ms | 113 ms | 103 ms | 1.1x | 0.9x |
 | **geometric mean** | | | | **3.0x** | **2.3x** |
 
 `spectral`, `matmul` and `structs` are simple loops over numbers. LuaJIT makes
@@ -136,7 +148,7 @@ Repeat it with `bin/o5s run bench/run.o5s`; the sources are in [bench](bench).
 
 ## The compiler compiles itself
 
-`compiler/*.o5s` is some 10,000 lines of O5Script. `bootstrap/o5.c` is what it
+`compiler/*.o5s` is some 15,000 lines of O5Script. `bootstrap/o5.c` is what it
 made of itself. `bootstrap.sh` builds that file, uses it to compile the sources,
 and uses the result to compile them again. Both have to write the same C, byte
 for byte.
@@ -148,7 +160,9 @@ for byte.
 | `std/` | The standard library |
 | `include/` | `o5script.h`, the C interface for embedding |
 | `src/O5Script/` | The .NET package |
+| `examples/` | Programs to run and change: a chat, a ray tracer, a maze |
 | `tests/`, `bench/` | Tests and benchmarks |
+| `editors/` | Files for VS Code, Vim and Neovim, see [its page](editors/README.md) |
 
 ```sh
 bin/o5s run tests/run.o5s bin/o5s        # the language, and programs that must fail

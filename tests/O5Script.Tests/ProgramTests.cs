@@ -102,6 +102,42 @@ public class ProgramTests {
         Assert.Throws<ArgumentException>(() => p.SetInput("Title", 3));
         Assert.Throws<ArgumentOutOfRangeException>(() => p.SetInput(9, 3));
         Assert.Equal(6, p.Call("Total").Int);
+        Assert.Throws<ArgumentException>(() => p.SetInput("Hits", default(O5Value)));
+    }
+
+    [Theory]
+    [InlineData(-9223372036854775808.0, long.MinValue)]
+    [InlineData(9223372036854774784.0, 9223372036854774784L)]
+    [InlineData(-0.0, 0L)]
+    [InlineData(9223372036854775808.0, null)]
+    [InlineData(-9223372036854777856.0, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    public void Whole_Numbers_Up_To_The_Border(double value, long? want) {
+        using var p = O5ScriptEngine.Compile("pub fun F(a: int): int => a;");
+        if (want == null) Assert.Throws<ArgumentException>(() => p.Call("F", value));
+        else Assert.Equal(want, p.Call("F", value).Int);
+        Assert.Equal(long.MaxValue, p.Call("F", long.MaxValue).Int);
+        Assert.Equal(long.MinValue, p.Call("F", long.MinValue).Int);
+    }
+
+    [Fact]
+    public void Texts_Of_All_Kinds() {
+        using var p = O5ScriptEngine.Compile("""
+            ext In: str;
+            ext fun echo(s: str): str;
+            pub fun Input(s: str): str => In;
+            pub fun Same(s: str): str => s;
+            pub fun Host(s: str): str => echo(s);
+            """);
+        p.Bind("echo", a => a[0]);
+        foreach (string s in new[] { "", "\0", "a\0b\0", "\ud800", "x\udc00y", "\U0001F600", "\ufeffx", "\uffff", new('\0', 5000) }) {
+            // Half of a pair has no UTF-8.
+            string want = s.Replace('\ud800', '\ufffd').Replace('\udc00', '\ufffd');
+            if (s == "\U0001F600") want = s;
+            p.SetInput("In", s);
+            foreach (string f in new[] { "Input", "Same", "Host" }) Assert.Equal(want, p.Call(f, s).Str);
+        }
+        Assert.Equal("", p.Call("Same", (string?)null).Str);
     }
 
     [Fact]
@@ -215,6 +251,59 @@ public class ProgramTests {
     }
 
     [Fact]
+    public void Faults_Of_The_Host_Stay_In_The_Host() {
+        using var p = O5ScriptEngine.Compile("""
+            ext fun a(): int;
+            fun down(n: int): int => n == 0 ? a() : down(n - 1) + 1;
+            pub fun F(n: int): int => down(n);
+            """);
+        // .NET turns a signal into this one, below machine code it does not know.
+        p.Bind("a", _ => ((string)null!).Length);
+        Assert.IsType<NullReferenceException>(Assert.Throws<O5RunException>(() => p.Call("F", 5)).InnerException);
+        p.Bind("a", _ => { p.Dispose(); return 1; });
+        Assert.IsType<InvalidOperationException>(Assert.Throws<O5RunException>(() => p.Call("F", 5)).InnerException);
+        Assert.True(p.IsValid);
+        // The script leaves enough of the stack for a host function.
+        p.Bind("a", _ => { GC.Collect(); return string.Format("{0:N3}", 1.5).Length; });
+        var t = new Thread(() => {
+            int ran = 0, refused = 0;
+            for (int n = 100; n < 20000; n += 700) if (p.TryCall(1, [n], out var _)) ran++; else refused++;
+            Assert.True(ran > 0 && refused > 0);
+        }, 256 << 10);
+        t.Start();
+        t.Join();
+    }
+
+    [Fact]
+    public void Garbage_Collections_Do_Not_Disturb_Calls() {
+        bool stop = false;
+        var collector = new Thread(() => { while (!Volatile.Read(ref stop)) { GC.Collect(); GC.WaitForPendingFinalizers(); } });
+        collector.Start();
+        try {
+            Parallel.For(0, 4, t => {
+                for (int round = 0; round < 10; round++) {
+                    // Nobody disposes it.
+                    var p = O5ScriptEngine.Compile("ext S: str; ext fun e(s: str, n: int): str; pub fun F(s: str, n: int): str => e(s + S, n) + \"!\";");
+                    p.Bind("e", a => a[0].Str + a[1].Int);
+                    p.SetInput(0, "한" + t);
+                    for (int i = 0; i < 300; i++) Assert.Equal($"x{i}한{t}{i}!", p.Call("F", "x" + i, i).Str);
+                }
+            });
+        } finally {
+            Volatile.Write(ref stop, true);
+            collector.Join();
+        }
+    }
+
+    // Each one has memory that the garbage collector does not see. The system
+    // only gives 65530 pieces of it, and a script takes several.
+    [Fact]
+    public void Forgotten_Programs_Are_Freed() {
+        for (int i = 0; i < 8000; i++) Assert.Equal(1, O5ScriptEngine.Compile("1").Run().Int);
+        if (OperatingSystem.IsLinux()) Assert.InRange(File.ReadLines("/proc/self/maps").Count(), 0, 8000);
+    }
+
+    [Fact]
     public void Same_Results_Do_Not_Allocate() {
         using var p = O5ScriptEngine.Compile(Hud);
         p.SetInput("Title", "Song");
@@ -230,6 +319,27 @@ public class ProgramTests {
         }
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         Assert.Same(first, p.Call(label).Str);
+    }
+
+    [Fact]
+    public void Arguments_Names_And_Host_Functions_Do_Not_Allocate() {
+        using var p = O5ScriptEngine.Compile("""
+            ext X: num;
+            ext fun play(name: str, volume: num): bool;
+            pub fun F(a: num, b: int, c: bool, d: str): bool => play("hit.wav", a + b + X) && c && d.len > 0;
+            """);
+        int heard = 0;
+        p.Bind("play", a => { heard += a[0].Str!.Length; return a[1].Num == 6; });
+        void Frame() {
+            p.SetInput("X", 3);
+            Assert.True(p.TryCall(1, [1.0, 2, true, "text"], out var a) && a.Bool);
+            Assert.True(p.Call("F", 1.0, 2, true, "text").Bool);
+        }
+        Frame();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) Frame();
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(2002 * "hit.wav".Length, heard);
     }
 
     [Fact]

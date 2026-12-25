@@ -1,0 +1,141 @@
+// A list of things to do, for the command line. It is kept as JSON in the file
+// `todo.json` of your home directory, or in the one that TODO_FILE names.
+//
+//   o5s todo.o5s                          shows what there is to do
+//   o5s todo.o5s add buy tea -d 2026-12-31 -t home
+//   o5s todo.o5s done 1 3
+//   o5s todo.o5s undo 3
+//   o5s todo.o5s rm 2
+//   o5s todo.o5s -t home --all            only one tag, also what is done
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Fs = @("std.fs");
+con Jsn = @("std.jsn");
+con Os = @("std.os");
+con Pth = @("std.pth");
+con Ter = @("std.ter");
+con Tim = @("std.tim");
+con Txt = @("std.txt");
+
+stu Task { id: int, text: str, tags: []str, due: ?str, done: bool }
+stu Flags { due: ?str, tag: []str, all: bool, rest: []str }
+
+fun fail(why: str): ! {
+    Io.err("{Ter.style("1;31", "error:")} {why}");
+    Io.exit(1);
+}
+fun load(path: str): []Task {
+    if !Fs.exists(path) { ret []; }
+    let text = Fs.read(path) ?? fail("{path}: {Fs.why()}");
+    ret Jsn.read(text) ?? fail("{path}: {Jsn.why()}");
+}
+
+// "today", "tomorrow", the name of a day or 2026-12-31, as the last of these.
+fun day(text: str, today: Tim.Date): ?str {
+    let word = text.lower();
+    if word == "today" { ret today.text("%Y-%m-%d"); }
+    if word == "tomorrow" { ret today.add_days(1).text("%Y-%m-%d"); }
+    if |i| Tim.Days.find_by(fun(d) => word.len > 1 && d.lower().starts(word)) {
+        // The next one, never today.
+        ret today.add_days((i + 1 - today.weekday() - 1).mod(7) + 1).text("%Y-%m-%d");
+    }
+    ret Tim.parse(text).map(fun(d) => d.text("%Y-%m-%d"));
+}
+// How a day is shown: near ones by their name, and red once they are over.
+fun when(due: str, today: Tim.Date): str {
+    let d = Tim.parse(due) ?? ret due;
+    let n = int((Tim.date(d.year, d.month, d.day).time() - Tim.date(today.year, today.month, today.day).time()) / Tim.day);
+    let text = n == 0 ? "today" : n == 1 ? "tomorrow" : n > 1 && n < 7 ? d.text("%A") : due;
+    ret n < 0 ? Ter.red(text) : n < 2 ? Ter.yellow(text) : Ter.dim(text);
+}
+fun row(t: Task, today: Tim.Date): []str => [
+    " {t.id}",
+    t.done ? Ter.green("✓") : "·",
+    t.done ? Ter.dim(t.text) : t.text,
+    t.due == nul || t.done ? "" : when(t.due!, today),
+    t.tags.map(fun(s) => Ter.cyan("#" + s)).join(" "),
+];
+// What is due first comes first, and what is done last.
+fun order(list: []Task) {
+    list.sort_on(fun(t) => (t.done ? "1" : "0") + (t.due ?? "9999"));
+}
+
+// Changes the list as the command says. Gives what is wrong, or "".
+fun apply(list: []Task, f: Flags, today: Tim.Date): str {
+    let words = f.rest[1..];
+    if f.rest[0] == "add" {
+        if words.len == 0 { ret "what is there to do? `add buy tea`"; }
+        let due: ?str;
+        if |text| f.due { due = day(text, today) ?? ret "`{text}` is no day; try tomorrow, friday or 2026-12-31"; }
+        list.push(Task { list.fold(0, fun(n, t) => n.max(t.id)) + 1, words.join(" "), f.tag, due });
+        ret "";
+    }
+    if words.len == 0 { ret "which one? `{f.rest[0]} 1`"; }
+    // Everything is looked at first, so that a mistake changes nothing.
+    let ids: []int;
+    lop |w| words {
+        let id = w.int() ?? ret "`{w}` is no number of a task";
+        if !list.any(fun(t) => t.id == id) { ret "there is no task {id}"; }
+        ids.push(id);
+    }
+    jmp f.rest[0] {
+        "done" | "undo" => { lop |t| list { if ids.has(t.id) { t.done = f.rest[0] == "done"; } } }
+        "rm" => { list.remove_by(fun(t) => ids.has(t.id)); }
+        _ => {}
+    }
+    ret "";
+}
+
+let f = Arg.read(Flags { }, "Things to do.", {
+    "due": "for add: today, tomorrow, friday or 2026-12-31",
+    "tag": "for add, or to show only these",
+    "all": "also what is done",
+    "rest": "add <text>, done <number>, undo <number> or rm <number>",
+});
+let path = Io.env("TODO_FILE") ?? Pth.join(Os.home() ?? ".", "todo.json");
+let list = load(path);
+let today = Tim.today();
+if f.rest.len > 0 {
+    let commands = ["add", "done", "undo", "rm"];
+    if !commands.has(f.rest[0]) {
+        let near = Txt.nearest(f.rest[0], commands);
+        fail("there is no command `{f.rest[0]}`{near == nul ? "; `--help` shows them" : "; did you mean `{near!}`?"}");
+    }
+    let bad = apply(list, f, today);
+    if bad != "" { fail(bad); }
+    // Never half of a file, whatever happens.
+    if !Fs.replace(path, Jsn.pretty(list) + "\n") { fail("{path}: {Fs.why()}"); }
+}
+order(list);
+let shown = list.keep(fun(t) => (f.all || !t.done) && (f.rest.len > 0 || f.tag.all(fun(s) => t.tags.has(s))));
+if shown.len > 0 { Io.out(Txt.table(shown.map(fun(t) => row(t, today)))); }
+let open = list.count(fun(t) => !t.done);
+Io.out(Ter.dim(open == 0 ? " nothing to do" : " {open} to do, {list.len - open} done"));
+
+con Friday = Tim.date(2026, 12, 25);
+tst "days by their names" {
+    asr day("today", Friday) == "2026-12-25";
+    asr day("Tomorrow", Friday) == "2026-12-26";
+    asr day("sat", Friday) == "2026-12-26";
+    asr day("friday", Friday) == "2027-01-01";
+    asr day("2027-02-03", Friday) == "2027-02-03";
+    asr day("someday", Friday) == nul;
+}
+tst "adding, doing and removing" {
+    let list: []Task;
+    asr apply(list, Flags { rest: ["add", "buy", "tea"], tag: ["home"], due: "tomorrow" }, Friday) == "";
+    asr apply(list, Flags { rest: ["add", "sleep"] }, Friday) == "";
+    asr list[0].text == "buy tea" && list[0].due == "2026-12-26" && list[1].id == 2;
+    asr apply(list, Flags { rest: ["done", "1"] }, Friday) == "";
+    order(list);
+    asr list.map(fun(t) => t.id).same([2, 1]);
+    asr apply(list, Flags { rest: ["rm", "1", "2"] }, Friday) == "";
+    asr list.len == 0;
+}
+tst "a mistake changes nothing" {
+    let list = [Task { 1, "tea" }];
+    asr apply(list, Flags { rest: ["done", "1", "7"] }, Friday) == "there is no task 7";
+    asr apply(list, Flags { rest: ["rm", "x"] }, Friday) == "`x` is no number of a task";
+    asr apply(list, Flags { rest: ["add", "x"], due: "never" }, Friday).starts("`never` is no day");
+    asr list.len == 1 && !list[0].done;
+}

@@ -1,0 +1,251 @@
+// CHIP-8, the small computer that did not exist: a machine from 1977 that was
+// only ever a program. It has 4 KB of memory, 16 registers and 35 instructions.
+//
+//   o5s chip8.o5s              a ball that bounces, made below
+//   o5s chip8.o5s game.ch8     any of the many games that people wrote for it
+//
+// Its keys are 1234, qwer, asdf and zxcv. Escape or ctrl-c ends.
+con Io = @("std.io");
+con Rng = @("std.rng");
+con Ter = @("std.ter");
+
+con W = 64;
+con H = 32;
+// Where programs begin, and how many instructions run for each picture.
+con Start = 0x200;
+con Speed = 12;
+// The keys 0 to F as they lie on a keyboard of today.
+con Keys = "x123qweasdzc4rfv";
+// The shapes of the digits 0 to F, 4 points wide and 5 high.
+con Digits = [
+    0xF0, 0x90, 0x90, 0x90, 0xF0, 0x20, 0x60, 0x20, 0x20, 0x70, 0xF0, 0x10, 0xF0, 0x80, 0xF0, 0xF0, 0x10, 0xF0, 0x10, 0xF0,
+    0x90, 0x90, 0xF0, 0x10, 0x10, 0xF0, 0x80, 0xF0, 0x10, 0xF0, 0xF0, 0x80, 0xF0, 0x90, 0xF0, 0xF0, 0x10, 0x20, 0x40, 0x40,
+    0xF0, 0x90, 0xF0, 0x90, 0xF0, 0xF0, 0x90, 0xF0, 0x10, 0xF0, 0xF0, 0x90, 0xF0, 0x90, 0x90, 0xE0, 0x90, 0xE0, 0x90, 0xE0,
+    0xF0, 0x80, 0x80, 0x80, 0xF0, 0xE0, 0x90, 0x90, 0x90, 0xE0, 0xF0, 0x80, 0xF0, 0x80, 0xF0, 0xF0, 0x80, 0xF0, 0x80, 0x80,
+];
+// A ball that bounces off the four sides. It moves before it waits, so that
+// hardly any time goes by between taking the old one away and drawing the new.
+con Ball = [
+    0x6005, 0x6103, 0x6201, 0x6301, 0xA232, // x y, how they change, the shape
+    0xD015, 0x6602, 0xF615, 0x8700, 0x8810, // 20A: draw, set the clock, keep x y
+    0x8024, 0x8134, 0x4000, 0x6201, 0x403B, 0x62FF, 0x4100, 0x6301, 0x411B, 0x63FF, // move, turn
+    0xF607, 0x3600, 0x1228, 0xD785, 0x120A, // 228: wait, take the old one away
+    0x70F8, 0xF8F8, 0x7000,                 // 232: the shape of the ball
+];
+
+stu Machine {
+    mem: [4096]u8,
+    v: [16]int,
+    // Where in memory it reads shapes, and the next instruction.
+    i: int,
+    at: int = Start,
+    calls: []int,
+    // Both count down to 0, 60 times a second.
+    delay: int,
+    sound: int,
+    points: [W * H]bool,
+    // For how many more pictures each key counts as held: a terminal tells when
+    // a key goes down, but not when it comes up.
+    held: [16]int,
+
+    new(program: []u8): Machine {
+        let m = Machine { };
+        lop |b, k| Digits { m.mem[k] = b; }
+        lop |b, k| program { m.mem[Start + k] = b; }
+        ret m;
+    }
+    // Runs one instruction. Gives what is wrong with it, or "".
+    step(): str {
+        if slf.at < 0 || slf.at > 4094 { ret "the program ran out of memory at {slf.at:03x}"; }
+        let from = slf.at;
+        let op = slf.mem[from] << 8 | slf.mem[from + 1];
+        slf.at += 2;
+        let x = op >> 8 & 15;
+        let y = op >> 4 & 15;
+        let n = op & 15;
+        let kk = op & 255;
+        let nnn = op & 0xFFF;
+        let known = tru;
+        jmp op >> 12 {
+            0 => jmp op {
+                0x00E0 => slf.points.fill(fls),
+                0x00EE => { if slf.calls.len == 0 { ret "a return without a call at {from:03x}"; } slf.at = slf.calls.pop(); }
+                _ => { known = fls; }
+            },
+            1 => { slf.at = nnn; }
+            2 => { if slf.calls.len == 64 { ret "too many calls at {from:03x}"; } slf.calls.push(slf.at); slf.at = nnn; }
+            3 => slf.skip(slf.v[x] == kk),
+            4 => slf.skip(slf.v[x] != kk),
+            5 => slf.skip(slf.v[x] == slf.v[y]),
+            6 => { slf.v[x] = kk; }
+            7 => { slf.v[x] = slf.v[x] + kk & 255; }
+            8 => { known = slf.math(n, x, y); }
+            9 => slf.skip(slf.v[x] != slf.v[y]),
+            10 => { slf.i = nnn; }
+            11 => { slf.at = nnn + slf.v[0]; }
+            12 => { slf.v[x] = Rng.between(0, 255) & kk; }
+            13 => slf.draw(slf.v[x] % W, slf.v[y] % H, n),
+            14 => { known = kk == 0x9E || kk == 0xA1; slf.skip((slf.held[slf.v[x] & 15] > 0) == (kk == 0x9E)); }
+            _ => { known = slf.more(kk, x); }
+        }
+        ret known ? "" : "there is no instruction {op:04x}, at {from:03x}";
+    }
+    skip(yes: bool) { if yes { slf.at += 2; } }
+    // Two registers. The last one gets what does not fit.
+    math(n: int, x: int, y: int): bool {
+        let (a, b) = (slf.v[x], slf.v[y]);
+        let (to, flag) = jmp n {
+            0 => (b, -1),
+            1 => (a | b, -1),
+            2 => (a & b, -1),
+            3 => (a ^ b, -1),
+            4 => (a + b, a + b > 255 ? 1 : 0),
+            5 => (a - b, a >= b ? 1 : 0),
+            6 => (a >> 1, a & 1),
+            7 => (b - a, b >= a ? 1 : 0),
+            14 => (a << 1, a >> 7),
+            _ => ret fls,
+        };
+        slf.v[x] = to & 255;
+        if flag >= 0 { slf.v[15] = flag; }
+        ret tru;
+    }
+    // Clocks, keys and memory.
+    more(kk: int, x: int): bool {
+        jmp kk {
+            0x07 => { slf.v[x] = slf.delay; }
+            // Waits for a key: the same instruction again until there is one.
+            0x0A => { if |k| slf.held.find_by(fun(n) => n > 0) { slf.v[x] = k; slf.held[k] = 0; } el { slf.at -= 2; } }
+            0x15 => { slf.delay = slf.v[x]; }
+            0x18 => { slf.sound = slf.v[x]; }
+            0x1E => { slf.i = slf.i + slf.v[x] & 0xFFF; }
+            0x29 => { slf.i = (slf.v[x] & 15) * 5; }
+            0x33 => { lop |d, k| [100, 10, 1] { slf.put(k, slf.v[x] ~/ d % 10); } }
+            0x55 => { lop |k| x + 1 { slf.put(k, slf.v[k]); } }
+            0x65 => { lop |k| x + 1 { slf.v[k] = slf.mem[slf.i + k & 0xFFF]; } }
+            _ => { ret fls; }
+        }
+        ret tru;
+    }
+    put(k: int, b: int) { slf.mem[slf.i + k & 0xFFF] = b; }
+    // Turns over the points of a shape. The last register tells whether one of
+    // them went out, which is how games notice that things touch.
+    draw(x: int, y: int, rows: int) {
+        slf.v[15] = 0;
+        lop |r| rows.min(H - y) {
+            let bits = slf.mem[slf.i + r & 0xFFF];
+            lop |c| 8.min(W - x) {
+                if bits >> 7 - c & 1 == 0 { skp; }
+                let p = (y + r) * W + x + c;
+                if slf.points[p] { slf.v[15] = 1; }
+                slf.points[p] = !slf.points[p];
+            }
+        }
+    }
+    // Everything that happens in a sixtieth of a second. Gives what went wrong,
+    // or "".
+    turn(): str {
+        lop Speed { let bad = slf.step(); if bad != "" { ret bad; } }
+        (slf.delay, slf.sound) = ((slf.delay - 1).max(0), (slf.sound - 1).max(0));
+        lop |n, k| slf.held { if n > 0 { slf.held[k] = n - 1; } }
+        ret "";
+    }
+    // Two rows of points in each line, `left` columns from the side.
+    text(left: int = 0): str {
+        let to: []u8;
+        lop |y| 0..H by 2 {
+            if y > 0 { to.push('\n'); }
+            to.append(" ".times(left));
+            lop |x| W {
+                let (a, b) = (slf.points[y * W + x], slf.points[(y + 1) * W + x]);
+                to.append(a && b ? "█" : a ? "▀" : b ? "▄" : " ");
+            }
+        }
+        ret str(to);
+    }
+}
+fun bytes(words: []int): []u8 {
+    let to: []u8;
+    lop |w| words { to.push(w >> 8); to.push(w); }
+    ret to;
+}
+
+// Runs until someone ends it. Gives what went wrong, or "".
+fun play(program: []u8): str {
+    let m = Machine.new(program);
+    let size = Ter.Size { };
+    let next = Io.clock();
+    lop {
+        mem {
+            let now = Ter.size();
+            if now.cols != size.cols || now.rows != size.rows { size = now; Io.put(Ter.Clear); }
+            let bad = m.turn(); if bad != "" { ret bad; }
+            let small = size.cols < W || size.rows < H / 2;
+            Io.put("\x1b[H{small ? "the window has to be {W} columns wide and {H ~/ 2} high" : Ter.green(m.text((size.cols - W) ~/ 2))}");
+            if m.sound == 1 { Io.put("\x07"); }
+            // Keys until it is time for the next picture.
+            next = (next + 1 / 60).max(Io.clock() - 0.1);
+            lop {
+                let key = Ter.key((next - Io.clock()).max(0)) ?? out;
+                if key == "escape" || key == "ctrl_c" { ret ""; }
+                if |k| Keys.find(key) { m.held[k] = 8; }
+            }
+        }
+    }
+}
+
+fun fail(why: str): ! { Io.err(why); Io.exit(1); }
+let program = bytes(Ball);
+if |path| Io.args().get(0) {
+    program = (Io.read(path) ?? fail("{path}: {Io.why()}")).bytes();
+    let most = 4096 - Start;
+    if program.len == 0 || program.len > most { fail("{path}: a program has 1 to {most} bytes, and this has {program.len}"); }
+}
+Rng.seed_any();
+if !Ter.is_tty() {
+    // Without a terminal there is just one picture, after two seconds.
+    let m = Machine.new(program);
+    lop 120 { let bad = m.turn(); if bad != "" { fail(bad); } }
+    Io.out(m.text());
+} el {
+    Ter.raw(tru);
+    Io.put(Ter.Enter + Ter.Hide);
+    // In a task of its own, so that the screen comes back even if it fails.
+    let game = asy play(program);
+    let bad = game.ok() ? wat game : game.why();
+    Io.put(Ter.Show + Ter.Leave);
+    if bad != "" { fail(bad); }
+}
+
+// A machine that has run so many instructions of a program.
+fun after(steps: int, words: []int): Machine {
+    let m = Machine.new(bytes(words));
+    lop steps { asr m.step() == ""; }
+    ret m;
+}
+tst "adding and what does not fit" {
+    let m = after(3, [0x60FF, 0x6102, 0x8014]);
+    asr m.v[0] == 1 && m.v[15] == 1;
+    asr after(3, [0x6005, 0x6107, 0x8015]).v[0] == 254;
+}
+tst "calls and skips" {
+    // Calls 206, which sets a register and returns.
+    let m = after(4, [0x2206, 0x6101, 0x1204, 0x6007, 0x00EE]);
+    asr m.v[0] == 7 && m.v[1] == 1;
+    asr after(2, [0x3000, 0x6001, 0x6002]).v[0] == 2;
+}
+tst "digits of a number, and their shapes" {
+    let m = after(6, [0x609C, 0xA300, 0xF033, 0xF265, 0xF129, 0xD005]);
+    asr m.v[0] == 1 && m.v[1] == 5 && m.v[2] == 6;
+    asr m.points.count(fun(p) => p) == 14;
+}
+tst "drawing twice leaves nothing, and the ball is in every picture" {
+    let m = after(3, [0xF029, 0xD125, 0xD125]);
+    asr m.v[15] == 1 && !m.points.any(fun(p) => p);
+    let ball = Machine.new(bytes(Ball));
+    lop 1000 { asr ball.turn() == "" && ball.points.count(fun(p) => p) == 21; }
+}
+tst "mistakes in a program" {
+    asr Machine.new(bytes([0x00EE])).step() == "a return without a call at 200";
+    asr Machine.new(bytes([0x8009])).step() == "there is no instruction 8009, at 200";
+}

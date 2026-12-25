@@ -1,6 +1,7 @@
 // Uses the library the way a program in C would.
 //     cc -Iinclude tests/embed/abi.c -o abi -Lbin -lo5script -lpthread
 #include "o5script.h"
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +72,12 @@ static void values(void) {
     p = make("");
     CHECK(o5s_errors(p) == 0 && o5s_call(p, 0, 0, 0, 0) == O5S_OK);
     o5s_free(p);
+    // Numbers have a point, also where this program writes `0,5`.
+    setlocale(LC_ALL, "de_DE.UTF-8");
+    p = make("\"{0.25 + 1.5} {1.1234567891} {2.5:.2} {\"0.5\".num() ?? 9.0}\"");
+    CHECK(gives(p, 0, "1.75 1.1234567891 2.50 0.5"));
+    o5s_free(p);
+    setlocale(LC_ALL, "C");
 }
 
 static const char hud[] =
@@ -168,6 +175,15 @@ static void failures(void) {
     o5s_limit(p, 0);
     CHECK(fails(p, find(p, "Big"), O5S_FAILED, "out of memory", 13));
     CHECK(o5s_call(p, find(p, "Kept"), 0, 0, &v) == O5S_OK && v.i == 2);
+    int line = -1;
+    CHECK(!*o5s_failure(p, &line, 0) && line == 0);
+    CHECK(o5s_call(p, 99, 0, 0, 0) == O5S_MISUSE && strstr(o5s_failure(p, 0, 0), "no such function"));
+    o5s_free(p);
+    // First values that fail half way start from nothing the next time.
+    p = make("ext D: int;\nsta a = up();\nsta b = 6 ~/ D;\nsta n = 0;\nfun up(): int { n += 1; ret n; }\npub fun A(): int => a;");
+    CHECK(fails(p, 1, O5S_FAILED, "division by zero", 3) && fails(p, 1, O5S_FAILED, "division by zero", 3));
+    o5s_input_values(p)[0].i = 2;
+    CHECK(o5s_call(p, 1, 0, 0, &v) == O5S_OK && v.i == 1);
     o5s_free(p);
     p = make("let s = 0; lop |i| 1000 { s += i; } s");
     o5s_limit(p, 500);
@@ -208,6 +224,69 @@ static void notes(void) {
     o5s_free(0);
 }
 
+// 32 parameters of all types arrive; more than that no host can pass.
+static void parameters(void) {
+    char source[2048];
+    for (int n = 32; n <= 33; n++) {
+        strcpy(source, "pub fun F(");
+        for (int i = 0; i < n; i++) sprintf(source + strlen(source), "%sa%d: %s", i ? ", " : "", i, i % 3 == 0 ? "int" : i % 3 == 1 ? "num" : "str");
+        strcat(source, "): str => \"");
+        for (int i = 0; i < n; i++) sprintf(source + strlen(source), "{a%d} ", i);
+        strcat(source, "\";");
+        o5s_program *p = make(source);
+        CHECK(o5s_errors(p) == 0 && o5s_functions(p) == (n == 32 ? 2 : 1) && o5s_notes(p) == (n == 32 ? 0 : 1));
+        if (n == 32) {
+            o5s_value a[32], v;
+            char want[256] = "";
+            for (int i = 0; i < n; i++) {
+                a[i] = i % 3 == 0 ? (o5s_value){.i = i} : i % 3 == 1 ? (o5s_value){.num = i + .5} : text("x");
+                sprintf(want + strlen(want), i % 3 == 0 ? "%d " : i % 3 == 1 ? "%d.5 " : "x ", i);
+            }
+            CHECK(o5s_call(p, 1, a, n, &v) == O5S_OK && !strcmp(v.str, want));
+        } else CHECK(strstr(o5s_note(p, 0, 0, 0, 0), "more than 32 parameters"));
+        o5s_free(p);
+    }
+}
+
+// Texts that are not there, are empty, or say they are longer than any memory.
+static void odd(void) {
+    o5s_program *p = o5s_compile(0, 5, 0);
+    CHECK(!o5s_errors(p) && o5s_call(p, 0, 0, 0, 0) == O5S_OK);
+    o5s_free(p);
+    p = o5s_compile("1", INT64_MAX, "std.x");
+    CHECK(o5s_errors(p) == 1 && strstr(o5s_note(p, 0, 0, 0, 0), "too large"));
+    CHECK(!o5s_note(p, 1, 0, 0, 0) && !o5s_note(p, -1, 0, 0, 0) && !o5s_function(p, 0, 0, 0) && !o5s_input(p, 0, 0) && !o5s_host(p, 0, 0, 0));
+    CHECK(o5s_param(p, 0, 0) == O5S_NONE && o5s_host_param(p, -1, 0) == O5S_NONE && !o5s_uses(p, 0, 0) && !o5s_input_values(p));
+    o5s_bind(p, 3, 0, 0);
+    o5s_limit(p, 5);
+    o5s_free(p);
+    p = make("ext S: str; pub fun F(s: str): int => s.len + S.len;");
+    o5s_value a = {.str = 0, .len = 9}, v;
+    CHECK(o5s_call(p, 1, &a, 1, &v) == O5S_OK && v.i == 0);
+    a.str = "abc";
+    a.len = -1;
+    CHECK(o5s_call(p, 1, &a, 1, &v) == O5S_OK && v.i == 0);
+    a.len = INT64_MAX;
+    CHECK(o5s_call(p, 1, &a, 1, &v) == O5S_FAILED && strstr(o5s_failure(p, 0, 0), "out of memory"));
+    CHECK(o5s_call(p, 1, 0, 1, &v) == O5S_MISUSE);
+    a.len = 3;
+    CHECK(o5s_call(p, 1, &a, 1, &v) == O5S_OK && v.i == 3);
+    o5s_free(p);
+}
+
+// Numbers do not change with the language of the program around the script.
+static void languages(void) {
+    static const char *const names[] = {"de_DE.UTF-8", "fr_FR.UTF-8", "en_DK.utf8", "de-DE", 0};
+    for (int i = 0; names[i]; i++) {
+        if (!setlocale(LC_ALL, names[i])) continue;
+        o5s_program *p = make("ext X: num; \"{X:.2} {X} {1.25 + X} {\"1.5\".num() ?? -1} {\"1,5\".num() ?? -1} {1e300}\"");
+        o5s_input_values(p)[0].num = 2.1234567890123;
+        CHECK(gives(p, 0, "2.12 2.1234567890123 3.3734567890123 1.5 -1 1e+300"));
+        o5s_free(p);
+    }
+    setlocale(LC_ALL, "C");
+}
+
 static int beep(void *user, const o5s_value *a, o5s_value *r) {
     *(double *)user += a[0].num;
     r->str = "beeped";
@@ -218,7 +297,9 @@ static o5s_program *outer;
 static int again(void *user, const o5s_value *a, o5s_value *r) {
     (void)a;
     // A script may be used from inside of another one, but not from its own.
-    r->i = o5s_call(outer, 0, 0, 0, 0) == O5S_MISUSE && num(user, 0) == 2.5;
+    // What goes wrong in there is no business of the one around it.
+    r->i = o5s_call(outer, 0, 0, 0, 0) == O5S_MISUSE && strstr(o5s_failure(outer, 0, 0), "already running")
+        && o5s_call(user, 1, 0, 0, 0) == O5S_FAILED && num(user, 0) == 2.5;
     return 0;
 }
 static void hosts(void) {
@@ -238,9 +319,9 @@ static void hosts(void) {
     CHECK(gives(p, 0, "bee"));
     o5s_free(p);
     outer = make("ext fun again(): bool; let x = 1.5; let ok = again(); if !ok { panic(\"no\"); } x * 2");
-    o5s_program *inner = make("2.5");
+    o5s_program *inner = make("fun deep(n: int): int => deep(n + 1) + 1; pub fun Bad(): int => deep(1); 2.5");
     o5s_bind(outer, 0, again, inner);
-    CHECK(num(outer, 0) == 3);
+    CHECK(num(outer, 0) == 3 && !*o5s_failure(outer, 0, 0));
     o5s_free(inner);
     o5s_free(outer);
 }
@@ -283,6 +364,52 @@ static void threads(void) {
     for (int i = 0; i < N; i++) CHECK(!ids[i]);
 }
 
+#ifndef _WIN32
+// Even the smallest stack is enough for a small script.
+static void *small(void *failed) {
+    o5s_program *p = make("fun sum(n: int): int => n == 0 ? 0 : sum(n - 1) + n; pub fun A(): str => \"{sum(100)} {0.1:.3}\"; pub fun B(): int => sum(100000000);");
+    *(int *)failed = !gives(p, 1, "5050 0.100") || o5s_call(p, 2, 0, 0, 0) != O5S_FAILED || !strstr(o5s_failure(p, 0, 0), "stack overflow");
+    o5s_free(p);
+    return 0;
+}
+static void stacks(void) {
+    pthread_t t;
+    pthread_attr_t a;
+    int failed = 1;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 64 << 10);
+    pthread_create(&t, &a, small, &failed);
+    pthread_join(t, 0);
+    CHECK(!failed);
+}
+static long resident(void) {
+    long all, here = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    if (fscanf(f, "%ld %ld", &all, &here) != 2) here = 0;
+    fclose(f);
+    return here * 4096;
+}
+// Nothing stays behind of scripts that are gone, with or without mistakes.
+static void leaks(void) {
+    enum { SIZE = 20000 };
+    static char source[SIZE + 64];
+    memset(source, ' ', SIZE);
+    strcpy(source + SIZE, "ext S: str; sta l: []str; l.push(S); l[l.len]");
+    long before = 0;
+    for (int i = 0; i < 2200; i++) {
+        if (i == 200) before = resident();
+        o5s_program *p = make(source);
+        o5s_call(p, 0, 0, 0, 0);
+        o5s_free(p);
+        source[SIZE - 1] = '?';
+        o5s_free(o5s_compile(source, strlen(source), 0));
+        source[SIZE - 1] = ' ';
+    }
+    CHECK(resident() - before < 8 << 20);
+}
+#endif
+
 static double now(void) {
 #ifdef _WIN32
     LARGE_INTEGER t, f;
@@ -320,8 +447,15 @@ int main(int argc, char **argv) {
     state();
     failures();
     notes();
+    parameters();
+    odd();
+    languages();
     hosts();
     threads();
+#ifndef _WIN32
+    stacks();
+    leaks();
+#endif
     if (argc > 1 && !strcmp(argv[1], "speed")) speed();
     printf("%d of %d checks passed\n", all - bad, all);
     return bad != 0;

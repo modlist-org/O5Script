@@ -19,23 +19,39 @@ pub fun fnv64(s: str): int {
 // The checksum of zip, gzip and PNG.
 pub fun crc32(s: str): int {
     let c = 0xFFFFFFFF;
-    lop |b| s { c = crc[(c ^ b) & 255] ^ c >> 8; }
+    let i = 0;
+    // Eight bytes at once, each with a table that also takes it past those
+    // behind it.
+    lop i + 8 <= s.len {
+        c = c ^ (s[i] | s[i + 1] << 8 | s[i + 2] << 16 | s[i + 3] << 24);
+        c = crc[1792 | c & 255] ^ crc[1536 | c >> 8 & 255] ^ crc[1280 | c >> 16 & 255] ^ crc[1024 | c >> 24]
+            ^ crc[768 | s[i + 4]] ^ crc[512 | s[i + 5]] ^ crc[256 | s[i + 6]] ^ crc[s[i + 7]];
+        i += 8;
+    }
+    lop |k| i..s.len { c = crc[(c ^ s[k]) & 255] ^ c >> 8; }
     ret c ^ 0xFFFFFFFF;
 }
 con crc = crc_table();
-fun crc_table(): [256]int {
-    let t = [256]int{ 0 };
+fun crc_table(): [2048]int {
+    let t = [2048]int{ 0 };
     lop |i| 256 {
         let c = i;
         lop 8 { c = c & 1 == 1 ? c >> 1 ^ 0xEDB88320 : c >> 1; }
         t[i] = c;
     }
+    lop |i| 256..2048 { let c = t[i - 256]; t[i] = t[c & 255] ^ c >> 8; }
     ret t;
 }
+// The checksum of zlib: weaker, for old formats.
 pub fun adler32(s: str): int {
     let a = 1;
     let b = 0;
-    lop |c| s { a = (a + c) % 65521; b = (b + a) % 65521; }
+    // The sums have room for many bytes before they need the remainder.
+    lop |from| 0..s.len by 65536 {
+        lop |i| from..(from + 65536).min(s.len) { a += s[i]; b += a; }
+        a = a % 65521;
+        b = b % 65521;
+    }
     ret b << 16 | a;
 }
 
@@ -79,7 +95,9 @@ fun hex(words: []int, size: int, little: bool): str {
 fun padded(s: str, block: int, little: bool): []u8 {
     let b = s.bytes();
     b.push(0x80);
-    lop b.len % block != block - 8 { b.push(0); }
+    // The length takes an eighth of the block: 16 bytes in the large ones.
+    lop b.len % block != block - block ~/ 8 { b.push(0); }
+    lop block ~/ 8 - 8 { b.push(0); }
     lop |i| 8 { b.push(s.len * 8 >> (little ? i : 7 - i) * 8); }
     ret b;
 }

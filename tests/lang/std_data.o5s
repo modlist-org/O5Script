@@ -1,6 +1,7 @@
 // Modules for numbers and collections: mat, big, vec, bit, rng, nos, col, bin,
 // tim, and operators as methods.
 con Std = @("std");
+con Io = Std.Io;
 con Mat = Std.Mat;
 con Big = Std.Big;
 con Vec = Std.Vec;
@@ -40,12 +41,22 @@ tst "operators of a struct" {
     let none: []Money;
     asr none.sum().n == 0;
 }
+tst "lists, maps and whole numbers at the edges" {
+    let least = -9223372036854775807 - 1;
+    let l = [1, 2];
+    l.cut(-1);
+    asr l.len == 0 && (-1).mod(least) == 9223372036854775807 && least.mod(-10) == 2 && (-7).mod(-3) == 2;
+    let a: {str: ?int} = { "x": nul };
+    let b: {str: ?int} = { "y": nul };
+    asr a.same(|a|) && !a.same(b);
+}
 tst "numbers" {
     asr Mat.gcd(12, -18) == 6 && Mat.lcm(4, 6) == 12 && Mat.lcm(0, 5) == 0 && Mat.isqrt(99) == 9 && Mat.isqrt(9223372036854775807) == 3037000499;
     asr Mat.is_prime(2) && Mat.is_prime(1000003) && !Mat.is_prime(1000001) && !Mat.is_prime(1) && !Mat.is_prime(-7);
     asr Mat.pow_mod(3, 1000, 1000007) == 297623 && Mat.mul_mod(9223372036854775806, 9223372036854775805, 9223372036854775807) == 2;
     asr Mat.mean([1, 2, 6]) == 3 && Mat.median([5, 1, 3]) == 3 && Mat.median([1, 2]) == 1.5 && Mat.dev([2, 4]) == 1 && Mat.quantile([1, 2, 3, 4, 5], 0.25) == 2;
     asr Mat.round_to(2.345, 1) == 2.3 && Mat.remap(5, 0, 10, 0, 1) == 0.5 && Mat.smooth(0, 1, 0.5) == 0.5 && Mat.turn(0.1, Mat.tau).near(-0.1, 1e-12);
+    asr Mat.round_to(1e300, 10) == 1e300 && Mat.round_to(-1234, -2) == -1200;
     asr Mat.clamp(5, 1, 3) == 3 && Mat.fract(-1.25) == -0.25 && Mat.hypot(3, 4) == 5 && Mat.deg(Mat.pi) == 180;
 }
 tst "large numbers" {
@@ -54,6 +65,8 @@ tst "large numbers" {
     asr str(Big.factorial(30)) == "265252859812191058636308480000000" && Big.factorial(500).digits() == 1135;
     asr Big.of(7) == 7 && 7 == Big.of(7) && Big.of(7) > 6 && 6 < Big.of(7) && -Big.of(7) < 0 && Big.of(3) - 5 == -2;
     asr Big.of(-9223372036854775807 - 1).int() == -9223372036854775807 - 1 && x.int() == nul && Big.of(2).pow(100).num() == 1.2676506002282294e30;
+    // Just above the middle between two: up, though the digits one by one say down.
+    asr Big.parse("9007199254740993000000001")!.num() == "9007199254740993000000001".num() && Big.factorial(200).num() == 1.0 / 0.0;
     let q = Big.of(-7).div_rem(2);
     asr q.0 == -3 && q.1 == -1 && Big.of(-7).mod(2) == 1 && Big.of(3).pow_mod(1000, 1000007) == 297623;
     // A division against its product, over the size where the way to multiply changes.
@@ -85,6 +98,13 @@ tst "random numbers repeat for a seed" {
     Rng.seed(7);
     asr Rng.next() == a[0];
     lop 1000 { let x = Rng.between(1, 6); asr x >= 1 && x <= 6; }
+    // From one end to the other, evenly.
+    let low = 0;
+    lop 1000 {
+        if Rng.between(Mat.int_min, Mat.int_max) < 0 { low += 1; }
+        asr Rng.between(0, Mat.int_max) >= 0 && Rng.between(-3, Mat.int_max - 4) >= -3;
+    }
+    asr low > 400 && low < 600;
     let cards: []int;
     lop |i| 52 { cards.push(i); }
     Rng.shuffle(cards);
@@ -122,6 +142,11 @@ tst "queues and heaps" {
         asr q.len() == l.len;
     }
     asr q.list().same(l) && (l.len == 0 || q.at(0) == l[0]);
+    // In at the front and out there again, with many behind: no copy of all each time.
+    lop |i| 3000 { q.push(i); }
+    let before = Io.mem();
+    lop |i| 3000 { q.push_first(i); asr q.pop() == i; }
+    asr Io.mem() - before < 1000000;
     let h = Col.Heap[int] { fun(a, b) => a < b };
     let all: []int;
     lop 500 { let x = g.between(0, 1000); h.push(x); all.push(x); }
@@ -191,8 +216,10 @@ tst "dates" {
     asr d.text("%a %A %b %B %d/%m/%y %I:%M %p %j %%") == "Fri Friday Dec December 25/12/26 09:30 AM 359 %";
     asr Tim.date(2024, 1, 31).add_months(1).text("%F") == "2024-02-29" && Tim.date(2024, 3, 1).add_days(-1).text("%F") == "2024-02-29";
     asr Tim.date(2024, 1, 31).add_months(-2).text("%F") == "2023-11-30" && Tim.utc(-1).text("%F %T") == "1969-12-31 23:59:59";
+    lop |t| [-1e9, -1, 0, 1.7e9] { asr Tim.local(t).time() == t && Tim.local(t).zone.abs() < 86400, t; }
     asr Tim.is_leap(2000) && !Tim.is_leap(1900) && Tim.days_in(2023, 2) == 28;
-    lop |s| ["2026-02-30", "2026-13-01", "x", "2026-1-1", "2026-01-01T25:00", "2026-01-01 10:00:00.", "2026-01-01Tzz"] { asr Tim.parse(s) == nul, s; }
+    asr str(Tim.utc(1234567890.123)) == "2009-02-13T23:31:30.123Z" && str(Tim.utc(59.9999999)) == "1970-01-01T00:01:00Z" && Tim.parse("2026-01-01T00:00+09")!.zone == 32400;
+    lop |s| ["2026-01-01T00:00+24:00", "2026-01-01T00:00+09:60", "2026-01-01T00:00+09:", "2026-02-30", "2026-13-01", "x", "2026-1-1", "2026-01-01T25:00", "2026-01-01 10:00:00.", "2026-01-01Tzz"] { asr Tim.parse(s) == nul, s; }
     // Every day of 400 years, there and back.
     lop |i| 0..146097 by 13 { asr Tim.utc(i * 86400.0).seconds() == i * 86400; }
 }

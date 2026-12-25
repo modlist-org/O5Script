@@ -75,8 +75,8 @@ static void j_echo(O5 *c, void *text, void *type) {
     if (color < 0) color = isatty(1) && !getenv("NO_COLOR");
     const char *t = (char *)((O5Str *)type)->b;
     o5_flush(c);
-    if (color) printf("\x1b[38;5;114m%s\x1b[0m  \x1b[38;5;244m%s\x1b[0m\n", (char *)((O5Str *)text)->b, t);
-    else printf("%s  %s\n", (char *)((O5Str *)text)->b, t);
+    if (color) o5_say(stdout, "\x1b[38;5;114m%s\x1b[0m  \x1b[38;5;244m%s\x1b[0m\n", (char *)((O5Str *)text)->b, t);
+    else o5_say(stdout, "%s  %s\n", (char *)((O5Str *)text)->b, t);
     fflush(stdout);
 }
 static void j_slow(O5 *c, u64 x, u64 what, u64 pc) {
@@ -143,6 +143,11 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(j_enum, j_enum(c, x, P(y), z)) \
     X(j_host, ((Jit *)c)->host(c, x, P(y)))
 
+// The seed of `bootstrap.sh` may bring an older sys.c, without this function.
+#ifndef SYS_UNDO
+#define sys_undo(c, text) ((void)(text))
+#endif
+
 // Those the standard library declares with `ext fun`: first the ones that
 // only compute, then those that reach the outside.
 #define J_PURE(X) \
@@ -186,6 +191,7 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(o5_append_file, o5_append_file(c, P(x), P(y))) \
     X(o5_why, o5_why(c)) \
     X(o5_remove, o5_remove(c, P(x))) \
+    X(o5_link_to, o5_link_to(c, P(x))) \
     X(o5_arg_count, o5_arg_count(c)) \
     X(o5_arg, o5_arg(c, x)) \
     X(o5_env, o5_env(c, P(x))) \
@@ -229,13 +235,12 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(sys_tty, sys_tty(c, x)) \
     X(sys_size, sys_size(c)) \
     X(sys_raw, (sys_raw(c, x), 0)) \
+    X(sys_undo, (sys_undo(c, P(x)), 0)) \
     X(sys_key, sys_key(c, x)) \
     X(net_lookup, net_lookup(c, P(x))) \
     X(net_dial, net_dial(c, P(x), y, N(z))) \
     X(net_open, net_open(c, P(x), y, z)) \
     X(net_accept, net_accept(c, x)) \
-    X(net_send, net_send(c, x, P(y))) \
-    X(net_recv, net_recv(c, x, y)) \
     X(net_send_to, net_send_to(c, x, P(y), z, P(v))) \
     X(net_recv_from, net_recv_from(c, x)) \
     X(net_from, net_from(c)) \
@@ -244,8 +249,47 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(net_port, net_port(c, x)) \
     X(net_limit, (net_limit(c, x, N(y)), 0)) \
     X(net_ready, net_ready(c, P(x), N(y))) \
-    X(net_done, (net_done(c, x), 0)) \
     X(net_close, (net_close(c, x), 0)) \
+    X(sql_open, sql_open(c, P(x), y, N(z))) \
+    X(sql_close, sql_close(c, x)) \
+    X(sql_begin, sql_begin(c, x)) \
+    X(sql_end, sql_end(c, x, y)) \
+    X(sql_use, sql_use(c, x, P(y), z, v)) \
+    X(sql_slot, sql_slot(c, x, y, P(z), v)) \
+    X(sql_put_nul, (sql_put_nul(c, x, y, z), 0)) \
+    X(sql_put_int, (sql_put_int(c, x, y, z, v), 0)) \
+    X(sql_put_num, (sql_put_num(c, x, y, z, N(v)), 0)) \
+    X(sql_put_text, (sql_put_text(c, x, y, z, P(v)), 0)) \
+    X(sql_put_bytes, (sql_put_bytes(c, x, y, z, P(v)), 0)) \
+    X(sql_run, sql_run(c, x, y)) \
+    X(sql_leave, sql_leave(c, x, y)) \
+    X(sql_step, sql_step(c, x, y)) \
+    X(sql_rest, sql_rest(c, x, y)) \
+    X(sql_give_up, (sql_give_up(c, x, y), 0)) \
+    X(sql_none, (sql_none(c), 0)) \
+    X(sql_width, sql_width(c, x, y)) \
+    X(sql_name, sql_name(c, x, y, z)) \
+    X(sql_col, sql_col(c, x, y, P(z), v)) \
+    X(sql_need, (sql_need(c, x, y, z), 0)) \
+    X(sql_wrong, (sql_wrong(c, x, y, z, P(v)), 0)) \
+    X(sql_kind, sql_kind(c, x, y, z)) \
+    X(sql_int, sql_int(c, x, y, z)) \
+    X(sql_num, o5_bits(sql_num(c, x, y, z))) \
+    X(sql_text, sql_text(c, x, y, z)) \
+    X(sql_bytes, sql_bytes(c, x, y, z)) \
+    X(con_new, con_new(c, x)) \
+    X(con_fd, con_fd(c, x)) \
+    X(con_limit, (con_limit(c, x, N(y)), 0)) \
+    X(con_send, con_send(c, x, P(y), z)) \
+    X(con_done, (con_done(c, x), 0)) \
+    X(con_recv, con_recv(c, x, y)) \
+    X(con_reads, con_reads(c, x)) \
+    X(con_waits, con_waits(c, x, y)) \
+    X(con_can, con_can(c)) \
+    X(con_ask, con_ask(c, x, P(y), P(z), N(v), w)) \
+    X(con_answer, con_answer(c, x, y, N(z), v)) \
+    X(con_cert, con_cert(c, P(x), P(y))) \
+    X(con_close, (con_close(c, x), 0)) \
     X(tsk_go, tsk_go(c, P(x), P(y), z)) \
     X(tsk_give, (tsk_give(c, P(x)), 0)) \
     X(tsk_wait, tsk_wait(c, x, N(y))) \
@@ -267,12 +311,19 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(tsk_share, tsk_share(c, P(x))) \
     X(tsk_threads, tsk_threads(c))
 
+#ifdef __wasi__
+// No program can add code to itself there. The names are still good to know, and
+// wasm.c makes functions from the same lists.
+#define J_WRAP(name, value)
+#define J_ENTRY(name, value) {#name, (void *)1},
+#else
 #define J_WRAP(name, value) \
     static u64 w_##name(O5 *c, u64 x, u64 y, u64 z, u64 v, u64 w) { \
         ((Jit *)c)->pc = (u64)__builtin_return_address(0); \
         return (u64)(value); \
     }
 #define J_ENTRY(name, value) {#name, w_##name},
+#endif
 typedef struct { const char *name; u64 (*f)(O5 *, u64, u64, u64, u64, u64); } JFun;
 J_FUNS(J_WRAP)
 J_PURE(J_WRAP)
@@ -301,22 +352,25 @@ static i64 j_abi(O5 *c) {
 #endif
 }
 
-// The lowest address the current thread's stack may reach.
-static u64 j_stack_end(void) {
+// How far down generated code may use the current thread's stack. What the
+// runtime, the C library and the functions of a host need below that is far less.
+static u64 j_stack_keep(u64 lo, u64 size) { return lo + (size / 2 < 192 << 10 ? size / 2 : 192 << 10); }
+static u64 j_stack_lim(void) {
 #ifdef _WIN32
     ULONG_PTR lo, hi;
     GetCurrentThreadStackLimits(&lo, &hi);
-    return lo;
+    return j_stack_keep(lo, hi - lo);
 #elif defined __linux__
     // Asking takes far longer than a short run.
-    static __thread void *lo;
+    static __thread u64 lim;
     pthread_attr_t a;
+    void *lo;
     size_t size;
-    if (lo) return (u64)lo;
-    if (pthread_getattr_np(pthread_self(), &a)) return (u64)&a - (1 << 20);
+    if (lim) return lim;
+    if (pthread_getattr_np(pthread_self(), &a)) return (u64)&a - (1 << 20) + (192 << 10);
     pthread_attr_getstack(&a, &lo, &size);
     pthread_attr_destroy(&a);
-    return (u64)lo;
+    return lim = j_stack_keep((u64)lo, size);
 #else
     return 0;
 #endif
@@ -351,7 +405,7 @@ COLD static void j_unwind(O5 *c) {
     Jit *j = (Jit *)c;
     // Failed outside of its code: `trap` says where to go on.
     if (!c->sp) { if (tsk_inside(c)) tsk_fell(c); return; }
-    if (!j->trace) j->trace = malloc(MAX * 8);
+    if (!j->trace) j->trace = o5_space(0, MAX * 8);
     u64 *fp = P(c->fp), pc = j->pc - (u64)j->code;
     j->trace_n = 0;
     j_go_on(j);
@@ -368,7 +422,7 @@ COLD static void j_unwind(O5 *c) {
 // `globals`: how many of them the context has to have room for.
 static i64 j_open(O5 *c, i64 size, i64 heap, i64 globals) {
     (void)c;
-    Jit *j = calloc(1, J_GLOBALS + globals * 8);
+    Jit *j = o5_zeros(1, J_GLOBALS + globals * 8);
     j->mem_size = (size + 4095) & ~4095ull;
 #ifdef _WIN32
     j->mem = VirtualAlloc(0, j->mem_size, MEM_RESERVE, PAGE_READWRITE);
@@ -395,7 +449,7 @@ static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *rel
     if (mprotect(at, size, PROT_READ | PROT_WRITE)) return 0;
 #endif
     memcpy(at, code->d, code->n);
-    memcpy(d, data->d, data->n);
+    if (data->n) memcpy(d, data->d, data->n);
     for (i64 i = 0; i < relocs->n; i++) *(u64 *)(d + ((i64 *)relocs->d)[i]) += (u64)d;
     for (i64 i = 0; i < names->n; i++) {
         O5Str *s = ((void **)names->d)[i];
@@ -407,14 +461,15 @@ static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *rel
         *(void **)(d + atoll((char *)s->b + len + 1)) = f;
     }
     // The table before this one stays: tasks of an earlier line may use it.
-    j->types = malloc(sizeof(O5Type) * (T_USER + types->n / 2));
+    j->types = o5_space(0, sizeof(O5Type) * (T_USER + types->n / 2));
     memcpy(j->types, (O5Type[]){O5_BASE_TYPES}, sizeof(O5Type) * T_USER);
-    memcpy(j->types + T_USER, types->d, types->n * 8);
-    j->files = realloc(j->files, sizeof(char *) * (files->n + 1));
+    if (types->n) memcpy(j->types + T_USER, types->d, types->n * 8);
+    j->files = o5_space(j->files, sizeof(char *) * (files->n + 1));
     for (; j->file_n < files->n; j->file_n++) j->files[j->file_n] = strdup((char *)((O5Str **)files->d)[j->file_n]->b);
 #ifdef _WIN32
     DWORD old;
     if (!VirtualProtect(at, code->n, PAGE_EXECUTE_READ, &old)) return 0;
+    FlushInstructionCache(GetCurrentProcess(), at, code->n);
 #else
     if (mprotect(at, code->n, PROT_READ | PROT_EXEC)) return 0;
 #endif
@@ -432,8 +487,7 @@ static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *rel
 static int j_enter(Jit *j, i64 at, u64 *args, i64 n) {
     u64 (*go)(O5 *, void *, u64 *, i64) = (void *)j->code;
     u64 lim = j->c.stack_lim;
-    // What the runtime and the C library need below that is far less.
-    j->c.stack_lim = j_stack_end() + (192 << 10);
+    j->c.stack_lim = j_stack_lim();
     int ok = !go(&j->c, j->code + at, args, n);
     j->c.stack_lim = lim;
     return ok;
@@ -441,6 +495,7 @@ static int j_enter(Jit *j, i64 at, u64 *args, i64 n) {
 
 // ---- Tasks ----
 
+#ifndef __wasi__
 static void j_task_open(O5 *c, O5 *root) {
     Jit *j = (Jit *)c, *r = (Jit *)root;
     c->unwind = j_unwind;
@@ -456,7 +511,7 @@ static int j_task_call(O5 *c, void *f) {
 }
 static u64 *j_task_trace(O5 *c, i64 *n) {
     Jit *j = (Jit *)c;
-    u64 *t = malloc(j->trace_n * 8 + 8);
+    u64 *t = o5_space(0, j->trace_n * 8 + 8);
     if (j->trace_n) memcpy(t, j->trace, j->trace_n * 8);
     *n = j->trace_n;
     return t;
@@ -473,12 +528,20 @@ static void j_task_close(O5 *c) {
     free(j->trace);
     free(j->before);
 }
+// Its own code was stopped, not a function of the runtime that it has called.
+static void j_task_stopped(O5 *c, u64 pc, u64 fp) {
+    Jit *j = (Jit *)c;
+    if (pc - (u64)j->code - j->code_from < j->code_to - j->code_from) { j->pc = pc; c->fp = fp; }
+}
 // Before a program with tasks runs, and again when it has more globals.
 static void j_tasks(O5 *c, i64 h, i64 globals) {
     (void)c;
     Jit *j = P(h);
-    tsk_host = (TaskHost){J_GLOBALS, globals * 8, &j->c, j_task_open, j_task_call, j_task_trace, j_task_before, j_task_close};
+    tsk_host = (TaskHost){J_GLOBALS, globals * 8, &j->c, j_task_open, j_task_call, j_task_trace, j_task_before, j_task_close, j_task_stopped};
 }
+#else
+static void j_tasks(O5 *c, i64 h, i64 globals) { (void)c; (void)h; (void)globals; }
+#endif
 // Between the start of a program and its first test.
 static void j_tests(O5 *c, i64 h) { (void)c; Jit *j = P(h); tsk_tests(&j->c); }
 // Waits for the tasks of a program that came to its end `well`, or stops them.
@@ -488,7 +551,7 @@ static i64 j_finish(O5 *c, i64 h, i64 well) {
     Jit *j = P(h);
     int r = tsk_finish(&j->c, (int)well);
     if (r == 2) {
-        if (!j->trace) j->trace = malloc(MAX * 8);
+        if (!j->trace) j->trace = o5_space(0, MAX * 8);
         j_go_on(j);
     }
     o5_flush(&j->c);
@@ -503,6 +566,8 @@ static i64 j_run(O5 *c, i64 h, i64 at) {
     int ok = j_enter(j, at, 0, 0);
     o5_flush(&j->c);
     if (!ok) j->c.reg_n = j->c.log_n = j->c.mark = 0;
+    // The next line of the REPL may use the same cells.
+    if (!ok && j->c.task) tsk_let_go(j->c.task);
     return ok;
 }
 static void *j_message(O5 *c, i64 h) { char *m = ((Jit *)h)->c.msg; return o5_str(c, m, strlen(m)); }
@@ -519,4 +584,6 @@ static void j_args(O5 *c, i64 h, i64 from) {
     j->c.argc = c->argc - from;
     j->c.argv = c->argv + from;
 }
+// A byte of its code, or of the data behind that.
+static i64 j_byte(O5 *c, i64 h, i64 at) { (void)c; return ((Jit *)h)->code[at]; }
 static i64 j_heap(O5 *c, i64 h) { (void)c; return o5_mem_used(&((Jit *)h)->c); }

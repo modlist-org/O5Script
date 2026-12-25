@@ -4,6 +4,8 @@ con Tim = @("std.tim");
 con Rng = @("std.rng");
 con Net = @("std.net");
 con Os = @("std.os");
+con Fs = @("std.fs");
+con Io = @("std.io");
 con Jsn = @("std.jsn");
 
 fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
@@ -269,4 +271,124 @@ tst "loops over what `next` gives" {
     let names = "";
     lop |n, v| d { names += "{n}{v}"; }
     asr names == "n7";
+}
+
+tst "what a stopped task was woken for goes to the next one" {
+    let c: Tsk.Chan[int];
+    let a = asy c.next();
+    Tim.sleep(0.001);
+    let b = asy c.next();
+    Tim.sleep(0.001);
+    c.send(1);
+    a.stop();
+    asr a.ok() || b.within(5.0)! == 1;
+    b.stop();
+    // The same for room, and for a cell.
+    c.send(0);
+    let d = asy c.send(1);
+    Tim.sleep(0.001);
+    let e = asy c.send(2);
+    Tim.sleep(0.001);
+    c.next();
+    d.stop();
+    asr d.ok() || e.within(5.0) != nul;
+    e.stop();
+    let cell = Tsk.cell(0);
+    let ts = [];
+    cell.with(fun(x) { lop 2 { ts.push(asy cell.get()); Tim.sleep(0.001); } });
+    ts[0].stop();
+    asr ts[1].within(5.0) != nul;
+}
+tst "who only looks takes nothing from others" {
+    let c: Tsk.Chan[int];
+    let a = asy Tsk.any([c]);
+    Tim.sleep(0.001);
+    let b = asy c.next();
+    Tim.sleep(0.001);
+    c.send(1);
+    asr b.within(5.0)! == 1;
+    a.stop();
+}
+tst "cells inside of cells" {
+    let nest = fun() {
+        let a = Tsk.cell(1);
+        let b = Tsk.cell(2);
+        a.with(fun(x) { b.with(fun(y) { }); });
+    };
+    lop 20 { wat asy nest(); }
+    let ts = [];
+    lop |i| 100 { ts.push(asy { ret i; }); }
+    lop |x, i| wat ts { asr x == i; }
+}
+tst "a stopped task takes its own down without a word" {
+    let t = asy {
+        let n: Tsk.Count;
+        wat asy { lop { n.add(1); } };
+    };
+    Tim.sleep(0.002);
+    t.stop();
+    asr !t.ok();
+    // Time for the inner one to find that the counter is gone.
+    Tim.sleep(0.005);
+}
+tst "too deep, and changes of what is shared, end only the task" {
+    // Wine ends the thread: it has no room left on a full stack, whatever one asks for.
+    if Io.env("WINEPREFIX") != nul { ret; }
+    let n: Tsk.Count;
+    let ts = [];
+    lop 8 { ts.push(asy deep(0)); ts.push(asy deep_count(0, n)); }
+    lop |t| ts { asr !t.ok() && t.why() == "stack overflow (too much recursion)"; }
+    let big = Tsk.share([1, 2, 3]);
+    let us = [asy put(big, 0), asy put(big, 4)];
+    lop |t| us { asr !t.ok() && t.why().starts("a value that all tasks share cannot be changed"); }
+    asr big.same([1, 2, 3]);
+}
+fun deep(n: int): int => 1 + deep(n + 1);
+fun deep_count(n: int, c: Tsk.Count): int => c.add(1) + deep_count(n + 1, c);
+fun put(l: []int, n: int) { if n == 0 { l[0] = 5; } el { l.push(n); } }
+
+tst "many tasks at one socket" {
+    let l = Net.listen("127.0.0.1", 0)!;
+    let ts = [1, 2, 3].map(fun(k) => asy { ret l.accept() != nul; });
+    Tim.sleep(0.002);
+    let a = Net.dial("127.0.0.1", l.port)!;
+    let b = Net.dial("127.0.0.1", l.port)!;
+    let come = 0;
+    lop come < 2 { let i = Tsk.any(ts, 5.0)!; asr wat ts[i]; ts.remove(i); come += 1; }
+    // The last one hears that nobody will come any more.
+    l.close();
+    asr ts[0].within(5.0)! == fls;
+    a.close();
+    b.close();
+}
+tst "files with tests one after the other" {
+    let dir = Fs.temp_dir("o5s-tasks")!;
+    let o5s = Io.env("O5S") ?? "bin/o5s";
+    let body = "asy \{ Tim.sleep(0.001); ret 1; \}";
+    Fs.write("{dir}/a.o5s", "con Tim = @(\"std.tim\");\ntst \"a\" \{ wat {body}; \}\n");
+    let vars = "";
+    lop |i| 20 { vars += "asy sta v{i}: []int;\nfun f{i}() \{ v{i}.push(1); \}\n"; }
+    let calls = "";
+    lop |i| 20 { calls += "f{i}(); "; }
+    Fs.write("{dir}/b.o5s", "con Tim = @(\"std.tim\");\n{vars}tst \"b\" \{ asy \{ {calls}\}; asr (wat {body}) == 1; \}\n");
+    let r = Os.sh("{Os.quote(o5s)} test {dir}/a.o5s {dir}/b.o5s {dir}/a.o5s 2>&1");
+    asr r.out.has("3 passed"), r.out;
+    Fs.remove_all(dir);
+}
+tst "too deep, and changes of what is shared, in the main program" {
+    let dir = Fs.temp_dir("o5s-tasks")!;
+    let o5s = Os.quote(Io.env("O5S") ?? "bin/o5s");
+    let deep = "fun f(n: int): int => 1 + f(n + 1);\n";
+    Fs.write("{dir}/a.o5s", "{deep}tst \"a\" \{ f(0); \}\ntst \"b\" \{ f(0); \}\ntst \"c\" \{ \}\n");
+    let r = Os.sh("{o5s} test --native {dir}/a.o5s 2>&1");
+    asr r.out.has("1 passed, 2 failed"), r.out;
+    let share = "con Tsk = @(\"std.tsk\");\nfun f(l: []int) \{ l[0] = 2; \}\n";
+    lop |code| ["{deep}Io.out(\"before\");\nf(0);\n", "{share}Io.out(\"before\");\nf(Tsk.share([1]));\n"] {
+        Fs.write("{dir}/b.o5s", "con Io = @(\"std.io\");\n{code}");
+        lop |how| ["", "--native"] {
+            let r = Os.sh("{o5s} run {how} {dir}/b.o5s 2>&1");
+            asr r.code == 1 && r.out.has("before\n") && r.out.has("runtime error: "), "{how} {r.code} {r.out}";
+        }
+    }
+    Fs.remove_all(dir);
 }

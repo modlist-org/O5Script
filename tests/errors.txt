@@ -29,6 +29,8 @@ jmp c { .Red => {} }
 === needs a `_` arm
 let x = 5;
 let y = jmp x { 1 => 2 };
+=== an array has at most 4294967296 elements
+let a: [4294967296][536870912]int;
 === an earlier arm already takes this
 let x = 5;
 jmp x { 1..5 => {}, 3 => {}, _ => {} }
@@ -151,6 +153,9 @@ int(x);
 !!! pop from an empty list
 let xs: []int;
 xs.pop();
+!!! out of memory
+let xs = [1];
+xs.resize((1 << 61) + 1, 7);
 !!! stack overflow
 fun f(n: int): int => 1 + f(n + 1);
 f(0);
@@ -254,7 +259,7 @@ fun f(a: int, b: int = 2): int => a;
 f(a: 3, 4);
 === `int` has no parts that could be named one by one
 let (a, b) = 5;
-=== `(int, int)` has 2 parts, but there are 3 names for them
+=== `(int, int)` has 2 parts, but gets 3 names for them
 let (a, b, c) = (1, 2);
 === `asy` takes the call of a function, or a block
 let x = asy 5;
@@ -276,15 +281,34 @@ fun f(n: int): int { if n > 0 { panic("boom"); } ret n; }
 wat asy f(1);
 !!! in a task that nobody waits for
 asy { panic("boom"); };
-!!! all tasks wait for each other, and none can go on
+!!! .o5s:3:2: runtime error: all tasks wait for each other, and none can go on
 con Tsk = @("std.tsk");
 let c: Tsk.Chan[int];
 c.next();
+!!! .o5s:4:9: runtime error: all tasks wait for each other, and none can go on
+con Tsk = @("std.tsk");
+let jobs: Tsk.Chan[int];
+asy { jobs.send(1); };
+lop |n| jobs { str(n); }
+!!! .o5s:4:1: runtime error: the task was stopped
+con Tim = @("std.tim");
+let t = asy { Tim.sleep(9.0); };
+t.stop();
+wat [t];
+!!! came back
+con Tsk = @("std.tsk");
+let c: Tsk.Chan[int];
+c.within(0.001);
+panic("came back");
 !!! the channel is closed, so nobody will ever get this
 con Tsk = @("std.tsk");
 let c: Tsk.Chan[int];
 c.close();
 c.send(1);
+!!! runtime error: a value that all tasks share cannot be changed; `|x|` is a copy that can
+con Tsk = @("std.tsk");
+fun put(l: []int) { l[0] = 2; }
+put(Tsk.share([1]));
 !!! this cell is used inside of its own `with`
 con Tsk = @("std.tsk");
 let c = Tsk.cell(1);
@@ -319,3 +343,188 @@ up();
 === `P` has no field `z`; it has `x`, `y`
 stu P { x: int, y: int }
 P { 1, 2 }.z;
+!!! 7 in all
+con (a, b) = (3, 4);
+panic("{a + b} in all");
+=== there is no `nope`
+let x = nope; let a = 0; let b = 0;
+(a, b) = x;
+=== 2:24: error: there is no `nope`
+con Tsk = @("std.tsk");
+Tsk.map([1], fun(x) => nope * x).same([2]);
+=== what the list for this holds is not known here; write its type down
+let a = []; a.push([]);
+a[0].push(3);
+=== expected `int`, but this is `[]`
+let x: int = [];
+=== expected what to loop over; a map needs parentheses here
+lop |i| { }
+=== 2:21: error: `x` is a `let` of the main program, which declared functions cannot see
+let (x, y) = (1, 2); x + y;
+fun f() => fun() => x;
+f()();
+=== `n` has no value yet at this place
+let f = fun() => n;
+let n = 1;
+f();
+=== 1:16: error: expected `int`, but this is `str`
+fun f(a: int = "x"): int => a;
+=== `[]int` is not an array; a list is written as `[1, 2]`
+let x = []int{ 1, 2 };
+=== a function of the type `!` never returns, but here it does
+fun f(): ! { ret 1; }
+=== there is no `nope`
+fun f() { fin nope(); lop { } }
+=== this needs braces around it: `fin { ... }`
+fin lop 3 { }
+!!! 1:22: runtime error: index 0 is out of range for length 0
+let l = []; let x = l[0]; str(x);
+=== a method of an enum stands outside of it: `fun Color.next(...)`
+enm Color { Red, Green, next(): Color => .Red }
+=== 1:33: error: this function has a copy of `level`, so it cannot change it
+let level = 5; let up = fun() { level += 1; };
+=== 2:36: error: expected `int`, but this is `str`
+fun f[T](a: T) {
+    let g = fun(x: T): int => 1; g("a");
+}
+f(1);
+=== 1:53: error: there is no `nope`
+let a = 1; let f = fun(x: int) => fun(): int => x + nope + a;
+=== 2:1: error: there is no `zip`
+fun f(x) { nope; } f(1); f("a");
+zip;
+=== there is no `Tim`; `con Tim = @("std.tim");` at the top of the file brings it in
+fun f(x: Tim.Date) { }
+=== this is always `nul`, so there is nothing to unwrap
+nul!;
+!!! x
+fun mk(): {str: int} { ret {}; }
+mk()["a"] = panic("x");
+!!! x
+let q: [2][2]int; let i = 1;
+q[i][panic("x")] = i;
+!!! got 1
+sta seen = 0;
+fun one(): []int { seen += 1; ret [1]; }
+fun f() { fin panic("got {seen}"); one().push(ret); }
+f();
+=== 2:20: error: there is no `zip`
+let b = nope; let n = 1; let l = [1]; let m = { "a": 1 };
+n += b; l[0] += b; zip; m["a"] -= b; b["a"] = 1; b = .Red;
+=== error: \x needs two hexadecimal digits
+"\x0g";
+=== error: \x needs two hexadecimal digits
+"\xz1";
+=== error: \x needs two hexadecimal digits
+"\x4";
+=== error: \x needs two hexadecimal digits
+"\x";
+=== error: \x needs two hexadecimal digits
+let c = '\x+1'; c;
+=== error: write \u{1F600}
+"\u{zz}";
+=== error: write \u{1F600}
+"\u{+41}";
+=== error: write \u{1F600}
+"\u{}";
+=== error: write \u{1F600}
+"\u{41";
+=== error: write \u{1F600}
+"\u41";
+=== error: write \u{1F600}
+"\u{4 1}";
+=== error: write \u{1F600}
+let c = '\u{g}'; c;
+=== error: not a Unicode character
+"\u{110000}";
+=== error: not a Unicode character
+"\u{D800}";
+=== error: not a Unicode character
+"\u{dfff}";
+=== error: not a Unicode character
+"\u{FFFFFFFFFFFFFFFFFFFFFF}";
+=== error: unknown escape
+"\q";
+!!! ok A􏿿zA
+panic("ok \x41\u{10ffff}\x7A\u{000000041}");
+=== what this map holds is not known here
+sta m = {};
+=== 1:13: error: this has no value
+let x = 1 + { let y = 1; };
+=== 2:7: error: there is no `zip`
+stu It { n: int, next() => nope } let i: It; lop |x| i { x; }
+panic(zip);
+=== `lop |x| value { }` runs as long as there is one
+let q = [1];
+lop q.get(0) { }
+=== its parts are `|(a, b)|`
+let q = [(1, 2)];
+lop |a, b| q.get(0) { }
+=== a range needs its end
+lop |i| 2.. { if i > 5 { out; } }
+=== a range needs its end
+let a = [1..];
+=== `<` does not work on `(int, []int)`: nothing says which `[]int` comes first
+(1, [2]) < (1, [3]);
+=== a method `cmp` of `S` can say what it does
+enm S { A(x: int) }
+S.A(1) < S.A(2);
+=== or `c.char()` for the character `c`
+let word = "";
+word += "abc"[0];
+=== or `x.char()` for a character
+"abc".has("abc"[0]);
+=== after a field with its name, each one needs its name: `k: k`
+stu A { id: int, n: int, k: int }
+let k = 1;
+A { id: 5, k };
+=== an assignment is a statement, so it needs braces here
+let a = [0];
+jmp a.len { 0 => a[0] = 1, _ => {} }
+=== an assignment is a statement, so it needs braces here
+let a = [0];
+let f = fun() => a[0] += 1;
+=== `'('` is none; compare it in the arm
+enm Op { Sign(c: int), End }
+jmp Op.Sign(5) { .Sign('(') => {}, _ => {} }
+=== a function inside of another one has no name: `let g = fun(...) { };`
+fun f() { fun g() { } }
+=== there is no `++` and no `--`
+let i = 0;
+i++;
+=== there is no `++` and no `--`
+let i = 0;
+i--;
+=== there is no `?.`
+let a: ?str = "x";
+str(a?.len);
+=== `while` is `lop` here
+let a = 1;
+while a < 3 { a += 1; }
+=== `else` is `el` here
+if tru { } else { }
+=== there is no `null`; it is `nul` here
+let a = null;
+=== there is no type `string`; it is `str` here
+fun f(s: string) { }
+=== note: a value for the text begins here; as a character the brace is `\{`
+let s = "{" + "x";
+=== note: this is the function
+[1, 2].any(fun(a, b) => a == b);
+=== the last element is `x.last()`
+[1, 2][-1];
+=== the end without the last 1 is `x[..x.len - 1]`
+"abc"[0..-1];
+=== `a.append(b)` puts all of `b` at the end of `a`
+[1, 2] + [3];
+=== other bases have `n.in(2)`
+"{5:b}";
+=== what this map holds is not known here
+let m: {str: {str: int}} = {};
+m.get_or_set("a", {});
+=== note: a value for the text begins here; as a character the brace is `\{`
+let x = "a";
+let s = "{" + x + "}";
+let t = "{" + "x" + "}";
+=== this is nested too deeply
+let x: [][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]int;

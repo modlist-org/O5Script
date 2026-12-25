@@ -29,8 +29,9 @@ typedef struct {
     char *name;
     int type, n;
     u8 params[H_PARAMS];
-    // A bit for each input that a call may read.
+    // A bit for each input that a call may read, and their numbers.
     u64 *uses;
+    int *reads, read_n;
     o5s_host_fun fun;
     void *user;
 } HFun;
@@ -74,7 +75,7 @@ static char *h_copy(void *text) {
 static i64 *h_list(void *list, i64 *n) {
     O5List *l = list;
     i64 *p = malloc(l->n * 8 + 8);
-    memcpy(p, l->d, l->n * 8);
+    if (l->n) memcpy(p, l->d, l->n * 8);
     if (n) *n = l->n;
     return p;
 }
@@ -142,6 +143,11 @@ static void h_places(O5 *c, i64 h, i64 init, void *funs, void *inputs, void *roo
     p->site_n /= 2;
     p->moved = malloc(p->root_n * 8 + 8);
     p->vals = calloc(p->input_n + 1, sizeof *p->vals);
+    for (int k = 0; k < p->fun_n[0]; k++) {
+        HFun *f = &p->funs[0][k];
+        f->reads = malloc(p->input_n * sizeof *f->reads + 1);
+        for (int i = 0; i < p->input_n; i++) if (f->uses[i / 64] >> i % 64 & 1) f->reads[f->read_n++] = i;
+    }
 }
 
 // ---- Compiling ----
@@ -149,7 +155,7 @@ static void h_places(O5 *c, i64 h, i64 init, void *funs, void *inputs, void *roo
 // Gives memory above the heap's top back that was used up to `peak`.
 static void h_trim(O5 *c, u64 peak) {
     u64 from = (c->top + 0xFFFF) & ~0xFFFFull;
-    if (peak < from + H_SPARE) return;
+    if (LIKELY(peak < from + H_SPARE)) return;
 #ifdef _WIN32
     VirtualFree((void *)from, c->lim - from, MEM_DECOMMIT);
     c->lim = from;
@@ -157,34 +163,34 @@ static void h_trim(O5 *c, u64 peak) {
     madvise((void *)from, ((peak + 0xFFFF) & ~0xFFFFull) - from, MADV_DONTNEED);
 #endif
 }
+static void h_empty(O5 *c) {
+    u64 peak = c->top;
+    c->top = c->base;
+    c->reg_n = c->log_n = c->mark = c->moving = 0;
+    h_trim(c, peak);
+}
 
 typedef struct { o5s_program *p; const char *text, *name; i64 len; int ok; } HJob;
+// The compiler starts over each time: nothing that one script leaves behind
+// adds up, and one that was too much for it does no harm to the next.
 static void h_compile(HJob *job) {
-    static int started;
     O5 *c = C;
     jmp_buf trap;
+    if (!c->base && !o5_heap_open(c, H_OWN_HEAP)) return;
     c->trap = &trap;
     if (!setjmp(trap)) {
-        if (!started) {
-            if (!o5_heap_open(c, H_OWN_HEAP)) return;
-            started = 1;
-            o5_lib();
-        }
-        o5_mem_begin(c);
+        o5_lib();
         o5x_compile((i64)job->p, o5_str(c, job->name, strlen(job->name)), o5_str(c, job->text, job->len));
-        u64 peak = c->top;
-        o5_mem_end(c, 0, 0);
-        h_trim(c, peak);
     } else {
-        // A mistake of the compiler, or it ran out of memory.
-        c->reg_n = c->log_n = c->mark = 0;
-        O5Str *what = malloc(sizeof *what + strlen(c->msg) + 1);
-        what->n = strlen(c->msg);
-        memcpy(what->b, c->msg, what->n + 1);
+        const char *why = strstr(c->msg, "out of memory") ? "the script is too large for the compiler" : c->msg;
+        O5Str *what = malloc(sizeof *what + strlen(why) + 1);
+        what->n = strlen(why);
+        memcpy(what->b, why, what->n + 1);
         h_note(c, (i64)job->p, 0, 0, what, 0);
         free(what);
     }
     c->trap = 0;
+    h_empty(c);
     job->ok = 1;
 }
 #ifdef _WIN32
@@ -226,7 +232,7 @@ H_API void o5s_free(o5s_program *p) {
     if (!p) return;
     j_free(p->j);
     for (int k = 0; k < 2; k++) {
-        for (int i = 0; i < p->fun_n[k]; i++) { free(p->funs[k][i].name); free(p->funs[k][i].uses); }
+        for (int i = 0; i < p->fun_n[k]; i++) { free(p->funs[k][i].name); free(p->funs[k][i].uses); free(p->funs[k][i].reads); }
         free(p->funs[k]);
     }
     for (int i = 0; i < p->input_n; i++) free(p->inputs[i].name);
@@ -302,9 +308,10 @@ static u64 h_call_host(O5 *c, i64 at, u64 *args) {
     return f->type == O5S_NONE ? 0 : h_word(c, f->type, &out);
 }
 
-// Frees what no global refers to any more.
-static void h_compact(o5s_program *p, u8 *data) {
+// Frees what no global refers to any more. Gives how far up it used the heap.
+static u64 h_compact(o5s_program *p, u8 *data) {
     O5 *c = &p->j->c;
+    u64 peak = c->top;
     for (i64 i = 0; i < p->root_n; i++) p->moved[i] = *(void **)(data + p->roots[i]);
     o5_mem_begin(c);
     c->mark = c->base;
@@ -312,6 +319,7 @@ static void h_compact(o5s_program *p, u8 *data) {
     for (i64 i = 0; i < p->root_n; i++) *(void **)(data + p->roots[i]) = p->moved[i];
     u64 live = c->top - c->base;
     p->compact_at = live * 2 > H_COMPACT ? live * 2 : H_COMPACT;
+    return peak + live;
 }
 
 // Finds the place in the script that the last failure belongs to.
@@ -334,75 +342,101 @@ static void h_failed(o5s_program *p) {
 }
 
 static void h_restart(o5s_program *p, u8 *data) {
-    O5 *c = &p->j->c;
-    u64 peak = c->top;
     memcpy(data, p->fresh, p->data_n);
-    c->top = c->base;
-    c->reg_n = c->log_n = c->mark = 0;
+    h_empty(&p->j->c);
     p->ready = p->broken = 0;
     p->compact_at = H_COMPACT;
-    h_trim(c, peak);
+}
+
+// Runs a function and puts its result where the host finds it.
+static int h_run(o5s_program *p, HFun *f, u8 *data, const o5s_value *args, o5s_value *result) {
+    Jit *j = p->j;
+    O5 *c = &j->c;
+    u64 words[H_PARAMS];
+    for (int k = 0; k < f->read_n; k++) {
+        int i = f->reads[k];
+        *(u64 *)(data + p->slots[i]) = h_word(c, p->inputs[i].type, &p->vals[i]);
+    }
+    for (int i = 0; i < f->n; i++) words[i] = h_word(c, f->params[i], &args[i]);
+    if (UNLIKELY(!p->ready)) {
+        // Half of the first values are no use to anybody.
+        p->broken = 1;
+        if (!j_enter(j, p->init, 0, 0)) return 0;
+        p->broken = 0;
+        p->ready = 1;
+    }
+    if (!j_enter(j, p->at[f - p->funs[0]], words, f->n)) return 0;
+    if (f->type == O5S_STR) {
+        O5Str *s = P(c->ret);
+        if ((u64)s->n + 1 > p->text_cap) {
+            char *text = realloc(p->text, s->n * 2 + 64);
+            if (!text) o5_trapf(c, 0, "out of memory: the system gives no more");
+            p->text = text;
+            p->text_cap = s->n * 2 + 64;
+        }
+        memcpy(p->text, s->b, s->n);
+        p->text[s->n] = 0;
+        if (result) { result->str = p->text; result->len = s->n; }
+    } else if (result) h_value(f->type, f->type == O5S_NUM ? o5_bits(c->ret_num) : (u64)c->ret, result);
+    return 1;
+}
+static o5s_status h_misuse(o5s_program *p, const char *why) {
+    p->why = why;
+    p->line = p->col = 0;
+    return O5S_MISUSE;
 }
 
 H_API o5s_status o5s_call(o5s_program *p, int fun, const o5s_value *args, int count, o5s_value *result) {
     if (result) *result = (o5s_value){0};
-    if (fun < 0 || fun >= p->fun_n[0]) { p->why = "there is no such function"; p->line = p->col = 0; return O5S_MISUSE; }
+    if (p->busy) return h_misuse(p, "the script is already running");
+    if (fun < 0 || fun >= p->fun_n[0]) return h_misuse(p, "there is no such function");
     HFun *f = &p->funs[0][fun];
-    if (p->busy) return O5S_MISUSE;
-    if (count < f->n || (f->n && !args)) { p->why = "there are too few arguments"; p->line = p->col = 0; return O5S_MISUSE; }
+    if (count < f->n || (f->n && !args)) return h_misuse(p, "there are too few arguments");
     Jit *j = p->j;
     O5 *c = &j->c;
     u8 *data = j->code + j->code_to;
     if (p->broken) h_restart(p, data);
     volatile o5s_status status = O5S_FAILED;
+    volatile u64 peak = 0;
     jmp_buf trap;
     p->busy = 1;
     c->trap = &trap;
     c->fuel = p->steps;
     j->trace_n = 0;
+    // Everything from here on is gone after the run, unless a global has it.
+    o5_mem_begin(c);
     if (setjmp(trap)) h_failed(p);
-    else {
-        u64 words[H_PARAMS];
-        // Everything from here on is gone after the run, unless a global has it.
-        o5_mem_begin(c);
-        for (int i = 0; i < p->input_n; i++)
-            if (f->uses[i / 64] >> i % 64 & 1) *(u64 *)(data + p->slots[i]) = h_word(c, p->inputs[i].type, &p->vals[i]);
-        for (int i = 0; i < f->n; i++) words[i] = h_word(c, f->params[i], &args[i]);
-        int ok = 1;
-        if (!p->ready) ok = p->ready = j_enter(j, p->init, 0, 0);
-        if (ok && j_enter(j, p->at[fun], words, f->n)) {
-            status = O5S_OK;
-            u64 w = f->type == O5S_NUM ? o5_bits(c->ret_num) : (u64)c->ret;
-            if (f->type == O5S_STR) {
-                O5Str *s = P(w);
-                if ((u64)s->n + 1 > p->text_cap) p->text = realloc(p->text, p->text_cap = s->n * 2 + 64);
-                memcpy(p->text, s->b, s->n);
-                p->text[s->n] = 0;
-                if (result) { result->str = p->text; result->len = s->n; }
-            } else if (result) h_value(f->type, w, result);
-        } else {
-            if (c->fuel < 0) status = O5S_TOO_LONG;
-            h_failed(p);
+    else if (h_run(p, f, data, args, result)) {
+        peak = c->top;
+        // Most calls leave nothing in the globals.
+        if (!c->log_n) { c->top = c->mark; c->mark = c->reg_n = 0; }
+        else {
+            u64 from = c->mark;
+            o5_mem_end(c, 0, 0);
+            peak += c->top - from;
         }
+        if (c->top - c->base > p->compact_at) peak = h_compact(p, data);
+        p->why = 0;
+        status = O5S_OK;
+    } else {
+        if (c->fuel < 0) status = O5S_TOO_LONG;
+        h_failed(p);
     }
     // Never leaves a text of this run behind in an input.
-    for (int i = 0; i < p->input_n; i++) if (p->inputs[i].type == O5S_STR) *(void **)(data + p->slots[i]) = O5_EMPTY;
-    u64 peak = c->top;
-    if (status == O5S_OK) {
-        if (setjmp(trap)) { p->broken = 1; status = O5S_FAILED; h_failed(p); }
-        else {
-            o5_mem_end(c, 0, 0);
-            if (c->top - c->base > p->compact_at) h_compact(p, data);
-        }
-    } else {
+    for (int k = 0; k < f->read_n; k++) {
+        int i = f->reads[k];
+        if (p->inputs[i].type == O5S_STR) *(void **)(data + p->slots[i]) = O5_EMPTY;
+    }
+    if (UNLIKELY(status != O5S_OK)) {
+        if (result) *result = (o5s_value){0};
         // A failure may have left globals that point into what the run made, so
         // that stays until the next time everything is moved together.
+        peak = c->top;
         c->reg_n = c->log_n = c->mark = 0;
-        if (c->moving) p->broken = 1;
-        else if (!setjmp(trap)) { if (c->top - c->base > p->compact_at) h_compact(p, data); }
-        else p->broken = 1;
+        if (c->moving || setjmp(trap)) p->broken = 1;
+        else if (!p->broken && c->top - c->base > p->compact_at) peak = h_compact(p, data);
+        c->moving = 0;
     }
-    c->moving = 0;
     c->trap = 0;
     h_trim(c, peak);
     p->busy = 0;
@@ -410,8 +444,8 @@ H_API o5s_status o5s_call(o5s_program *p, int fun, const o5s_value *args, int co
 }
 
 H_API const char *o5s_failure(const o5s_program *p, int *line, int *col) {
-    if (line) *line = p->line;
-    if (col) *col = p->col;
+    if (line) *line = p->why ? p->line : 0;
+    if (col) *col = p->why ? p->col : 0;
     return p->why ? p->why : "";
 }
 H_API const char *o5s_output(o5s_program *p, int64_t *len) {

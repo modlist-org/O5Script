@@ -61,6 +61,9 @@ pub stu Var {
 // The name of code that only passes arguments on to a function that is used
 // as a value.
 pub con Way = "=>";
+// The name of a function that is no call but notes that the code gets here: its
+// only argument is the number of the place, see cover.o5s.
+pub con Hit = "=!";
 pub stu Fn {
     id: int,
     n: str,
@@ -171,9 +174,29 @@ pub stu Go { f: Fn, args: []HE }
 pub enm Share { Plain, Copy, Still, Seed }
 pub stu Need { v: Var, how: Share }
 pub stu TestFn { n: str, f: Fn }
-// A function whose body replaced the call at `pos`.
-pub stu Inline { n: str, pos: int }
+// A function whose body replaced the call at `pos`. `at`: where it was declared.
+pub stu Inline { n: str, pos: int, at: int }
 pub fun file_of(pos: int): int => pos >= 1 << 62 ? 1 << 30 : pos >> 32 & 0xFFFF;
+// The file, line and column in code that is not of the standard library, as the
+// runtime has them, or 0.
+pub fun place(p: Program, at: int): int {
+    let pos = at;
+    lop file_of(pos) < p.srcs.len {
+        let src = p.srcs[file_of(pos)];
+        if !src.path.starts("std.") { ret file_of(pos) << 32 | src.place(pos & 0xFFFFFFFF); }
+        if pos >> 48 == 0 { ret 0; }
+        pos = p.inlines[(pos >> 48) - 1].pos;
+    }
+    ret 0;
+}
+// The same for a call of `f` that may wait for other tasks: when it fails, that
+// is the place to name.
+pub fun wait_place(p: Program, pos: int, f: Fn): int {
+    if !p.tasks { ret 0; }
+    let file = file_of(f.pos);
+    let waits = f.ext_ ? f.n.starts("tsk_") && f.n != "tsk_go" && f.n != "tsk_give" : f.n == "list.wait" || file < p.srcs.len && p.srcs[file].path == "std.tsk";
+    ret waits ? place(p, pos) : 0;
+}
 
 fun base(id: int, name: str, k: TyKind): Type => Type { id, name, k };
 pub con Void = base(0, "nothing", TyKind.Void);
@@ -277,9 +300,47 @@ pub fun fx(h: HE): bool {
     }
     ret h.fx == 2;
 }
+// Whether evaluating `h`, which has no `fx`, can end in a failure.
+pub fun fails(h: HE): bool {
+    let any = jmp h.k {
+        .Bin(op, l, r) => l.ty == Int && jmp op { .Plus | .Minus | .Star | .IDiv | .Percent => tru, _ => fls },
+        .Neg(e) => h.ty == Int,
+        .ToInt(e) => e.ty == Num,
+        .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },
+        .Slice | .Check => tru,
+        .Unwrap(e, check) => check,
+        .Op(op) => jmp op { .Pop | .MapAt | .ToEnum | .Steps => tru, _ => fls },
+        _ => fls,
+    };
+    ret any || kids(h).any(fun(k) => fails(k));
+}
 // Gives the same value whenever it is looked at.
 pub fun fixed(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .FunRef => tru,
     .Var(v) => v.con_ || v.k == VarKind.Local && !v.assigned,
     _ => fls,
 };
+
+// Whether functions of the program are called in it.
+pub fun calls(h: HE): bool => jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls } || kids(h).any(fun(k) => calls(k));
+// About how many bytes of stack a function with this body takes in WebAssembly,
+// where nobody but the program itself can tell when there is no more: a little
+// more than what V8 was seen to use. Not everything in a large one is needed at
+// the same time.
+pub fun frame(h: HE): int {
+    let n = weight(h);
+    // No frame is smaller than that.
+    ret (48 + n.min(256) + n ~/ 32).max(76);
+}
+fun weight(h: HE): int {
+    let list = kids(h);
+    let n = jmp h.k {
+        // Code of the runtime ends up in the middle of these.
+        .Fmt | .New | .NewVariant | .List | .Array | .Map | .Fill | .Slice | .Index | .SetIndex | .Op | .Mem => 32,
+        .Call(f, args) => f.ext_ ? 32 : 4 + args.len * 4,
+        .Seq => 0,
+        _ => list.len == 0 ? 0 : 4,
+    };
+    lop |k| list { n += weight(k); }
+    ret n;
+}

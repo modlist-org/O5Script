@@ -1,0 +1,162 @@
+// `o5s run --profile`: where the time of a program goes. prof.c takes the
+// samples, this makes functions and lines out of them.
+con Io = @("std.io");
+con Txt = @("std.txt");
+con Diag = @("diag.o5s");
+con Exec = @("exec.o5s");
+con Hir = @("hir.o5s");
+con Jit = @("jit.o5s");
+con Ui = @("ui.o5s");
+
+ext "prof.c";
+ext fun prof_start(h: int, starts: []int): int;
+ext fun prof_take(): []int;
+
+// One call on the way to a sample. `at`: where the function was declared, which
+// also tells one from another; `pos`: where it was just then.
+stu Call { name: str, at: int, pos: int }
+stu Row { name: str, at: int, here: int, all: int }
+// What is no function of the program.
+con Globals = -1;
+con Outside = -2;
+
+stu Report {
+    l: Exec.Loaded,
+    // Pairs of where the code of a function starts and its number.
+    starts: []int,
+    calls: {int: []Call},
+    rows: {int: Row},
+    // By file << 32 | line.
+    lines: {int: int},
+    // What `--stacks` writes.
+    folded: {str: int},
+    ms: int,
+
+    // What the code at `pc` belongs to, from the inside out: bodies that replaced
+    // calls count as calls.
+    at(pc: int): []Call => slf.calls.get(pc) ?? {
+        let im = slf.l.im;
+        let list: []Call;
+        let pos = im.lines[Jit.last(im.lines, pc) + 1];
+        lop pos < 1 << 62 && pos >> 48 > 0 {
+            let x = slf.l.p.inlines[(pos >> 48) - 1];
+            list.push(Call { x.n, x.at, pos & 0xFFFFFFFFFFFF });
+            pos = x.pos;
+        }
+        let f = slf.starts[Jit.last(slf.starts, pc) + 1];
+        let name = im.names_of[f];
+        let at = im.lines[Jit.last(im.lines, im.starts[f]) + 1];
+        if name != Hir.Way { list.push(name == "" ? Call { "globals", Globals, pos } : Call { name, at, pos }); }
+        slf.calls[pc] = list;
+        list
+    };
+    // `ms` milliseconds at the end of these calls.
+    add(way: []Call, ms: int) {
+        let seen: []int;
+        let line = -1;
+        slf.ms += ms;
+        lop |c, i| way {
+            if !seen.has(c.at) {
+                seen.push(c.at);
+                let r = slf.rows.get_or_set(c.at, Row { name: c.name, at: c.at });
+                r.all += ms;
+                if i == 0 { r.here += ms; }
+            }
+            // For what the library does, the line that asked for it.
+            if line < 0 && slf.own(c.pos) { line = slf.line(c.pos); }
+        }
+        if line >= 0 { slf.lines.add(line, ms); }
+    }
+    own(pos: int): bool => Hir.file_of(pos) < slf.l.p.srcs.len && !slf.l.p.srcs[pos >> 32].path.starts("std.");
+    line(pos: int): int => pos >> 32 << 32 | slf.l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF);
+    place(key: int): str => "{slf.l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}";
+    where(r: Row): str => r.at <= 0 ? "" : slf.place(slf.line(r.at));
+    // As the tools for flame graphs want it: from the outside in.
+    fold(way: []Call, ms: int) {
+        let names = way.map(fun(c) => c.name == "fun" ? "fun {slf.place(slf.line(c.at))}" : c.name);
+        names.reverse();
+        slf.folded.add(names.join(";"), ms);
+    }
+
+    read(d: []int) {
+        let i = 3;
+        lop i < d.len {
+            let way: []Call;
+            lop |k| i + 2..i + 2 + d[i + 1] { way.append(slf.at(d[k])); }
+            if way.len == 0 { way.push(Call { slf.l.p.tasks ? "between tasks" : "start and end", Outside, 1 << 62 }); }
+            slf.add(way, d[i]);
+            slf.fold(way, d[i]);
+            i += d[i + 1] + 2;
+        }
+    }
+    share(ms: int): str => "{int(ms * 100 / slf.ms + 0.5)}%";
+    time(ms: int): str => ms == 0 ? "" : Ui.time(ms / 1000);
+    // How much of the time a function takes itself, and with all that it calls.
+    bar(here: int, all: int, n: int): str {
+        let a = int(here * n / slf.ms + 0.5).max(here.min(1));
+        let b = int(all * n / slf.ms + 0.5).max(a);
+        let to = "";
+        lop |i| b { to += i < a ? Ui.tint(i / (n - 1), Ui.Load, "━") : Ui.dim(Ui.color ? "━" : "─"); }
+        ret to + Ui.meter(0, n - b, Ui.Load);
+    }
+    functions() {
+        let list = slf.rows.vals();
+        list.sort_by(fun(a, b) => a.here != b.here ? a.here > b.here : a.all > b.all);
+        // What takes next to nothing only hides the rest.
+        list = list.keep(fun(r) => r.all * 200 >= slf.ms).take(16);
+        let w = list.map(fun(r) => Ui.width(r.name)).max().min(36);
+        let n = (Ui.cols() - w - 60).clamp(10, 30);
+        Io.err(Ui.dim("  self           total"));
+        lop |r| list {
+            let head = "  {slf.share(r.here):>4} {slf.time(r.here):>6}    {slf.share(r.all):>4} {slf.time(r.all):>6}  ";
+            let name = Ui.pad(Txt.short(r.name, w), w);
+            Io.err("{head}{Ui.rich ? "{slf.bar(r.here, r.all, n)}  " : ""}{Ui.bold(name)}  {Ui.dim(slf.where(r))}".trim_end());
+        }
+    }
+    hottest() {
+        let list = slf.lines.keys();
+        list.sort_by(fun(a, b) => slf.lines[a] != slf.lines[b] ? slf.lines[a] > slf.lines[b] : a < b);
+        list = list.keep(fun(k) => slf.lines[k] * 100 >= slf.ms).take(10);
+        if list.len == 0 { ret; }
+        let w = list.map(fun(k) => Ui.width(slf.place(k))).max();
+        Io.err(Ui.dim("\n  hottest lines"));
+        lop |k| list {
+            let ms = slf.lines[k];
+            let src = slf.l.p.srcs[k >> 32];
+            let n = k & 0xFFFFFFFF;
+            let text = src.text[src.start(n)..src.stop(n)].replace("\t", " ").trim();
+            if Ui.rich { text = Diag.highlight(Txt.short(text, (Ui.cols() - w - 32).max(20))); }
+            Io.err("  {slf.share(ms):>4} {slf.time(ms):>6}  {Ui.rich ? "{slf.bar(ms, ms, 12)}  " : ""}{Ui.blue(Ui.pad(slf.place(k), w))}  {text}");
+        }
+    }
+}
+
+// Goes on in a copy of this process, which runs the program. The one that was
+// called waits for its end, shows what it did and ends too. `stacks`: a file for
+// flame graphs, or "".
+pub fun run(l: Exec.Loaded, stacks: str) {
+    let t = Io.clock();
+    let code = prof_start(l.h, l.im.starts);
+    if code == -1 { ret; }
+    if code < 0 { Io.err("o5s: `--profile` needs Linux: other systems have no fitting timer"); Io.exit(2); }
+    let took = Io.clock() - t;
+    let d = prof_take();
+    let r = Report { l: l };
+    lop |at, i| l.im.starts { r.starts.push(at); r.starts.push(i); }
+    r.read(d);
+    let cpu = "{Ui.bold(Ui.time(r.ms / 1000))} of computing{d[2] > 1 ? " on {d[2]} threads" : ""}";
+    Io.err(Ui.rich ? "\n  {Ui.shine("◆ profile")}  {cpu}  {Ui.dim("{Ui.time(took)} in all")}\n" : "\nprofile: {cpu}, {Ui.time(took)} in all");
+    if r.ms > 0 { r.functions(); r.hottest(); Io.err(""); }
+    let notes: []str;
+    if d[2] == 0 { notes.push("the system gives no timers, so nothing was measured"); }
+    lf r.ms < 50 { notes.push("{Ui.count(r.ms, "sample")}, one for each millisecond, {r.ms == 1 ? "is" : "are"} too few to say much: give the program more to do"); }
+    if r.ms > 0 && d[1] * 100 >= r.ms { notes.push("for {r.share(d[1])} of the time the calls went so deep that the total of the outer functions lacks it"); }
+    if d[0] > 0 { notes.push("{Ui.time(d[0] / 1000)} more are not in here: there was no room for so many different ways"); }
+    lop |s| notes { Io.err(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
+    if stacks != "" {
+        let text = r.folded.pairs().map(fun((way, ms)) => "{way} {ms}\n").join("");
+        if !Io.write(stacks, text) { Io.err("o5s: cannot write `{stacks}`; {Io.why()}"); Io.exit(2); }
+        Io.err("{Ui.rich ? "  {Ui.green("✓")} " : ""}{stacks} is for speedscope or flamegraph.pl");
+    }
+    Io.exit(code)
+}

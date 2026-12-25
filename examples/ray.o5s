@@ -1,0 +1,168 @@
+// A ray tracer: three balls on a chessboard, with shadows, mirrors and soft
+// edges, computed on all processors.
+//
+//   o5s ray.o5s                      shows the picture in the terminal
+//   o5s ray.o5s -o a.ppm -w 1200     writes it to a file that most viewers open
+//
+// Change `scene` and run it again: `o5s run -w ray.o5s` does so by itself.
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Mat = @("std.mat");
+con Ter = @("std.ter");
+con Tsk = @("std.tsk");
+con Vec = @("std.vec");
+con V3 = Vec.V3;
+
+// `shine` is how much of a surface is a mirror, from 0 to 1.
+stu Look { color: V3, shine: num }
+enm Shape { Ball(at: V3, r: num, look: Look), Floor(y: num, a: Look, b: Look) }
+stu Hit { far: num, at: V3, normal: V3, look: Look }
+
+fun scene(): []Shape => [
+    .Ball(V3 { 0, 1, 0 }, 1, Look { V3 { 0.9, 0.9, 0.95 }, 0.7 }),
+    .Ball(V3 { -2.1, 0.7, -0.6 }, 0.7, Look { V3 { 0.95, 0.35, 0.2 }, 0.15 }),
+    .Ball(V3 { 1.7, 0.55, -1.3 }, 0.55, Look { V3 { 0.2, 0.55, 0.9 }, 0.25 }),
+    .Floor(0, Look { V3 { 0.85, 0.82, 0.75 }, 0.1 }, Look { V3 { 0.16, 0.2, 0.26 }, 0.1 }),
+];
+con Eye = V3 { 0, 1.9, -6 };
+con Goal = V3 { 0, 0.75, 0 };
+con Sun = V3 { -0.55, 0.75, -0.45 };
+// How many mirrors a ray goes through at most.
+con Mirrors = 4;
+
+// Where a ray from `from` in the direction `dir` meets the shape first.
+fun Shape.hit(from: V3, dir: V3): ?Hit => jmp slf {
+    .Ball(at, r, look) => {
+        let to = from - at;
+        let b = to.dot(dir);
+        let d = b * b - to.len2() + r * r;
+        if d < 0 { ret nul; }
+        let near = -b - Mat.sqrt(d);
+        // From the inside the far side counts.
+        let far = near > 1e-4 ? near : -b + Mat.sqrt(d);
+        if far < 1e-4 { ret nul; }
+        let p = from + dir * far;
+        Hit { far, p, (p - at) / r, look }
+    }
+    .Floor(y, a, b) => {
+        let far = (y - from.y) / dir.y;
+        // Not behind the eye, nor so far away that the squares only flicker.
+        if !(far > 1e-4 && far < 60) { ret nul; }
+        let p = from + dir * far;
+        let odd = (Mat.floor(p.x) + Mat.floor(p.z)).mod(2) >= 1;
+        Hit { far, p, V3 { 0, 1, 0 }, odd ? a : b }
+    }
+};
+fun nearest(shapes: []Shape, from: V3, dir: V3): ?Hit {
+    let best: ?Hit;
+    lop |s| shapes {
+        let h = s.hit(from, dir) ?? skp;
+        if best == nul || h.far < best!.far { best = h; }
+    }
+    ret best;
+}
+fun sky(dir: V3): V3 {
+    let up = (dir.y * 1.4).clamp(0, 1);
+    let glow = Mat.pow(dir.dot(Sun.unit()).max(0), 200);
+    ret V3 { 0.95, 0.8, 0.68 }.lerp(V3 { 0.25, 0.45, 0.8 }, up) + V3 { 1, 0.9, 0.7 } * glow;
+}
+// The colour that comes along a ray, each part from 0 to 1.
+fun trace(shapes: []Shape, from: V3, dir: V3, left: int): V3 {
+    let h = nearest(shapes, from, dir) ?? ret sky(dir);
+    let sun = Sun.unit();
+    let light = h.normal.dot(sun).max(0);
+    if light > 0 && nearest(shapes, h.at, sun) != nul { light = 0; }
+    // A little light comes from everywhere, more of it from above.
+    let color = h.look.color * (0.25 + 0.1 * h.normal.y + 0.75 * light);
+    if h.look.shine > 0 && left > 0 {
+        color = color.lerp(trace(shapes, h.at, dir.reflect(h.normal), left - 1), h.look.shine);
+    }
+    // A bright spot where the sun is mirrored.
+    if light > 0 { color += V3 { 1, 1, 1 } * (Mat.pow(dir.reflect(h.normal).dot(sun).max(0), 60) * h.look.shine.max(0.2)); }
+    // Far away everything fades into the sky.
+    ret color.lerp(sky(dir), (h.far / 60).clamp(0, 1));
+}
+
+// One row of the picture: red, green and blue for each point. `soft` is how
+// many rays go through a point in each direction.
+fun row(shapes: []Shape, y: int, w: int, h: int, soft: int): []u8 {
+    let front = (Goal - Eye).unit();
+    let right = V3 { 0, 1, 0 }.cross(front).unit();
+    let up = front.cross(right);
+    let to: []u8;
+    lop |x| w {
+        mem {
+            let sum = V3 { };
+            lop |i| soft * soft {
+                let a = (x + (i % soft + 0.5) / soft - w / 2) / h;
+                let b = (h / 2 - y - (i ~/ soft + 0.5) / soft) / h;
+                sum += trace(shapes, Eye, (front + right * a + up * b).unit(), Mirrors);
+            }
+            let c = sum / (soft * soft);
+            // Screens show the square of a value, more or less.
+            lop |v| [c.x, c.y, c.z] { to.push(int(Mat.sqrt(v.clamp(0, 1)) * 255)); }
+        }
+    }
+    ret to;
+}
+fun draw(w: int, h: int, soft: int): [][]u8 {
+    let ys: []int;
+    lop |y| h { ys.push(y); }
+    let shapes = scene();
+    ret Tsk.map(ys, fun(y) => row(shapes, y, w, h, soft));
+}
+// Two rows in each line of text.
+fun text(rows: [][]u8): str {
+    let to: []u8;
+    lop |pair| rows.chunks(2) {
+        let (a, b) = (pair[0], pair.last());
+        lop |i| 0..a.len by 3 { to.append("\x1b[38;2;{a[i]};{a[i + 1]};{a[i + 2]};48;2;{b[i]};{b[i + 1]};{b[i + 2]}m▀"); }
+        to.append("\x1b[0m\n");
+    }
+    ret str(to);
+}
+
+stu Flags { output: str, width: int, soft: int = 3 }
+let f = Arg.read(Flags { }, "Draws three balls on a chessboard.", {
+    "output": "a file, like picture.ppm",
+    "width": "of the picture; 0 is 800, or as wide as the terminal",
+    "soft": "rays for each point, to the side and down",
+});
+if f.width < 0 || f.width > 10000 || f.soft < 1 || f.soft > 16 {
+    Io.err("a picture is up to 10000 points wide, with 1 to 16 rays");
+    Io.exit(2);
+}
+if f.output == "" && Ter.has_colors() {
+    let s = Ter.size();
+    // As large as fits, at 16 to 9.
+    let w = f.width > 0 ? f.width : s.cols.min((s.rows - 1) * 2 * 16 ~/ 9).max(2);
+    Io.put(text(draw(w, (w * 9 ~/ 32).max(1) * 2, f.soft)));
+} lf f.output == "" {
+    Io.err("this is no terminal with colours: name a file with -o picture.ppm");
+    Io.exit(2);
+} el {
+    let w = f.width > 0 ? f.width : 800;
+    let h = (w * 9 ~/ 16).max(1);
+    let from = Io.clock();
+    let to: []u8;
+    to.append("P6\n{w} {h}\n255\n");
+    lop |r| draw(w, h, f.soft) { to.append(r); }
+    if !Io.write(f.output, str(to)) { Io.err("{f.output}: {Io.why()}"); Io.exit(1); }
+    Io.out("{f.output}: {w} x {h}, {Io.clock() - from:.2} s on {Tsk.threads()} threads");
+}
+
+con Plain = Look { V3 { 1, 1, 1 }, 0 };
+tst "a ray meets the front of a ball" {
+    let h = Shape.Ball(V3 { 0, 0, 5 }, 2, Plain).hit(V3 { }, V3 { 0, 0, 1 })!;
+    asr h.far == 3;
+    asr h.normal == V3 { 0, 0, -1 };
+}
+tst "a ray misses what is beside or behind it" {
+    asr Shape.Ball(V3 { 0, 3, 5 }, 2, Plain).hit(V3 { }, V3 { 0, 0, 1 }) == nul;
+    asr Shape.Ball(V3 { 0, 0, -5 }, 2, Plain).hit(V3 { }, V3 { 0, 0, 1 }) == nul;
+    asr Shape.Floor(-1, Plain, Plain).hit(V3 { }, V3 { 0, 0, 1 }) == nul;
+}
+tst "a picture has three bytes for each point" {
+    let rows = draw(16, 9, 1);
+    asr rows.len == 9 && rows.all(fun(r) => r.len == 48);
+}

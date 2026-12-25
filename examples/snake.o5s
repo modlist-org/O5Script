@@ -1,0 +1,113 @@
+// Snake. Arrows or WASD steer, the space bar pauses, q ends.
+con Rng = @("std.rng");
+con Tui = @("std.tui");
+
+con Wide = 24;
+con High = 16;
+con Skin = [0xF6D365, 0x5BC8AF, 0x3A7BD5];
+
+stu Game {
+    // From the head to the tail.
+    body: [](int, int) = [(6, 8), (5, 8), (4, 8)],
+    way: (int, int) = (1, 0),
+    // Turns that are still to be made: two quick keys are two steps.
+    turns: [](int, int),
+    food: (int, int) = (16, 8),
+    over: bool,
+
+    score(): int => slf.body.len - 3,
+    turn(x: int, y: int) {
+        let last = slf.turns.len > 0 ? slf.turns.last() : slf.way;
+        // Neither on nor straight back.
+        if last.0 * x + last.1 * y == 0 && slf.turns.len < 3 { slf.turns.push((x, y)); }
+    }
+    step() {
+        if slf.turns.len > 0 { slf.way = slf.turns.remove(0); }
+        let head = (slf.body[0].0 + slf.way.0, slf.body[0].1 + slf.way.1);
+        let ate = head == slf.food;
+        // The tail moves away, so its place is free.
+        let tail = ate ? nul : slf.body.pop();
+        if head.0 < 0 || head.0 >= Wide || head.1 < 0 || head.1 >= High || slf.body.has(head) {
+            if |t| tail { slf.body.push(t); }
+            slf.over = tru;
+            ret;
+        }
+        slf.body.insert(0, head);
+        lop ate && slf.body.has(slf.food) && slf.body.len < Wide * High { slf.food = (Rng.between(0, Wide - 1), Rng.between(0, High - 1)); }
+    }
+}
+
+// A field is two columns wide, which makes it a square.
+fun draw(s: Tui.Screen, g: Game, best: int, still: bool) {
+    let all = s.area().middle(Wide * 2 + 2, High + 3);
+    let parts = all.rows([1, 0]);
+    let x = parts[0].put(1, 0, "Snake", Tui.Bold | Tui.rgb(Skin[0]));
+    parts[0].put(x + 2, 0, "{g.score()} eaten, best {best.max(g.score())}", Tui.Gray);
+    let field = parts[1].box("", g.over ? Tui.Red : Tui.Gray);
+    lop |y| High { lop |x| Wide { if (x + y) % 2 == 0 { field.put(x * 2, y, "  ", Tui.on(Tui.rgb(0x1E2030))); } } }
+    field.put(g.food.0 * 2, g.food.1, "🍎");
+    lop |(x, y), i| g.body {
+        let look = Tui.on(Tui.blend(Skin, i / g.body.len));
+        field.put(x * 2, y, i == 0 ? "••" : "  ", look | Tui.Black | Tui.Bold);
+    }
+    if s.w < all.w || s.w < Wide * 2 + 2 || s.h < High + 3 { s.area().put(0, 0, "The window is too small.", Tui.Invert); }
+    if !g.over && !still { ret; }
+    let note = field.middle(30, 4);
+    note.fill();
+    let lines = note.box("", Tui.Yellow);
+    lines.put(1, 0, g.over ? "Game over at {g.score()}." : "Paused.", Tui.Bold);
+    lines.put(1, 1, g.over ? "Enter starts again" : "The space bar goes on", Tui.Gray);
+}
+
+fun play() {
+    let s = Tui.open(0.14) ?? panic("this needs a terminal");
+    fin s.close();
+    Rng.seed_any();
+    let g = Game {};
+    let best = 0;
+    let still = fls;
+    lop |key| s {
+        jmp key {
+            "up" | "w" => g.turn(0, -1),
+            "down" | "s" => g.turn(0, 1),
+            "left" | "a" => g.turn(-1, 0),
+            "right" | "d" => g.turn(1, 0),
+            " " => { still = !still; }
+            "enter" => { if g.over { best = best.max(g.score()); g = Game {}; } }
+            "q" | "escape" => { ret; }
+            // Time for a step.
+            "" => { if !still && !g.over { g.step(); } }
+            _ => {}
+        }
+        s.every = (0.14 - g.score() * 0.002).max(0.06);
+        draw(s, g, best, still);
+    }
+}
+play();
+
+tst "it grows by what it eats, and not by a step" {
+    let g = Game { food: (7, 8) };
+    g.step();
+    asr g.score() == 1 && g.body[0] == (7, 8) && !g.body.has(g.food);
+    g.step();
+    asr g.score() == 1 && !g.over;
+}
+tst "two quick turns are two steps, and there is no way back" {
+    let g = Game {};
+    g.turn(-1, 0);
+    g.turn(0, 1);
+    g.turn(-1, 0);
+    lop 3 { g.step(); }
+    asr g.body.same([(4, 9), (5, 9), (6, 9)]) && !g.over;
+}
+tst "walls and its own body end the game" {
+    let g = Game {};
+    lop 40 { if !g.over { g.step(); } }
+    asr g.over && g.body[0] == (Wide - 1, 8);
+}
+tst "the picture fits a small window" {
+    let s = Tui.screen(60, 24);
+    draw(s, Game {}, 0, fls);
+    asr s.row(2).has("Snake") && s.row(12).has("••") && s.row(12).has("🍎");
+    draw(Tui.screen(9, 3), Game { over: tru }, 0, tru);
+}

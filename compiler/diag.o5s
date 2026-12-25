@@ -5,14 +5,18 @@ con Jsn = @("std.jsn");
 con Lex = @("lex.o5s");
 con Ui = @("ui.o5s");
 con Txt = @("std.txt");
+con Chr = @("std.chr");
 con Source = Lex.Source;
 
 fun is_word(c: int): bool => Lex.is_word(c);
+// Of a line with more bytes only a part is looked at.
+con Long = 2000;
 
 // One line of code in colour. Also used while someone is still typing, so
 // nothing has to be complete.
 pub fun highlight(s: str): str {
-    if !Ui.color { ret s; }
+    // Lines as long as this one are data, or made by a program.
+    if !Ui.color || s.len > Long { ret s; }
     let to: []u8;
     let i = 0;
     lop i < s.len {
@@ -23,7 +27,7 @@ pub fun highlight(s: str): str {
             i += 1;
             let text = i - 1;
             lop i < s.len && s[i] != '"' {
-                if s[i] == '\\' { i = (i + 2).min(s.len); skp; }
+                if s[i] == '\\' || s[i] == '{' && i + 1 < s.len && s[i + 1] == '{' { i = (i + 2).min(s.len); skp; }
                 if s[i] == '{' {
                     let end = closing(s, i);
                     to.append(Ui.green(s[text..i]));
@@ -59,38 +63,43 @@ pub fun highlight(s: str): str {
     }
     ret str(to);
 }
-// The `}` for the `{` at `at`, or the end.
+// The bracket that closes the one at `at`, or the end.
 fun closing(s: str, at: int): int {
+    let last = s[at] == '{' ? '}' : ']';
     let depth = 0;
-    lop |i| at..s.len {
-        if s[i] == '{' { depth += 1; }
-        if s[i] == '}' { depth -= 1; if depth == 0 { ret i; } }
+    let i = at;
+    lop i < s.len {
+        if s[i] == '"' && i > at { i = quoted(s, i); skp; }
+        if s[i] == s[at] { depth += 1; }
+        if s[i] == last { depth -= 1; if depth == 0 { ret i; } }
+        i += 1;
     }
     ret s.len;
+}
+// Behind the string that starts at `at`.
+fun quoted(s: str, at: int): int {
+    let i = at + 1;
+    lop i < s.len && s[i] != '"' {
+        let two = s[i] == '\\' || s[i] == '{' && i + 1 < s.len && s[i + 1] == '{';
+        i = two ? i + 2 : s[i] == '{' ? closing(s, i) + 1 : i + 1;
+    }
+    ret (i + 1).min(s.len);
 }
 
 // The end of what starts at `at`: a word, a string, something in brackets, or
 // an operator.
-fun span(s: str, at: int, end: int): int {
-    if at >= end { ret at + 1; }
+pub fun span(s: str, at: int): int {
+    if at >= s.len { ret at + 1; }
     let i = at;
-    if s[at] == '"' {
-        i += 1;
-        lop i < end && s[i] != '"' { i += s[i] == '\\' ? 2 : 1; }
-        ret (i + 1).min(end);
-    }
-    if s[at] == '`' || s[at] == '[' {
-        let last = s[at] == '`' ? '`' : ']';
-        i += 1;
-        lop i < end && s[i] != last { i += 1; }
-        ret i < end ? i + 1 : at + 1;
-    }
-    lop i < end && is_word(s[i]) { i += 1; }
+    if s[at] == '"' { ret quoted(s, at); }
+    if s[at] == '`' { ret (s.find("`", at + 1) ?? s.len - 1) + 1; }
+    if s[at] == '[' { i = closing(s, at); ret i < s.len ? i + 1 : at + 1; }
+    lop i < s.len && is_word(s[i]) { i += 1; }
     if i > at { ret i; }
-    lop i < end && i < at + 3 && "+-*/%~&|^<>=!?.@".has(s[i..i + 1]) { i += 1; }
+    // The dot behind `x!` begins something else.
+    lop i < s.len && i < at + 3 && "+-*/%~&|^<>=!?.@".has(s[i..i + 1]) && (s[i] != '.' || s[at] == '.') { i += 1; }
     ret i.max(at + 1);
 }
-fun tabs(s: str): str => s.replace("\t", "    ");
 
 // ---- Frames ----
 
@@ -100,7 +109,15 @@ stu Mark { at: int, what: str, paint: fun(str): str, long: int }
 // Lines of one file.
 stu Part { src: Source, title: str, marks: []Mark }
 
-fun place(src: Source, at: int): str => "{Ui.blue(src.path)}{Ui.dim(":{src.line(at)}:{src.col(at)}")}";
+fun place(src: Source, at: int, more: str = ""): str {
+    let tail = ":{src.line(at)}:{src.col(at)}";
+    // A path tells more at its end.
+    let path = Ui.plain(src.path).chars();
+    let left = Ui.cols() - 12 - Ui.width("{tail} {more}");
+    let from = path.len;
+    lop from > 0 && left > 0 { from -= 1; left -= Chr.width(path[from]); }
+    ret "{Ui.blue((from == 0 ? "" : "…") + Chr.join(path[from..]))}{Ui.dim(tail)} {more}".trim_end();
+}
 fun digits(p: Part): int {
     let most = 0;
     lop |m| p.marks { most = most.max(p.src.line(m.at)); }
@@ -111,102 +128,140 @@ fun draw(parts: []Part) {
     let w = 2;
     lop |p| parts { w = w.max(digits(p)); }
     let gap = " ".times(w + 3);
-    let rail = "{gap}{Ui.faint("│")}";
     lop |p, i| parts {
-        Io.err("{gap}{Ui.faint(i == 0 ? "╭─" : "├─")} {p.title}");
-        if p.marks.len == 0 { skp; }
+        Io.err("{gap}{Ui.faint(i == 0 ? "╭─" : "├─")} {crop(p.title, 0, room(w)).1}");
         p.marks.sort_on(fun(m) => m.at);
         let last = 0;
-        let k = 0;
-        lop k < p.marks.len {
-            let n = p.src.line(p.marks[k].at);
-            let end = k + 1;
-            lop end < p.marks.len && p.src.line(p.marks[end].at) == n { end += 1; }
+        let left = p.marks;
+        lop left.len > 0 {
+            let n = p.src.line(left[0].at);
             if last > 0 && n > last + 1 { Io.err("{gap}{Ui.faint("┆")}"); }
             // The line before often says what this is about.
-            if parts.len == 1 && k == 0 && n > 1 && text_of(p.src, n - 1).trim() != "" { number(n - 1, w, fls); Io.err(crop(text_of(p.src, n - 1), 0, w).1); }
+            if parts.len == 1 && last == 0 && n > 1 {
+                let (a, b) = piece(p.src, n - 1, 0);
+                let text = Ui.plain(p.src.text[a..b]).trim_end();
+                if text != "" { number(n - 1, w, fls); Io.err(crop(highlight(text), 0, room(w)).1); }
+            }
             number(n, w, tru);
-            under(p.src, n, p.marks[k..end], w, rail);
+            left = left[under(p.src, n, left, room(w), "{gap}{Ui.faint("│")}")..];
             last = n;
-            k = end;
         }
     }
     Io.err("{gap}{Ui.faint("╵")}");
 }
-fun text_of(src: Source, n: int): str => tabs(src.text[src.start(n)..src.stop(n)]).trim_end();
+// How many columns there are for the source.
+fun room(w: int): int => Ui.cols() - w - 7;
 fun number(n: int, w: int, here: bool) {
     let s = " {"{n}".pad_start(w + 1)}";
     Io.err_put("{here ? Ui.bold(s) : Ui.faint(s)} {Ui.faint("│")} ");
 }
-// As much of a line as fits, so that column `at` can be seen, in colour; and how
-// many columns are missing in front of it.
-fun crop(s: str, at: int, w: int): (int, str) {
-    let room = Ui.cols() - w - 7;
-    if Ui.width(s) <= room { ret (0, highlight(s)); }
-    let from = (at - room ~/ 2).max(0);
-    if from < 8 { from = 0; }
+// Line `n` as two places in the text, or what is around `at` if it is very long.
+fun piece(src: Source, n: int, at: int): (int, int) {
+    let from = src.start(n);
+    let stop = src.stop(n);
+    if stop > from && src.text[stop - 1] == '\r' { stop -= 1; }
+    if stop - from <= Long { ret (from, stop); }
+    let a = (at - Long ~/ 2).max(from);
+    let b = (a + Long).min(stop);
+    // Whole characters.
+    lop a < b && a > from && src.text[a] & 0xC0 == 0x80 { a += 1; }
+    lop b < stop && src.text[b] & 0xC0 == 0x80 { b += 1; }
+    ret (a, b);
+}
+// As much of a line with colours as fits into `room` columns, so that column `at`
+// can be seen; and how many columns are missing in front of it.
+fun crop(s: str, at: int, room: int): (int, str) {
+    let all = Ui.width(s).max(at + 1);
+    if all <= room { ret (0, s); }
+    let from = (at - room ~/ 2).min(all - room + 2);
+    if from < 1 || from < 8 && at + 8 < room { from = 0; }
     let to: []u8;
     let col = 0;
+    let code: []u8;
+    let past = fls;
     let more = fls;
-    let code = fls;
-    // The colours stay, also those of what is left out.
-    lop |c| highlight(s).chars() {
-        if c == '\x1b' { code = tru; }
-        if code { to.push(c); code = c != 'm'; skp; }
+    // The colours stay, also the one that starts in what is left out.
+    lop |c| s.chars() {
+        if c == '\x1b' { code = []; }
+        if c == '\x1b' || past { code.append(Ui.glyph(c)); past = c != 'm'; if !past && col >= from { to.append(str(code)); code = []; } skp; }
         let n = Ui.width(Ui.glyph(c));
-        if col >= from && col + n - from <= room - 2 { to.append(Ui.glyph(c)); } lf col >= from { more = tru; }
+        if col >= from && col + n - from > room - 2 { more = tru; out; }
+        if col >= from { if code.len > 0 { to.append(str(code)); code = []; } to.append(Ui.glyph(c)); }
+        // Half of a wide character.
+        lf col + n > from { to.push(' '); }
         col += n;
     }
+    if Ui.color { to.append("\x1b[0m"); }
     ret (from == 0 ? 0 : from - 1, "{from == 0 ? "" : Ui.faint("…")}{str(to)}{more ? Ui.faint("…") : ""}");
 }
-// A mark on its line: from which column on, how wide, and where its text hangs.
-stu Bar { m: Mark, lead: int, long: int, at: int }
-// Line `n`, the line below it, and what the marks say.
-fun under(src: Source, n: int, marks: []Mark, w: int, rail: str) {
-    let last = src.stop(n);
-    let room = Ui.cols() - w - 7;
+// Marks that start at the same place: from which column on, how wide the line
+// below the source is, and where the texts hang.
+stu Bar { marks: []Mark, lead: int, long: int, at: int, says(): []Mark => slf.marks.keep(fun(m) => m.what != "") }
+// Line `n`, the line below it, and what the marks say. Gives how many marks it
+// took: those that have no space beside the first one get the line once more.
+fun under(src: Source, n: int, marks: []Mark, room: int, rail: str): int {
+    let (from, stop) = piece(src, n, marks[0].at);
+    let s = src.text[from..stop];
+    let column = fun(at: int): int => Ui.width(Ui.plain(s[..(at - from).clamp(0, s.len)]));
+    let (off, line) = crop(highlight(Ui.plain(s).trim_end()), column(marks[0].at), room);
     let bars: []Bar;
+    let took = 0;
     lop |m| marks {
-        let from = m.at.min(last);
+        if bars.len > 0 && (src.line(m.at) != n || m.at > stop) { out; }
+        let at = m.at - from;
         // For a member, the name and not the dot.
-        if from + 1 < last && src.text[from] == '.' && is_word(src.text[from + 1]) { from += 1; }
-        let end = m.long > 0 ? from + m.long : span(src.text, from, last);
-        let long = Ui.width(src.text[from..end.min(last)]).max(1);
-        bars.push(Bar { m, Ui.width(tabs(src.text[src.start(n)..from])), long });
+        if m.long == 0 && at + 1 < s.len && s[at] == '.' && is_word(s[at + 1]) { at += 1; }
+        let lead = column(from + at) - off;
+        let end = column(from + (m.long > 0 ? at + m.long : span(s, at))) - off;
+        if bars.len > 0 {
+            let last = bars.last();
+            if lead == last.lead { last.marks.push(m); last.long = last.long.max((end - lead).min(room - lead)); took += 1; skp; }
+            let hook = last.says().len > 0 ? last.at + 2 : 0;
+            if end > room || m.what != "" && !fits(m.what, room - lead) && !fits(m.what, room - hook) { out; }
+            // One line below the source has to do for both.
+            if last.lead + last.long > lead { last.long = lead - last.lead; }
+        }
+        bars.push(Bar { [m], lead, (end - lead).max(1).min(room - lead) });
+        took += 1;
+        lop |b| bars { b.at = b.lead + b.long ~/ 2; }
     }
-    let (off, line) = crop(text_of(src, n), bars[0].lead, w);
     Io.err(line);
     let pre = "";
     let col = 0;
     lop |b| bars {
-        b.lead = (b.lead - off).max(col);
-        b.long = b.long.min(room - b.lead);
-        // Out of what can be seen, or below another one.
-        if b.long < 1 { b.at = -1; skp; }
-        let mid = b.m.what == "" ? -1 : b.long ~/ 2;
-        b.at = b.lead + mid.max(0);
-        pre += " ".times(b.lead - col) + b.m.paint(mid < 0 ? "━".times(b.long) : "━".times(mid) + "┯" + "━".times(b.long - mid - 1));
+        let mid = b.at - b.lead;
+        pre += " ".times(b.lead - col) + b.marks[0].paint(b.says().len == 0 ? "━".times(b.long) : "━".times(mid) + "┯" + "━".times(b.long - mid - 1));
         col = b.lead + b.long;
     }
     Io.err("{rail} {pre}");
     // From right to left, so that no text runs into the line of another one.
-    lop |i| 0..bars.len {
-        let k = bars.len - 1 - i;
-        let b = bars[k];
-        if b.m.what == "" { skp; }
+    lop |k| bars.len - 1..=0 by -1 {
         let left = "";
         let to = 0;
-        lop |o| bars[..k] { if o.m.what != "" && o.at >= to { left += " ".times(o.at - to) + o.m.paint("│"); to = o.at + 1; } }
-        let space = room - b.at - 3;
-        if b.at < to || space < 28 && Ui.width(b.m.what) > space {
-            // At the right edge there is no space left to say much.
-            if b.at >= to { Io.err("{rail} {left}{b.m.paint("{to == 0 ? "╭" : " "}{"─".times((b.at - to - 1).max(0))}╯")}"); }
-            space = room - to - 3;
-        } el {
-            left += " ".times(b.at - to);
+        lop |o| bars[..k] { if o.says().len > 0 { left += " ".times(o.at - to) + o.says()[0].paint("│"); to = o.at + 1; } }
+        let says = bars[k].says();
+        let at = bars[k].at;
+        // At the right edge there is no space left to say much.
+        let edge = to == 0 ? 0 : to + 1;
+        if at > edge && says.any(fun(m) => !fits(m.what, room - at)) {
+            Io.err("{rail} {left}{" ".times(edge - to)}{says[0].paint("╭{"─".times(at - edge - 1)}╯")}");
+            at = edge;
         }
-        lop |l, j| Txt.wrap(b.m.what, space).split("\n") { Io.err("{rail} {left}{j == 0 ? b.m.paint("╰─") : "  "} {Ui.prose(l)}"); }
+        left += " ".times(at - to);
+        lop |m, i| says {
+            let more = i < says.len - 1;
+            lop |l, j| Ui.lines(m.what, room - at - 3) { Io.err("{rail} {left}{j > 0 ? (more ? "{m.paint("│")} " : "  ") : m.paint(more ? "├─" : "╰─")} {l}"); }
+        }
     }
+    ret took;
+}
+// Whether a text can hang where so many columns are left.
+fun fits(what: str, space: int): bool => space - 3 >= 28 || Ui.width(Ui.prose(Ui.plain(what))) <= space - 3;
+
+// What a message starts with, next to the word for its kind.
+pub fun title(kind: str, what: str) {
+    let w = Ui.width(kind) + 3;
+    lop |l, i| Ui.lines(what, Ui.cols() - w - 2, "1") { Io.err(i == 0 ? "\n  {kind} {l}" : "{" ".times(w)}{l}"); }
 }
 
 // Advice comes after the first semicolon of a message.
@@ -237,7 +292,7 @@ pub fun show(list: []Lex.Diag, as_json: bool): int {
         }
         let cut = advice(d.what);
         let paint: fun(str): str = d.warn ? fun(s) => Ui.yellow(s) : fun(s) => Ui.red(s);
-        Io.err("\n  {d.warn ? Ui.warn("warning") : Ui.wrong("error")} {Ui.prose(d.what[..cut], "1")}");
+        title(d.warn ? Ui.warn("warning") : Ui.wrong("error"), d.what[..cut]);
         let main = Part { d.src, place(d.src, d.at), [Mark { d.at, cut < d.what.len ? d.what[cut + 2..] : "", paint }] };
         let parts = [main];
         if |s| d.near {
@@ -260,18 +315,20 @@ pub fun summary(list: []Lex.Diag) {
 }
 
 // For "assertion failed: a == b (1 == 2 is false)" a mark below `a == b` that
-// says the rest, and what is left of the message.
-fun asserted(srcs: []Source, what: str, steps: []Step): (Mark, str) {
-    let no = Mark { 0, "", fun(t) => t };
-    let start = "assertion failed: ";
-    if !what.starts(start) || steps.len == 0 || steps[0].pos >> 32 >= srcs.len { ret (no, ""); }
+// says the rest.
+fun asserted(srcs: []Source, what: str, steps: []Step): ?Mark {
+    let text = what.strip_start("assertion failed: ");
+    if text == what || steps.len == 0 || steps[0].pos >> 32 >= srcs.len { ret nul; }
     let src = srcs[steps[0].pos >> 32].text;
-    // Behind `asr`.
-    let at = (steps[0].pos & 0xFFFFFFFF) + 4;
-    let i = what.rfind(" (") ?? ret (no, "");
-    let text = what[start.len..i];
-    if at + text.len > src.len || src[at..at + text.len] != text { ret (no, ""); }
-    ret (Mark { at, what[i + 2..what.len - 1], fun(t) => Ui.red(t), text.len }, "assertion failed");
+    let at = (steps[0].pos & 0xFFFFFFFF) + "asr".len;
+    lop at < src.len && src[at] <= ' ' { at += 1; }
+    if at >= src.len { ret nul; }
+    // The values may have brackets in them, and so may the source.
+    let i = text.len;
+    lop {
+        i = text[..i].rfind(" (") ?? ret nul;
+        if i > 0 && at + i <= src.len && src[at..at + i] == text[..i] { ret Mark { at, text[i + 2..text.len - 1], fun(t) => Ui.red(t), i }; }
+    }
 }
 
 // A step on the way to a failure while running.
@@ -285,11 +342,10 @@ pub fun crash(srcs: []Source, what: str, steps: []Step) {
         ret;
     }
     let (_, text) = what.split_once("runtime error: ") ?? ("", what);
-    let lines = text.lines();
-    let (from, is) = asserted(srcs, lines[0], steps);
-    if from.what != "" { lines[0] = is; }
-    Io.err("\n  {Ui.wrong("crash")} {Ui.prose(lines[0], "1")}");
-    lop |l| lines.drop(1) { Io.err("        {Ui.dim(l.trim())}"); }
+    let from = asserted(srcs, text, steps);
+    let (first, more) = text.split_once("\n") ?? (text, "");
+    title(Ui.wrong("crash"), from == nul ? first : "assertion failed");
+    if from == nul { lop |l| more.lines() { lop |s| Ui.lines(l.trim(), Ui.cols() - 10) { Io.err("        {Ui.dim(s)}"); } } }
     let parts: []Part;
     let i = 0;
     let seen = fls;
@@ -306,16 +362,17 @@ pub fun crash(srcs: []Source, what: str, steps: []Step) {
         let file = s.pos >> 32;
         let at = s.pos & 0xFFFFFFFF;
         let times = same > 1 ? Ui.yellow("  × {same}") : "";
+        let name = Txt.short(Ui.plain(s.name), (Ui.cols() - 40).max(8));
         i += same;
         // Lines of a session from before have no place any more.
-        if file >= srcs.len { parts.push(Part { srcs[0], "{Ui.dim("in")} {s.name}{times}", [] }); skp; }
+        if file >= srcs.len { parts.push(Part { srcs[0], "{Ui.dim("in")} {name}{times}", [] }); skp; }
         let src = srcs[file];
         // What the library does inside is nothing that one could change.
         let own = !src.path.starts("std.");
         let mark = Mark { at, "", seen ? fun(t) => Ui.blue(t) : fun(t) => Ui.red(t) };
-        if parts.len == 0 && from.what != "" { mark = from; }
+        if parts.len == 0 { mark = from ?? mark; }
         if own { seen = tru; }
-        parts.push(Part { src, "{place(src, at)} {Ui.dim("in")} {s.name}{times}", own ? [mark] : [] });
+        parts.push(Part { src, place(src, at, "{Ui.dim("in")} {name}{times}"), own ? [mark] : [] });
     }
     if parts.len > 0 { draw(parts); }
     Io.err("");
@@ -326,7 +383,7 @@ fun trace(srcs: []Source, steps: []Step) {
     let i = 0;
     let shown = 0;
     let w = 0;
-    lop |s, k| steps { if k < 40 { w = w.max(Ui.width(s.name)); } }
+    lop |s, k| steps { if k < 40 || k > steps.len - 3 { w = w.max(Ui.width(s.name)); } }
     lop i < steps.len {
         let s = steps[i];
         let same = 1;

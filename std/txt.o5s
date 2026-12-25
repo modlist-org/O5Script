@@ -6,19 +6,21 @@ pub fun width(s: str): int {
     let n = 0;
     let i = 0;
     lop i < s.len {
-        if s[i] == 27 && i + 1 < s.len && s[i + 1] == '[' {
-            // A colour takes no room.
-            i += 2;
-            lop i < s.len && (s[i] < '@' || s[i] > '~') { i += 1; }
-            i += 1;
-            skp;
-        }
+        if s[i] == 27 { let end = colour(s, i); if end > i { i = end; skp; } }
         if s[i] < 0x80 { n += s[i] >= ' ' && s[i] != 127 ? 1 : 0; i += 1; skp; }
         let c = Chr.at(s, i);
         n += Chr.width(c);
-        i += c == 0xFFFD ? 1 : Chr.size(c);
+        i += c == 0xFFFD ? Chr.size_at(s, i) : Chr.size(c);
     }
     ret n;
+}
+// Where the colour ends that starts at byte `i`, or `i` when there is none.
+// Colours take no room.
+fun colour(s: str, i: int): int {
+    if s[i] != 27 || i + 1 == s.len || s[i + 1] != '[' { ret i; }
+    let end = i + 2;
+    lop end < s.len && (s[end] < '@' || s[end] > '~') { end += 1; }
+    ret (end + 1).min(s.len);
 }
 // Spaces to `n` columns: behind the text, in front of it, or on both sides.
 pub fun left(s: str, n: int): str => s + " ".times((n - width(s)).max(0));
@@ -30,25 +32,36 @@ pub fun center(s: str, n: int): str {
 // At most `n` columns; what is cut off becomes "…".
 pub fun short(s: str, n: int): str {
     if width(s) <= n { ret s; }
+    if n < 1 { ret ""; }
     let to: []u8;
     let left = n - 1;
-    lop |c| s.chars() {
-        left -= Chr.width(c);
-        if left < 0 { out; }
-        Chr.put(to, c);
+    let i = 0;
+    lop i < s.len {
+        let end = colour(s, i);
+        // Colours stay behind the cut too: one of them may end the others.
+        if end > i { to.append(s[i..end]); i = end; skp; }
+        end = i + Chr.size_at(s, i);
+        if left >= 0 {
+            left -= Chr.width(Chr.at(s, i));
+            to.append(left < 0 ? "…" : s[i..end]);
+        }
+        i = end;
     }
-    ret n < 1 ? "" : str(to) + "…";
+    ret str(to);
 }
 // New lines between words, so that no line has more than `n` columns.
 pub fun wrap(s: str, n: int): str {
     let to: []str;
     lop |par| s.split("\n") {
-        let line = "";
+        let line: []str;
+        let room = n;
         lop |w| par.words() {
-            if line != "" && width(line) + 1 + width(w) > n { to.push(line); line = w; }
-            el { line = line == "" ? w : "{line} {w}"; }
+            let size = width(w);
+            if line.len > 0 && size + 1 > room { to.push(line.join(" ")); line.clear(); room = n; }
+            room -= line.len > 0 ? size + 1 : size;
+            line.push(w);
         }
-        to.push(line);
+        to.push(line.join(" "));
     }
     ret to.join("\n");
 }
@@ -116,7 +129,7 @@ pub fun commas(n: int): str {
 }
 // A number of bytes: "512 B", "1.5 KB", "20 MB". 1 KB has 1024 bytes.
 pub fun size(bytes: int): str {
-    if bytes.abs() < 1024 { ret "{bytes} B"; }
+    if bytes > -1024 && bytes < 1024 { ret "{bytes} B"; }
     let v = bytes / 1024;
     let unit = 0;
     lop v.abs() >= 1023.95 && unit < 5 { v /= 1024; unit += 1; }
@@ -131,18 +144,24 @@ pub fun size(bytes: int): str {
 pub fun distance(a: str, b: str): int {
     let x = a.chars();
     let y = b.chars();
+    // Three rows take turns.
     let old: []int;
     let row: []int;
+    let next: []int;
+    old.resize(y.len + 1, 0);
+    next.resize(y.len + 1, 0);
     lop |i| y.len + 1 { row.push(i); }
     lop |c, i| x {
-        let next = [i + 1];
+        next[0] = i + 1;
         lop |d, k| y {
             let n = (row[k + 1] + 1).min(next[k] + 1).min(row[k] + (c == d ? 0 : 1));
             if i > 0 && k > 0 && c == y[k - 1] && x[i - 1] == d { n = n.min(old[k - 1] + 1); }
-            next.push(n);
+            next[k + 1] = n;
         }
+        let spare = old;
         old = row;
         row = next;
+        next = spare;
     }
     ret row.last();
 }
@@ -153,34 +172,101 @@ pub fun nearest(word: str, list: []str): ?str {
     ret distance(word.lower(), best.lower()) <= (word.char_count() + 1) ~/ 3 ? best : nul;
 }
 // The lines of `a` and `b` below each other: "- " in front of those that only
-// `a` has, "+ " for `b`, and "  " for the rest.
+// `a` has, "+ " for `b`, and two spaces for the rest.
 pub fun diff(a: str, b: str): []str {
     let x = a.split("\n");
     let y = b.split("\n");
+    // Equal lines get the same number, which is faster to compare.
+    let ids: {str: int};
+    let left = x.map(fun(l) => number(ids, l));
+    let right = y.map(fun(l) => number(ids, l));
+    let in_x: []bool;
+    let in_y: []bool;
+    in_x.resize(ids.len, fls);
+    in_y.resize(ids.len, fls);
+    lop |n| left { in_x[n] = tru; }
+    lop |n| right { in_y[n] = tru; }
+    // Lines that only one side has need no search.
+    let d = Diff { };
+    lop |n, i| left { d.old.push(!in_y[n]); if in_y[n] { d.x.push(n); d.x_at.push(i); } }
+    lop |n, i| right { d.new.push(!in_x[n]); if in_x[n] { d.y.push(n); d.y_at.push(i); } }
+    d.down.resize(2 * (d.x.len + d.y.len) + 3, 0);
+    d.up.resize(d.down.len, 0);
+    d.part(0, d.x.len, 0, d.y.len);
     let to: []str;
     let i = 0;
-    let end = 0;
-    lop i < x.len.min(y.len) && x[i] == y[i] { to.push("  {x[i]}"); i += 1; }
-    lop end < x.len.min(y.len) - i && x[x.len - 1 - end] == y[y.len - 1 - end] { end += 1; }
-    // How many lines the rest from a place on has in common.
-    let n = x.len - i - end;
-    let m = y.len - i - end;
-    let same: []int;
-    same.resize((n + 1) * (m + 1), 0);
-    lop |p| n - 1..=0 by -1 {
-        lop |q| m - 1..=0 by -1 {
-            same[p * (m + 1) + q] = x[i + p] == y[i + q] ? same[(p + 1) * (m + 1) + q + 1] + 1 : same[(p + 1) * (m + 1) + q].max(same[p * (m + 1) + q + 1]);
-        }
+    let k = 0;
+    lop i < x.len || k < y.len {
+        if i < x.len && d.old[i] { to.push("- {x[i]}"); i += 1; }
+        lf k < y.len && d.new[k] { to.push("+ {y[k]}"); k += 1; }
+        el { to.push("  {x[i]}"); i += 1; k += 1; }
     }
-    let p = 0;
-    let q = 0;
-    lop p < n || q < m {
-        if p < n && q < m && x[i + p] == y[i + q] { to.push("  {x[i + p]}"); p += 1; q += 1; }
-        lf q == m || p < n && same[(p + 1) * (m + 1) + q] >= same[p * (m + 1) + q + 1] { to.push("- {x[i + p]}"); p += 1; }
-        el { to.push("+ {y[i + q]}"); q += 1; }
-    }
-    lop |l| x[x.len - end..] { to.push("  {l}"); }
     ret to;
+}
+fun number(ids: {str: int}, line: str): int {
+    if |n| ids.get(line) { ret n; }
+    ids[line] = ids.len;
+    ret ids[line];
+}
+// How Myers does it: the work grows with the number of differences, and the
+// memory only with that of lines.
+stu Diff {
+    x: []int,
+    y: []int,
+    // Which lines these are.
+    x_at: []int,
+    y_at: []int,
+    // Which lines the other side does not have.
+    old: []bool,
+    new: []bool,
+    // For each diagonal, how far one gets from the start and from the end.
+    down: []int,
+    up: []int,
+
+    // Compares the lines `a..b` of `x` with `c..d` of `y`.
+    part(a: int, b: int, c: int, d: int) {
+        let (a, b, c, d) = (a, b, c, d);
+        lop a < b && c < d && slf.x[a] == slf.y[c] { a += 1; c += 1; }
+        lop a < b && c < d && slf.x[b - 1] == slf.y[d - 1] { b -= 1; d -= 1; }
+        if a == b { lop |k| c..d { slf.new[slf.y_at[k]] = tru; } ret; }
+        if c == d { lop |i| a..b { slf.old[slf.x_at[i]] = tru; } ret; }
+        let (i, k) = slf.middle(a, b, c, d);
+        slf.part(a, i, c, k);
+        slf.part(i, b, k, d);
+    }
+    // A place in the middle of a shortest way. Two walks look for it, one from
+    // each corner, until they meet.
+    middle(a: int, b: int, c: int, d: int): (int, int) {
+        let n = b - a;
+        let m = d - c;
+        let odd = (n - m) & 1 == 1;
+        // No diagonal is below 0.
+        let zero = n + m + 1;
+        slf.down[zero + 1] = 0;
+        slf.up[zero + 1] = 0;
+        lop |step| n + m + 1 {
+            // Only those diagonals that are inside of the box.
+            let lo = -(step - 2 * (step - m).max(0));
+            let hi = step - 2 * (step - n).max(0);
+            lop |k| lo..=hi by 2 {
+                let i = k == -step || k != step && slf.down[zero + k - 1] < slf.down[zero + k + 1] ? slf.down[zero + k + 1] : slf.down[zero + k - 1] + 1;
+                let from = i;
+                lop i < n && i - k < m && slf.x[a + i] == slf.y[c + i - k] { i += 1; }
+                slf.down[zero + k] = i;
+                let back = n - m - k;
+                if odd && back > -step && back < step && i + slf.up[zero + back] >= n { ret (a + from, c + from - k); }
+            }
+            lop |k| lo..=hi by 2 {
+                let i = k == -step || k != step && slf.up[zero + k - 1] < slf.up[zero + k + 1] ? slf.up[zero + k + 1] : slf.up[zero + k - 1] + 1;
+                let from = i;
+                lop i < n && i - k < m && slf.x[b - 1 - i] == slf.y[d - 1 - i + k] { i += 1; }
+                slf.up[zero + k] = i;
+                let back = n - m - k;
+                if !odd && back >= -step && back <= step && i + slf.down[zero + back] >= n { ret (b - from, d - from + k); }
+            }
+        }
+        ret (b, d);
+    }
 }
 // Fills in a template: `fill("Hi [name]!", { "name": "Mia" })`. Names that are
 // not in the map stay as they are.
@@ -188,10 +274,12 @@ pub fun fill(s: str, with: {str: str}): str {
     let to: []u8;
     let at = 0;
     lop {
-        let a = s.find("[", at) ?? out;
-        let b = s.find("]", a) ?? out;
+        let b = s.find("]", at) ?? out;
+        let a = b;
+        // The nearest one: the text in front may have a `[` of its own.
+        lop a > at && s[a] != '[' { a -= 1; }
         to.append(s[at..a]);
-        to.append(with.get(s[a + 1..b]) ?? s[a..b + 1]);
+        to.append(s[a] == '[' ? with.get(s[a + 1..b]) ?? s[a..b + 1] : s[a..b + 1]);
         at = b + 1;
     }
     to.append(s[at..]);

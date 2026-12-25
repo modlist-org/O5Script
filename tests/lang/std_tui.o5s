@@ -1,0 +1,199 @@
+// The module tui, and the keys of ter. Pictures are compared as text, and as
+// the bytes that a terminal would get; none is needed.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Ter = @("std.ter");
+con Tui = @("std.tui");
+
+// What `frame` sends, without what every picture has around it.
+fun sent(s: Tui.Screen): str => s.frame().strip_start("\x1b[?2026h").strip_end("\x1b[?2026l").replace("\x1b", "^");
+fun rows(s: Tui.Screen): str {
+    let to: []str;
+    lop |y| s.h { to.push(s.row(y)); }
+    ret to.join("|");
+}
+
+tst "only what differs is written" {
+    let s = Tui.screen(10, 3);
+    s.area().put(1, 1, "hello");
+    asr sent(s) == "^[m^[2J^[H^[2;2Hhello";
+    s.area().put(1, 1, "hello");
+    asr s.frame() == "";
+    s.area().put(1, 1, "hallo");
+    asr sent(s) == "^[2;3Ha";
+    // What is not drawn again is gone.
+    s.area().put(1, 1, "h  lx");
+    asr sent(s) == "^[2;3H  ^[Cx";
+    asr sent(s) == "^[2;2H ^[2C  ";
+    s.resize(4, 2);
+    s.area().put(0, 1, "한글입");
+    asr sent(s) == "^[m^[2J^[H^[2;1H한글";
+}
+tst "looks change as little as they can" {
+    let s = Tui.screen(9, 1);
+    let x = s.area().put(0, 0, "a", Tui.Red | Tui.Bold);
+    x = s.area().put(x, 0, "b", Tui.Red | Tui.Bold | Tui.on(Tui.rgb(0x010203)));
+    x = s.area().put(x, 0, "c", Tui.Gray);
+    asr s.area().put(x, 0, "d") == 4;
+    asr sent(s) == "^[m^[2J^[H^[1;31ma^[48;2;1;2;3mb^[0;90mc^[md";
+    // The codes of `Ter.red` and others work inside of a text.
+    s.area().put(0, 0, "a\x1b[1;32mb\x1b[22;45mc\x1b[0md\x1b[38;5;200;48;2;1;2;3me\x1b[39;49mf", Tui.Under);
+    asr s.look(1, 0) == Tui.Under | Tui.Bold | Tui.Green && s.look(2, 0) == Tui.Under | Tui.Green | Tui.on(Tui.Magenta) && s.look(3, 0) == Tui.Under;
+    asr s.look(4, 0) == Tui.Under | 201 | Tui.on(Tui.rgb(0x010203)) && s.look(5, 0) == Tui.Under;
+    s.clear();
+    // Text leaves the colour that is behind it.
+    s.area().fill(Tui.on(Tui.Blue));
+    s.area().put(0, 0, "x", Tui.Red);
+    asr s.look(0, 0) == Tui.Red | Tui.on(Tui.Blue);
+    s.colors = fls;
+    s.clear();
+    s.area().put(0, 0, "x", Tui.Red | Tui.Bold);
+    asr s.look(0, 0) == Tui.Bold;
+}
+tst "colours between others" {
+    asr Tui.blend([0, 0xFF8000], 0.5) == Tui.rgb(0x804000) && Tui.blend([5], 0.3) == Tui.rgb(5);
+    asr Tui.blend(Tui.Heat, 0) == Tui.rgb(Tui.Heat[0]) && Tui.blend(Tui.Heat, 9) == Tui.rgb(Tui.Heat[2]) && Tui.blend(Tui.Heat, 0 / 0) == Tui.rgb(Tui.Heat[0]);
+}
+tst "wide signs" {
+    let s = Tui.screen(5, 1);
+    // There is no place for half of one at an edge.
+    asr s.area().put(0, 0, "가나다") == 6 && s.row(0) == "가나 ";
+    s.area().put(-1, 0, "가나");
+    asr s.row(0) == " 나  ";
+    s.clear();
+    // Nor in the middle, when something covers the other half.
+    s.area().put(0, 0, "가나");
+    s.area().put(1, 0, "x");
+    asr s.row(0) == " x나 ";
+    s.area().put(1, 0, "다");
+    asr s.row(0) == " 다  ";
+    sent(s);
+    s.area().put(0, 0, "가");
+    asr sent(s) == "^[1;1H가 ";
+    s.area().put(1, 0, "가");
+    asr sent(s) == "^[1;1H 가";
+}
+tst "signs of several characters" {
+    let s = Tui.screen(12, 1);
+    lop |sign| ["👨‍👩‍👧", "❤️", "🇰🇷", "👍🏽", "1️⃣"] { asr s.area().put(0, 0, sign) == 2, sign; asr s.area().put(0, 0, sign + sign) == 4, sign; }
+    asr s.area().put(0, 0, "e\u{301}") == 1 && s.area().put(0, 0, "\u{1112}\u{1161}\u{11AB}") == 2;
+    s.clear();
+    sent(s);
+    // Its place is free before, and what follows is told where it belongs.
+    s.area().put(0, 0, "🇰🇷b");
+    asr sent(s) == "^[1;1H  ^[1;1H🇰🇷^[1;3Hb     ";
+}
+tst "nothing in a text commands the terminal" {
+    let s = Tui.screen(12, 1);
+    s.area().put(0, 0, "a\x1b[2Jb\x1b]0;title\x07c\x1b]8;;x\x1b\\d\x07\r\x7f\u{9b}2Je\x1b");
+    asr s.row(0) == "abcd2Je     ";
+    s.clear();
+    asr s.area().put(0, 0, "한\tb\nc") == 11 && s.row(0) == "한      b c ";
+}
+tst "lines that are too long" {
+    let s = Tui.screen(7, 4);
+    let a = s.area();
+    asr a.text("the  quick brown\n\nfox") == 5 && rows(s) == "the    |quick  |brown  |       ";
+    s.clear();
+    asr a.text("the quick brown\nfox", 0, 2) == 4 && rows(s) == "brown  |fox    |       |       ";
+    s.clear();
+    // Words without an end, and wide ones.
+    asr a.text("abcdefghi 한글입니다") == 4 && rows(s) == "abcdefg|hi     |한글입 |니다   ";
+    asr a.part(0, 0, 1, 1).text("한글") == 2 && a.part(0, 0, 0, 0).text("ab c") == 3 && a.text("") == 1;
+}
+tst "sharing out a length" {
+    let s = Tui.screen(81, 10);
+    let w = fun(sizes: []num): []int => s.area().cols(sizes).map(fun(a) => a.w);
+    asr w([30, 0]).same([30, 51]) && w([0.5, 0.5]).same([41, 40]) && w([0, 0, 0, 0]).same([20, 20, 20, 21]) && w([10, 0.25, 0, 1]).same([10, 20, 50, 1]);
+    // The first ones come first when there is too little.
+    asr w([80, 5, 0]).same([80, 1, 0]) && w([]).len == 0;
+    let r = s.area().rows([1, 0, 2]);
+    asr r[1].y == 1 && r[1].h == 7 && r[2].y == 8 && r[1].w == 81;
+    let p = s.area().part(-5, 8, 10, 10);
+    asr p.x == 0 && p.w == 5 && p.y == 8 && p.h == 2 && s.area().part(90, 0, 5, 5).w == 0;
+    let m = s.area().middle(11, 100);
+    asr m.x == 35 && m.w == 11 && m.y == 0 && m.h == 10;
+}
+tst "frames, lists and tables" {
+    let s = Tui.screen(12, 6);
+    let a = s.area();
+    let b = a.box("한글 title");
+    asr b.x == 1 && b.w == 10 && b.h == 4 && s.row(0) == "╭─ 한글 t…─╮";
+    asr s.row(5) == "╰──────────╯" && s.row(1) == "│          │";
+    lop |(w, h)| [(0, 0), (1, 5), (5, 1), (2, 2), (4, 2)] { a.part(0, 0, w, h).box("title").text("x"); }
+    s.clear();
+    // The selected one is in the middle, but for both ends.
+    let list = [];
+    lop |i| 20 { list.push(i * 11); }
+    asr b.list(list, 0) == 0 && b.list(list, 10) == 8 && s.row(1) == " 88         " && b.list(list, 19) == 16 && b.list([1], 0) == 0 && b.list(["x"].take(0)) == 0;
+    asr s.look(1, 1) & Tui.Invert != 0;
+    s.clear();
+    let rows_ = [["1", "a long name", "9%"], ["22", "b"]];
+    asr a.table(["id", "name", "cpu"], [4, 0, 3], rows_, 1) == 0;
+    asr s.row(0) == "id  name cpu" && s.row(1) == "1   a l… 9% " && s.row(2) == "22  b       " && s.look(11, 2) == Tui.Invert;
+}
+tst "meters and graphs" {
+    let s = Tui.screen(4, 2);
+    let a = s.area();
+    a.meter(0.5);
+    asr s.row(0) == "■■■■" && s.look(1, 0) != s.look(2, 0) && s.look(3, 0) == Tui.Gray | Tui.Dim;
+    s.colors = fls;
+    a.meter(0.5);
+    asr s.row(0) == "■■··";
+    lop |x| [0 / 0, -1, 1 / 0, 7] { a.meter(x); a.graph([x], 0); }
+    s.clear();
+    a.graph([0, 0.5, 1]);
+    // Two values in each column, the last ones at the right. 0 has a dot too.
+    asr rows(s) == "   ⢸|  ⢀⣿";
+    s.clear();
+    a.part(0, 0, 2, 1).graph([9, 9, 1, 2, 3, 4], 4);
+    asr s.row(0) == "⣠⣾  ";
+}
+tst "typing" {
+    let i = Tui.Input.of("한글");
+    let press = fun(keys: str) { lop |k| keys.split(" ") { asr i.key(k), k; } };
+    asr i.at == 2 && i.key("a") && i.key(" ") && i.text == "한글a ";
+    press("left left backspace");
+    asr i.text == "한a " && i.at == 1;
+    press("delete 국 home x end b");
+    asr i.text == "x한국 b" && i.at == 5;
+    press("ctrl_w");
+    asr i.text == "x한국 ";
+    press("ctrl_w 👍");
+    // An emoji with its colour is one sign, also to be taken away.
+    asr i.key("🏽") && i.text == "👍🏽" && i.key("left") && i.at == 0 && i.key("right") && i.at == 2 && i.key("backspace") && i.text == "";
+    press("backspace delete left right a b c left ctrl_u");
+    asr i.text == "c" && i.key("ctrl_k") && i.text == "";
+    asr !i.key("enter") && !i.key("up") && !i.key("f1") && !i.key("");
+    let s = Tui.screen(5, 1);
+    s.area().input(Tui.Input.of("ab한글"));
+    // The end is in sight, and the cursor behind it.
+    asr s.row(0) == "한글 " && s.cursor!.0 == 4;
+    asr s.frame().ends("\x1b[1;5H\x1b[?25h\x1b[?2026l");
+    s.area().input(Tui.Input.of("ab한글"));
+    asr s.frame() == "";
+    asr sent(s).starts("^[?25l");
+}
+
+// Runs a program with these keys, in a terminal if that is wanted. `script`
+// brings one, where there is such a program.
+fun run(code: str, before: str, after: str): str {
+    let dir = Fs.temp_dir("o5s-tui")!;
+    fin Fs.remove_all(dir);
+    Fs.write("{dir}/a.o5s", code);
+    let o5s = Fs.full(Io.env("O5S") ?? "bin/o5s") ?? "o5s";
+    ret Os.sh("{before}{Os.quote(o5s)} run {dir}/a.o5s{after}").out;
+}
+tst "the names of keys" {
+    if Os.name() == "windows" { ret; }
+    let got = run(`con Io = @("std.io"); con Ter = @("std.ter"); lop { let k = Ter.key(5) ?? out; Io.put("{k} "); if k == "click" { Io.put("{Ter.mouse()} "); } }`,
+        `printf 'a한\r\t\177\001\000\034\033x\033[A\033OB\033[1;5C\033[3~\033[5;5~\033[15~\033OP\033[99z\033[<0;12;5M\033[<0;12;5m\033[<65;1;1M\033' | `, "");
+    asr got == "a 한 enter tab backspace ctrl_a ctrl_space ctrl_\\ alt_x up down right delete page_up f5 f1 unknown click (12, 5) unknown wheel_down escape ";
+}
+tst "the terminal is given back before anyone reads why it ended" {
+    if Os.sh("command -v script").out == "" || Os.name() != "linux" { ret; }
+    let got = run(`con Tui = @("std.tui"); let s = Tui.open(0.01)!; let n = [1]; lop |key| s { s.area().put(0, 0, "hello"); if key == "" { n.push(1); if n.len > 4 { panic("over"); } } }`,
+        "script -qec '", "' /dev/null < /dev/null");
+    asr got.has(Ter.Enter) && got.count(Ter.Leave) == 1 && got.find("hello")! < got.find(Ter.Leave)! && got.find(Ter.Leave)! < got.find("over")!, got.replace("\x1b", "^");
+}

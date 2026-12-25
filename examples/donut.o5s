@@ -1,0 +1,113 @@
+// A donut that turns in the terminal, after donut.c by Andy Sloane.
+con Io = @("std.io");
+con Mat = @("std.mat");
+con Ter = @("std.ter");
+
+// From the darkest to the brightest side.
+con Marks = ".,-~:;=!*#$@";
+con Stops = [0x6B2F1A, 0xE8792B, 0xFFF3D0];
+// The ring is `Tube` thick, `Ring` wide and `Far` away.
+con Tube = 1.0;
+con Ring = 2.0;
+con Far = 5.0;
+
+// How bright each place of the screen is, line by line: 0 for nothing, else
+// the number of a mark from 1 on. `a` and `b` are the angles of the donut.
+fun draw(a: num, b: num, cols: int, rows: int): []int {
+    let light: []int;
+    let depth: []num;
+    light.resize(cols * rows, 0);
+    depth.resize(cols * rows, 0);
+    let (sa, ca, sb, cb) = (Mat.sin(a), Mat.cos(a), Mat.sin(b), Mat.cos(b));
+    // A place is about twice as high as wide.
+    let side = cols.min(rows * 2).max(8);
+    let zoom = side * Far * 3 / (8 * (Tube + Ring));
+    // Close enough together to leave no holes.
+    let around = side * 7;
+    let across = side * 3;
+    lop |i| across {
+        let st = Mat.sin(i * Mat.tau / across);
+        let ct = Mat.cos(i * Mat.tau / across);
+        let cx = Ring + Tube * ct;
+        let cy = Tube * st;
+        lop |j| around {
+            let sp = Mat.sin(j * Mat.tau / around);
+            let cp = Mat.cos(j * Mat.tau / around);
+            let near = 1 / (Far + ca * cx * sp + cy * sa);
+            let x = int(cols / 2 + zoom * near * (cx * (cb * cp + sa * sb * sp) - cy * ca * sb));
+            let y = int(rows / 2 - zoom * near / 2 * (cx * (sb * cp - sa * cb * sp) + cy * ca * cb));
+            if x < 0 || x >= cols || y < 0 || y >= rows { skp; }
+            let at = y * cols + x;
+            if near <= depth[at] { skp; }
+            depth[at] = near;
+            // The light comes from above and behind the viewer.
+            let l = cp * ct * sb - ca * ct * sp - sa * st + cb * (ca * st - ct * sa * sp);
+            light[at] = 1 + int(l * 8).clamp(0, Marks.len - 1);
+        }
+    }
+    ret light;
+}
+
+// The colour of mark `n`, on the way through `Stops`.
+fun paint(n: int): str {
+    let at = (n - 1) / (Marks.len - 1) * (Stops.len - 1);
+    let i = int(at).min(Stops.len - 2);
+    let mix = [16, 8, 0].map(fun(by) => {
+        let from = Stops[i] >> by & 255;
+        let to = Stops[i + 1] >> by & 255;
+        int(from + (to - from) * (at - i))
+    });
+    ret "\x1b[38;2;{mix[0]};{mix[1]};{mix[2]}m";
+}
+
+fun text(light: []int, cols: int, color: bool): str {
+    let to: []u8;
+    let last = 0;
+    lop |n, i| light {
+        if i > 0 && i % cols == 0 { to.append("\r\n"); }
+        if color && n > 0 && n != last { to.append(paint(n)); last = n; }
+        to.push(n == 0 ? ' ' : Marks[n - 1]);
+    }
+    if color { to.append("\x1b[0m"); }
+    ret str(to);
+}
+
+fun spin() {
+    Ter.raw(tru);
+    Io.put(Ter.Enter + Ter.Hide);
+    fin Io.put(Ter.Show + Ter.Leave);
+    let color = Ter.has_colors();
+    let turned = 0.0;
+    let still = fls;
+    let was = Io.clock();
+    lop {
+        let now = Io.clock();
+        if !still { turned += now - was; }
+        was = now;
+        // What a frame needs is gone after it.
+        mem {
+            let s = Ter.size();
+            Io.put("\x1b[H" + text(draw(1 + turned * 1.2, turned * 0.6, s.cols, s.rows), s.cols, color));
+            jmp Ter.key((1 / 60 - (Io.clock() - now)).max(0)) ?? "" {
+                "q" | "escape" | "ctrl_c" => { ret; }
+                " " => { still = !still; }
+                _ => {}
+            }
+        }
+    }
+}
+
+// Without a terminal there is just one picture.
+if Ter.is_tty() { spin(); } el { Io.out(text(draw(1, 0.5, 80, 24), 80, fls).replace("\r", "")); }
+
+tst "seen from the front there is a hole in the middle" {
+    let light = draw(Mat.tau / 4, 0, 40, 20);
+    asr light[10 * 40 + 20] == 0;
+    asr light[10 * 40 + 10] > 0 && light[10 * 40 + 30] > 0;
+    asr light[0] == 0;
+}
+tst "every place is a mark" {
+    let s = text(draw(1, 0.5, 40, 20), 40, fls);
+    asr s.lines().len == 20;
+    lop |l| s.replace("\r", "").lines() { asr l.len == 40; }
+}

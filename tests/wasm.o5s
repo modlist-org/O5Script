@@ -1,0 +1,113 @@
+// Programs and the compiler as WebAssembly, run by node:
+//     bin/o5s run tests/wasm.o5s bin/o5s
+// Needs `zig` and `node`, and does nothing without them. Takes about a minute.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+
+con Zig = "zig cc -target wasm32-wasi";
+// For the compiler: it goes on after a mistake, by `longjmp`.
+con Jumps = "-mexception-handling -mllvm -wasm-enable-sjlj";
+
+// Runs a program for WASI, which gets at two directories: this one and `@TMP`.
+con Host = `import { WASI } from 'node:wasi';
+import { readFileSync } from 'node:fs';
+const [,, file, ...args] = process.argv;
+const wasi = new WASI({ version: 'preview1', args: [file, ...args], env: process.env, preopens: { '.': '.', '@TMP': '@TMP' }, returnOnExit: true });
+process.exitCode = wasi.start(new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file)), wasi.getImportObject()));
+`;
+// Stands in for the C compiler. What it makes starts node with the module, so
+// that the commands of `o5s` that run something work as always.
+con Cc = `#!/bin/sh
+for a; do [ "$last" = "-o" ] && out="$a"; last="$a"; done
+zig cc -target wasm32-wasi "$@" || exit 1
+mv "$out" "$out.wasm"
+printf '#!/bin/sh\nnode --no-warnings @TMP/run.mjs %s.wasm "$@"\nr=$?; rm -f %s.wasm; exit $r\n' "$out" "$out" > "$out"
+chmod +x "$out"
+`;
+
+con Files = `con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Net = @("std.net");
+let dir = Fs.temp_dir("o5s") ?? panic(Fs.why());
+let a = "{dir}/a.txt";
+asr Fs.write(a, "one\ntwo\n") && Fs.append(a, "three");
+asr Fs.lines(a)!.len == 3 && Fs.size(a)! == 13;
+asr Fs.copy(a, "{dir}/b.txt") && Fs.rename("{dir}/b.txt", "{dir}/c.txt");
+asr Fs.list(dir)!.sorted().same(["a.txt", "c.txt"]);
+asr Fs.read("{dir}/b.txt") == nul && Fs.why() == "No such file or directory";
+asr Fs.remove_all(dir) && !Fs.exists(dir);
+asr Os.name() == "wasi" && Os.cpu() == "wasm32" && Os.cores() == 1;
+Io.out("{Io.args()} {Io.env("GREETING")} {Io.line()} {Io.line()}");
+// None of this is there.
+let none = "Function not implemented";
+asr Io.run("true") != 0 && Io.why() == none;
+asr !Os.sh("true").ok() && Io.why() == none;
+asr Net.dial("localhost", 80) == nul && Io.why() == none;
+asr Net.listen("", 0) == nul && Io.why() == none;
+Io.err("done");
+Io.exit(3);
+`;
+con Task = `con Io = @("std.io");
+let t = asy { Io.out("never"); };
+wat t;
+`;
+
+let o5s = Io.args().get(0) ?? "bin/o5s";
+if !Os.sh("zig version && node --version 2>&1").ok() { Io.out("skipped: this takes zig and node"); Io.exit(0); }
+let dir = Fs.temp_dir("o5s-wasm") ?? panic(Fs.why());
+// Programs make their own files in there.
+Os.set_env("TMPDIR", dir);
+Io.write("{dir}/run.mjs", Host.replace("@TMP", dir));
+Io.write("{dir}/cc", Cc.replace("@TMP", dir));
+Fs.chmod("{dir}/cc", "755");
+let node = "node --no-warnings {dir}/run.mjs";
+sta failed = 0;
+fun must(ok: bool, what: str, got: str) {
+    if ok { Io.out("  ✓ {what}"); } el { failed += 1; Io.out("  ✗ {what}\n{got}"); }
+}
+fun both(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
+
+Io.out("through C");
+Os.set_env("CC", "{dir}/cc");
+lop |name| ["core", "data", "types", "lists", "mem", "flow", "std_text", "std_data"] {
+    let r = Os.sh("{o5s} test --native tests/lang/{name}.o5s 2>&1");
+    must(r.ok(), name, r.out);
+}
+// Programs that fail while they run say the same as elsewhere.
+let n = 0;
+let cases = Fs.read("tests/errors.txt")!.split("\n!!! ").drop(1);
+lop |c| cases {
+    let (want, rest) = c.split_once("\n")!;
+    let file = "{dir}/{n}.o5s";
+    n += 1;
+    Io.write(file, rest.split("\n=== ")[0]);
+    let got = both("{o5s} run --native {file}");
+    if !got.has("WebAssembly has no threads") { must(got.has(want) && got.ends("exit 1\n"), want, got); }
+}
+Os.set_env("CC", nul);
+
+let to_wasm = "{o5s} build --cc '{Zig}' -o";
+Io.write("{dir}/files.o5s", Files);
+Io.write("{dir}/task.o5s", Task);
+must(Os.sh("{to_wasm} {dir}/files.wasm {dir}/files.o5s 2>&1").ok(), "build --cc", "");
+let got = both("printf 'one\\ntwo' | GREETING=hi {node} {dir}/files.wasm a 'b c'");
+must(got == "[a, b c] hi one two\ndoneexit 3\n" || got == "[a, b c] hi one two\ndone\nexit 3\n", "files, arguments, input, exit code", got);
+got = both("{to_wasm} {dir}/task.wasm {dir}/task.o5s");
+must(got.has("WebAssembly has no threads") && got.ends("exit 2\n"), "tasks are refused", got);
+
+Io.out("the compiler");
+got = both("{o5s} build compiler/main.o5s --cc '{Zig} {Jumps}' -o {dir}/o5s.wasm");
+must(got.ends("exit 0\n"), "build", got);
+let wasm = "{node} {dir}/o5s.wasm";
+Io.write("{dir}/wrong.o5s", "let x: int = \"a\";\nlet y: str = 1;\n");
+// How long it took goes to the error stream.
+lop |cmd| ["check --json {dir}/wrong.o5s", "check compiler/main.o5s", "fmt --check compiler std tests", "fmt - < {dir}/files.o5s", "build compiler/main.o5s --emit c -o {dir}/main.c 2> {dir}/log; cat {dir}/main.c"] {
+    let (a, b) = (both("{o5s} {cmd}"), both("{wasm} {cmd}"));
+    must(a == b, cmd.split(" ")[..2].join(" "), "{a[..a.len.min(2000)]}\n--\n{b[..b.len.min(2000)]}");
+}
+
+Io.out(failed == 0 ? "all is well" : "{failed} failed");
+Fs.remove_all(dir);
+Io.exit(failed == 0 ? 0 : 1);

@@ -1,0 +1,172 @@
+// Conway's Game of Life. Each character shows two cells, one above the other,
+// and young cells are brighter than old ones.
+//
+//   o5s life.o5s           a random start
+//   o5s life.o5s gun       or acorn, glider, pi
+//
+// Space stops it and goes on, `s` makes one step, `r` starts with a new random
+// board, `q` ends.
+con Io = @("std.io");
+con Rng = @("std.rng");
+con Ter = @("std.ter");
+con Txt = @("std.txt");
+
+con Starts = {
+    "glider": [".#.", "..#", "###"],
+    "acorn": [".#.....", "...#...", "##..###"],
+    "pi": ["###", "#.#", "#.#"],
+    "gun": [
+        "........................#...........",
+        "......................#.#...........",
+        "............##......##............##",
+        "...........#...#....##............##",
+        "##........#.....#...##..............",
+        "##........#...#.##....#.#...........",
+        "..........#.....#.......#...........",
+        "...........#...#....................",
+        "............##......................",
+    ],
+};
+
+stu Board {
+    w: int,
+    h: int,
+    // For how many generations each cell has been alive; 0 is a dead one.
+    age: []int,
+
+    new(w: int, h: int): Board {
+        let b = Board { w, h };
+        b.age.resize(w * h, 0);
+        ret b;
+    }
+    random(w: int, h: int): Board {
+        let b = Board.new(w, h);
+        lop |i| b.age.len { if Rng.chance(0.25) { b.age[i] = 1; } }
+        ret b;
+    }
+    // A pattern in the middle. What does not fit goes around the edge.
+    with(w: int, h: int, rows: []str): Board {
+        let b = Board.new(w, h);
+        lop |row, y| rows {
+            lop |c, x| row {
+                if c == '#' { b.age[((h - rows.len) ~/ 2 + y).mod(h) * w + ((w - row.len) ~/ 2 + x).mod(w)] = 1; }
+            }
+        }
+        ret b;
+    }
+    on(i: int): int => slf.age[i] > 0 ? 1 : 0,
+    count(): int => slf.age.count(fun(n) => n > 0),
+    // Writes the next generation into `to`, a board of the same size. The edges
+    // are joined: left to right, top to bottom.
+    next(to: Board) {
+        lop |y| slf.h {
+            let up = (y - 1).mod(slf.h) * slf.w;
+            let row = y * slf.w;
+            let down = (y + 1).mod(slf.h) * slf.w;
+            lop |x| slf.w {
+                let l = (x - 1).mod(slf.w);
+                let r = (x + 1).mod(slf.w);
+                let near = slf.on(up + l) + slf.on(up + x) + slf.on(up + r) + slf.on(row + l)
+                    + slf.on(row + r) + slf.on(down + l) + slf.on(down + x) + slf.on(down + r);
+                let old = slf.age[row + x];
+                to.age[row + x] = near == 3 || near == 2 && old > 0 ? old + 1 : 0;
+            }
+        }
+    }
+    // Two rows of cells in each line of text.
+    text(color: bool): str {
+        let to: []u8;
+        lop |y| 0..slf.h - 1 by 2 {
+            if y > 0 { to.append("\n"); }
+            lop |x| slf.w {
+                let a = slf.age[y * slf.w + x];
+                let b = slf.age[(y + 1) * slf.w + x];
+                if a == 0 && b == 0 { to.push(' '); skp; }
+                if !color { to.append(a > 0 && b > 0 ? "█" : a > 0 ? "▀" : "▄"); skp; }
+                if a == 0 { to.append("\x1b[38;5;{paint(b)}m▄\x1b[0m"); }
+                lf b == 0 { to.append("\x1b[38;5;{paint(a)}m▀\x1b[0m"); }
+                el { to.append("\x1b[38;5;{paint(a)};48;5;{paint(b)}m▀\x1b[0m"); }
+            }
+        }
+        ret str(to);
+    }
+}
+fun paint(age: int): int => jmp age { 1 => 230, 2 => 222, 3..6 => 215, 6..20 => 173, _ => 67 };
+
+fun start(w: int, h: int, name: str): Board {
+    if |rows| Starts.get(name) { ret Board.with(w, h, rows); }
+    ret Board.random(w, h);
+}
+fun play(name: str) {
+    let size = Ter.size();
+    let board = start(size.cols, (size.rows - 1).max(1) * 2, name);
+    // Two boards take turns. `mem` could not free the old one if each
+    // generation were new, because it was made before the block began.
+    let spare = Board.new(board.w, board.h);
+    let still = fls;
+    let turn = 0;
+    lop {
+        // The text of a frame is gone after it.
+        mem {
+            let now = Ter.size();
+            if now.cols != size.cols || now.rows != size.rows {
+                size = now;
+                board = start(size.cols, (size.rows - 1).max(1) * 2, name);
+                spare = Board.new(board.w, board.h);
+                turn = 0;
+                Io.put(Ter.Clear);
+            }
+            let line = " generation {turn}, {board.count()} alive{still ? ", stopped" : ""}";
+            Io.put("\x1b[H{board.text(Ter.has_colors())}\n{Ter.dim(Txt.short(line, size.cols - 1))}\x1b[K");
+            let step = !still;
+            jmp Ter.key(still ? nul : 0.05) ?? "" {
+                "q" | "escape" | "ctrl_c" => { ret; }
+                " " => { still = !still; }
+                "s" => { still = tru; step = tru; }
+                "r" => { board = Board.random(board.w, board.h); turn = 0; step = fls; }
+                _ => {}
+            }
+            if step { board.next(spare); (board, spare) = (spare, board); turn += 1; }
+        }
+    }
+}
+
+let name = Io.args().get(0) ?? "random";
+if name != "random" && !Starts.has(name) {
+    Io.err("there is no start `{name}`, only random, {Starts.keys().join(", ")}");
+    Io.exit(2);
+}
+Rng.seed_any();
+if !Ter.is_tty() {
+    // Without a terminal there is just one picture.
+    let board = start(60, 40, name);
+    let spare = Board.new(60, 40);
+    lop 30 { board.next(spare); (board, spare) = (spare, board); }
+    Io.out(board.text(fls));
+} el {
+    Ter.raw(tru);
+    Io.put(Ter.Enter + Ter.Hide);
+    // In a task of its own, so that the screen comes back even if it fails.
+    let game = asy play(name);
+    let fine = game.ok();
+    Io.put(Ter.Show + Ter.Leave);
+    if !fine { Io.err(game.why()); Io.exit(1); }
+}
+
+tst "a glider moves one step down and right in 4 generations" {
+    let a = Board.with(9, 9, Starts["glider"]);
+    let b = |a|;
+    let spare = Board.new(9, 9);
+    lop 4 { b.next(spare); (b, spare) = (spare, b); }
+    lop |y| 9 { lop |x| 9 { asr b.on((y + 1) % 9 * 9 + (x + 1) % 9) == a.on(y * 9 + x); } }
+}
+tst "a block stays, and gets older" {
+    let b = Board.new(6, 6);
+    Board.with(6, 6, ["##", "##"]).next(b);
+    asr b.count() == 4;
+    asr b.age.max() == 2;
+}
+tst "text has half as many lines as there are rows" {
+    let s = Board.with(5, 4, ["###", "###"]).text(fls);
+    asr s == " ▄▄▄ \n ▀▀▀ ";
+}

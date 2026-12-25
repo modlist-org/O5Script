@@ -33,6 +33,8 @@ fun apply[T, R](xs: []T, f: fun(T): R): []R {
     ret to;
 }
 
+fun chain[A, B, C](f: fun(A): B, g: fun(B): C): fun(A): C => fun(x) => g(f(x));
+
 tst "structs with types" {
     let q: Queue[int];
     q.push(3);
@@ -66,6 +68,7 @@ tst "functions with types" {
     asr swap(Pair { a: 1, b: "z" }).a == "z";
     asr larger(1, 2.5) == 2.5 && larger("a", "b") == "b";
     asr apply([1, 2], fun(x) => "<{x}>").same(["<1>", "<2>"]);
+    asr chain(fun(x: int) => x + 1, fun(y: int) => "<{y}>")(4) == "<5>";
     asr [[1], [2, 3]].map(first).map(fun(x) => x!).sum() == 3;
     let f: fun([]int): ?int = first;
     asr f([9])! == 9;
@@ -74,12 +77,22 @@ tst "functions with types" {
     asr m["a"] == 0 && empty[[]str]().len == 0;
     let z: ?int = empty();
     asr z == nul;
+    asr pairs(1, 2).same([[1, 2], [2, 1]]) && pairs("a", "b")[1].join("") == "ba";
+}
+// What `T` is counts in the head of the functions inside too.
+fun pairs[T](a: T, b: T): [][]T {
+    let two = fun(x: T, y: T): []T => [x, y];
+    let again: fun(T, T): []T = fun(x: T, y: T) => two(y, x);
+    ret [two(a, b), again(a, b)];
 }
 tst "enums with types" {
     asr jmp half(8) { .Ok(v) => v == 4, .Bad(e) => fls };
     asr "{half(3)}" == "Bad(3 is odd)";
     let r: Res[str, int] = .Ok("yes");
     asr jmp r { .Ok(v) => v, .Bad(e) => "no" } == "yes";
+    asr r.same(.Ok("yes")) && !r.same(.Ok("no")) && !r.same(.Bad(5));
+    asr half(3).same(half(3)) && [half(2), half(3)].same([half(2), half(3)]);
+    asr (half(2), 1) == (half(2), 1) && (half(2), 1) != (half(4), 1);
 }
 tst "every variant" {
     asr "{Color.all()}" == "[Red, green, Blue]";

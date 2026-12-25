@@ -1,6 +1,7 @@
 // Settings in the simplest format:
 //
-//   name = value      ; before any section
+//   ; before any section
+//   name = value
 //   [window]
 //   width = 800
 //
@@ -22,19 +23,27 @@ pub fun parse(text: str): {str: {str: str}} {
         let (k, v) = l.split_once("=") ?? (l, "");
         k = k.trim();
         v = v.trim();
-        let quoted = v.len > 1 && (v[0] == '"' || v[0] == '\'') && v[v.len - 1] == v[0];
-        to[section][k] = quoted ? v[1..v.len - 1] : v;
+        to[section][k] = quoted(v) ? v[1..v.len - 1] : v;
     }
     ret to;
 }
+// The other way: sections as text.
 pub fun text(sections: {str: {str: str}}): str {
     let to: []str;
+    // Behind another section its values would belong to that one.
+    if |m| sections.get("") { lines(m, to); }
     lop |name, m| sections {
-        if name != "" { if to.len > 0 { to.push(""); } to.push("[{name}]"); }
-        lop |k, v| m { to.push("{k} = {v != "" && v.trim() == v ? v : "\"{v}\""}"); }
+        if name == "" { skp; }
+        if to.len > 0 { to.push(""); }
+        to.push("[{name}]");
+        lines(m, to);
     }
     ret to.join("\n") + "\n";
 }
+fun lines(m: {str: str}, to: []str) {
+    lop |k, v| m { to.push("{k} = {v != "" && v.trim() == v && !quoted(v) ? v : "\"{v}\""}"); }
+}
+fun quoted(v: str): bool => v.len > 1 && (v[0] == '"' || v[0] == '\'') && v[v.len - 1] == v[0];
 // Puts the values of a section into a struct, by the names of its fields. Gives
 // what did not fit, or "".
 pub fun fill(into, section: {str: str}): str {

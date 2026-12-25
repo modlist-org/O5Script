@@ -38,6 +38,12 @@ const string Source = """
     pub fun Calls(): num => half(Bpm) + half(Acc);
     pub fun Label(): str => Bpm > 300 ? "FAST" : "NORMAL";
     pub fun Text(): str => "{Title} @ {Bpm}";
+    pub fun Args(a: num, b: int, c: bool): num => c ? a + b : a;
+    pub fun Size(a: str): int => a.len;
+    ext fun next(x: num): num;
+    ext fun play(name: str);
+    pub fun Host(): num => next(Bpm);
+    pub fun HostText() { play("hit.wav"); }
     pub fun Loop(): num { let s = 0.0; lop |i| 1000 { s += i * 2; } ret s; }
     """;
 
@@ -51,6 +57,13 @@ Check(p.Call(calls).Num == 138.75, "Calls");
 Check(p.Call(label).Str == "NORMAL", "Label");
 Check(p.Call(text).Str == "Song Title @ 180", "Text");
 Check(p.Call(sum).Num == 999000, "Loop");
+int three = p.FindFunction("Args"), size = p.FindFunction("Size"), host = p.FindFunction("Host"), hostText = p.FindFunction("HostText");
+long heard = 0;
+p.Bind("next", a => a[0].Num + 1);
+p.Bind("play", a => { heard += a[0].Str!.Length; return default; });
+Check(p.Call(three, [1.5, 2, true]).Num == 3.5 && p.Call(size, ["abc"]).Int == 3 && p.Call(host).Num == 181, "Args");
+p.Call(hostText);
+Check(heard == 7, "HostText");
 
 Bench("number", n => { for (int i = 0; i < n; i++) p.TryCall(number, out _); });
 Bench("set input, number", n => { for (int i = 0; i < n; i++) { p.SetInput(0, i & 255); p.TryCall(number, out _); } p.SetInput(0, 180); });
@@ -58,5 +71,10 @@ Bench("two calls inside", n => { for (int i = 0; i < n; i++) p.TryCall(calls, ou
 Bench("fixed text", n => { for (int i = 0; i < n; i++) p.TryCall(label, out _); });
 Bench("made text, same", n => { for (int i = 0; i < n; i++) p.TryCall(text, out _); });
 Bench("made text, changing", n => { for (int i = 0; i < n; i++) { p.SetInput(0, i & 255); p.TryCall(text, out _); } p.SetInput(0, 180); });
+Bench("three arguments", n => { for (int i = 0; i < n; i++) p.TryCall(three, [1.5, i, true], out _); });
+Bench("text argument", n => { for (int i = 0; i < n; i++) p.TryCall(size, ["Song Title"], out _); });
+Bench("by name", n => { for (int i = 0; i < n; i++) { p.SetInput("Bpm", 180); p.Call("Args", 1.5, 2, true); } });
+Bench("host function", n => { for (int i = 0; i < n; i++) p.TryCall(host, out _); });
+Bench("host function, text", n => { for (int i = 0; i < n; i++) p.TryCall(hostText, out _); });
 Bench("loop of 1000", n => { for (int i = 0; i < n; i++) p.TryCall(sum, out _); });
 Bench("compile", n => { for (int i = 0; i < n; i++) O5ScriptEngine.Compile(Source).Dispose(); });

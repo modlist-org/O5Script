@@ -11,8 +11,9 @@
   [Embedding](embedding.md).
 
 It is made for programs that fit in one head. The [standard
-library](standard-library.md) has files, the network, data formats and more. There
-is no package manager; C code can be brought in where something is missing.
+library](standard-library.md) has files, the network, data formats and more.
+[Packages](packages.md) are git repositories, and C code can be brought in where
+something is missing.
 
 ## What it looks like
 
@@ -113,6 +114,7 @@ It is written in O5Script, in `compiler/`:
 | `rt.c` | The runtime: heap, regions, maps, numbers as text |
 | `tsk.c` | Tasks, channels, counters and cells; only in programs that use them |
 | `sys.c` | Files, processes, time, terminal and network; the same |
+| `sql.c` | What `std.sql` needs of SQLite; the same |
 | `main.o5s`, `repl.o5s`, `diag.o5s`, `ui.o5s`, `cli.c` | The command line |
 | `fmt.o5s` | `o5s fmt` |
 | `host.o5s`, `host.c`, `embed.o5s` | The library for other programs |

@@ -162,7 +162,7 @@ stu Gen {
     }
     fields(fs: []Hir.FieldT): str {
         let o: []u8;
-        lop |f, i| fs { o.append("{slf.ctype(f.ty)} f{i}; "); }
+        lop |f, i| fs { o.append("{slf.ref(f.ty) ? "O5_WORD " : ""}{slf.ctype(f.ty)} f{i}; "); }
         ret str(o);
     }
     // The runtime type of an object: `at` words, then these fields.
@@ -241,7 +241,9 @@ stu Gen {
             let x = slf.ex(h);
             if !Hir.fixed(h) {
                 let hazard = fls;
-                lop |j| i + 1..hs.len { if Hir.fx(hs[j]) || Hir.fx(h) && !Hir.fixed(hs[j]) { hazard = tru; } }
+                // C evaluates them in any order, so of two that can fail it might
+                // tell about the second one.
+                lop |j| i + 1..hs.len { if Hir.fx(hs[j]) || Hir.fx(h) && !Hir.fixed(hs[j]) || Hir.fails(h) && Hir.fails(hs[j]) { hazard = tru; } }
                 if hazard { x = slf.temp(h.ty, x); }
             }
             list.push(x);
@@ -359,7 +361,7 @@ stu Gen {
             .Fill(count, e) => {
                 let et = elem(t);
                 let n = slf.temp(t, "o5_array(C, {slf.eclass(et)}, {count * slf.esize(et)})");
-                let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
+                let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
                 if blank { ret n; }
                 let i = slf.tmp();
                 slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
@@ -396,8 +398,14 @@ stu Gen {
                     if f.n == "tsk_go" { a[1] = jmp list[1].k { .Int(v) => v == 0 ? "0" : "set{v}", _ => a[1] }; }
                     lop |x, i| list { jmp x.k { .FunRef(g) => { a[i] = "((void *){slf.bare(g)})"; } _ => {} } }
                 }
+                let at = Hir.wait_place(slf.p, h.pos, f);
+                if at > 0 { lop |x, i| list { if !Hir.fixed(x) { a[i] = slf.temp(x.ty, a[i]); } } }
                 let c = !f.ext_ && !slf.tasks ? "" : a.len > 0 ? "C, " : "C";
-                ret slf.called(t, "{f.ext_ ? f.n : "f{f.id}"}({c}{a.join(", ")})");
+                let x = "{f.ext_ ? f.n : "f{f.id}"}({c}{a.join(", ")})";
+                if at > 0 { x = "(C->at = {at}ll, {x})"; }
+                // Those that may take a lock, see `tsk_room`.
+                if slf.tasks && f.ext_ && ["sys_", "net_", "tsk_", "o5_write", "o5_read"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
+                ret slf.called(t, x);
             }
             .CallRef(f, list) => {
                 let all = [f];
@@ -679,7 +687,8 @@ stu Gen {
         slf.w("goto {how}{id};\n");
     }
     switch(e: HE, arms: []Hir.SwArm, other: ?HE, to: str) {
-        slf.w("switch ({slf.ex(e)}) \{\n");
+        // A constant alone would be a C `int`, and cut the cases down to that.
+        slf.w("switch ((i64)({slf.ex(e)})) \{\n");
         lop |a| arms {
             lop |r| a.vals { slf.w(r.lo == r.hi ? "case {c_int(r.lo)}:\n" : "case {c_int(r.lo)} ... {c_int(r.hi)}:\n"); }
             slf.arm(a.body, to);
@@ -706,7 +715,9 @@ stu Gen {
     fun_(f: Fn) {
         let body = f.body ?? ret;
         slf.void_ = f.ret_ == Hir.Void;
-        slf.w("{slf.sig(f)} \{ // {f.n}\n");
+        // A test is called whatever its author likes.
+        slf.w("{slf.sig(f)} \{ // {f.n.replace("\n", " ").replace("\\", "/")}\n");
+        if Hir.calls(body) { slf.w("O5_STACK({Hir.frame(body)});\n"); }
         slf.st(body);
         if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
         slf.w("\}\n");
@@ -714,7 +725,9 @@ stu Gen {
 }
 
 con Sys = @str("sys.c");
+con Sql = @str("sql.c");
 con Tsk = @str("tsk.c");
+con Con = @str("con.c");
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`.
@@ -755,7 +768,11 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool): str {
     if g.tasks { all.append("#define O5_TASKS\n"); }
     all.append(rt);
     if g.tasks { all.append(Tsk); }
-    if !p.cs.has(Sys) && p.fns.any(fun(f) => f.ext_ && (f.n.starts("sys_") || f.n.starts("net_"))) { all.append(Sys); }
+    let cons = p.fns.any(fun(f) => f.ext_ && f.n.starts("con_"));
+    let sql = !p.cs.has(Sql) && p.fns.any(fun(f) => f.ext_ && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
+    if !p.cs.has(Sys) && (sql || cons || p.fns.any(fun(f) => f.ext_ && (f.n.starts("sys_") || f.n.starts("net_")))) { all.append(Sys); }
+    if sql { all.append(Sql); }
+    if !p.cs.has(Con) && cons { all.append(Con); }
     lop |x| p.cs { all.append(x); }
     all.append("\n// ---- The program ----\n\nstatic const char *const o5_files[] = \{");
     lop |s| p.srcs { all.append(quote(s.path)); all.append(", "); }

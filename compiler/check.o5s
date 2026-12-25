@@ -48,7 +48,12 @@ fun do_stmt(c: Checker, s: Ast.St, to: []HE) {
     jmp s.k { .Lets => { jmp h.k { .Seq(list, val) => { if val == nul && list.len > 0 { to.append(list); ret; } } _ => {} } } _ => {} }
     to.push(h);
 }
-fun do_body(c: Checker, i: Inst, tys: []Type) { c.body(i, tys); c.settle(); }
+fun do_body(c: Checker, i: Inst, tys: []Type) {
+    c.body(i, tys);
+    c.settle();
+    // No `ret` said what it gives: it gives nothing, or never gets that far.
+    if !i.known && !c.stopped() { i.f.ret_ = i.f.body!.ty == Hir.Never ? Hir.Never : Hir.Void; i.known = tru; }
+}
 fun do_global(c: Checker, g: GlobalV, d: Ast.VarD) { c.global_value(g, d); }
 fun do_part(c: Checker, p: Part, m: Module) { c.part(p, m); }
 fun do_check(c: Checker, j: Job, x: ?int) { c.run(j); }
@@ -62,16 +67,28 @@ pub stu Session {
     fresh: {str: Var},
     m: ?Module,
 }
-stu Saved { deep: int, cx: Ctx, vars: []Var, laps: []LoopC, fins: []FinC, fin_n: int, in_fin: bool, locals: int, loops: int, mems: int, depth: int, floor: int, alias: int, building: int, diags: int }
-// A piece of a program: a declared function, a block with its function, or a
-// global.
-stu Part { d: ?FunD, f: ?Fn, b: ?Ast.Block, v: ?Ast.VarD }
+stu Saved { deep: int, cx: Ctx, vars: []Var, laps: []LoopC, fins: []FinC, fin_n: int, in_fin: bool, locals: int, loops: int, mems: int, depth: int, floor: int, alias: int, building: int, told: int }
+// A piece of a program: a declared function, or one as a value and its type `t`,
+// a block with its function, or a global.
+stu Part { d: ?FunD, t: ?Type, f: ?Fn, b: ?Ast.Block, v: ?Ast.VarD }
 pub stu Job { path: str, text: str, tests: bool, p: ?Hir.Program }
 // What the main program of a script in a host counts as.
 con Whole = "the program";
 
+con No_end = "a function of the type `!` never returns, but here it does";
+
+// What the language server wants to know, about the file with the number 1.
+pub stu Look {
+    // Texts that are newer than those of the files.
+    open: {str: str},
+    // Mistakes in how a file is written; the check goes on without that part.
+    broken: []Lex.Diag,
+    // What a name stands for, and for a dot what is on its left: a value is a
+    // variable of that type. By the place in the file.
+    at: {int: Ent},
+}
 // What a name can stand for.
-enm Ent {
+pub enm Ent {
     None, Mod(m: Module), Ty(t: Type), Fun(d: FunD), Var(v: Var),
     // `Set`, as long as nothing says of what.
     GStu(d: Ast.StuD), GEnm(d: Ast.EnmD),
@@ -80,13 +97,13 @@ enm Ent {
 // says what is known already.
 stu Open { m: Module, names: []str, to: {str: Type}, recv: ?Type, gen: Ent = Ent.None }
 
-stu Inst { f: Fn, d: FunD, recv: ?Type, key: str, running: bool, depth: int, known: bool, early: bool }
+stu Inst { f: Fn, d: FunD, recv: ?Type, key: str, tys: []Type, binds: {str: Type}, running: bool, depth: int, known: bool, early: bool }
 stu GlobalV { v: Var, running: bool }
 // In a loop over fields, `next` is the block that `skp` leaves.
 // `fins`: how many there were outside of it.
-stu LoopC { id: int, label: str, left: bool, next: int, skipped: bool, fins: int }
+stu LoopC { id: int, label: str, left: bool, next: int, skipped: bool, fins: int, empty: bool }
 // `fin e;`, and how many variables there were at that place.
-stu FinC { e: Ex, locals: int }
+stu FinC { e: Ex, locals: int, seen: bool }
 stu MemC { roots: []Var }
 
 // The function that uses variables from around it, if `t` is one.
@@ -99,6 +116,8 @@ fun fields_of(s: StuT): str {
 }
 fun two_funs(a: Type, b: Type): str => is_fun(a) && is_fun(b) ? "; every function has its own type unless one is written down, as in `fun(int): int`" : "";
 fun named(d: FunD): str => d.n == "fun" ? "fun({d.ps.map(fun(p) => p.n).join(", ")})" : "fun {d.n}";
+
+fun many(n: int, what: str): str => "{n == 0 ? "no" : str(n)} {what}{n == 1 ? "" : "s"}";
 
 // The function being checked.
 stu Ctx {
@@ -167,10 +186,13 @@ fun fits(a: Type, b: Type): bool {
 }
 // The type of `[]` or `{}` before anything is known about the contents.
 fun is_open(t: Type): bool => jmp t.k { .List(e) => e == Hir.Never, .Map(k, v) => k == Hir.Never, _ => fls };
+// The same, also somewhere inside.
+fun unclear(t: Type): bool => jmp t.k { .Never => tru, .List(e) => unclear(e), .Map(k, v) => unclear(v), .Opt(e) => unclear(e), .Array(n, e) => unclear(e), _ => fls };
 fun elem_type(e: Type): Type => e == Hir.U8 ? Hir.Int : e;
 fun is_opt(t: Type): bool => jmp t.k { .Opt => tru, _ => fls };
 // Types that can have methods of their own for operators.
 fun own_type(t: Type): bool => jmp t.k { .Stu(s) => s.lit == nul, .Enm => tru, _ => fls };
+fun is_tuple(t: Type): bool => jmp t.k { .Stu(s) => s.n[0] == '(', _ => fls };
 fun own_name(op: Tok): str => jmp op {
     .Plus => "add",
     .Minus => "sub",
@@ -194,14 +216,14 @@ fun family(t: Type): str => jmp t.k {
 };
 
 // The same for methods, where every struct, enum and optional has some too.
-fun kind(t: Type): str => jmp t.k {
+pub fun kind(t: Type): str => jmp t.k {
     .Stu(s) => s.lit == nul ? "stu" : "",
     .Enm => "enm",
     .Opt => "opt",
     _ => family(t),
 };
 // The name a type was declared by, without what is in its brackets.
-fun plain_name(t: Type): str => jmp t.k { .Stu(s) => s.n, .Enm(s) => s.n, _ => t.name };
+pub fun plain_name(t: Type): str => jmp t.k { .Stu(s) => s.n, .Enm(s) => s.n, _ => t.name };
 // A type the way it was written.
 fun written(t: TyEx): str => jmp t.k {
     .Name(mod, n, args) => "{mod == "" ? "" : mod + "."}{n}{args.len == 0 ? "" : "[{args.map(written).join(", ")}]"}",
@@ -263,6 +285,30 @@ fun simple(h: HE): bool => jmp h.k {
 };
 fun is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
 
+// `a.same(b)` for an enum with fields, as if written by hand: the same variant,
+// and all of its fields are the same.
+fun same_fun(s: EnmT): FunD {
+    let ex = fun(k: ExK) => Ex { 0, k };
+    let arms: []Ast.Arm;
+    lop |v| s.vars {
+        let names = fun(of: str) => v.fields.map(fun(f) => of + f.n);
+        let all = ex(.Bool(tru));
+        lop |f| v.fields { all = ex(.Bin(.AndAnd, all, ex(.Call(ex(.Dot(ex(.Name("a " + f.n)), "same")), [ex(.Name("b " + f.n))])))); }
+        let two = [Ast.Arm { 0, [Ast.Pat { 0, .Variant("", v.n, names("b ")) }], all }, Ast.Arm { 0, [Ast.Pat { 0, .Any }], ex(.Bool(fls)) }];
+        arms.push(Ast.Arm { 0, [Ast.Pat { 0, .Variant("", v.n, names("a ")) }], ex(.Jmp(ex(.Name("o")), two)) });
+    }
+    let ty = fun(k: Ast.TyK) => TyEx { 0, k };
+    ret FunD { pos: s.d.pos, n: "same", recv: s.n, m: s.d.m, slf_: tru, ps: [Ast.Param { n: "o", ty: ty(.Slf) }], ret_: ty(.Name("", "bool", [])), arrow: ex(.Jmp(ex(.Name("slf")), arms)) };
+}
+
+// Has a type only where one is wanted, and does nothing.
+fun bare(e: Ex): bool => jmp e.k {
+    .Nul | .Variant => tru,
+    .List(x) => x.len == 0,
+    .Do(b) => b.sts.len == 0 && b.tail == nul,
+    _ => fls,
+};
+
 // What can cross the border to a host.
 pub fun plain(t: Type): bool => jmp t.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
 // Whether a function without a written return type has a value to return.
@@ -284,6 +330,14 @@ fun value_gives(e: Ex): bool {
         _ => { ret tru; }
     }
 }
+
+// Where an import from a package leads: the directory of the package, and the
+// file in it. `bad` tells why it is not there.
+pub stu Found { home: str, file: str, bad: str }
+// Looks one up: gets the main file, the `home` of the module that imports, and
+// what is imported. nul when that is no package. The command line sets this; a
+// host has no packages.
+pub sta packages: ?fun(str, str, str): ?Found;
 
 pub stu Checker {
     // Modules that come with the compiler, by import path.
@@ -307,6 +361,10 @@ pub stu Checker {
     codes: {str: Fn},
     boxes: {str: Var},
     globals: {str: GlobalV},
+    // Functions as values whose types are all written down.
+    values: []Part,
+    // Functions whose bodies are still to be looked at, see `body`.
+    later: []Inst,
     cx: Ctx,
     ids: int,
     // How many functions are being checked, and how many of those were when
@@ -324,6 +382,7 @@ pub stu Checker {
     // The script runs inside another program: that gets the value of the main
     // block and provides the `ext` functions, and there are no other files.
     host: bool,
+    look: ?Look,
     // The parameter or variable that the value in `to` is for.
     for_par: ?Ast.Param,
     for_fun: ?FunD,
@@ -331,20 +390,30 @@ pub stu Checker {
 
     fail(pos: int, what: str, near: ?Lex.Spot = nul): ! {
         // Nobody can change the standard library: the call into it is wrong.
-        if slf.cx.user != nul && slf.cx.m.src.path.starts("std.") { Lex.fail(slf.cx.user!.src, slf.cx.call, what); }
+        if slf.cx.user != nul && slf.cx.m.src.path.starts("std.") {
+            let own = near != nul && !near!.src.path.starts("std.");
+            Lex.fail(slf.cx.user!.src, slf.cx.call, what, own ? near : nul);
+        }
         Lex.fail(slf.cx.m.src, pos, what, near);
+    }
+    // A standard module that nobody brought in. One line mends all of its uses, so
+    // it is told once.
+    absent(n: str, pos: int): ! {
+        let what = "there is no `{n}`; `con {n} = @(\"std.{n.lower()}\");` at the top of the file brings it in";
+        lop |d| Lex.diags { if d.src == slf.cx.m.src && d.what == what { pos = d.at; } }
+        slf.fail(pos, what);
     }
     // Where a variable of this file was declared, to be shown beside a mistake.
     born(v: Var, what: str): ?Lex.Spot {
         // `pos` is where the word `let` is, plus one.
         if v.pos != 0 { ret Lex.Spot { slf.cx.m.src, v.pos.abs() + 3, what }; }
         if v.k == VarKind.Local { ret nul; }
-        ret jmp slf.cx.m.decls.get(v.n) ?? ret nul { .Var(d) => Lex.Spot { slf.cx.m.src, d.pos, what }, _ => nul };
+        ret jmp slf.cx.m.decls.get(v.n) ?? ret nul { .Var(d) => Lex.Spot { d.m.src, d.pos, what }, _ => nul };
     }
     made(d: FunD): Lex.Spot {
         // A method starts with its type: `fun Vec.add(...)`.
         let at = d.recv == "" ? d.pos : d.m.src.text.find(".{d.n}", d.pos) ?? d.pos;
-        ret Lex.Spot { d.m.src, at, "`{d.n}` is declared here" };
+        ret Lex.Spot { d.m.src, at, d.n == "fun" ? "this is the function" : "`{d.n}` is declared here" };
     }
     // What a value that does not fit was meant for.
     goal(want: Type): ?Lex.Spot {
@@ -355,12 +424,18 @@ pub stu Checker {
     // From here on code of the standard library runs because of what is at `pos`.
     called(pos: int) { if !slf.cx.m.src.path.starts("std.") { slf.cx.user = slf.cx.m; slf.cx.call = pos; } }
     id(): int { slf.ids += 1; ret slf.ids; }
+    // Notes for the language server.
+    saw(pos: int, e: Ent): Ent {
+        if |l| slf.look { if slf.cx.m.id == 1 { l.at[pos] = e; } }
+        ret e;
+    }
+    saw_value(pos: int, ty: Type) { if slf.look != nul { slf.saw(pos, Ent.Var(Var { ty: ty })); } }
     at(pos: int): int => slf.cx.m.id << 32 | pos;
     node(ty: Type, pos: int, k: HK): HE => HE { ty, slf.at(pos), k };
-    save(): Saved => Saved { slf.cx.deep, slf.cx, slf.cx.locals, slf.cx.loops, slf.cx.fins, slf.cx.fins.len, slf.cx.in_fin, slf.cx.locals.len, slf.cx.loops.len, slf.cx.mems.len, slf.depth, slf.floor, slf.alias, slf.building, Lex.diags.len };
+    save(): Saved => Saved { slf.cx.deep, slf.cx, slf.cx.locals, slf.cx.loops, slf.cx.fins, slf.cx.fins.len, slf.cx.in_fin, slf.cx.locals.len, slf.cx.loops.len, slf.cx.mems.len, slf.depth, slf.floor, slf.alias, slf.building, Lex.told };
     recover(s: Saved) {
         // Without a message this is the compiler's own mistake.
-        if slf.fatal || slf.building > s.building || Lex.diags.len >= 30 || Lex.diags.len == s.diags { o5_fail(o5_message()); }
+        if slf.fatal || slf.building > s.building || Lex.diags.len >= (slf.look == nul ? 30 : 300) || Lex.told == s.told { o5_fail(o5_message()); }
         slf.cx = s.cx;
         slf.cx.deep = s.deep;
         slf.cx.locals = s.vars;
@@ -383,11 +458,13 @@ pub stu Checker {
     // ---- Modules ----
 
     load(path: str, text: str): Module {
-        let src = Source { path: path, text: text, id: slf.list.len };
+        // Some editors on Windows put a mark in front of a file.
+        let src = Source { path: path, text: text.strip_start("\u{FEFF}"), id: slf.list.len };
         Lex.files.push(path);
         slf.fatal = tru;
         let m = Parse.parse(src);
         slf.fatal = fls;
+        if |l| slf.look { l.broken.append(Lex.diags.keep(fun(d) => d.src == src)); }
         slf.mods[path] = m;
         slf.list.push(m);
         ret m;
@@ -401,15 +478,37 @@ pub stu Checker {
         if path == "" { Lex.fail(from.src, pos, "the path is empty"); }
         if slf.std.has(path) { ret slf.mods.get(path) ?? slf.load(path, slf.std[path]); }
         if path.starts("std.") { Lex.fail(from.src, pos, "there is no module `{path}`; there are {slf.std.keys().join(", ")}"); }
-        let full = from.src.path.has("/") || path.starts("/") ? join(from.src.path, path) : join("", path);
+        let home = from.home;
+        let full = "";
+        if |look| packages {
+            if |f| look(slf.list[1].src.path, home, path) {
+                if f.bad != "" { Lex.fail(from.src, pos, f.bad); }
+                home = f.home;
+                full = f.file;
+            }
+        }
+        if full == "" { full = slf.beside(from, pos, path); }
         if |m| slf.mods.get(full) { ret m; }
         if slf.host { Lex.fail(from.src, pos, "a script in a host is one file; it can only import {slf.std.keys().join(", ")}"); }
-        let text = o5_read_file(full) ?? Lex.fail(from.src, pos, "cannot read `{full}`");
+        let text = (slf.look == nul ? nul : slf.look!.open.get(full)) ?? o5_read_file(full) ?? {
+            // It may come later.
+            Lex.files.push(full);
+            Lex.fail(from.src, pos, packages == nul || path.has("/") || path.ends(".o5s") || home != from.home ? "cannot read `{full}`" : "there is no package `{path}`; `o5s add <url>` brings one in, and the name of a file ends in `.o5s`")
+        };
         let m = slf.load(full, text);
+        m.home = home;
         if m.main.sts.len > 0 || m.main.tail != nul {
             Lex.fail(m.src, m.main.sts.len > 0 ? m.main.sts[0].pos : m.main.tail!.pos, "an imported file can only declare things; statements belong in the main file or a function");
         }
         ret m;
+    }
+
+    // The file that a path in a module means. Those of a package stay in there:
+    // what is around it is different for everyone.
+    beside(m: Module, pos: int, path: str): str {
+        let full = m.src.path.has("/") || path.starts("/") ? join(m.src.path, path) : join("", path);
+        if !full.starts(m.home) || m.home != "" && path.has(`\`) { Lex.fail(m.src, pos, "`{path}` is outside of the package"); }
+        ret full;
     }
 
     // ---- Names ----
@@ -478,9 +577,9 @@ pub stu Checker {
         ret slf.decl(slf.cx.m, n);
     }
     entity(e: Ex): Ent => jmp e.k {
-        .Name(n) => slf.lookup(n),
+        .Name(n) => slf.saw(e.pos, slf.lookup(n)),
         .Import(path) => Ent.Mod(slf.import(slf.cx.m, e.pos, path)),
-        .Dot(x, n) => jmp slf.entity(x) { .Mod(from) => slf.member(slf.cx.m, from, n, e.pos), _ => Ent.None },
+        .Dot(x, n) => jmp slf.saw(e.pos, slf.entity(x)) { .Mod(from) => slf.member(slf.cx.m, from, n, e.pos), _ => Ent.None },
         .Index(x, i) => gen_names(slf.entity(x)).len > 0 ? Ent.Ty(slf.type(as_type(slf.cx.m, e))) : Ent.None,
         .Type(t) => Ent.Ty(slf.type(t)),
         _ => Ent.None,
@@ -494,10 +593,11 @@ pub stu Checker {
         slf.types[key] = t;
         ret t;
     }
-    list_of(e: Type): Type => slf.intern("[]{e.id}", "[]{e.name}", TyKind.List(e));
+    // Without anything known about what is in it, it is just `[]` or `{}`.
+    list_of(e: Type): Type => slf.intern("[]{e.id}", e == Hir.Never ? "[]" : "[]{e.name}", TyKind.List(e));
     array_of(n: int, e: Type): Type => slf.intern("[{n}]{e.id}", "[{n}]{e.name}", TyKind.Array(n, e));
     opt_of(e: Type): Type => is_opt(e) || e == Hir.Never ? e : slf.intern("?{e.id}", "?{e.name}", TyKind.Opt(e));
-    map_of(k: Type, v: Type): Type => slf.intern("\{{k.id}:{v.id}\}", "\{{k.name}: {v.name}\}", TyKind.Map(k, v));
+    map_of(k: Type, v: Type): Type => slf.intern("\{{k.id}:{v.id}\}", k == Hir.Never ? "\{\}" : "\{{k.name}: {v.name}\}", TyKind.Map(k, v));
     fun_of(ps: []Type, r: Type): Type {
         let key = "fun";
         let name: []str;
@@ -520,6 +620,7 @@ pub stu Checker {
         let vals: []HE;
         let binds: {str: Type};
         let key = "lit {d.m.id}:{d.pos}";
+        d.main = slf.cx.inst == nul || slf.cx.inst!.d.main;
         d.seen = [];
         let done: {str: bool};
         lop |p| d.ps { done[p.n] = tru; }
@@ -538,13 +639,18 @@ pub stu Checker {
             if !empty { vals.push(slf.get(v, slf.at(pos))); }
             key += ",{n}:{v.ty.id}{wide}";
         }
-        if caps.len == 0 && binds.len == 0 { ret slf.node(slf.item_of(d), pos, HK.Int(0)); }
+        let typed = d.ps.all(fun(p) => p.ty != nul) && !d.m.src.path.starts("std.");
+        if caps.len == 0 && binds.len == 0 {
+            if typed { slf.values.push(Part { d: d }); }
+            ret slf.node(slf.item_of(d), pos, HK.Int(0));
+        }
         if vals.len > 60 { slf.fail(pos, "a function can use at most 60 variables from around it"); }
         let ty = slf.types.get(key) ?? {
             let s = StuT { n: "fun", d: Ast.StuD { pos: d.pos, n: "fun", m: d.m }, lit: d, caps: caps, binds: binds };
             lop |c| caps { if c.at >= 0 { s.fields.push(Hir.FieldT { c.n, c.ty, nul }); } }
             slf.intern(key, named(d), TyKind.Stu(s))
         };
+        if typed { slf.values.push(Part { d: d, t: ty }); }
         ret slf.node(ty, pos, HK.New(vals));
     }
 
@@ -619,7 +725,8 @@ pub stu Checker {
     }
     enter(m: Module): Ctx {
         let saved = slf.cx;
-        slf.cx = Ctx { m: m, user: saved.user, call: saved.call };
+        // Not the outermost level of a line in the REPL.
+        slf.cx = Ctx { m: m, deep: 1, user: saved.user, call: saved.call };
         ret saved;
     }
     type(t: TyEx): Type {
@@ -642,8 +749,13 @@ pub stu Checker {
                 jmp size.k {
                     .Int(v) => {
                         if v < 1 { slf.fail(n.pos, "an array has at least one element"); }
-                        if v > 1 << 32 { slf.fail(n.pos, "an array has at most {1 << 32} elements"); }
-                        ret slf.array_of(v, slf.type_or_u8(e));
+                        let row = slf.type_or_u8(e);
+                        // Together with those of the arrays in it, so that the size fits.
+                        let each = 1;
+                        let inner = row;
+                        lop { jmp inner.k { .Array(m, x) => { each *= m; inner = x; } _ => { out; } } }
+                        if v > (1 << 32) ~/ each { slf.fail(n.pos, "an array has at most {1 << 32} elements"); }
+                        ret slf.array_of(v, row);
                     }
                     _ => { slf.fail(n.pos, "the length of an array has to be a constant; `[]` makes a list that can grow"); }
                 }
@@ -667,7 +779,7 @@ pub stu Checker {
                         if args.len > 0 { slf.fail(t.pos, "`{n}` takes no types in brackets"); }
                         ret r;
                     }
-                    .None => { slf.fail(t.pos, "there is no type `{n}`{slf.similar(slf.cx.m, n)}"); }
+                    .None => { slf.fail(t.pos, "there is no type `{n}`{Lex.here(n).map(fun(x) => "; it is `{x}` here") ?? slf.similar(slf.cx.m, n)}"); }
                     .GStu | .GEnm => {
                         let names = gen_names(e);
                         let some = args.len == 0 ? "" : ", not {args.len}";
@@ -692,7 +804,7 @@ pub stu Checker {
                 _ => slf.decl(slf.cx.m, n),
             };
         }
-        ret jmp slf.decl(slf.cx.m, mod) { .Mod(m) => slf.member(slf.cx.m, m, n, pos), _ => slf.fail(pos, "`{mod}` is not a module") };
+        ret jmp slf.decl(slf.cx.m, mod) { .Mod(m) => slf.member(slf.cx.m, m, n, pos), .None => slf.std.has("std.{mod.lower()}") ? slf.absent(mod, pos) : slf.fail(pos, "there is no module `{mod}`"), _ => slf.fail(pos, "`{mod}` is not a module") };
     }
     gen_type(e: Ent, args: []Type): Type => jmp e {
         .GStu(d) => slf.stu_type(d, args),
@@ -759,7 +871,13 @@ pub stu Checker {
                     }
                     _ => {
                         // What a function returns shows when its parameters are known.
-                        if r == nul || !is_fun(ty) || !ps.all(fun(p) => slf.settled(o, p)) { ret; }
+                        if !is_fun(ty) { ret; }
+                        let d = lit(ty) ?? jmp ty.k { .Item(d) => d, _ => ret };
+                        lop |p, i| d.ps {
+                            // Its parameters may have types of their own.
+                            if d.types.len == 0 && i < ps.len && p.ty != nul && !slf.settled(o, ps[i]) { slf.match(o, ps[i], slf.type_in(d.m, lit(ty) == nul ? nul : ty, p.ty!), pos); }
+                        }
+                        if r == nul || !ps.all(fun(p) => slf.settled(o, p)) { ret; }
                         let qs = ps.map(fun(p) => slf.open_type(o, p));
                         let i = slf.inst_for(ty, slf.fun_of(qs, Hir.Void), qs, Hir.Void, pos);
                         if !slf.stopped() { slf.match(o, r!, i.f.ret_, pos); }
@@ -784,13 +902,7 @@ pub stu Checker {
             let t = tys[i] ?? { hs.push(slf.value(e, nul)); skp; };
             let known = slf.settled(o, t);
             // These say nothing, and are easier to understand later.
-            let wait = !known && jmp e.k {
-                .Nul | .Variant | .Fun => tru,
-                .List(x) => x.len == 0,
-                .Do(b) => b.sts.len == 0 && b.tail == nul,
-                .Call(f) => jmp f.k { .Variant => tru, _ => fls },
-                _ => fls,
-            };
+            let wait = !known && jmp e.k { .Fun => tru, .Call(f) => bare(f), _ => bare(e) };
             if wait { late.push(i); hs.push(dead()); skp; }
             let h = slf.value(e, known ? slf.open_type(o, t) : nul);
             hs.push(h);
@@ -846,6 +958,7 @@ pub stu Checker {
                 _ => {}
             }
         }
+        if unclear(want) { slf.fail(h.pos & 0xFFFFFFFF, "what the {family(want) == "map" ? "map" : "list"} for this holds is not known here; write its type down, as in `let x: []int;`"); }
         slf.fail(h.pos & 0xFFFFFFFF, "expected `{want.name}`, but this is `{h.ty.name}`{slf.hint(h.ty, want)}", slf.goal(want));
     }
     // The function `h` as a value of the type `want`, see HK.CallRef.
@@ -899,14 +1012,15 @@ pub stu Checker {
     // The version of the function of type `t` that can stand for `want`.
     inst_for(t: Type, want: Type, ps: []Type, r: Type, pos: int): Inst {
         let d = lit(t) ?? jmp t.k { .Item(d) => d, _ => slf.fail(pos, "expected `{want.name}`, but this is `{t.name}`") };
-        if d.ps.len != ps.len { slf.fail(pos, "`{want.name}` passes {ps.len} argument{ps.len == 1 ? "" : "s"}, but `{t.name}` takes {d.ps.len}"); }
+        if d.ps.len != ps.len { slf.fail(pos, "`{want.name}` passes {many(ps.len, "argument")}, but `{t.name}` takes {d.ps.len}"); }
         let o = Open { m: d.m, names: d.types };
         if d.types.len > 0 {
             lop |p, i| d.ps { if |x| p.ty { slf.match(o, x, ps[i], pos); } }
             if d.ret_ != nul && r != Hir.Void { slf.match(o, d.ret_!, r, pos); }
             lop |n| d.types { if !o.to.has(n) { slf.fail(pos, "what `{n}` is in `{d.n}` is not clear here"); } }
         }
-        let i = slf.inst(d, lit(t) == nul ? nul : t, slf.open_types(d, ps, o.to, pos), d.types.map(fun(n) => o.to[n]));
+        let own = lit(t) == nul ? nul : t;
+        let i = slf.inst(d, own, slf.open_types(d, ps, own == nul ? o.to : slf.binds_of(own), pos), d.types.map(fun(n) => o.to[n]));
         if !slf.stopped() && r != Hir.Void && !fits(i.f.ret_, r) { slf.fail(pos, "`{t.name}` returns `{i.f.ret_.name}`, but `{want.name}` is wanted"); }
         ret i;
     }
@@ -951,7 +1065,7 @@ pub stu Checker {
             _ => {}
         }
         if from == Hir.Num && want == Hir.Int { ret "; `int(x)` drops the fraction, and `~/` divides whole numbers"; }
-        if want == Hir.Str { ret "; write \"\{x\}\" or `str(x)`"; }
+        if want == Hir.Str { ret "; write \"\{x\}\" or `str(x)`{from == Hir.Int ? ", or `x.char()` for a character" : ""}"; }
         if want == Hir.Bool && is_numeric(from) { ret "; compare it, as in `x != 0`"; }
         if want == Hir.Bool && from == Hir.Str { ret "; compare it, as in `s != \"\"`"; }
         if from == Hir.Str && want == Hir.Int { ret "; `s.int()` reads a number from text"; }
@@ -1120,9 +1234,12 @@ pub stu Checker {
             }
             ret i;
         }
+        if slf.depth >= 1000 {
+            let same = slf.insts.vals().count(fun(i) => i.running && i.d == d);
+            slf.fail_at(d.m, d.pos, same > 100 ? "`{d.n}` calls itself with ever new types" : "a thousand functions wait here for what `{d.n}` returns; write down what some of them return");
+        }
         let f = Fn { id: slf.id(), n: d.recv == "" ? d.n : "{d.recv}.{d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: d.m.src.id << 32 | d.pos };
         f.host = d.ext_ && slf.host && !d.m.src.path.starts("std.");
-        let i = Inst { f: f, d: d, recv: recv, key: key, running: tru };
         let binds = slf.binds_of(recv);
         if types.len > 0 {
             // Those of the receiver belong to all of its methods.
@@ -1131,17 +1248,23 @@ pub stu Checker {
             lop |n, k| d.types { more[n] = types[k]; }
             binds = more;
         }
+        let i = Inst { f: f, d: d, recv: recv, key: key, tys: tys, binds: binds };
         slf.insts[key] = i;
         slf.prog().fns.push(f);
+        slf.work_out(i);
+        ret i;
+    }
+    work_out(i: Inst) {
+        let f = i.f;
+        i.running = tru;
         slf.depth += 1;
-        if slf.depth > 1000 { slf.fail_at(d.m, d.pos, "`{d.n}` calls itself with ever new types"); }
         i.depth = slf.depth;
         let saved = slf.cx;
         lop {
             slf.again_fn = fls;
-            slf.cx = Ctx { m: d.m, recv: recv, binds: binds, inst: i, user: saved.user, call: saved.call };
+            slf.cx = Ctx { m: i.d.m, recv: i.recv, binds: i.binds, inst: i, user: saved.user, call: saved.call };
             let at = slf.save();
-            if !try_body(do_body, slf, i, tys) {
+            if !try_body(do_body, slf, i, i.tys) {
                 slf.recover(at);
                 if !i.known { f.ret_ = Hir.Never; i.known = tru; }
             }
@@ -1150,7 +1273,6 @@ pub stu Checker {
         slf.cx = saved;
         slf.depth -= 1;
         i.running = fls;
-        ret i;
     }
     fail_at(m: Module, pos: int, what: str): ! { Lex.fail(m.src, pos, what); }
 
@@ -1207,6 +1329,7 @@ pub stu Checker {
         lf slf.rets.has(i.key) { cx.ret_ = slf.rets[i.key]; }
         if |r| cx.ret_ { f.ret_ = r; i.known = tru; }
         if d.ext_ { ret; }
+        if slf.depth > 500 && slf.can_wait(i) { slf.later.push(i); ret; }
         if |e| d.arrow {
             let h = slf.expr(e, cx.ret_);
             f.body = h.ty == Hir.Void && (!cx.fixed || cx.ret_! == Hir.Void) ? h : slf.ret_he(h, e.pos);
@@ -1225,6 +1348,14 @@ pub stu Checker {
         f.body = h;
     }
 
+    // Whether the body of `i` may be looked at later, since the stack has an end.
+    // Not for a global, which has to come after those that it uses, and not for
+    // a function with open types, which may go on with new ones forever.
+    can_wait(i: Inst): bool {
+        if !slf.cx.fixed || i.tys.len > 0 || i.binds.len > 0 || slf.globals.vals().any(fun(g) => g.running) { ret fls; }
+        ret jmp (i.recv ?? ret tru).k { .Stu(s) => s.lit == nul && s.d.n == i.d.recv, .Enm(s) => s.d.n == i.d.recv, _ => fls };
+    }
+
     // What the `fin`s from number `from` on do, the last one first.
     fins(from: int): []HE {
         let cx = slf.cx;
@@ -1235,6 +1366,7 @@ pub stu Checker {
         lop i > from && !slf.stopped() {
             i -= 1;
             let f = was.fins[i];
+            f.seen = tru;
             // It sees what was there when it was written.
             cx.fins = was.fins[0..i];
             cx.locals = was.vars[0..f.locals];
@@ -1269,6 +1401,7 @@ pub stu Checker {
             if h.ty == Hir.Void { ret slf.node(Hir.Never, pos, HK.Ret(nul)); }
             slf.fail(pos, "the main program returns nothing; `ret;` ends it")
         };
+        if cx.fixed && cx.ret_! == Hir.Never { slf.fail(pos, No_end); }
         if cx.fixed { ret slf.node(Hir.Never, pos, HK.Ret(cx.ret_! == Hir.Void && h.ty == Hir.Void ? nul : slf.to(h, cx.ret_!))); }
         let ty = h.ty;
         if |old| cx.ret_ {
@@ -1300,7 +1433,7 @@ pub stu Checker {
                 .Named(n, e) => {
                     let at = -1;
                     lop |p, k| d.ps { if p.n == n { at = k; } }
-                    if at < 0 { slf.fail(a.pos, "`{d.n}` has no parameter `{n}`; it takes {d.ps.map(fun(p) => "`{p.n}`").join(", ")}", slf.made(d)); }
+                    if at < 0 { slf.fail(a.pos, "`{d.n}` has no parameter `{n}`; it takes {d.ps.len == 0 ? "none" : d.ps.map(fun(p) => "`{p.n}`").join(", ")}", slf.made(d)); }
                     if to[at] != nul { slf.fail(a.pos, "`{n}` is there twice"); }
                     to[at] = e;
                 }
@@ -1313,7 +1446,7 @@ pub stu Checker {
         }
         let least = d.ps.count(fun(p) => p.init == nul);
         if plain > to.len || !named && plain < least {
-            slf.fail(pos, "`{d.n}` takes {least < to.len ? "{least} {least + 1 == to.len ? "or" : "to"} " : ""}{to.len} argument{to.len == 1 ? "" : "s"}, but gets {args.len}", slf.made(d));
+            slf.fail(pos, "`{d.n}` takes {least < to.len ? "{least} {least + 1 == to.len ? "or" : "to"} " : ""}{many(to.len, "argument")}, but gets {args.len}", slf.made(d));
         }
         let all: []Ex;
         lop |p, i| d.ps { all.push(to[i] ?? Ex { pos, ExK.Own(p.init ?? slf.fail(pos, "`{d.n}` needs `{p.n}`", slf.made(d)), d.m) }); }
@@ -1376,13 +1509,10 @@ pub stu Checker {
         if slf.stopped() { ret dead(); }
         lop |p, k| i.f.ps { hs[k] = slf.to(hs[k], p.ty); }
         if !i.known {
-            if i.running {
-                // Fine as a statement, where nobody wants the value.
-                let h = slf.node(Hir.Void, pos, HK.Call(i.f, hs));
-                slf.vague = h;
-                ret h;
-            }
-            i.f.ret_ = Hir.Void;
+            // Fine as a statement, where nobody wants the value.
+            let h = slf.node(Hir.Void, pos, HK.Call(i.f, hs));
+            slf.vague = h;
+            ret h;
         }
         ret slf.node(i.f.ret_, pos, HK.Call(i.f, hs));
     }
@@ -1400,6 +1530,8 @@ pub stu Checker {
         let fins = slf.cx.fins.len;
         let sts: []HE;
         let ends = fls;
+        // How many statements can run.
+        let live = 0;
         slf.cx.deep += 1;
         lop |s| b.sts {
             if slf.stopped() { out; }
@@ -1407,12 +1539,12 @@ pub stu Checker {
             if !try_stmt(do_stmt, slf, s, sts) {
                 slf.recover(at);
                 sts.push(dead());
-                // Whatever uses the variable is not wrong because of that.
-                jmp s.k { .Let(n) => { slf.local(n, Hir.Never); } .Lets(names) => { lop |n| names { slf.local(n.n, Hir.Never); } } _ => {} }
+                slf.lost(s);
             }
             if sts.last().ty == Hir.Never {
+                if slf.cx.locals.len == at.locals { slf.lost(s); }
+                if !ends { live = sts.len; }
                 ends = tru;
-                jmp s.k { .Let(n) => { if slf.cx.locals.len == at.locals { slf.local(n, Hir.Never); } } _ => {} }
             }
         }
         let val: ?HE;
@@ -1426,14 +1558,17 @@ pub stu Checker {
                 if val != nul && val!.ty != Hir.Void && !slf.stopped() { val = slf.keep(val!, sts); }
                 sts.append(slf.fins(fins));
             }
+            // A mistake in one is told, also when nothing gets that far.
+            if slf.cx.fins[fins..].any(fun(f) => !f.seen) { slf.fins(fins); }
             slf.cx.fins.cut(fins);
         }
         slf.cx.deep -= 1;
         lop |i| mark..slf.cx.locals.len {
             let v = slf.cx.locals[i];
-            if v.pos > 0 && !v.used && v.n[0] != '_' && !slf.stopped() {
+            let src = slf.cx.m.src;
+            // Nobody who uses the standard library can change it.
+            if v.pos > 0 && !v.used && v.n[0] != '_' && !slf.stopped() && !src.path.starts("std.") {
                 // Past the word `let`.
-                let src = slf.cx.m.src;
                 let at = v.pos + 3;
                 lop src.text[at] <= ' ' { at += 1; }
                 Lex.note(src, at, "`{v.n}` is never used; a name that starts with `_` may be", tru);
@@ -1441,15 +1576,16 @@ pub stu Checker {
         }
         slf.cx.locals.cut(mark);
         if slf.stopped() { ret dead(); }
-        if ends {
-            if |v| val { sts.push(v); }
-            ret slf.node(Hir.Never, b.pos, HK.Seq(sts, nul));
-        }
+        if ends { sts.cut(live); ret slf.node(Hir.Never, b.pos, HK.Seq(sts, nul)); }
         if |v| val {
             if v.ty != Hir.Void { ret v.ty == Hir.Never && sts.len == 0 ? v : node(v.ty, v.pos, HK.Seq(sts, v)); }
             sts.push(v);
         }
         ret slf.node(Hir.Void, b.pos, HK.Seq(sts, nul));
+    }
+    // Whatever uses the variables of `s` is not wrong because of a mistake there.
+    lost(s: Ast.St) {
+        jmp s.k { .Let(n) => { slf.local(n, Hir.Never); } .Lets(names) => { lop |n| names { slf.local(n.n, Hir.Never); } } _ => {} }
     }
     // Whether this is the outermost level of a line in the REPL.
     entry(): bool => slf.session != nul && slf.cx.inst == nul && slf.cx.deep == 1;
@@ -1482,7 +1618,6 @@ pub stu Checker {
                 ret h;
             }
             .Fin(e) => {
-                // A mistake in it is told here, also when nothing gets to its end.
                 slf.cx.fins.push(FinC { e, slf.cx.locals.len });
                 ret slf.node(Hir.Void, pos, HK.Seq([], nul));
             }
@@ -1491,7 +1626,7 @@ pub stu Checker {
                 if |x| slf.never([h]) { ret x; }
                 let fs = jmp h.ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
                 if fs.len == 0 { slf.fail(init.pos, "`{h.ty.name}` has no parts that could be named one by one"); }
-                if fs.len != names.len { slf.fail(init.pos, "`{h.ty.name}` has {fs.len} parts, but there are {names.len} names for them"); }
+                if fs.len != names.len { slf.fail(init.pos, "`{h.ty.name}` has {many(fs.len, "part")}, but gets {many(names.len, "name")} for them"); }
                 let sts: []HE;
                 let x = slf.keep(h, sts);
                 lop |n, i| names {
@@ -1525,6 +1660,7 @@ pub stu Checker {
                     if slf.wide.has(v.wide) { h = slf.to(h, Hir.Num); v.ty = Hir.Num; }
                 }
                 slf.cx.locals.push(v);
+                slf.saw(pos, Ent.Var(v));
                 ret slf.begin(v, h, pos);
             }
             .Sta(d) => {
@@ -1549,7 +1685,7 @@ pub stu Checker {
         ret slf.node(Hir.Void, pos, HK.Set(v, h));
     }
     is_map(e: Ex): bool => jmp e.k { .Do(b) => b.sts.len == 0 && b.tail == nul, _ => fls };
-    key(): str => slf.cx.inst == nul ? "main{slf.cx.lap}" : "{slf.cx.inst!.key}{slf.cx.lap}";
+    key(): str => slf.cx.inst == nul ? "main {slf.cx.m.id}{slf.cx.lap}" : "{slf.cx.inst!.key}{slf.cx.lap}";
 
     assertion(e: Ex, msg: ?Ex, text: str, pos: int): HE {
         let sts: []HE;
@@ -1599,6 +1735,7 @@ pub stu Checker {
         jmp l.k {
             .Index(x, i) => {
                 let o = slf.expr(x, nul);
+                if |h| slf.never([o]) { ret h; }
                 let ty = o.ty;
                 jmp ty.k {
                     .Map(kt, vt) => {
@@ -1613,10 +1750,11 @@ pub stu Checker {
                             }
                         }
                         let m = slf.hold(o, sts);
-                        let k = slf.to(slf.value(i, kt), kt);
+                        let k = slf.need(i, kt);
+                        if |h| slf.never([m, k]) { ret seq(sts, h); }
                         if bin != Tok.Eof { k = slf.hold(k, sts); }
                         let v = bin == Tok.Eof ? slf.value(r, vt) : slf.binary(bin, slf.node(vt, l.pos, HK.Op(Rt.MapAt, [m, k])), slf.value(r, nul), pos);
-                        if |h| slf.never([m, k, v]) { ret h; }
+                        if |h| slf.never([m, k, v]) { ret seq(sts, h); }
                         sts.push(slf.node(Hir.Void, pos, HK.Op(Rt.MapSet, [m, k, slf.to(v, vt)])));
                         ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
                     }
@@ -1629,7 +1767,7 @@ pub stu Checker {
                         let base = bin == Tok.Eof ? eo : slf.hold(eo, sts);
                         let at = bin == Tok.Eof ? ei : slf.hold(ei, sts);
                         let v = bin == Tok.Eof ? slf.value(r, e.ty) : slf.binary(bin, node(e.ty, e.pos, HK.Index(base, at)), slf.value(r, nul), pos);
-                        if |h| slf.never([base, at, v]) { ret h; }
+                        if |h| slf.never([base, at, v]) { ret seq(sts, h); }
                         sts.push(slf.node(Hir.Void, pos, HK.SetIndex(base, at, slf.to(v, e.ty))));
                         ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
                     }
@@ -1643,11 +1781,12 @@ pub stu Checker {
                 if !isvar {
                     let o = slf.value(x, nul);
                     if |h| slf.never([o]) { ret h; }
+                    slf.saw_value(l.pos, o.ty);
                     let f = slf.field(o, n, l.pos);
                     let ty = jmp o.ty.k { .Stu(s) => { s.mut = tru; s.fields[f].ty } _ => o.ty };
                     if bin != Tok.Eof { o = slf.hold(o, sts); }
                     let v = bin == Tok.Eof ? slf.value(r, ty) : slf.binary(bin, slf.node(ty, l.pos, HK.Field(o, f)), slf.value(r, nul), pos);
-                    if |h| slf.never([o, v]) { ret h; }
+                    if |h| slf.never([o, v]) { ret seq(sts, h); }
                     sts.push(slf.node(Hir.Void, pos, HK.SetField(o, f, slf.to(v, ty))));
                     ret slf.node(Hir.Void, pos, HK.Seq(sts, nul));
                 }
@@ -1656,28 +1795,30 @@ pub stu Checker {
                 if bin != Tok.Eof { slf.fail(pos, "only `=` works on several at once"); }
                 // All of the right side is there before anything changes.
                 let vals: []HE;
+                let all: []Ex;
                 jmp r.k {
                     .Tuple(rs) => {
                         if rs.len != items.len { slf.fail(r.pos, "there are {items.len} places for {rs.len} values"); }
-                        lop |e| rs { vals.push(slf.value(e, nul)); }
+                        all.append(rs);
+                        lop |e| rs { vals.push(bare(e) ? slf.int_node(0, e.pos) : slf.value(e, nul)); }
                     }
                     _ => {
                         let h = slf.value(r, nul);
+                        if |x| slf.never([h]) { ret x; }
                         let fs = jmp h.ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
-                        if h.ty != Hir.Never && fs.len != items.len { slf.fail(r.pos, "`{h.ty.name}` cannot be spread over {items.len} places"); }
+                        if fs.len != items.len { slf.fail(r.pos, "`{h.ty.name}` cannot be spread over {items.len} places"); }
                         let x = slf.keep(h, sts);
-                        lop |f, i| fs { vals.push(node(f.ty, r.pos, HK.Field(x, i))); }
+                        lop |f, i| fs { vals.push(node(f.ty, r.pos, HK.Field(x, i))); all.push(r); }
                     }
                 }
                 if |h| slf.never(vals) { ret h; }
                 let mark = slf.cx.locals.len;
-                let all: []Ex;
                 lop |h, i| vals {
-                    if h.ty == Hir.Nul { slf.fail(r.pos, "assign `nul` on its own"); }
+                    if bare(all[i]) { skp; }
                     let v = slf.local("({slf.id()}", h.ty);
                     v.con_ = tru;
                     sts.push(node(Hir.Void, pos, HK.Let(v, h)));
-                    all.push(Ex { r.pos, ExK.Name(v.n) });
+                    all[i] = Ex { all[i].pos, ExK.Name(v.n) };
                 }
                 lop |x, i| items { sts.push(slf.assign(Tok.Eq, x, all[i], pos)); }
                 slf.cx.locals.cut(mark);
@@ -1695,6 +1836,8 @@ pub stu Checker {
                     ret slf.never([h]) ?? slf.node(Hir.Void, pos, HK.SetField(o, v.at, h));
                 }
                 if v.env != nul { slf.fail(l.pos, "this function has a copy of `{v.n}`, so it cannot change it for the code around it; use a `sta`, or a field of a struct", slf.born(v, "`{v.n}` belongs to the code around it")); }
+                // Its first value was a mistake.
+                if v.ty == Hir.Never { ret dead(); }
                 if v.con_ { slf.fail(l.pos, "`{v.n}` cannot change{v.k != VarKind.Local ? "; declare it with `sta`" : v.pos > 0 ? "; declare it with `let`" : ""}", slf.born(v, "it is a `con`")); }
                 let h = bin == Tok.Eof ? slf.value(r, v.ty) : slf.binary(bin, slf.get(v, slf.at(l.pos)), slf.value(r, nul), pos);
                 if |x| slf.never([h]) { ret x; }
@@ -1714,6 +1857,8 @@ pub stu Checker {
         let h = slf.loop_kind(l, c, sts, pos);
         slf.cx.locals.cut(mark);
         if slf.stopped() { ret dead(); }
+        // What never got anything has no rounds, and no type for the variables.
+        if c.empty { h = slf.node(Hir.Void, pos, HK.Seq([], nul)); }
         if h.ty == Hir.Never { sts.push(h); ret slf.node(Hir.Never, pos, HK.Seq(sts, nul)); }
         ret seq(sts, h);
     }
@@ -1743,6 +1888,7 @@ pub stu Checker {
         };
         let from = slf.value(a, nul);
         if |h| slf.never([from]) { ret h; }
+        c.empty = is_open(from.ty);
         if l.k == Ast.LopK.Range || l.k == Ast.LopK.RangeIncl {
             from = slf.to(from, Hir.Int);
             let to = slf.need(l.b!, Hir.Int);
@@ -1750,7 +1896,7 @@ pub stu Checker {
             let incl = l.k == Ast.LopK.RangeIncl;
             let step = slf.int_node(1, pos);
             if |e| l.by { step = slf.need(e, Hir.Int); }
-            if |h| slf.never([step]) { ret h; }
+            if |h| slf.never([from, to, step]) { ret h; }
             let by = jmp step.k { .Int(v) => v, _ => 0 };
             if by == 0 && is_const(step) { slf.fail(l.by!.pos, "a step of 0 never ends"); }
             if by == 1 && incl { to = slf.binary(Tok.Plus, to, slf.int_node(1, l.b!.pos), l.b!.pos); }
@@ -1836,25 +1982,35 @@ pub stu Checker {
                 if l.v2 == "" && s.lit == nul && slf.method(from.ty, "next") != nul { ret slf.each_next(l, c, slf.keep(from, sts), pos); }
                 if s.lit == nul { ret slf.each_field(l, c, s, from, sts, pos); }
             }
+            .Opt => {
+                if l.v == "" { slf.fail(a.pos, "this may be `nul`; `lop |x| value \{ \}` runs as long as there is one"); }
+                if l.v2 != "" { slf.fail(pos, "a loop over an optional has one variable; its parts are `|(a, b)|`"); }
+                ret slf.each_some(l, c, from, pos);
+            }
             _ => {}
         }
-        slf.fail(a.pos, "`lop` takes a condition, a count, a range, a list, text, a map or a struct, not `{from.ty.name}`");
+        slf.fail(a.pos, "`lop` takes a condition, a count, a range, a list, text, a map, an optional or a struct, not `{from.ty.name}`");
     }
     // `lop |x| it { }` runs until `it.next()` gives `nul`.
     each_next(l: Ast.LopD, c: LoopC, it: HE, pos: int): HE {
         let h = slf.call_method(it, "next", [], nul, it.pos & 0xFFFFFFFF);
         if slf.stopped() { ret dead(); }
-        let ty = jmp h.ty.k { .Opt(t) => t, _ => slf.fail(it.pos & 0xFFFFFFFF, "`next` of `{it.ty.name}` gives `{h.ty.name}`; for a loop it has to give an optional, and `nul` at the end") };
+        if |x| slf.never([h]) { ret x; }
+        if !is_opt(h.ty) { slf.fail(it.pos & 0xFFFFFFFF, "`next` of `{it.ty.name}` gives `{h.ty.name}`; for a loop it has to give an optional, and `nul` at the end"); }
+        ret slf.each_some(l, c, h, pos);
+    }
+    // `lop |x| e { }` works `e` out before each round, until that is `nul`.
+    each_some(l: Ast.LopD, c: LoopC, h: HE, pos: int): HE {
         let x = slf.var("x", h.ty);
         x.con_ = tru;
-        let got = node(h.ty, it.pos, HK.Var(x));
+        let got = node(h.ty, h.pos, HK.Var(x));
         let first = [
-            node(Hir.Void, it.pos, HK.Let(x, h)),
-            node(Hir.Void, it.pos, HK.If(node(Hir.Bool, it.pos, HK.IsNul(got)), node(Hir.Never, it.pos, HK.Out(c.id)), nul)),
+            node(Hir.Void, h.pos, HK.Let(x, slf.peek(h))),
+            node(Hir.Void, h.pos, HK.If(node(Hir.Bool, h.pos, HK.IsNul(got)), node(Hir.Never, h.pos, HK.Out(c.id)), nul)),
         ];
-        let v = slf.local(l.v == "" ? "_" : l.v, ty);
+        let v = slf.local(l.v == "" ? "_" : l.v, slf.inner(h.ty));
         v.con_ = tru;
-        first.push(node(Hir.Void, it.pos, HK.Let(v, node(ty, it.pos, HK.Unwrap(got, fls)))));
+        first.push(node(Hir.Void, h.pos, HK.Let(v, node(v.ty, h.pos, HK.Unwrap(got, fls)))));
         ret slf.node(Hir.Void, pos, HK.Loop(c.id, nul, slf.round(l, c, first), nul));
     }
     // `lop |name, x| value { }` is written out once for each field, since `x`
@@ -1913,7 +2069,7 @@ pub stu Checker {
     value(e: Ex, want: ?Type): HE {
         let h = slf.expr(e, want);
         slf.used(h);
-        if h.ty == Hir.Void { slf.fail(e.pos, "this has no value"); }
+        if h.ty == Hir.Void { slf.fail(e.pos, slf.is_map(e) ? "what this map holds is not known here; write its type down, as in `let m: \{str: int\};`" : "this has no value"); }
         ret h;
     }
 
@@ -1930,23 +2086,27 @@ pub stu Checker {
                 let from = slf.cx.m.src.path;
                 if path == "" { slf.fail(pos, "the path is empty"); }
                 if slf.host && !from.starts("std.") { slf.fail(pos, "a script in a host cannot read files"); }
-                let full = from.has("/") || path.starts("/") ? join(from, path) : join("", path);
+                let full = slf.beside(slf.cx.m, pos, path);
+                if !from.starts("std.") { Lex.files.push(full); }
                 ret slf.node(Hir.Str, pos, HK.Str(o5_read_file(full) ?? slf.fail(pos, "cannot read `{full}`")));
             }
             .Fmt(list) => {
                 let parts: []FmtPart;
                 lop |p| list {
+                    // `"{" + x + "}"` is one text, and ` + x + ` a text in it.
+                    let odd = jmp p.e.k { .Str => p.spec == "" && p.e.pos != pos && slf.cx.m.src.text[p.e.pos] == '"', _ => fls };
+                    if odd { Lex.note(slf.cx.m.src, p.e.pos - 1, Lex.Brace, tru); }
                     let h = slf.value(p.e, nul);
-                    if |x| slf.never([h]) { ret x; }
+                    if |x| slf.never([h]) { ret parts.len == 0 ? x : seq([node(Hir.Str, slf.at(pos), HK.Fmt(parts))], x); }
                     slf.show(h, p.spec == "" ? nul : slf.spec(p.spec, h.ty, p.e.pos), parts);
                 }
                 ret slf.node(Hir.Str, pos, HK.Fmt(parts));
             }
-            .Name(n) => { ret slf.name(slf.lookup(n), n, pos); }
+            .Name(n) => { ret slf.name(slf.saw(pos, slf.lookup(n)), n, pos); }
             .Import => { slf.fail(pos, "give the module a name first: `con Name = @(...);`"); }
             .Fun(d) => { ret slf.fun_value(d, pos); }
             .Dot(x, n) => {
-                jmp slf.entity(x) {
+                jmp slf.saw(pos, slf.entity(x)) {
                     .Mod(m) => { ret slf.name(slf.member(slf.cx.m, m, n, pos), n, pos); }
                     .Ty(t) => {
                         jmp t.k {
@@ -1962,6 +2122,7 @@ pub stu Checker {
                 }
                 let o = slf.expr(x, nul);
                 if |h| slf.never([o]) { ret h; }
+                slf.saw_value(pos, o.ty);
                 if n == "len" {
                     jmp o.ty.k { .Str | .List | .Map | .Array => { ret slf.len(o); } _ => {} }
                 }
@@ -1995,7 +2156,8 @@ pub stu Checker {
                 if b == nul { o = slf.hold(o, sts); }
                 let lo = a == nul ? slf.int_node(0, pos) : slf.need(a!, Hir.Int);
                 let hi = b == nul ? slf.len(o) : slf.need(b!, Hir.Int);
-                if |h| slf.never([o, lo, hi]) { ret h; }
+                if |h| slf.never([o, lo, hi]) { ret seq(sts, h); }
+                lop |e| [lo, hi] { jmp e.k { .Int(v) => { if v < 0 { slf.fail(e.pos & 0xFFFFFFFF, "both ends count from the start; the end without the last {-v} is `x[..x.len - {-v}]`"); } } _ => {} } }
                 ret seq(sts, slf.node(ty, pos, HK.Slice(o, lo, hi)));
             }
             .Bin(op, l, r) => {
@@ -2038,6 +2200,7 @@ pub stu Checker {
                 if |n| slf.never([h]) { ret n; }
                 jmp h.ty.k {
                     .Opt(t) => { ret slf.node(t, pos, HK.Unwrap(slf.peek(h), tru)); }
+                    .Nul => { slf.fail(pos, "this is always `nul`, so there is nothing to unwrap"); }
                     _ => { slf.fail(pos, "`!` unwraps an optional, but `{h.ty.name}` is never `nul`"); }
                 }
             }
@@ -2067,11 +2230,20 @@ pub stu Checker {
                 let want_e: ?Type;
                 if |w| want { want_e = jmp slf.inner(w).k { .List(t) => t, _ => nul }; }
                 let hs: []HE;
-                lop |x| items { hs.push(slf.value(x, want_e)); }
+                // `[Color.Red, .Blue]`: the first one tells which enum it is.
+                lop |x| items { hs.push(slf.value(x, want_e ?? (hs.len > 0 && kind(hs[0].ty) == "enm" ? hs[0].ty : nul))); }
                 if |h| slf.never(hs) { ret h; }
                 let ty = want_e ?? (hs.len == 0 ? Hir.Never : slf.common(hs, "elements"));
                 lop |h, i| hs { hs[i] = slf.to(h, ty); }
                 ret slf.node(slf.list_of(ty), pos, hs.len == 0 ? HK.Empty : HK.List(hs));
+            }
+            .Span(l) => {
+                let of = want == nul ? Hir.Int : jmp slf.inner(want!).k { .List(t) => t == Hir.Num || t == Hir.U8 ? t : Hir.Int, _ => Hir.Int };
+                let mark = slf.cx.locals.len;
+                let v = slf.local(Parse.Fill, slf.list_of(of));
+                let h = slf.loop(l, pos);
+                slf.cx.locals.cut(mark);
+                ret slf.never([h]) ?? slf.node(v.ty, pos, HK.Seq([node(Hir.Void, pos, HK.Let(v, node(v.ty, pos, HK.Empty))), h], node(v.ty, pos, HK.Var(v))));
             }
             .Array(t, items) => { ret slf.array(slf.type(t), items, pos); }
             .Map(keys, vals) => {
@@ -2098,7 +2270,7 @@ pub stu Checker {
                 if slf.cx.in_fin { slf.fail(pos, "a `fin` runs while its block is left, so it cannot `ret`"); }
                 if x == nul {
                     let c = slf.cx;
-                    if c.ret_ != nul && c.ret_! != Hir.Void { slf.fail(pos, "this function returns `{c.ret_!.name}`: `ret` needs a value"); }
+                    if c.ret_ != nul && c.ret_! != Hir.Void { slf.fail(pos, c.ret_! == Hir.Never ? No_end : "this function returns `{c.ret_!.name}`: `ret` needs a value"); }
                     if |i| c.inst { if !c.fixed { c.ret_ = Hir.Void; i.f.ret_ = Hir.Void; i.known = tru; } }
                     ret slf.leaving(slf.node(Hir.Never, pos, HK.Ret(nul)), 0);
                 }
@@ -2160,7 +2332,7 @@ pub stu Checker {
         let sts: []HE;
         lop {
             jmp h.k {
-                .Seq(list, val) => { sts.append(list); h = val ?? slf.fail(pos, "`asy` takes the call of a function, or a block"); }
+                .Seq(list, val) => { if val == nul && h.ty == Hir.Never { ret seq(sts, h); } sts.append(list); h = val ?? slf.fail(pos, "`asy` takes the call of a function, or a block"); }
                 _ => { out; }
             }
         }
@@ -2246,18 +2418,14 @@ pub stu Checker {
                 if n == "slf" { slf.fail(pos, "`slf` only exists in methods"); }
                 // The likeliest reason inside a function.
                 lop |s| slf.cx.m.main.sts {
-                    jmp s.k {
-                        .Let(m) => {
-                            if m == n && slf.cx.inst != nul {
-                                slf.fail(pos, slf.cx.inst!.d.n == "fun" ? "`{n}` has no value yet at this place; a function that calls itself has to be declared: `fun {n}(...)`"
-                                    : "`{n}` is a `let` of the main program, which declared functions cannot see; declare it with `sta`");
-                            }
-                        }
-                        _ => {}
+                    let there = jmp s.k { .Let(m) => m == n, .Lets(names) => names.any(fun(p) => p.n == n), _ => fls };
+                    if there && slf.cx.inst != nul {
+                        slf.fail(pos, slf.cx.inst!.d.main ? "`{n}` has no value yet at this place; a function that calls itself has to be declared: `fun {n}(...)`"
+                            : "`{n}` is a `let` of the main program, which declared functions cannot see; declare it with `sta`");
                     }
                 }
-                if slf.std.has("std.{n.lower()}") { slf.fail(pos, "there is no `{n}`; `con {n} = @(\"std.{n.lower()}\");` at the top of the file brings it in"); }
-                slf.fail(pos, "there is no `{n}`{slf.similar(slf.cx.m, n)}");
+                if slf.std.has("std.{n.lower()}") { slf.absent(n, pos); }
+                slf.fail(pos, "there is no `{n}`{Lex.here(n).map(fun(x) => "; it is `{x}` here") ?? slf.similar(slf.cx.m, n)}");
             }
         }
     }
@@ -2285,7 +2453,7 @@ pub stu Checker {
             _ => node(Hir.Int, o.pos, HK.Len(o)),
         },
     };
-    row_effects(o: HE): []HE => jmp o.k { .Row(x, i) => [i], _ => [o] };
+    row_effects(o: HE): []HE => jmp o.k { .Row(x, i) => [x, i], _ => [o] };
 
     // Something is read from a map. Before anything was put in, that has to
     // wait until the end of the function.
@@ -2311,7 +2479,10 @@ pub stu Checker {
             _ => {}
         }
         let at = slf.need(i, Hir.Int);
-        if |h| slf.never([o, at]) { ret h; }
+        // A row alone is nothing that could be worked out.
+        if at.ty == Hir.Never { let all = slf.row_effects(o); all.push(at); ret slf.never(all)!; }
+        if |h| slf.never([o]) { ret h; }
+        jmp at.k { .Int(v) => { if v < 0 && (o.ty == Hir.Str || family(o.ty) == "list") { slf.fail(i.pos, "an index counts from 0 at the start; the last element is `x.last()`, or `x[x.len - 1]`"); } } _ => {} }
         jmp o.ty.k {
             .Str => { ret slf.node(Hir.Int, pos, HK.Index(o, at)); }
             .List(e) => { ret slf.node(elem_type(e), pos, HK.Index(o, at)); }
@@ -2410,7 +2581,10 @@ pub stu Checker {
     own_op(op: Tok, l: HE, r: HE, pos: int): ?HE {
         let n = own_name(op);
         if n == "" { ret nul; }
-        if |d| slf.own(l.ty, n) {
+        // A tuple is compared part by part, by a method that all of them share.
+        let parts = n == "cmp" && l.ty == r.ty && plain_name(l.ty)[0] == '(';
+        if parts { if |t| slf.unordered(l.ty) { slf.fail(pos, "`{op}` does not work on `{l.ty.name}`: nothing says which `{t.name}` comes first"); } }
+        if |d| slf.own(l.ty, n) ?? (parts ? slf.method(l.ty, n) : nul) {
             let h = slf.apply(d, l, r, pos);
             ret n != "cmp" ? h : slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(h, Hir.Int), slf.int_node(0, pos)));
         }
@@ -2420,6 +2594,16 @@ pub stu Checker {
         let sts: []HE;
         let x = slf.hold(l, sts);
         ret seq(sts, slf.own_op(back, r, x, pos)!);
+    }
+    // What `<` cannot compare: `t` itself, or a part of the tuple `t`.
+    unordered(t: Type): ?Type {
+        if is_numeric(t) || t == Hir.Str || slf.own(t, "cmp") != nul { ret nul; }
+        jmp t.k {
+            .Stu(s) => { if plain_name(t)[0] == '(' { ret s.fields.map_some(fun(f) => slf.unordered(f.ty)).get(0); } }
+            .Enm(d) => { if !d.sum { ret nul; } }
+            _ => {}
+        }
+        ret t;
     }
     // The method that a type itself has, not one that all structs share.
     own(t: Type, n: str): ?FunD {
@@ -2437,12 +2621,16 @@ pub stu Checker {
     binary(op: Tok, l: HE, r: HE, pos: int): HE {
         let a = l.ty;
         let b = r.ty;
+        if a == Hir.Never || b == Hir.Never { ret slf.never([l, r])!; }
         if own_type(a) || own_type(b) { if |h| slf.own_op(op, l, r, pos) { ret h; } }
         jmp op {
             .EqEq | .BangEq => { ret slf.equal(op, l, r, pos); }
             .Lt | .Le | .Gt | .Ge => {
                 if a == Hir.Str && b == Hir.Str || a == Hir.Int && b == Hir.Int { ret slf.node(Hir.Bool, pos, HK.Bin(op, l, r)); }
                 if is_numeric(a) && is_numeric(b) { ret slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num))); }
+                // The variants of an enum have the order of their numbers.
+                let nums = a == b && jmp a.k { .Enm(d) => !d.sum, _ => fls };
+                if nums { ret slf.node(Hir.Bool, pos, HK.Bin(op, node(Hir.Int, l.pos, HK.ToInt(l)), node(Hir.Int, r.pos, HK.ToInt(r)))); }
             }
             .Plus | .Minus | .Star | .Percent => {
                 if a == Hir.Int && b == Hir.Int { ret slf.fold_int(op, l, r, pos); }
@@ -2453,7 +2641,7 @@ pub stu Checker {
                     slf.show(r, nul, parts);
                     ret slf.node(Hir.Str, pos, HK.Fmt(parts));
                 }
-                if op == Tok.Plus && (a == Hir.Str || b == Hir.Str) { slf.fail(pos, "`+` joins two texts, but one side is `{a == Hir.Str ? b.name : a.name}`; write \"\{a\}\{b\}\""); }
+                if op == Tok.Plus && (a == Hir.Str || b == Hir.Str) { slf.fail(pos, "`+` joins two texts, but one side is `{a == Hir.Str ? b.name : a.name}`; write \"\{a\}\{b\}\"{(a == Hir.Int || b == Hir.Int) ? ", or `c.char()` for the character `c`" : ""}"); }
             }
             .Slash => {
                 if is_numeric(a) && is_numeric(b) { ret slf.fold_num(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num), pos); }
@@ -2470,8 +2658,8 @@ pub stu Checker {
         }
         let bad = is_opt(a) ? a : is_opt(b) ? b : Hir.Void;
         if bad != Hir.Void { slf.fail(pos, "one side of `{op}` is `{bad.name}`, which may be `nul`: add `?? fallback`, or `!` if it never is"); }
-        let mine = own_name(op) == "" ? Hir.Void : own_type(a) ? a : own_type(b) ? b : Hir.Void;
-        let more = mine == Hir.Void ? "" : slf.own(mine, own_name(op)) != nul ? "; the `{mine.name}` has to be on the left" : "; a method `{own_name(op)}` of `{mine.name}` can say what it does";
+        let mine = own_name(op) == "" ? Hir.Void : own_type(a) && !is_tuple(a) ? a : own_type(b) && !is_tuple(b) ? b : Hir.Void;
+        let more = mine == Hir.Void ? (op == Tok.Plus && family(a) == "list" && a == b ? "; `a.append(b)` puts all of `b` at the end of `a`" : "") : slf.own(mine, own_name(op)) != nul ? "; the `{mine.name}` has to be on the left" : "; a method `{own_name(op)}` of `{mine.name}` can say what it does";
         slf.fail(pos, "`{op}` does not work on `{a.name}` and `{b.name}`{more}");
     }
 
@@ -2486,7 +2674,7 @@ pub stu Checker {
         }
         if a == Hir.Nul || b == Hir.Nul {
             let x = a == Hir.Nul ? r : l;
-            if !is_opt(x.ty) { slf.fail(pos, "`{x.ty.name}` is never `nul`"); }
+            if !is_opt(x.ty) { slf.fail(pos, a == b ? "both sides are `nul`" : "`{x.ty.name}` is never `nul`"); }
             ret slf.not(slf.node(Hir.Bool, pos, HK.IsNul(slf.peek(x))), yes);
         }
         if is_numeric(a) && is_numeric(b) && a != b { ret slf.node(Hir.Bool, pos, HK.Bin(op, slf.to(l, Hir.Num), slf.to(r, Hir.Num))); }
@@ -2540,7 +2728,8 @@ pub stu Checker {
                     let x = l;
                     if c < 0 { c = slf.plain_variant(l); x = r; }
                     if c < 0 {
-                        if |d| slf.own(a, "same") { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
+                        let same = slf.own(a, "same") ?? (slf.cx.m == slf.core! ? same_fun(d) : nul);
+                        if |d| same { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
                         slf.fail(pos, "`{a.name}` carries fields; look inside with `jmp`, or compare with `a.same(b)`");
                     }
                     ret slf.node(Hir.Bool, pos, HK.Bin(op, node(Hir.Int, x.pos, HK.Tag(x)), slf.int_node(c, pos)));
@@ -2627,10 +2816,11 @@ pub stu Checker {
                 ret Span { lo, hi };
             }
             .Variant(tn, n, binds) => {
+                if tn == "" { slf.saw(p.pos, Ent.Ty(ty)); }
                 jmp ty.k {
                     .Enm(d) => {
                         if tn != "" {
-                            jmp slf.lookup(tn) {
+                            jmp slf.saw(p.pos, slf.lookup(tn)) {
                                 .Ty(t) => { if t != ty { slf.fail(p.pos, "the value is `{ty.name}`, not `{t.name}`"); } }
                                 _ => { slf.fail(p.pos, "`{tn}` is not a type"); }
                             }
@@ -2679,6 +2869,8 @@ pub stu Checker {
             .Opt => slf.fail(e.pos, "this may be `nul`; unwrap it with `if |x| value \{ jmp x ... \}`"),
             _ => slf.fail(e.pos, "`jmp` works on numbers, text, bools and enums, not on `{ty.name}`"),
         };
+        // Each arm sits inside of the one before it.
+        if chain && arms.len > 10000 { slf.fail(arms[10000].pos, "this `jmp` has far too many arms; a map finds them faster"); }
         let bodies: []HE;
         let tests: []HE;
         let vals: [][]Span;
@@ -2701,7 +2893,7 @@ pub stu Checker {
                     let r = slf.span(p, ty);
                     // What earlier patterns left of it.
                     let left = [r];
-                    lop |o| taken { left = without(left, o); }
+                    lop |o| taken { if o.lo <= r.hi && o.hi >= r.lo { left = without(left, o); } }
                     if left.len == 0 { slf.fail(p.pos, "an earlier arm already takes this"); }
                     taken.push(r);
                     spans.append(left);
@@ -2775,7 +2967,7 @@ pub stu Checker {
                 let d = jmp x.ty.k { .Enm(d) => d, _ => slf.fail(p.pos, "`{x.ty.name}` has no variants") };
                 let fields = d.sum ? d.vars[v].fields : [];
                 if a.pats.len > 1 { slf.fail(p.pos, "an arm with several patterns cannot name fields"); }
-                if binds.len > fields.len { slf.fail(p.pos, "`{n}` has {fields.len} fields, not {binds.len}"); }
+                if binds.len > fields.len { slf.fail(p.pos, "`{n}` has {many(fields.len, "field")}, not {binds.len}"); }
                 lop |b, i| binds {
                     if b == "_" { skp; }
                     let f = slf.local(b, fields[i].ty);
@@ -2814,7 +3006,7 @@ pub stu Checker {
     wanted(want: ?Type, n: str, pos: int): Type {
         if |w| want {
             let t = slf.inner(w);
-            jmp t.k { .Enm => { ret t; } _ => {} }
+            jmp t.k { .Enm => { slf.saw(pos, Ent.Ty(t)); ret t; } _ => {} }
         }
         slf.fail(pos, "which enum `.{n}` belongs to is not clear here; write `Name.{n}`");
     }
@@ -2829,7 +3021,7 @@ pub stu Checker {
         if args.len != v.fields.len {
             let names: []str;
             lop |f| v.fields { names.push("{f.n}: {f.ty.name}"); }
-            slf.fail(pos, "`{t.name}.{n}` has {v.fields.len} fields ({names.join(", ")}), but gets {args.len}");
+            slf.fail(pos, "`{t.name}.{n}` has {many(v.fields.len, "field")}{names.len == 0 ? "" : " ({names.join(", ")})"}, but gets {args.len}");
         }
         let hs: []HE;
         lop |a, k| args { hs.push(slf.need(a, v.fields[k].ty)); }
@@ -2870,7 +3062,7 @@ pub stu Checker {
                     let tys: []?TyEx;
                     lop |n, k| names {
                         let f = n == "" && k < d.fields.len ? d.fields[k..k + 1] : d.fields.keep(fun(f) => f.n == n);
-                        if f.len == 0 { slf.fail(vals[k].pos, n == "" ? "`{d.n}` has only {d.fields.len} fields" : "`{d.n}` has no field `{n}`"); }
+                        if f.len == 0 { slf.fail(vals[k].pos, n == "" ? "`{d.n}` has only {many(d.fields.len, "field")}" : "`{d.n}` has no field `{n}`"); }
                         tys.push(f[0].ty);
                     }
                     let hs = slf.solve(o, tys, vals, nul, nul, d.n, pos);
@@ -2886,6 +3078,11 @@ pub stu Checker {
         let hs: []HE;
         let place: []int;
         lop |e, k| vals {
+            if k > 0 && names[k] == "" && names[k - 1] != "" {
+                // What other languages call a shorthand.
+                let short = jmp e.k { .Name(n) => s.fields.any(fun(f) => f.n == n) ? ": `{n}: {n}`" : "", _ => "" };
+                slf.fail(e.pos, "after a field with its name, each one needs its name{short}");
+            }
             let f = k;
             if names[k] != "" {
                 f = -1;
@@ -2896,7 +3093,7 @@ pub stu Checker {
                     slf.fail(e.pos, "`{s.n}` has no field `{names[k]}`{near == "" ? fields_of(s) : near}");
                 }
             }
-            if f >= s.fields.len { slf.fail(e.pos, "`{s.n}` has only {s.fields.len} fields"); }
+            if f >= s.fields.len { slf.fail(e.pos, "`{s.n}` has only {many(s.fields.len, "field")}"); }
             lop |p| place { if p == f { slf.fail(e.pos, "`{s.fields[f].n}` is given twice"); } }
             place.push(f);
             hs.push(made == nul ? slf.need(e, s.fields[f].ty) : slf.to(made![k], s.fields[f].ty));
@@ -2917,6 +3114,7 @@ pub stu Checker {
         let total = 1;
         let inner = ty;
         lop { jmp inner.k { .Array(n, e) => { total *= n; inner = e; } _ => { out; } } }
+        if inner == ty { slf.fail(pos, "`{ty.name}` is not an array; a list is written as `[1, 2]`"); }
         if items.len == 0 { ret slf.zero(ty, pos); }
         if items.len > total { slf.fail(items[total].pos, "`{ty.name}` holds {total} elements, not {items.len}"); }
         if items.len < total && items.len > 1 { slf.fail(pos, "`{ty.name}` holds {total} elements, not {items.len}; give all of them, or one for every place"); }
@@ -2954,13 +3152,13 @@ pub stu Checker {
         jmp f.k {
             .Variant(n) => { ret slf.variant(slf.wanted(want, n, pos), n, args, pos); }
             .Name(n) => {
-                let e = slf.lookup(n);
+                let e = slf.saw(f.pos, slf.lookup(n));
                 let missing = jmp e { .None => tru, _ => fls };
                 if missing && args.len == 1 && (n == "int" || n == "num" || n == "str" || n == "panic") { ret slf.convert(n, args[0], pos); }
                 ret slf.call_ent(e, n, args, want, pos);
             }
             .Dot(x, n) => {
-                let e = slf.entity(x);
+                let e = slf.saw(f.pos, slf.entity(x));
                 jmp e {
                     .Mod(m) => { ret slf.call_ent(slf.member(slf.cx.m, m, n, f.pos), n, args, want, pos); }
                     .Ty(t) => {
@@ -2985,6 +3183,7 @@ pub stu Checker {
                     _ => {}
                 }
                 let o = slf.value(x, nul);
+                slf.saw_value(f.pos, o.ty);
                 ret slf.never([o]) ?? slf.call_method(o, n, args, want, f.pos);
             }
             // `first[int](list)`: the types are written down.
@@ -2992,7 +3191,7 @@ pub stu Checker {
                 jmp slf.entity(x) {
                     .Fun(d) => {
                         let types = jmp i.k { .List(list) => list, _ => [i] };
-                        if types.len != d.types.len { slf.fail(i.pos, "`{d.n}` takes {d.types.len} type{d.types.len == 1 ? "" : "s"} in brackets, but gets {types.len}"); }
+                        if types.len != d.types.len { slf.fail(i.pos, "`{d.n}` takes {many(d.types.len, "type")} in brackets, but gets {types.len}"); }
                         let o = Open { m: d.m, names: [] };
                         lop |n, k| d.types { o.to[n] = slf.type_or_u8(as_type(slf.cx.m, types[k])); }
                         ret slf.call_open(d, nul, o, args, nul, pos);
@@ -3037,7 +3236,7 @@ pub stu Checker {
             .Item(d) => { ret slf.call(d, nul, nul, args, want, pos); }
             .Stu(s) => { if |d| s.lit { ret slf.call(d, f, f.ty, args, want, pos); } }
             .Fun(ps, r) => {
-                if args.len != ps.len { slf.fail(pos, "`{f.ty.name}` gets {args.len} arguments"); }
+                if args.len != ps.len { slf.fail(pos, "`{f.ty.name}` takes {many(ps.len, "argument")}, but gets {args.len}"); }
                 let hs: []HE;
                 hs.push(f);
                 lop |a, i| args { hs.push(slf.need(a, ps[i])); }
@@ -3049,7 +3248,7 @@ pub stu Checker {
         slf.fail(pos, "`{f.ty.name}` is not a function");
     }
     arity(n: str, args: []Ex, want: int, pos: int) {
-        if args.len != want { slf.fail(pos, "`{n}` takes {want} argument{want == 1 ? "" : "s"}, but gets {args.len}"); }
+        if args.len != want { slf.fail(pos, "`{n}` takes {many(want, "argument")}, but gets {args.len}"); }
     }
 
     call_method(o: HE, n: str, args: []Ex, want: ?Type, pos: int): HE {
@@ -3064,8 +3263,9 @@ pub stu Checker {
                     slf.learn(v, slf.map_of(k.ty, h.ty));
                     ret dead();
                 }
-                if family(ty) == "map" && n == "merge" { slf.learn(v, h.ty); ret dead(); }
-                if family(ty) == "list" && (n == "insert" || n == "push" || n == "resize" || n == "append") {
+                if family(ty) == "map" && n == "merge" && !is_open(h.ty) { slf.learn(v, h.ty); ret dead(); }
+                // Another empty list tells nothing new.
+                if family(ty) == "list" && (n == "insert" || n == "push" || n == "resize" || n == "append" && !is_open(h.ty)) {
                     if h.ty == Hir.Nul { slf.fail(pos, "`nul` alone does not tell a type; write one at the `let`"); }
                     slf.learn(v, n == "append" ? (h.ty == Hir.Str ? slf.list_of(Hir.U8) : h.ty) : slf.list_of(h.ty));
                     ret dead();
@@ -3078,7 +3278,7 @@ pub stu Checker {
                     "push" => {
                         slf.arity(n, args, 1, pos);
                         let h = slf.need(args[0], e);
-                        ret slf.never([h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Push, [o, h]));
+                        ret slf.never([o, h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Push, [o, h]));
                     }
                     "pop" => { slf.arity(n, args, 0, pos); ret slf.node(elem_type(e), pos, HK.Op(Rt.Pop, [o])); }
                     "clear" => { slf.arity(n, args, 0, pos); ret slf.node(Hir.Void, pos, HK.Op(Rt.Clear, [o])); }
@@ -3086,12 +3286,12 @@ pub stu Checker {
                         slf.arity(n, args, 2, pos);
                         let size = slf.need(args[0], Hir.Int);
                         let h = slf.need(args[1], e);
-                        ret slf.never([size, h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Resize, [o, size, h]));
+                        ret slf.never([o, size, h]) ?? slf.node(Hir.Void, pos, HK.Op(Rt.Resize, [o, size, h]));
                     }
                     "append" => {
                         slf.arity(n, args, 1, pos);
                         let h = slf.value(args[0], ty);
-                        if |x| slf.never([h]) { ret x; }
+                        if |x| slf.never([o, h]) { ret x; }
                         if !(e == Hir.U8 && h.ty == Hir.Str) { h = slf.to(h, ty); }
                         ret slf.node(Hir.Void, pos, HK.Op(Rt.Append, [o, h]));
                     }
@@ -3105,10 +3305,10 @@ pub stu Checker {
                     slf.arity(n, args, 1, pos);
                     if !slf.known(o, pos) {
                         let h = slf.value(args[0], nul);
-                        ret slf.never([h]) ?? slf.node(op == Rt.MapGet ? slf.unsure() : Hir.Bool, pos, HK.Op(op, [o, h]));
+                        ret slf.never([o, h]) ?? slf.node(op == Rt.MapGet ? slf.unsure() : Hir.Bool, pos, HK.Op(op, [o, h]));
                     }
                     let h = slf.need(args[0], k);
-                    ret slf.never([h]) ?? slf.node(op == Rt.MapGet ? slf.opt_of(v) : Hir.Bool, pos, HK.Op(op, [o, h]));
+                    ret slf.never([o, h]) ?? slf.node(op == Rt.MapGet ? slf.opt_of(v) : Hir.Bool, pos, HK.Op(op, [o, h]));
                 }
             }
             .Str => { if n == "bytes" { slf.arity(n, args, 0, pos); ret slf.node(slf.list_of(Hir.U8), pos, HK.Op(Rt.StrToBytes, [o])); } }
@@ -3274,7 +3474,7 @@ pub stu Checker {
             lop i < s.len && Lex.is_digit(s[i]) { r.prec = r.prec * 10 + s[i] - '0'; i += 1; }
         }
         if i < s.len && s[i] == 'x' { r.hex = tru; i += 1; }
-        if i < s.len || r.width > 1000 || r.prec > 100 { slf.fail(pos, "`:{s}` is no format; examples are `:5`, `:<5`, `:05`, `:.2` and `:x`"); }
+        if i < s.len || r.width > 1000 || r.prec > 100 { slf.fail(pos, "`:{s}` is no format; examples are `:5`, `:<5`, `:05`, `:.2` and `:x`{s.ends("b") || s.ends("o") ? "; other bases have `n.in(2)`" : ""}"); }
         if r.prec >= 0 && !is_numeric(ty) { slf.fail(pos, "`:{s}` sets decimals, but this is `{ty.name}`"); }
         if r.zero && !is_numeric(ty) { slf.fail(pos, "`:{s}` fills with zeros, but this is `{ty.name}`"); }
         if r.hex && ty != Hir.Int { slf.fail(pos, "`x` is for `int`, but this is `{ty.name}`"); }
@@ -3289,6 +3489,8 @@ pub stu Checker {
         slf.globals = {};
         slf.codes = {};
         slf.boxes = {};
+        slf.values = [];
+        slf.later = [];
         if |s| slf.session { s.fresh = {}; lop |k, g| s.globals { slf.globals[k] = g; } }
         slf.cx = Ctx { m: m };
         let main = Fn { id: slf.id(), n: "main", ret_: Hir.Void };
@@ -3312,7 +3514,6 @@ pub stu Checker {
                 p.fns.push(f);
             }
         }
-        slf.c_files(m, p.cs, {});
         // Functions nobody calls are checked too, unless they are generic.
         i = start;
         lop i < slf.list.len {
@@ -3320,6 +3521,15 @@ pub stu Checker {
             if !x.src.path.starts("std.") { lop |d| x.funs { slf.try_(Part { d: d }, x); } }
             i += 1;
         }
+        // Each of these may bring more of both.
+        i = 0;
+        lop !slf.again && (slf.later.len > 0 || i < slf.values.len) {
+            if slf.later.len > 0 { slf.work_out(slf.later.pop()); skp; }
+            slf.try_(slf.values[i], slf.values[i].d!.m);
+            i += 1;
+        }
+        // Without one of these there is nothing more to tell, so they come last.
+        slf.c_files(m, p.cs, {});
     }
     // Those of imported modules come first: C reads from top to bottom.
     c_files(m: Module, to: []str, seen: {int: bool}) {
@@ -3357,7 +3567,7 @@ pub stu Checker {
         let d = p.d!;
         if d.types.len > 0 { ret; }
         lop |q| d.ps { if q.ty == nul { ret; } }
-        let recv: ?Type;
+        let recv = p.t;
         if d.recv != "" {
             recv = jmp slf.decl(m, d.recv) {
                 .Ty(t) => t,
@@ -3370,12 +3580,14 @@ pub stu Checker {
             };
         }
         let f = slf.inst(d, recv, [], []).f;
+        lop |q| d.ps { if q.init != nul && !slf.stopped() { slf.need(q.init!, slf.type_in(m, recv, q.ty!)); } }
         // What a host can call.
         if m == slf.list[1] && d.pub_ && !d.ext_ && recv == nul { slf.prog().exports.push(f); }
     }
     unused(m: Module) {
         lop |n, d| m.decls {
-            if m.used.has(n) || n[0] == '_' { skp; }
+            // Tests are not always looked at.
+            if m.used.has(n) || n[0] == '_' || m.tests.any(fun(t) => m.src.text[t.body.pos..t.body.end].has(n)) { skp; }
             jmp d {
                 .Fun(x) => { if !x.pub_ && !x.ext_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
                 .Stu(x) => { if !x.pub_ { Lex.note(m.src, x.pos, "`{n}` is never used", tru); } }
@@ -3400,7 +3612,8 @@ pub stu Checker {
         let p = slf.prog();
         lop |x| slf.list {
             p.srcs.push(x.src);
-            if !x.src.path.starts("std.") { slf.unused(x); }
+            // Nobody here can do anything about a package.
+            if !x.src.path.starts("std.") && x.home == "" { slf.unused(x); }
         }
         p.session = slf.session != nul;
         Reach.run(p);
@@ -3425,6 +3638,14 @@ fun start(c: Checker, path: str, text: str, tests: bool): ?Hir.Program {
     ret j.p;
 }
 
+// The same for the language server; `c` knows more afterwards.
+pub fun looker(l: Look, std: {str: str}): Checker => Checker { std: std, look: l };
+pub fun look(c: Checker, path: str, text: str) {
+    start(c, path, text, tru);
+    // The others may only be there because something was left out.
+    if c.look!.broken.len > 0 { Lex.diags = c.look!.broken; }
+}
+
 // ---- The REPL ----
 
 pub fun session(std: {str: str}): Checker => Checker { std: std, session: Session {} };
@@ -3438,7 +3659,7 @@ pub fun enter(c: Checker, text: str): ?Hir.Program {
     let list = Lex.diags.keep(fun(d) => !d.warn);
     if list.len == 0 {
         lop |n, v| c.session!.fresh {
-            if is_open(v.ty) { Lex.note(c.session!.m!.src, 0, "`{n}` needs a type here, as in `let {n}: []int;`", fls); }
+            if is_open(v.ty) { Lex.note(c.session!.m!.src, 0, "`{n}` needs a type here, as in `let {n}: {family(v.ty) == "map" ? "\{str: int\}" : "[]int"};`", fls); }
         }
         list = Lex.diags.keep(fun(d) => !d.warn);
     }
@@ -3457,8 +3678,9 @@ pub fun keep(c: Checker) {
     s.decls = s.m!.decls;
     s.globals = c.globals;
     s.vars = s.vars.keep(fun(v) => v.n != "");
+    // From now on the types are settled.
+    lop |k, g| s.globals { g.v.wide = ""; }
     lop |n, v| s.fresh {
-        // From now on the type is settled.
         v.wide = "";
         s.vars.push(v);
     }

@@ -1,0 +1,180 @@
+// `o5s test --cover`: which lines the tests get to. Before code is made of a
+// program, everything that begins to run on its own (a statement, the arm of a
+// `jmp`, the side of an `if`) gets a note in front that it was reached.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Txt = @("std.txt");
+con Diag = @("diag.o5s");
+con Exec = @("exec.o5s");
+con Hir = @("hir.o5s");
+con Lex = @("lex.o5s");
+con Opt = @("opt.o5s");
+con Parse = @("parse.o5s");
+con Ui = @("ui.o5s");
+con HE = Hir.HE;
+con HK = Hir.HK;
+
+stu Marker {
+    p: Hir.Program,
+    hit: Hir.Fn = Hir.Fn { n: Hir.Hit, ext_: tru, ret_: Hir.Void },
+    // The number of each line, by file << 32 | line.
+    lines: {int: int},
+
+    own(pos: int): bool => Hir.file_of(pos) < slf.p.srcs.len && !slf.p.srcs[pos >> 32].path.starts("std.");
+    // Whether a line begins to run with `h`. Behind an `el`, an `if` may only stand
+    // for the next arm of a `jmp`: then nothing but its comparison has run.
+    counts(h: HE, other: bool): bool => slf.own(h.pos) && jmp h.k {
+        .Seq => fls,
+        .If => !other || ["if", "asr", "?"].any(fun(s) => slf.text(h.pos, s.len) == s),
+        _ => tru,
+    };
+    text(pos: int, n: int): str {
+        let all = slf.p.srcs[pos >> 32].text;
+        let at = (pos & 0xFFFFFFFF).min(all.len);
+        ret all[at..(at + n).min(all.len)];
+    }
+    // Puts `h` behind its note.
+    note(h: HE, to: []HE, other: bool = fls) {
+        if !slf.counts(h, other) { ret; }
+        let at = first(h);
+        let key = at >> 32 << 32 | slf.p.srcs[at >> 32].line(at & 0xFFFFFFFF);
+        let n = slf.lines.get_or_set(key, slf.lines.len);
+        to.push(HE { Hir.Void, h.pos, HK.Call(slf.hit, [HE { Hir.Int, h.pos, HK.Int(n) }]) });
+    }
+    branch(h: HE, other: bool = fls): HE {
+        let list: []HE;
+        slf.note(h, list, other);
+        let to = slf.go(h);
+        if list.len == 0 { ret to; }
+        if h.ty != Hir.Void && h.ty != Hir.Never { ret HE { h.ty, h.pos, HK.Seq(list, to) }; }
+        list.push(to);
+        ret HE { h.ty, h.pos, HK.Seq(list, nul) };
+    }
+    go(h: HE): HE {
+        jmp h.k {
+            .Seq(sts, val) => {
+                let list: []HE;
+                lop |s| sts { slf.note(s, list); list.push(slf.go(s)); }
+                if |v| val { slf.note(v, list); }
+                ret HE { h.ty, h.pos, HK.Seq(list, val == nul ? nul : slf.go(val!)) };
+            }
+            .If(c, a, b) => { ret HE { h.ty, h.pos, HK.If(slf.go(c), slf.branch(a), b == nul ? nul : slf.branch(b!, tru)) }; }
+            .Loop(id, c, body, step) => { ret HE { h.ty, h.pos, HK.Loop(id, c == nul ? nul : slf.go(c!), slf.branch(body), step) }; }
+            .Mem(body, roots) => { ret HE { h.ty, h.pos, HK.Mem(slf.branch(body), roots) }; }
+            .Switch(e, arms, other) => {
+                let list = arms.map(fun(a) => Hir.SwArm { a.vals, slf.branch(a.body) });
+                ret HE { h.ty, h.pos, HK.Switch(slf.go(e), list, other == nul ? nul : slf.branch(other!)) };
+            }
+            _ => {}
+        }
+        let ks: []HE;
+        lop |k| Hir.kids(h) { ks.push(slf.go(k)); }
+        ret ks.len == 0 ? h : Opt.rebuild(h, ks);
+    }
+}
+// Where `h` starts: `a.b(c)` has the place of its last part.
+fun first(h: HE): int {
+    let list = jmp h.k { .Seq | .Loop | .Mem => [], .If(c, a, b) => [c], .Switch(e, arms, other) => [e], _ => Hir.kids(h) };
+    let at = h.pos;
+    lop |k| list {
+        let x = first(k);
+        if x < at && x >> 32 == at >> 32 { at = x; }
+    }
+    ret at;
+}
+// Changes the program, and gives the lines by their number: file << 32 | line.
+pub fun mark(p: Hir.Program): []int {
+    let m = Marker { p: p };
+    p.main.body = m.branch(p.main.body!);
+    // The tests themselves stay as they are: all of their lines run.
+    lop |f| p.fns { if !f.ext_ && m.own(f.pos) && f.pos > 0 { f.body = m.branch(f.body!); } }
+    ret m.lines.keys();
+}
+
+stu File { src: Lex.Source, ran: {int: bool} }
+pub stu Seen {
+    files: {str: File},
+
+    // What the tests of one program got to. `lines`: from `mark`.
+    add(l: Exec.Loaded, lines: []int) {
+        lop |src, id| l.p.srcs {
+            if src.path.starts("std.") { skp; }
+            let f = slf.files.get_or_set(Fs.full(src.path) ?? src.path, File { src: src });
+            let m = Parse.parse(src);
+            lop |key, i| lines {
+                let n = key & 0xFFFFFFFF;
+                if key >> 32 != id || m.tests.any(fun(t) => src.line(t.pos) <= n && n <= src.line(t.body.end)) { skp; }
+                let hit = l.im.hits.get(i) ?? -1;
+                f.ran[n] = hit >= 0 && Exec.byte(l, l.im.code.len + hit) > 0 || (f.ran.get(n) ?? fls);
+            }
+            // There is no code of generic functions that nobody calls.
+            let toks = Lex.scan(src);
+            lop |d| m.funs {
+                if d.ext_ || l.p.fns.any(fun(x) => x.pos == id << 32 | d.pos) { skp; }
+                let b = d.body ?? { f.ran.get_or_set(src.line(d.pos), fls); skp; };
+                lop |t, i| toks {
+                    let starts = t.pos > b.pos && t.pos < b.end && jmp toks[i - 1].k { .LBrace | .RBrace | .Semi | .Arrow => tru, _ => fls };
+                    if starts && jmp t.k { .RBrace | .El | .Lf | .Comma | .Semi => fls, _ => tru } { f.ran.get_or_set(src.line(t.pos), fls); }
+                }
+            }
+        }
+    }
+    // `only`: the one file that was asked for, whose lines are shown too, or "".
+    show(only: str) {
+        let list = slf.files.vals().keep(fun(f) => f.ran.len > 0);
+        list.sort_on(fun(f) => f.src.path);
+        if list.len == 0 { ret; }
+        let all = 0;
+        let good = 0;
+        let w = list.map(fun(f) => Ui.width(f.src.path)).max();
+        Io.err(Ui.rich ? "  {Ui.shine("◆ coverage")}\n" : "coverage:");
+        lop |f| list {
+            let n = f.ran.vals().count(fun(x) => x);
+            all += f.ran.len;
+            good += n;
+            row(f.src.path, w, n, f.ran.len, f.gaps());
+        }
+        if list.len > 1 { row("all", w, good, all, []); }
+        Io.err("");
+        lop |f| list { if f.src.path == only && f.gaps().len > 0 { f.source(); } }
+    }
+}
+fun row(name: str, w: int, n: int, all: int, gaps: [](int, int)) {
+    let part = n / all;
+    // Everything or not: 99.9% is not 100%.
+    let text = "{int(part * 100)}%".pad_start(4);
+    let head = "  {Ui.pad(name, w)}  {Ui.rich ? "{Ui.meter(part, 16, Ui.Good)}  " : ""}{part == 1 ? Ui.green(text) : part < 0.5 ? Ui.red(text) : Ui.yellow(text)}  {Ui.dim("{n} of {all}".pad_start(12))}";
+    let left = gaps.map(fun((a, b)) => a == b ? "{a}" : "{a}-{b}").join(", ");
+    if left == "" { Io.err(head); ret; }
+    if !Ui.rich { Io.err("{head}  not {left}"); ret; }
+    let at = Ui.width(head) + 2;
+    Io.err("{head}  {Txt.wrap(left, (Ui.cols() - at).max(20)).replace("\n", "\n{" ".times(at)}")}");
+}
+// The lines that never ran, from the first to the last one of each stretch.
+fun File.gaps(): [](int, int) {
+    let to: [](int, int);
+    let open = fls;
+    lop |n| slf.ran.keys().sorted() {
+        if slf.ran[n] { open = fls; skp; }
+        if open { to.push((to.pop().0, n)); } el { to.push((n, n)); }
+        open = tru;
+    }
+    ret to;
+}
+fun File.source() {
+    let left = 60;
+    let gaps = slf.gaps();
+    let w = "{gaps.last().1}".len.max(3);
+    let rail = Ui.faint("│");
+    Io.err("  {Ui.blue(slf.src.path)} {Ui.dim("never runs")}\n");
+    lop |g, i| gaps {
+        if i > 0 { Io.err("  {" ".times(w)} {Ui.faint("┆")}"); }
+        lop |n| g.0..=g.1 {
+            if left == 0 { Io.err("  {" ".times(w)} {Ui.faint("┆")} {Ui.dim("and more")}\n"); ret; }
+            left -= 1;
+            let text = slf.src.text[slf.src.start(n)..slf.src.stop(n)].replace("\t", "    ").trim_end();
+            Io.err("  {Ui.dim("{n}".pad_start(w))} {rail} {Ui.rich ? Diag.highlight(Txt.short(text, Ui.cols() - w - 6)) : text}".trim_end());
+        }
+    }
+    Io.err("");
+}

@@ -15,4 +15,6 @@ static i64 o5_try(O5 *c, void *f, void *x, void *y, void *z) {
 #define try_part o5_try
 #define try_check o5_try
 #define try_format o5_try
+#define try_doc o5_try
+#define try_scan o5_try
 static void *o5_message(O5 *c) { return o5_str(c, c->msg ? c->msg : "", c->msg ? strlen(c->msg) : 0); }

@@ -24,131 +24,103 @@ internal static unsafe class NativeO5Script {
     // O5Script.dll are one file on a case-insensitive disk.
     private const string LibName = "libo5script";
     private const uint AbiVersion = 4;
-    private static readonly bool Available;
 
-    public static bool IsAvailable => Available;
+    /// <summary>Why the library cannot be used, or null when it can.</summary>
+    public static string? Problem { get; }
 
     static NativeO5Script() {
-#if NETCOREAPP || NET5_0_OR_GREATER || NET6_0_OR_GREATER
+        var notes = new List<string>();
         try {
-            NativeLibrary.SetDllImportResolver(typeof(NativeO5Script).Assembly, (name, asm, path) => {
-                if (name == LibName) {
-                    foreach (string candidate in CandidatePaths()) {
-                        if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var handle)) {
-                            return handle;
-                        }
-                    }
-                }
-                return IntPtr.Zero;
-            });
-        } catch {
-        }
+#if NETCOREAPP
+            NativeLibrary.SetDllImportResolver(typeof(NativeO5Script).Assembly, (name, _, _) => name == LibName ? Load(notes) : IntPtr.Zero);
+#else
+            foreach (string path in CandidatePaths()) if (File.Exists(path) && Preload(path, notes)) break;
 #endif
-        Available = TryLoad() && HasExpectedAbi();
+        } catch (Exception e) {
+            notes.Add(e.Message);
+        }
+        string? problem = Probe();
+        if (problem == null) return;
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64) notes.Add($"it needs an x86-64 process, and this one is {RuntimeInformation.ProcessArchitecture}");
+        if (notes.Count == 0) notes.Add("looked for " + string.Join(", ", CandidatePaths()));
+        Problem = problem + ": " + string.Join("; ", notes);
     }
 
-    // A preloaded file proves nothing on Mono, which resolves DllImport by name,
-    // and an old binary lacks newer exports. Probe a real call instead.
-    private static bool HasExpectedAbi() {
+    // A file that was found proves nothing: Mono looks for it once more by its
+    // name, and an old one lacks newer functions.
+    private static string? Probe() {
         try {
-            return o5s_abi() == AbiVersion;
+            uint version = o5s_abi();
+            return version == AbiVersion ? null : $"The native library libo5script has version {version}, but this O5Script.dll needs {AbiVersion}";
         } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException) {
-            return false;
+            return "The native library libo5script cannot be loaded";
         }
     }
 
-    private static bool TryLoad() {
-        try {
-            foreach (string path in CandidatePaths()) {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
-                if (Preload(path)) return true;
+#if NETCOREAPP
+    // The first that works. Without one the runtime looks in its own places,
+    // which is where files from a package are.
+    private static IntPtr Load(List<string> notes) {
+        foreach (string path in CandidatePaths()) {
+            if (!File.Exists(path)) continue;
+            try {
+                IntPtr handle = NativeLibrary.Load(path);
+                uint version = NativeLibrary.TryGetExport(handle, nameof(o5s_abi), out IntPtr abi) ? ((delegate* unmanaged[Cdecl]<uint>)abi)() : 0;
+                if (version == AbiVersion) return handle;
+                notes.Add($"{path} has version {version} and not {AbiVersion}");
+                NativeLibrary.Free(handle);
+            } catch (Exception e) when (e is DllNotFoundException or BadImageFormatException) {
+                notes.Add(e.Message.Trim());
             }
-        } catch {
         }
-        return false;
+        return IntPtr.Zero;
     }
+#endif
 
-    private static IEnumerable<string> CandidatePaths() {
+    private static List<string> CandidatePaths() {
+        bool windows = Path.DirectorySeparatorChar == '\\';
+        string file = windows ? "libo5script.dll" : "libo5script.so";
         var paths = new List<string>();
-        void Add(string? p) {
-            if (!string.IsNullOrEmpty(p) && !paths.Contains(p!)) paths.Add(p!);
+        void Add(string? directory, params string[] below) {
+            if (string.IsNullOrEmpty(directory)) return;
+            string path = Path.Combine(directory, Path.Combine(below), file);
+            if (!paths.Contains(path)) paths.Add(path);
         }
-
-        string[] names = FileNames();
-
-        try {
-            Add(Environment.GetEnvironmentVariable("O5SCRIPT_PATH"));
-            string? dir = Environment.GetEnvironmentVariable("O5SCRIPT_DIR");
-            if (!string.IsNullOrEmpty(dir)) {
-                foreach (string n in names) Add(Path.Combine(dir, n));
+        void AddAll(Func<string?> directory) {
+            try {
+                string? d = directory();
+                Add(d);
+                Add(d, "runtimes");
+                Add(d, "runtimes", windows ? "win-x64" : "linux-x64", "native");
+                Add(d, "UserLibs");
+            } catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException) {
+                // There is no such directory, or nobody may know it.
             }
-        } catch {
         }
-
-        try {
-            string? self = typeof(NativeO5Script).Assembly.Location;
-            if (!string.IsNullOrEmpty(self)) {
-                string? selfDir = Path.GetDirectoryName(self);
-                if (!string.IsNullOrEmpty(selfDir)) {
-                    foreach (string n in names) {
-                        Add(Path.Combine(selfDir, n));
-                        Add(Path.Combine(selfDir, "runtimes", n));
-                        Add(Path.Combine(selfDir, "UserLibs", n));
-                    }
-                }
-            }
-        } catch {
-        }
-
-        try {
-            string cwd = Directory.GetCurrentDirectory();
-            if (!string.IsNullOrEmpty(cwd)) {
-                foreach (string n in names) {
-                    Add(Path.Combine(cwd, n));
-                    Add(Path.Combine(cwd, "UserLibs", n));
-                }
-            }
-        } catch {
-        }
-
-        try {
-            string? baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            if (!string.IsNullOrEmpty(baseDir)) {
-                foreach (string n in names) {
-                    Add(Path.Combine(baseDir, n));
-                    Add(Path.Combine(baseDir, "runtimes", n));
-                    Add(Path.Combine(baseDir, "UserLibs", n));
-                }
-            }
-        } catch {
-        }
-
+        if (Environment.GetEnvironmentVariable("O5SCRIPT_PATH") is { Length: > 0 } exact) paths.Add(exact);
+        Add(Environment.GetEnvironmentVariable("O5SCRIPT_DIR"));
+        AddAll(() => Path.GetDirectoryName(typeof(NativeO5Script).Assembly.Location));
+        AddAll(() => AppDomain.CurrentDomain.BaseDirectory);
+        // Last, since anybody may have put something there.
+        AddAll(Directory.GetCurrentDirectory);
         return paths;
     }
 
-    private static string[] FileNames() =>
-        new[] { Path.DirectorySeparatorChar == '\\' ? "libo5script.dll" : IsMac() ? "libo5script.dylib" : "libo5script.so" };
-
-    private static bool IsMac() => File.Exists("/System/Library/CoreServices/SystemVersion.plist");
-
-    private static bool Preload(string fullPath) {
-        try {
-            if (Path.DirectorySeparatorChar == '\\') {
-                return LoadLibraryW(fullPath) != IntPtr.Zero;
-            }
-            const int RtldNow = 2;
-            int RtldGlobal = IsMac() ? 8 : 0x100;
+#if !NETCOREAPP
+    // Once a file with this name is loaded, DllImport finds it.
+    private static bool Preload(string path, List<string> notes) {
+        IntPtr handle = IntPtr.Zero;
+        if (Path.DirectorySeparatorChar == '\\') handle = LoadLibraryW(path);
+        else {
+            const int now = 2, global = 0x100;
             try {
-                if (DlopenLibDl2(fullPath, RtldNow | RtldGlobal) != IntPtr.Zero) return true;
-            } catch {
+                handle = DlopenLibDl2(path, now | global);
+            } catch (DllNotFoundException) {
+                handle = DlopenLibDl(path, now | global);
             }
-            try {
-                if (DlopenLibDl(fullPath, RtldNow | RtldGlobal) != IntPtr.Zero) return true;
-            } catch {
-            }
-        } catch {
         }
-        return false;
+        if (handle == IntPtr.Zero) notes.Add($"{path} cannot be loaded");
+        return handle != IntPtr.Zero;
     }
 
     [DllImport("libdl.so.2", EntryPoint = "dlopen", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -159,6 +131,7 @@ internal static unsafe class NativeO5Script {
 
     [DllImport("kernel32", EntryPoint = "LoadLibraryW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadLibraryW(string lpFileName);
+#endif
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     private static extern uint o5s_abi();

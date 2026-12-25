@@ -112,7 +112,13 @@ tst "several at once" {
     asr list.same([3, 2, 1]);
     (a, b) = divide(9, 4);
     asr a == 2 && b == 1;
+    // What has no type of its own gets it from where it goes.
+    let color = Color.Red;
+    let maybe: ?int = 1;
+    (color, maybe, list) = (.Blue, nul, []);
+    asr color == .Blue && maybe == nul && list.len == 0;
 }
+enm Color { Red, Blue }
 
 sta made = 0;
 fun fresh(): int { made += 1; ret made; }
@@ -130,4 +136,36 @@ tst "values of their own" {
     asr numbered() == 1 && numbered() == 2 && numbered(7) == 7 && numbered() == 3;
     let p = Pen { 3 };
     asr p.draw("a") == "a31" && p.draw("a", by: 2.0) == "a32" && p.draw(bold: tru, text: "b") == "b!31";
+}
+
+stu Link { v: int, next: ?Link }
+fun first_over(o: ?int, most: int): int { lop |x| o { if x > most { ret x; } o = x + 1; } ret -1; }
+fun ends[T](from: ?T, next: fun(T): ?T): int { let n = 0; lop |x| from { n += 1; from = next(x); } ret n; }
+tst "as long as an optional has a value" {
+    let head: ?Link = Link { 1, Link { 2, Link { 3 } } };
+    let sum = 0;
+    lop |l| head { sum = sum * 10 + l.v; head = l.next; }
+    asr sum == 123 && head == nul;
+    // Worked out before each round, also when the body puts something in.
+    let list = [(3, "c"), (1, "a")];
+    let seen: []str;
+    lop |(n, s)| list.len > 0 ? list.pop() : nul {
+        if n == 1 { list.push((7, "z")); skp; }
+        seen.push("{s}{n}");
+    }
+    asr seen.join(" ") == "z7 c3";
+    let next = { "a": "b", "b": "c", "c": "a" };
+    let at = "a";
+    let steps = 0;
+    $walk: lop |to| next.get(at) { lop { at = to; steps += 1; if steps == 5 { out $walk; } out; } }
+    asr at == "c" && steps == 5;
+    asr first_over(2, 5) == 6 && first_over(nul, 5) == -1;
+    asr ends(10, fun(x) => x > 0 ? x - 1 : nul) == 11;
+    lop |_| fls ? 1 : nul { asr fls; }
+}
+tst "a loop over an optional gives its memory back" {
+    let left = 300;
+    let last = "";
+    lop |s| left > 0 ? "text {left}" : nul { mem { left -= 1; if left == 0 { last = s + "!"; } } }
+    asr last == "text 1!";
 }

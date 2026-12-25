@@ -1,0 +1,184 @@
+// A small btop: what the processors, the memory and the processes of a Linux
+// machine do. A task reads /proc once a second and sends it to the picture.
+//
+// c, m, p and n sort by processor, memory, number and name; / looks for a name.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Tim = @("std.tim");
+con Txt = @("std.txt");
+con Tsk = @("std.tsk");
+con Tui = @("std.tui");
+
+stu Proc { pid: int, name: str, threads: int, mem: int, ticks: int, cpu: num }
+stu State {
+    // How busy all processors are together, and then each one, from 0 to 1.
+    busy: []num,
+    // Bytes, by the names in /proc/meminfo.
+    mem: {str: int},
+    procs: []Proc,
+}
+
+// ---- /proc ----
+
+// The time that passed and the part of it with work, for each `cpu` line.
+fun times(stat: str): [](int, int) => stat.lines().keep(fun(l) => l.starts("cpu")).map(fun(l) {
+    let n = l.words().drop(1).take(8).map(fun(w) => w.int() ?? 0);
+    ret (n.sum(), n.sum() - n[3] - n[4]);
+});
+fun memory(info: str): {str: int} {
+    let to: {str: int};
+    lop |l| info.lines() { if |(name, n)| l.split_once(":") { to[name] = (n.words()[0].int() ?? 0) * 1024; } }
+    ret to;
+}
+// A line of /proc/<pid>/stat: `12 (name) S 1 ...`. The name may have spaces and
+// parentheses in it.
+fun process(stat: str): ?Proc {
+    let (front, back) = stat.rsplit_once(") ") ?? ret nul;
+    let (pid, name) = front.split_once(" (") ?? ret nul;
+    let n = back.words().map(fun(w) => w.int() ?? 0);
+    ret Proc { pid.int() ?? ret nul, name, n[17], n[21] * 4096, n[11] + n[12] };
+}
+fun watch(to: Tsk.Chan[State]) {
+    let old: [](int, int);
+    let ticks: {int: int};
+    lop {
+        let now = times(Io.read("/proc/stat") ?? "");
+        let state = State { mem: memory(Io.read("/proc/meminfo") ?? "") };
+        lop |(all, work), i| now {
+            let (all_then, work_then) = old.get(i) ?? (0, 0);
+            state.busy.push((work - work_then) / (all - all_then).max(1));
+        }
+        // All processors together make this many ticks in the time of one.
+        let one = old.len == 0 ? 0 : (now[0].0 - old[0].0) / (now.len - 1);
+        let seen: {int: int};
+        lop |name| Fs.list("/proc") ?? [] {
+            if name.int() == nul { skp; }
+            // It may have ended in the meantime.
+            let p = process(Io.read("/proc/{name}/stat") ?? skp) ?? skp;
+            seen[p.pid] = p.ticks;
+            if one > 0 { p.cpu = (p.ticks - (ticks.get(p.pid) ?? p.ticks)) / one; }
+            state.procs.push(p);
+        }
+        (old, ticks) = (now, seen);
+        to.send(state);
+        Tim.sleep(1);
+    }
+}
+
+// ---- The picture ----
+
+fun percent(x: num): str => "{x * 100:4.0}%";
+
+fun cpu(a: Tui.Area, past: [][]num) {
+    let n = past.len - 1;
+    let inside = a.box("cpu", Tui.rgb(0x556D59));
+    let across = ((n + inside.h - 1) ~/ inside.h.max(1)).clamp(1, (inside.w ~/ 28).max(1));
+    let parts = inside.cols([0, across * 17]);
+    parts[0].graph(past[0]);
+    parts[0].put(0, 0, "all{percent(past[0].last())}", Tui.Bold);
+    let sizes: []num;
+    sizes.resize(across, 0);
+    lop |col, k| parts[1].cols(sizes) {
+        lop |y| inside.h.min(n - k * inside.h) {
+            let i = k * inside.h + y;
+            let line = col.part(1, y, col.w - 1, 1).cols([4, 0, 5]);
+            line[0].put(0, 0, "C{i}", Tui.Gray);
+            line[1].graph(past[i + 1]);
+            line[2].put(0, 0, percent(past[i + 1].last()), Tui.blend(Tui.Heat, past[i + 1].last()));
+        }
+    }
+}
+fun ram(a: Tui.Area, m: {str: int}, past: []num) {
+    let get = fun(name: str): int => m.get(name) ?? 0;
+    let all = get("MemTotal");
+    let parts = a.box("mem", Tui.rgb(0x6C6C4B)).rows([9, 0]);
+    let y = 0;
+    let rows = [
+        ("Used", all - get("MemAvailable"), all, [0x592B26, 0xD9626D, 0xFF4769]),
+        ("Cached", get("Cached"), all, [0x163350, 0x74E6FC, 0x26C5FF]),
+        ("Swap", get("SwapTotal") - get("SwapFree"), get("SwapTotal"), [0x4E3F00, 0xFFD77A, 0xFFB814]),
+    ];
+    lop |(name, n, of, colors)| rows {
+        parts[0].put(0, y, name, Tui.Bold);
+        let size = "{Txt.size(n)} of {Txt.size(of)}";
+        parts[0].put(parts[0].w - size.len, y, size, Tui.Gray);
+        parts[0].part(0, y + 1, parts[0].w, 1).meter(n / of, colors);
+        y += 3;
+    }
+    parts[1].graph(past, 1, [0x592B26, 0xD9626D, 0xFF4769]);
+}
+fun table(a: Tui.Area, procs: []Proc, at: int, order: str, find: Tui.Input, typing: bool): int {
+    let title = "proc {procs.len} by {order}{find.text != "" && !typing ? ", with {find.text}" : ""}";
+    let list = a.box(title, Tui.rgb(0x805252));
+    if typing {
+        let parts = list.rows([1, 0]);
+        parts[0].put(0, 0, "/", Tui.Yellow);
+        parts[0].cols([2, 0])[1].input(find);
+        list = parts[1];
+    }
+    let rows = procs.map(fun(p) => ["{p.pid:7}", p.name, "{p.threads:7}", "{Txt.size(p.mem):>9}", "{p.cpu * 100:6.1}"]);
+    ret list.table(["{"pid":>7}", "program", "{"threads":>7}", "{"memory":>9}", "{"cpu%":>6}"], [8, 0, 8, 10, 6], rows, at, Tui.on(Tui.rgb(0x5A2D2D)) | Tui.Bold);
+}
+
+fun main() {
+    let s = Tui.open(0.1, mouse: tru) ?? panic("this needs a terminal");
+    fin s.close();
+    let news = Tsk.chan[State](1);
+    let task = asy watch(news);
+    fin task.stop();
+    let state = news.next() ?? ret;
+    let past: [][]num;
+    lop state.busy.len { past.push([]); }
+    let used: []num;
+    let fresh = tru;
+    // The selected process, and the first one that is shown.
+    let (at, from) = (0, 0);
+    let (order, find, typing) = ("cpu", Tui.Input {}, fls);
+    lop |key| s {
+        mem {
+            if |new| news.within(0) { state = new; fresh = tru; }
+            if fresh {
+                fresh = fls;
+                lop |x, i| state.busy { past[i].push(x); if past[i].len > 1000 { past[i].remove(0); } }
+                used.push(1 - (state.mem.get("MemAvailable") ?? 0) / (state.mem.get("MemTotal") ?? 1));
+            }
+            let procs = state.procs.keep(fun(p) => p.name.lower().has(find.text.lower()));
+            jmp order { "cpu" => procs.sort_on(fun(p) => -p.cpu), "memory" => procs.sort_on(fun(p) => -p.mem), "name" => procs.sort_on(fun(p) => p.name.lower()), _ => {} }
+            let parts = s.area().rows([0.4, 0]);
+            let below = parts[1].cols([0.35, 0]);
+            if typing && key != "" {
+                if key == "enter" || key == "escape" { typing = fls; } el { find.key(key); at = 0; }
+            } el {
+                jmp key {
+                    "q" | "escape" => { ret; }
+                    "up" | "wheel_up" => { at -= 1; }
+                    "down" | "wheel_down" => { at += 1; }
+                    "page_up" => { at -= below[1].h - 3; }
+                    "page_down" => { at += below[1].h - 3; }
+                    "home" => { at = 0; }
+                    "end" => { at = procs.len; }
+                    "c" => { order = "cpu"; }
+                    "m" => { order = "memory"; }
+                    "p" => { order = "number"; }
+                    "n" => { order = "name"; }
+                    "/" => { typing = tru; }
+                    "click" => { if |(_, y)| below[1].mouse() { at = from + y - 2; } }
+                    _ => {}
+                }
+            }
+            at = at.min(procs.len - 1).max(0);
+            cpu(parts[0], past);
+            ram(below[0], state.mem, used);
+            from = table(below[1], procs, at, order, find, typing);
+        }
+    }
+}
+main();
+
+tst "what /proc says" {
+    let p = process("12 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0 20 0 5 0 99 1000 3 7")!;
+    asr p.name == "a (b) c" && p.pid == 12 && p.ticks == 42 && p.threads == 5 && p.mem == 3 * 4096;
+    asr process("nonsense") == nul;
+    asr times("cpu  10 0 10 70 10 0 0 0 5 5\ncpu0 1 1 1 1 1 1 1 1 0 0\nintr 5").same([(100, 20), (8, 6)]);
+    asr memory("MemTotal:       2 kB\n")["MemTotal"] == 2048;
+}

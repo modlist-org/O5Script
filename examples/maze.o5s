@@ -1,0 +1,172 @@
+// Digs a maze and then finds the shortest way through it, step by step.
+//
+//   o5s maze.o5s            as large as the window
+//   o5s maze.o5s -s 7       the maze number 7, the same every time
+//   o5s maze.o5s > a.txt    just one maze as text
+//
+// Any key is the next maze, `q` ends.
+con Io = @("std.io");
+con Arg = @("std.arg");
+con Col = @("std.col");
+con Rng = @("std.rng");
+con Ter = @("std.ter");
+
+enm Cell { Wall, Free, Seen, Way }
+con Steps = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+
+// Rooms are at odd places, and what is between them is a wall or a door.
+stu Maze {
+    g: Col.Grid[Cell],
+    // Where the digger is, and how it got there.
+    path: [](int, int),
+
+    new(w: int, h: int): Maze {
+        let m = Maze { Col.Grid.new(w * 2 + 1, h * 2 + 1, Cell.Wall) };
+        m.g.set(1, 1, .Free);
+        m.path.push((1, 1));
+        ret m;
+    }
+    // Digs into a room next to this one, or goes back when there is none. `fls`
+    // when everything is done.
+    dig(): bool {
+        if slf.path.len == 0 { ret fls; }
+        let (x, y) = slf.path.last();
+        let open = Steps.keep(fun((dx, dy)) => slf.g.has(x + 2 * dx, y + 2 * dy) && slf.g.at(x + 2 * dx, y + 2 * dy) == .Wall);
+        if open.len == 0 { slf.path.pop(); ret tru; }
+        let (dx, dy) = Rng.pick(open);
+        slf.g.set(x + dx, y + dy, .Free);
+        slf.g.set(x + 2 * dx, y + 2 * dy, .Free);
+        slf.path.push((x + 2 * dx, y + 2 * dy));
+        ret tru;
+    }
+}
+
+// Looks for the way from the top left to the bottom right, the nearest places
+// first, so the first way found is the shortest.
+stu Search {
+    g: Col.Grid[Cell],
+    next: Col.Queue[int],
+    // For each place, the one it was reached from.
+    from: {int: int},
+
+    new(g: Col.Grid[Cell]): Search {
+        let s = Search { g };
+        s.next.push(g.index(1, 1));
+        s.from[g.index(1, 1)] = -1;
+        ret s;
+    }
+    // Looks at one place. `fls` when the way is found, or there is none.
+    step(): bool {
+        let at = slf.next.pop() ?? ret fls;
+        slf.g.cells[at] = .Seen;
+        if at == slf.g.index(slf.g.w - 2, slf.g.h - 2) { ret fls; }
+        lop |(dx, dy)| Steps {
+            let to = at + dy * slf.g.w + dx;
+            if slf.g.cells[to] != .Free || slf.from.has(to) { skp; }
+            slf.from[to] = at;
+            slf.next.push(to);
+        }
+        ret tru;
+    }
+    // Draws the way that was found, and gives its length.
+    mark(): int {
+        let n = 0;
+        let at = slf.g.index(slf.g.w - 2, slf.g.h - 2);
+        lop at >= 0 && slf.from.has(at) {
+            slf.g.cells[at] = .Way;
+            at = slf.from[at];
+            n += 1;
+        }
+        ret n;
+    }
+}
+
+// Two rows of the maze in each line, as the upper and the lower half.
+fun text(g: Col.Grid[Cell], color: bool): str {
+    let to: []u8;
+    lop |y| 0..g.h by 2 {
+        if y > 0 { to.push('\n'); }
+        lop |x| g.w {
+            let a = g.at(x, y);
+            let b = y + 1 < g.h ? g.at(x, y + 1) : Cell.Free;
+            if color { to.append("\x1b[38;5;{paint(a)};48;5;{paint(b)}m▀"); skp; }
+            let (up, low) = (a == .Wall, b == .Wall);
+            to.append(up && low ? "█" : up ? "▀" : low ? "▄" : a == .Way || b == .Way ? "·" : " ");
+        }
+        if color { to.append("\x1b[0m"); }
+    }
+    ret str(to);
+}
+fun paint(c: Cell): int => jmp c { .Wall => 60, .Free => 233, .Seen => 24, .Way => 221 };
+
+stu Flags { seed: ?int, width: ?int, height: ?int }
+
+// Shows a picture and waits. `tru` when it is time to end.
+fun show(g: Col.Grid[Cell], seconds: num): bool {
+    mem { Io.put("\x1b[H{text(g, Ter.has_colors())}"); }
+    let key = Ter.key(seconds) ?? ret fls;
+    ret key == "q" || key == "escape" || key == "ctrl_c";
+}
+fun play(f: Flags) {
+    lop {
+        // Everything a maze needs is gone after it.
+        mem {
+            let s = Ter.size();
+            let m = Maze.new(f.width ?? ((s.cols - 1) ~/ 2).max(2), f.height ?? (s.rows - 1).max(2));
+            // Larger ones get more steps in each picture, so all take as long.
+            let pace = (m.g.cells.len ~/ 400).max(1);
+            Io.put(Ter.Clear);
+            let n = 0;
+            lop m.dig() { n += 1; if n % pace == 0 && show(m.g, 0.015) { ret; } }
+            let find = Search.new(m.g);
+            lop find.step() { n += 1; if n % pace == 0 && show(m.g, 0.015) { ret; } }
+            find.mark();
+            if show(m.g, 4) { ret; }
+        }
+    }
+}
+
+let f = Arg.read(Flags { }, "Digs a maze and finds the way through.", {
+    "seed": "the number of the maze",
+    "width": "rooms from left to right",
+    "height": "rooms from top to bottom",
+});
+lop |n| [f.width ?? 2, f.height ?? 2] {
+    if n < 2 || n > 1000 { Io.err("a maze has 2 to 1000 rooms on each side"); Io.exit(2); }
+}
+if |n| f.seed { Rng.seed(n); } el { Rng.seed_any(); }
+if !Ter.is_tty() {
+    let m = Maze.new(f.width ?? 30, f.height ?? 10);
+    lop m.dig() { }
+    let find = Search.new(m.g);
+    lop find.step() { }
+    find.mark();
+    Io.out(text(m.g, fls));
+} el {
+    Ter.raw(tru);
+    Io.put(Ter.Enter + Ter.Hide);
+    // In a task of its own, so that the screen comes back even if it fails.
+    let game = asy play(f);
+    let fine = game.ok();
+    Io.put(Ter.Show + Ter.Leave);
+    if !fine { Io.err(game.why()); Io.exit(1); }
+}
+
+tst "every room can be reached, and there are no circles" {
+    Rng.seed(1);
+    let m = Maze.new(12, 9);
+    lop m.dig() { }
+    // As many doors as rooms, but for one: that is a tree.
+    asr m.g.cells.count(fun(c) => c == .Free) == 12 * 9 * 2 - 1;
+    lop |y| 9 { lop |x| 12 { asr m.g.at(x * 2 + 1, y * 2 + 1) == .Free; } }
+}
+tst "the way leads from corner to corner" {
+    Rng.seed(2);
+    let m = Maze.new(8, 8);
+    lop m.dig() { }
+    let find = Search.new(m.g);
+    lop find.step() { }
+    let n = find.mark();
+    asr n >= 29 && n % 2 == 1;
+    asr m.g.at(1, 1) == .Way && m.g.at(15, 15) == .Way;
+}

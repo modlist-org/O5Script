@@ -1,39 +1,54 @@
 // Addresses: "http://user@host:8080/a/b?x=1&y=2#top".
+con Chr = @("std.chr");
 con Enc = @("std.enc");
 
 pub stu Url {
     scheme: str,
     // "name" or "name:password".
     user: str,
+    // In small letters; a number of IPv6 has its brackets.
     host: str,
     // 0 when the address names none.
     port: int,
     // Starts with "/" unless it is empty, and is still encoded.
     path: str,
+    // What follows the `?`, by name and decoded.
     query: {str: str},
+    // What follows the `#`, still encoded.
     hash: str,
+    // The query as it was written. The map cannot tell everything, like a name
+    // that comes twice, so this is used until the map is changed.
+    raw: str,
 
     // The port of the address, or the usual one.
-    dial_port(): int => slf.port != 0 ? slf.port : slf.scheme == "https" ? 443 : 80,
-    // What a server gets to see: path and query.
-    target(): str => (slf.path == "" ? "/" : slf.path) + (slf.query.len == 0 ? "" : "?" + query(slf.query)),
+    dial_port(): int => slf.port != 0 ? slf.port : slf.scheme == "https" || slf.scheme == "wss" ? 443 : 80,
+    // What a server gets to see: path and query, encoded.
+    target(): str {
+        let to: []u8;
+        lop |c| (slf.path == "" ? "/" : slf.path) + slf.asked() { if c < 0x80 { to.push(c); } el { to.append("%{c:x}".upper()); } }
+        ret str(to);
+    }
+    // The query with its `?`, or "".
+    asked(): str {
+        let s = (read_query(slf.raw) ?? {}).same(slf.query) ? slf.raw : query(slf.query);
+        ret s == "" ? "" : "?" + s;
+    }
+    // The whole address again.
     show(): str {
         let s = slf.scheme == "" ? "" : slf.scheme + ":";
         if slf.host != "" { s += "//{slf.user == "" ? "" : slf.user + "@"}{slf.host}{slf.port == 0 ? "" : ":{slf.port}"}"; }
-        ret s + slf.path + (slf.query.len == 0 ? "" : "?" + query(slf.query)) + (slf.hash == "" ? "" : "#" + slf.hash);
+        ret s + slf.path + slf.asked() + (slf.hash == "" ? "" : "#" + slf.hash);
     }
 }
 
-// nul when it is no address; parts of one, like "/a?b", are fine.
+// nul when it is no address. Parts of one, like "/a?b", are fine.
 pub fun parse(text: str): ?Url {
     let u = Url { };
     let s = text.trim();
     if s.bytes().any(fun(c) => c <= ' ') { ret nul; }
     if |(a, b)| s.split_once("#") { s = a; u.hash = b; }
-    if |(a, b)| s.split_once("?") { s = a; u.query = read_query(b) ?? ret nul; }
-    if |(a, b)| s.split_once(":") {
-        if a != "" && !a.has("/") { u.scheme = a.lower(); s = b; }
-    }
+    if |(a, b)| s.split_once("?") { s = a; u.raw = b; u.query = read_query(b) ?? ret nul; }
+    if |(a, b)| s.split_once(":") { if is_scheme(a) { u.scheme = a.lower(); s = b; } }
     if s.starts("//") {
         s = s[2..];
         let end = s.find("/") ?? s.len;
@@ -44,17 +59,23 @@ pub fun parse(text: str): ?Url {
         let colon = host.rfind(":") ?? -1;
         if colon > (host.rfind("]") ?? -1) {
             let p = host[colon + 1..];
+            if !p.bytes().all(fun(c) => Chr.is_digit(c)) { ret nul; }
             if p != "" { u.port = p.int() ?? ret nul; }
-            if u.port < 0 || u.port > 65535 { ret nul; }
+            if u.port > 65535 { ret nul; }
             host = host[..colon];
         }
+        // Only a number in brackets has colons, and brackets are only for that.
+        if [":", "[", "]"].any(fun(c) => host.has(c)) && !(host.starts("[") && host.find("]") == host.len - 1) { ret nul; }
         if host == "" && u.scheme != "file" { ret nul; }
         u.host = host.lower();
     } el { u.path = s; }
     ret u;
 }
 
-// "a=1&b=x%20y" as a map, and back.
+fun is_scheme(s: str): bool => s != "" && Chr.is_letter(s[0]) && s.bytes().all(fun(c) => Chr.is_letter(c) || Chr.is_digit(c) || c == '+' || c == '-' || c == '.');
+
+// "a=1&b=x%20y" as a map. Of a name that comes twice it has the last value. nul
+// when a `%` makes no sense.
 pub fun read_query(s: str): ?{str: str} {
     let to: {str: str};
     lop |part| s.split("&") {
@@ -64,13 +85,15 @@ pub fun read_query(s: str): ?{str: str} {
     }
     ret to;
 }
+// The other way: a map as "a=1&b=x%20y".
 pub fun query(m: {str: str}): str {
     let to: []str;
     lop |k, v| m { to.push(v == "" ? Enc.percent(k) : "{Enc.percent(k)}={Enc.percent(v)}"); }
     ret to.join("&");
 }
 
-// Where a link leads that was found at `base`.
+// Where a link leads that was found at `base`: "b.html" at "http://x/a/" is
+// "http://x/a/b.html". nul when it is no address.
 pub fun join(base: Url, link: str): ?Url {
     let u = parse(link) ?? ret nul;
     if u.scheme != "" { ret u; }
@@ -79,7 +102,7 @@ pub fun join(base: Url, link: str): ?Url {
     u.user = base.user;
     u.host = base.host;
     u.port = base.port;
-    if u.path == "" { u.path = base.path; if u.query.len == 0 { u.query = base.query; } ret u; }
+    if u.path == "" { u.path = base.path; if u.query.len == 0 { u.query = base.query; u.raw = base.raw; } ret u; }
     if u.path[0] != '/' { u.path = base.path[..(base.path.rfind("/") ?? -1) + 1] + u.path; }
     if u.path[0] != '/' { u.path = "/" + u.path; }
     // Dots go up, but not further than the root.

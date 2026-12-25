@@ -4,11 +4,14 @@ con Chr = @("std.chr");
 ext fun sys_tty(fd: int): bool;
 ext fun sys_size(): int;
 ext fun sys_raw(on: bool);
+ext fun sys_undo(text: ?str);
 ext fun sys_key(ms: int): int;
 
 // Whether someone looks at what the program prints, and at its errors.
 pub fun is_tty(): bool => sys_tty(1);
 pub fun is_tty_err(): bool => sys_tty(2);
+// Whether the input is typed by someone, and not from a file or a program.
+pub fun is_tty_in(): bool => sys_tty(0);
 
 // ---- Colours ----
 
@@ -19,11 +22,12 @@ fun wanted(): bool {
     ret force != "" && force != "0" || sys_tty(1) && Io.env("TERM") != "dumb";
 }
 // Colours are off when the output goes to a file or another program, and when
-// the variable NO_COLOR is set. This says otherwise.
+// the variable NO_COLOR is set. `colors` says otherwise.
 pub fun colors(yes: bool) { on = yes; }
 pub fun has_colors(): bool => on;
 
-// Text with the numbers of a style around it: `style("1;31", s)`.
+// Text with the numbers of a style around it: `style("1;31", s)`. Those below
+// have a name for theirs.
 pub fun style(code: str, s: str): str => on && s != "" ? "\x1b[{code}m{s}\x1b[0m" : s;
 pub fun bold(s: str): str => style("1", s);
 pub fun dim(s: str): str => style("2", s);
@@ -58,7 +62,7 @@ pub fun plain(s: str): str {
 // ---- The screen ----
 
 pub stu Size { cols: int, rows: int }
-// 80 columns and 24 rows when there is no terminal.
+// How many columns and rows there are: 80 and 24 without a terminal.
 pub fun size(): Size {
     let s = sys_size();
     ret s == 0 ? Size { 80, 24 } : Size { s >> 32, s & 0xFFFFFFFF };
@@ -71,6 +75,7 @@ pub con Show = "\x1b[?25h";
 // Another screen, and back to the one from before.
 pub con Enter = "\x1b[?1049h";
 pub con Leave = "\x1b[?1049l";
+// To a place, and up by so many rows.
 pub fun move(col: int, row: int): str => "\x1b[{row};{col}H";
 pub fun up(n: int): str => n > 0 ? "\x1b[{n}A" : "";
 
@@ -92,22 +97,30 @@ pub fun progress(done: int, all: int, what: str = "") {
 
 // With `tru` keys arrive one by one and without being shown; the system does
 // the opposite again at the end of the program.
-pub fun raw(yes: bool) { sys_raw(yes); }
+pub fun raw(yes: bool) {
+    if yes { sys_undo(""); }
+    sys_raw(yes);
+}
 // The next key: "a", "한", "enter", "tab", "backspace", "escape", "up", "down",
 // "left", "right", "home", "end", "insert", "delete", "page_up", "page_down",
-// "ctrl_c" ... nul when none comes for so many seconds, or none ever will.
-// Without a limit it waits as long as it takes.
+// "f1", "ctrl_c", "ctrl_space", "alt_a" ... and "unknown" for all others. nul
+// when none comes for so many seconds, or none ever will. Without a limit it
+// waits as long as it takes.
 pub fun key(seconds: ?num = nul): ?str {
     let c = sys_key(seconds == nul ? -1 : int(seconds! * 1000));
-    if c < 0 { ret nul; }
+    ret c < 0 ? nul : named(c);
+}
+// The key that starts with this byte, for those who read it themselves.
+pub fun named(c: int): str {
     jmp c {
+        0 => { ret "ctrl_space"; }
         13 | 10 => { ret "enter"; }
         9 => { ret "tab"; }
         8 | 127 => { ret "backspace"; }
         27 => { ret escape(); }
         _ => {}
     }
-    if c < 27 { ret "ctrl_{Chr.text(c + 96)}"; }
+    if c < 32 { ret "ctrl_{Chr.text(c < 27 ? c + 96 : c + 64)}"; }
     let to: []u8;
     to.push(c);
     lop (c < 0xC0 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3) { to.push(sys_key(100).max(0)); }
@@ -115,12 +128,14 @@ pub fun key(seconds: ?num = nul): ?str {
 }
 fun escape(): str {
     let c = sys_key(30);
-    if c != '[' && c != 'O' { ret "escape"; }
+    if c < 0 { ret "escape"; }
+    if c != '[' && c != 'O' { ret "alt_{named(c)}"; }
     let code: []u8;
     lop {
         let k = sys_key(30);
-        if k < 0 { ret "escape"; }
-        if k >= '0' && k <= '9' || k == ';' { code.push(k); skp; }
+        if k < 0 { ret code.len == 0 ? "alt_{Chr.text(c)}" : "unknown"; }
+        if k < '@' { code.push(k); skp; }
+        if code.len > 0 && code[0] == '<' { ret click(str(code[1..]).split(";"), k == 'M'); }
         ret jmp k {
             'A' => "up",
             'B' => "down",
@@ -128,11 +143,34 @@ fun escape(): str {
             'D' => "left",
             'H' => "home",
             'F' => "end",
+            'P'..='S' => "f{k - 'O'}",
             'Z' => "shift_tab",
-            '~' => jmp str(code) { "1" | "7" => "home", "2" => "insert", "3" => "delete", "4" | "8" => "end", "5" => "page_up", "6" => "page_down", _ => "escape" },
-            _ => "escape",
+            // What stands behind a `;` are Shift, Alt and Ctrl.
+            '~' => Codes.get(str(code).split(";")[0]) ?? "unknown",
+            _ => "unknown",
         };
     }
+}
+con Codes = {
+    "1": "home", "2": "insert", "3": "delete", "4": "end", "5": "page_up", "6": "page_down", "7": "home", "8": "end",
+    "11": "f1", "12": "f2", "13": "f3", "14": "f4", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12",
+};
+
+// ---- The mouse ----
+
+// Asks for clicks and the wheel, and ends that. They arrive as the keys
+// "click", "right_click", "wheel_up" and "wheel_down".
+pub con Mouse = "\x1b[?1000h\x1b[?1006h";
+pub con NoMouse = "\x1b[?1006l\x1b[?1000l";
+asy sta spot = (1, 1);
+// The column and row of the last click. They count from 1.
+pub fun mouse(): (int, int) => spot;
+fun click(at: []str, down: bool): str {
+    let n = at.map(fun(s) => s.int() ?? 0);
+    if n.len != 3 || !down { ret "unknown"; }
+    spot = (n[1], n[2]);
+    // The bits in between are Shift, Alt and Ctrl.
+    ret jmp n[0] & ~28 { 0 => "click", 2 => "right_click", 64 => "wheel_up", 65 => "wheel_down", _ => "unknown" };
 }
 // Asks until the answer is yes or no. Nothing means `usual`.
 pub fun yes(question: str, usual: bool = fls): bool {

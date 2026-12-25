@@ -16,11 +16,16 @@ con Tsk = Std.Tsk;
 tst "paths" {
     asr Pth.join("a", "b") == "a/b" && Pth.join("a/", "b") == "a/b" && Pth.join("a", "/b") == "/b" && Pth.join("", "b") == "b";
     asr Pth.dir("a/b.txt") == "a" && Pth.dir("b.txt") == "" && Pth.dir("/a") == "/" && Pth.dir("C:/a") == "C:/" && Pth.name("a/b.txt/") == "b.txt";
+    asr Pth.dir("a//b") == "a" && Pth.name("a/b//") == "b" && Pth.dir("//") == "/" && Pth.ext("..") == "" && Pth.ext("a/...x") == "" && Pth.ext("..a.b") == ".b";
     asr Pth.ext("a.b/c.tar.gz") == ".gz" && Pth.ext(".rc") == "" && Pth.stem("a/b.txt") == "b" && Pth.with_ext("a/b.txt", ".md") == "a/b.md";
     asr Pth.clean("a/./b//../c/") == "a/c" && Pth.clean(`C:\x\..\y`) == "C:/y" && Pth.clean("../..") == "../.." && Pth.clean("/../a") == "/a" && Pth.clean("") == ".";
+    asr Pth.clean(`\\pc\dir\..\a`) == "//pc/a";
     asr Pth.rel("a/b", "a/c") == "../c" && Pth.rel("/a", "/a") == "." && Pth.parts("/a/b").same(["/", "a", "b"]);
     asr Pth.fits("src/a/b.c", "src/**/*.c") && Pth.fits("src/b.c", "src/**/*.c") && !Pth.fits("src/a/b.c", "src/*.c") && Pth.fits("x.png", `*.{jpg,png}`);
     asr Pth.fits("a1", "a[0-9]") && !Pth.fits("ab", "a[!b]") && Pth.fits("한.c", "?.c");
+    asr Pth.fits("]", "[]a]") && !Pth.fits("]", "[!]a]") && Pth.fits("한", "[가-힣]") && !Pth.fits("é", "[가-힣]") && Pth.fits("a.h", `*.{c,{h,o}}`) && !Pth.fits("a", `{b,c`);
+    // It does not try every way to split the name.
+    asr !Pth.fits("a".times(200), "*a*a*a*a*a*a*a*a*b") && !Pth.fits("a/".times(100), "**/a/**/a/**/a/**/a/**/b");
 }
 tst "files" {
     let dir = Fs.temp_dir("o5s-test") ?? panic(Fs.why());
@@ -33,11 +38,34 @@ tst "files" {
     asr Fs.walk(dir).map(fun(f) => Pth.rel(dir, f)).same(["x/l.c", "x/y/k.c", "한 글.txt"]);
     asr Fs.glob(dir + "/**/*.c").len == 2 && Fs.glob(dir + "/x/*.c").len == 1;
     asr Fs.copy_all(dir + "/x", dir + "/w") && Fs.is_file(dir + "/w/y/k.c") && Fs.rename(dir + "/w", dir + "/v") && !Fs.exists(dir + "/w");
+    asr Fs.glob("{dir}//x/*.c").len == 1 && Fs.write(dir + "/x/.h.c", "") && Fs.glob("{dir}/./x/*.c").len == 1 && Fs.glob("{dir}/x/.*").len == 1;
+    // Making a directory where a file is tells why that fails.
+    asr !Fs.make_dir(p) && Fs.why() == "File exists" || Os.name() == "windows";
+    asr !Fs.copy(dir + "/x", p) && Fs.read(p) == "new";
+    if Os.name() != "windows" {
+        asr Fs.link(".", dir + "/x/round") && Fs.link("nowhere", dir + "/x/dead") && Fs.link("y", dir + "/x/there");
+        asr Fs.glob(dir + "/x/there/*.c").len == 1 && Fs.glob(dir + "/x/**/k.c").len == 1;
+        asr Fs.copy_all(dir + "/x", dir + "/u") && Fs.link_info(dir + "/u/dead")!.kind == .Link && Fs.read(dir + "/u/there/k.c") == "" && Fs.walk(dir + "/u").len == 6;
+        asr Fs.write(dir + `/a\b`, "") && Fs.full(dir + `/a\b`)!.ends(`/a\b`);
+    }
     asr !Fs.remove(dir + "/v") && Fs.why() != "" && Fs.remove_all(dir + "/v") && Fs.remove_all(dir + "/v");
     asr Fs.read(dir + "/none") == nul && Fs.why() != "" && Fs.list(dir + "/none") == nul && !Fs.write(dir + "/no/no", "");
+    // What a link leads to is not in the directory. Not everybody may make links
+    // on Windows.
+    asr Fs.make_dir(dir + "/in") && Fs.make_dir(dir + "/keep") && Fs.write(dir + "/keep/k", "k");
+    if Fs.link("../keep", dir + "/in/l") {
+        asr Fs.link_info(dir + "/in/l")!.kind == .Link && Fs.info(dir + "/in/l")!.kind == .Dir && Fs.read(dir + "/in/l/k") == "k";
+    } el { asr Os.name() == "windows", Fs.why(); }
+    asr Fs.remove_all(dir + "/in") && !Fs.exists(dir + "/in") && Fs.read(dir + "/keep/k") == "k";
     let f = Fs.create(dir + "/f")!;
     asr f.write("hello\nworld") && f.seek(0) && f.line() == "hello" && f.at() == 6 && f.read(100) == "world" && f.read(1) == nul && f.line() == nul;
     asr f.seek(-3) && f.read(2) == "rl" && f.close() && f.close();
+    // A copy of a file is the same file, also when that is closed.
+    let g = Fs.open(dir + "/f")!;
+    let h = |g|;
+    asr h.read(2) == "he" && g.close() && h.read(2) == nul && !h.write("x") && !h.seek(0) && !h.close() && Fs.why() != "";
+    // The system would read these names up to the zero.
+    asr Fs.read(dir + "/f\0x") == nul && !Fs.exists(dir + "/f\0x") && !Fs.write(dir + "/f\0x", "") && !Fs.remove(dir + "/f\0x") && Fs.size(dir + "/f") == 11;
     asr Fs.remove_all(dir) && !Fs.exists(dir);
 }
 tst "other programs" {
@@ -46,13 +74,51 @@ tst "other programs" {
     asr Os.start(["o5s-no-such-program"]) == nul || Os.name() != "linux";
     Os.set_env("O5S_TEST", "한 1");
     asr Io.env("O5S_TEST") == "한 1" && Os.envs()["O5S_TEST"] == "한 1";
+    Os.set_env("O5S_TEST", "");
+    asr Io.env("O5S_TEST") == "";
     Os.set_env("O5S_TEST", nul);
     asr Io.env("O5S_TEST") == nul && Os.pid() > 0 && Os.cores() > 0 && Os.name() != "" && Os.cpu() != "" && Fs.exists(Os.self());
+    // Every shell gives a quoted word as it is to a program.
+    let echo = Fs.temp_dir("o5s-test")! + "/a b.o5s";
+    Fs.write(echo, "con Io = @(\"std.io\"); Io.put(Io.args().join(\",\"));");
+    lop |s| ["a b", "it's", "$HOME `x` \"q\" \\", "", `a\`, `a\"b`, "%PATH%", `%a%" & echo no`, "a&b|c<d>e^f", "!x!", "한글"] {
+        asr Os.sh("{Os.quote(Io.env("O5S") ?? "bin/o5s")} run {Os.quote(echo)} {Os.quote(s)} end").out == s + ",end", s;
+    }
+    Fs.remove_all(Pth.dir(echo));
     if Os.name() == "windows" { ret; }
-    lop |s| ["a b", "it's", "$HOME `x` \"q\" \\", ""] { asr Os.sh("printf %s {Os.quote(s)}").out == s, s; }
+    asr Os.quote("a/b-c_d=1") == "a/b-c_d=1" && Os.run("kill -9 $$") == 137;
+    asr Os.quote("a/b_c-1.txt") == "a/b_c-1.txt" && Os.quote("a b") == "'a b'";
     let p = Os.start(["sleep", "30"])!;
     asr p.running() && p.stop() && p.wait() == 143 && !p.running();
     asr Os.start(["sh", "-c", "exit 7"])!.wait() == 7;
+    asr Os.sh("kill -9 $$").code == 137 && Os.run("kill -9 $$") == 137;
+    asr Os.sh("true\0x").code == 127 && Os.run("true\0x") == 127 && Os.start(["true", "a\0b"]) == nul && !Os.set_env("O5S_TEST", "a\0b");
+    asr Net.lookup("\0x").len == 0;
+    // They do not get what this one has open.
+    if Os.name() != "linux" { ret; }
+    let before = Os.sh("ls /proc/self/fd").out;
+    let f = Fs.open("tests/errors.txt")!;
+    let s = Net.listen("127.0.0.1", 0)!;
+    let list = Os.sh("ls /proc/self/fd").out;
+    asr list == before, list;
+    f.close();
+    s.close();
+}
+tst "a failure is the same through C" {
+    let o5s = Io.env("O5S") ?? "bin/o5s";
+    if Os.sh("{Io.env("CC") ?? "cc"} --version 2>&1").code != 0 { ret; }
+    let dir = Fs.temp_dir("o5s-test")!;
+    fin Fs.remove_all(dir);
+    let file = Os.quote(dir + "/a.o5s");
+    let head = "con Io = @(\"std.io\"); let z = Io.args().len; let l = [1, 2]; Io.put(\"before \");";
+    lop |s| ["Io.out((1 ~/ z) + l[99 + z]);", "Io.out([l[2 + z], int(1e300 + z)]);", "fun f(n: int): int => n + f(n + 1); Io.out(f(z));"] {
+        Fs.write(dir + "/a.o5s", head + s);
+        let run = Os.sh("{o5s} run {file} 2>&1");
+        let native = Os.sh("{o5s} run --native {file} 2>&1");
+        asr run.code == 1 && native.code == 1 && native.out.starts("before ");
+        // Where a stack ends is all that C code knows about that.
+        asr run.out.split("\n")[0] == native.out.trim() || native.out.has("stack overflow") && run.out.has("stack overflow"), "{run.out} {native.out}";
+    }
 }
 tst "the terminal" {
     Ter.colors(tru);
@@ -68,8 +134,10 @@ tst "arguments" {
     asr Arg.parse(f, ["-o", "x", "--level=5", "-q", "a", "-", "--no-color", "--mode", "slow", "-i", "1", "--inc=2", "--max-size", "9", "-7", "--", "-q"]) == "";
     asr "{f}" == "Flags \{ output: x, level: 5, quiet: tru, color: fls, mode: slow, inc: [1, 2], max_size: 9, rest: [a, -, -7, -q] \}";
     asr Arg.parse(Flags { }, ["--level", "x"]) == "`x` is no whole number for `--level`" && Arg.parse(Flags { }, ["-o"]) == "`-o` needs a value";
-    asr Arg.parse(Flags { }, ["--levle", "3"]) == "there is no flag `--levle`, did you mean `--level`?" && Arg.parse(Flags { }, ["--mode=x"]).has("fast, slow");
-    asr Arg.parse(Few { }, ["x"]) == "`x` is not expected here" && Arg.usage(Flags { }, "Packs.", { "output": "where to" }).has("-o, --output <text>     where to (usually a.out)");
+    asr Arg.parse(Flags { }, ["--levle", "3"]) == "there is no flag `--levle`; did you mean `--level`?" && Arg.parse(Flags { }, ["--mode=x"]).has("it takes fast or slow");
+    asr Arg.parse(Flags { }, ["--mode=x"]) == "`x` is no value for `--mode`: it takes fast or slow" && Arg.parse(Flags { }, ["-q=x"]) == "`x` is no value for `-q`: it takes yes or no";
+    asr Arg.parse(Flags { }, ["--max-size=x"]) == "`x` is no whole number for `--max-size`" && Arg.parse(Flags { }, ["--level="]) == "`--level` needs a value" && Arg.parse(Flags { }, ["--no-quiet=x"]) == "`--no-quiet` takes no value";
+    asr Arg.parse(Few { }, ["x"]) == "`x` is not expected here" && Arg.usage(Flags { }, "Packs.", { "output": "where to" }).has("-o, --output <text>      where to (usually a.out)");
 }
 tst "messages" {
     let dir = Fs.temp_dir("o5s-test")!;
@@ -104,7 +172,32 @@ tst "connections" {
     b.close();
     s.close();
     asr s.accept() == nul && Net.dial("localhost", s.port) == nul && Net.why() != "";
+    // The other address of "localhost" is no way around a port that is taken.
+    let all = Net.listen("", 0)!;
+    asr Net.listen("", all.port) == nul && Net.listen("localhost", all.port) == nul;
+    let one = Net.listen("localhost", 0)!;
+    asr Net.listen("localhost", one.port) == nul && Net.why() != "";
+    one.close();
+    // Everyone means both kinds of addresses, where there are both.
+    lop |h| Net.lookup("localhost") {
+        let own = Net.listen(h, 0) ?? skp;
+        own.close();
+        let c = Net.dial(h, all.port) ?? panic("{h}: {Net.why()}");
+        let d = all.accept()!;
+        asr d.peer() == h;
+        // The shortest limit is not the same as none.
+        c.limit(0.0000001);
+        asr c.read() == nul && c.bad != "";
+        c.close();
+        d.close();
+    }
+    all.close();
+    asr Net.dial("localhost", 99999) == nul && Net.why() == "there is no port 99999";
     let x = Net.packets("localhost", 0)!;
+    let z = Net.packets("", 0)!;
+    x.limit(5);
+    asr z.send("localhost", x.port, "all") && x.read()!.text == "all";
+    z.close();
     let y = Net.packets("localhost", 0)!;
     asr y.send("localhost", x.port, "ping");
     let p = x.read()!;
@@ -123,6 +216,8 @@ fun answer(r: Web.Request): Web.Reply {
         "/form" => Web.json(r.form()),
         "/go" => Web.go("/echo?gone=1"),
         "/loop" => Web.go("/loop"),
+        "/far" => Web.go("ftp://x/"),
+        "/host" => Web.text(r.headers["host"]),
         "/inject" => Web.text("x").with("X-Q", r.query()["v"]).cookie("a", "b"),
         "/hits" => Web.json({ "hits": Hits.get() }),
         "/broken" => Web.text("{r.headers["not there"]}"),
@@ -137,5 +232,7 @@ tst "a web server and its visitor" {
     asr p.wait() == 0 && Hits.get() > 115;
     t.stop();
     s.close();
+    // Without a directory it is the current one, not the root of all files.
+    asr Web.file("", Fs.full("tests/web_client.o5s")!).status == 404 && Web.file("", "tests/web_client.o5s").ok();
     asr Web.type_of("a/B.PNG") == "image/png" && Web.type_of("x") == "application/octet-stream" && Web.fail(404).body == "404 Not Found\n";
 }

@@ -6,9 +6,10 @@ using O5Script.Native;
 
 namespace O5Script;
 
+/// <summary>Compiles scripts. Any thread may do so.</summary>
 public static class O5ScriptEngine {
-    /// <summary>Whether the native library was found and fits this assembly.</summary>
-    public static bool IsAvailable => NativeO5Script.IsAvailable;
+    /// <summary>Whether the native library was found and fits this assembly. If not, <see cref="Compile"/> says why.</summary>
+    public static bool IsAvailable => NativeO5Script.Problem == null;
 
     /// <summary>Compiles a script to machine code. <paramref name="name"/> is what messages call it.</summary>
     /// <exception cref="O5CompileException">The source does not compile.</exception>
@@ -16,7 +17,7 @@ public static class O5ScriptEngine {
     public static unsafe O5ScriptProgram Compile(string source, string name = "script") {
         if (source == null) throw new ArgumentNullException(nameof(source));
         if (name == null) throw new ArgumentNullException(nameof(name));
-        if (!IsAvailable) throw new DllNotFoundException("The native library libo5script is missing or has another version.");
+        if (NativeO5Script.Problem is { } problem) throw new DllNotFoundException(problem);
         byte[] text = Encoding.UTF8.GetBytes(source);
         byte[] label = Encoding.UTF8.GetBytes(name + "\0");
         IntPtr p;

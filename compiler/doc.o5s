@@ -1,0 +1,785 @@
+// `o5s doc`: what modules offer, taken from their source: the heads of all that
+// is `pub`, and the comments above them.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Pth = @("std.pth");
+con Ter = @("std.ter");
+con Txt = @("std.txt");
+con Lex = @("lex.o5s");
+con Parse = @("parse.o5s");
+con Diag = @("diag.o5s");
+con Ui = @("ui.o5s");
+con Tok = Lex.Tok;
+
+// ---- What the compiler knows by itself ----
+
+stu Word { n: str, text: str, try: str }
+con Words = [
+    Word { "asr", "Fails unless what follows is true. Behind a comma stands why.", `asr age >= 0, "an age cannot be {age}";` },
+    Word { "asy", "Starts a task and goes on at once; `wat` waits for what the task gives. `asy sta` is a global variable that every task has for itself.", `let page = asy load("a.txt");
+let sum = asy { let n = 0; lop |i| 1000 { n += i; } n };
+Io.out("{wat page} {wat sum}");` },
+    Word { "by", "The step of a loop over a range. It is a name like any other elsewhere.", `lop |i| 10..=0 by -5 { Io.out(i); }  // 10, 5, 0` },
+    Word { "con", "A name for something that never changes: a value, a module, or another name for a type or function. In front of a parameter it says the same of that.", `con Fs = @("std.fs");
+con Most = 100;` },
+    Word { "el", "What `if` does when no condition was true. With all branches there, `if` has a value.", `let size = if n > 9 { "large" } el { "small" };` },
+    Word { "enm", "A type with a fixed set of values. These can have numbers or texts of their own, or fields.", `enm Color { Red, Green = 5, Blue }
+enm Sign { Plus = "+", Minus = "-" }
+enm Shape { Empty, Circle(r: num), Rect(w: num, h: num) }` },
+    Word { "ext", "Something from outside: a function or value of the host, a function in C, or a C file that belongs to this one.", `ext "fast.c";
+ext fun fast_sum(list: []int): int;
+ext player: str;` },
+    Word { "fin", "Runs when the block around it is left, whichever way that happens. The last one runs first.", `let f = Fs.open(path)!;
+fin f.close();` },
+    Word { "fls", "The `bool` that is not true.", `let done = fls;` },
+    Word { "fun", "A function. `=>` is short for a body that only gives a value. Without a name it is a value itself, which can use the variables around it.", `fun area(w: num, h: num = 1): num => w * h;
+fun Shape.is_empty(): bool { ret slf == .Empty; }
+let big = list.keep(fun(x) => x > 9);` },
+    Word { "if", "Runs a block when a condition is true; `lf` and `el` go on from there. With `|x|` it runs for the value of an optional, unless that is `nul`.", `if n == 0 { Io.out("none"); } lf n == 1 { Io.out("one"); } el { Io.out("many"); }
+if |home| Io.env("HOME") { Io.out(home); }` },
+    Word { "jmp", "Takes the first arm that fits a value. Together they have to cover every value; `_` is all the others.", `let area = jmp shape {
+    .Circle(r) => 3.14 * r * r,
+    .Rect(w, h) => w * h,
+    _ => 0,
+};
+jmp n { 0 | 1 => Io.out("few"), 2..10 => Io.out("some"), _ => Io.out("many") }` },
+    Word { "let", "A variable of the block that it is in. Without a value it starts empty: 0, \"\", `[]`, `nul`.", `let n = 5;
+let names: []str;
+let (key, val) = "a=1".split_once("=")!;` },
+    Word { "lf", "Another condition for when those before were not true: \"else if\".", `if n < 0 { Io.out("below"); } lf n > 0 { Io.out("above"); } el { Io.out("zero"); }` },
+    Word { "lop", "A loop: endless, while something is true, so many times, over a range, or over what is in a list, text, map or struct. `out` leaves it, `skp` goes on with the next round.", `lop |i| 3 { Io.out(i); }              // 0, 1, 2
+lop |i| 1..=9 by 2 { Io.out(i); }    // 1, 3, 5, 7, 9
+lop |x, i| list { Io.out("{i}: {x}"); }
+lop |key, val| map { Io.out("{key} is {val}"); }
+lop n > 1 { n = n ~/ 2; }
+lop { out; }` },
+    Word { "mem", "A block that gives all the memory back that was used in it, but for what can still be reached.", `lop |path| paths {
+    mem { sum += Io.read(path)!.lines().len; }
+}` },
+    Word { "nul", "No value. Only a type with a `?` has it: `?int` is an `int` or `nul`. `a ?? b` is `b` when `a` is `nul`, and `a!` fails then.", `let n: ?int = "12x".int();
+Io.out(n ?? 0);` },
+    Word { "out", "Leaves the loop around it, or the one with a label.", `$rows: lop |y| 9 {
+    lop |x| 9 { if x * y == 42 { out $rows; } }
+}` },
+    Word { "pub", "Makes a declaration visible to the files that import this one. Methods always are.", `pub con Version = "1.0";
+pub fun greet(name: str): str => "Hello, {name}!";` },
+    Word { "ret", "Leaves the function, with a value if it gives one.", `fun first(list: []int): int {
+    if list.len == 0 { ret 0; }
+    ret list[0];
+}` },
+    Word { "skp", "Goes on with the next round of the loop around it, or of the one with a label.", `lop |x| list { if x < 0 { skp; } sum += x; }` },
+    Word { "slf", "In a method, the value that it was called on, and its type.", `stu Point { x: num, y: num,
+    len(): num => Mat.hypot(slf.x, slf.y),
+    add(o: slf): slf => Point { slf.x + o.x, slf.y + o.y },
+}` },
+    Word { "sta", "A variable that lives as long as the program: of the whole file, or in a function, where only its block can name it.", `sta hits = 0;
+fun hit(): int { sta last: num; last = Io.clock(); hits += 1; ret hits; }` },
+    Word { "stu", "A type with fields, which can have values to start with, and with methods.", `stu Player { name: str, lives: int = 3, alive(): bool => slf.lives > 0 }
+let p = Player { name: "Ada" };` },
+    Word { "tru", "The `bool` that is true.", `let done = tru;` },
+    Word { "tst", "A test. `o5s test` runs those of a file, `o5s run` does not.", `tst "numbers add up" { asr 1 + 1 == 2; }` },
+    Word { "wat", "Waits for the end of a task and is what it gives. It also takes a list of tasks.", `let pages = wat urls.map(fun(u) => asy Web.get(u));` },
+];
+
+// What belongs to the built-in types but is not in `std/core.o5s`.
+con Given = "
+// ---- Text ----
+
+// How many bytes it has. `s[i]` is one of them as an `int`, `s[a..b]` a part.
+pub ext str.len: int;
+// The bytes as a list, a copy that can change.
+pub ext fun str.bytes(): []u8;
+
+// ---- Lists and arrays ----
+
+// How many elements it has. `l[i]` is one of them, `l[a..b]` a new list.
+pub ext list.len: int;
+// Puts `x` at the end.
+pub ext fun list.push(x);
+// Takes the last element out and gives it. Fails when there is none.
+pub ext fun list.pop();
+// Adds all elements of another list. A `[]u8` takes a `str` as well.
+pub ext fun list.append(other);
+// Makes the list `n` long. New places get `x`.
+pub ext fun list.resize(n: int, x);
+// Takes out everything.
+pub ext fun list.clear();
+
+// ---- Maps ----
+
+// How many entries it has. `m[k]` is the value at `k` and fails without one;
+// `m[k] = v` puts it there.
+pub ext map.len: int;
+// The value at `k`, or `nul` without one.
+pub ext fun map.get(k);
+// Whether there is an entry for `k`.
+pub ext fun map.has(k): bool;
+// Takes out the entry of `k`, and tells whether there was one.
+pub ext fun map.del(k): bool;
+// Takes out everything.
+pub ext fun map.clear();
+
+// ---- Structs and enums ----
+
+// The variant with the number `n`, as in `Color(5)`. Fails when there is none.
+pub ext fun enm(n: int): slf;
+// The variants of a plain enum: `Color.all()`.
+pub ext fun enm.all(): []slf;
+
+// ---- Conversions ----
+
+// A `num` without its fraction, a `bool` as 0 or 1, or the number of a plain
+// enum. Fails for a `num` that does not fit. For text there is `s.int()`.
+pub ext fun int(x): int;
+// An `int` as a `num`. For text there is `s.num()`.
+pub ext fun num(n: int): num;
+// Any value as text, a `[]u8` as the text in it.
+pub ext fun str(x): str;
+// Ends the program with `x` as the reason, or only the task that calls it.
+pub ext fun panic(x): !;
+";
+
+// ---- Reading a source ----
+
+// A function, type, value, field or variant; the last two have the kind `Eof`.
+stu Item {
+    k: Tok,
+    n: str,
+    // The type that it belongs to, or "".
+    of: str,
+    // How it is declared, cut behind the commas: there a new line can begin.
+    head: []str,
+    // What is in a type, and all of it on one line if there is not much to say.
+    parts: []Group,
+    whole: []str,
+    // The "Io.read" of `pub con read = Io.read;`.
+    link: str,
+
+    // The same with the name of its type in front of a field or method.
+    line(): []str {
+        if slf.of == "" || slf.k == Tok.Ext || slf.head[0].starts("fun ") { ret slf.head; }
+        let to = slf.head[..];
+        to[0] = "{slf.k == Tok.Fun ? "fun " : ""}{slf.of}.{to[0]}";
+        ret to;
+    }
+}
+// What one comment is about, or with a title the start of a section.
+stu Group { title: str, note: str, items: []Item }
+stu Page {
+    // "std.fs" or the path of a file, and what stands in front of names in it.
+    n: str,
+    base: str,
+    note: str,
+    groups: []Group,
+    // The modules that it names, by these names.
+    mods: {str: str},
+}
+
+// Where a comment stands: behind something on the same line, by itself, or
+// right above what follows.
+enm Spot { Tail, Title, Free, Above }
+stu Note { at: Spot, text: str }
+
+stu Reader {
+    src: Lex.Source,
+    toks: []Lex.Token,
+    at: int,
+    // The next thing has nothing to do with the comment of the last one.
+    apart: bool,
+    // The last thing can have a comment behind it.
+    tail: bool,
+
+    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
+    is(k: Tok): bool => slf.ahead(0) == k;
+    eat(k: Tok): bool {
+        if !slf.is(k) { ret fls; }
+        slf.at += 1;
+        ret tru;
+    }
+    // Every word can be the name of a member.
+    word(): str { slf.at += 1; ret slf.toks[slf.at - 1].s; }
+    // Goes behind the next token, and with a bracket behind its other half.
+    skip() {
+        let deep = 0;
+        lop !slf.is(Tok.Eof) {
+            jmp slf.ahead(0) {
+                .LParen | .LBrack | .LBrace | .StrBeg => { deep += 1; }
+                .RParen | .RBrack | .RBrace | .StrEnd => { deep -= 1; }
+                _ => {}
+            }
+            slf.at += 1;
+            if deep <= 0 { ret; }
+        }
+    }
+    // To the end of a value.
+    value() { lop !slf.is(Tok.Semi) && !slf.is(Tok.Comma) && !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) { slf.skip(); } }
+    type() {
+        lop slf.is(Tok.Quest) || slf.is(Tok.LBrack) { slf.skip(); }
+        let fun_ = slf.is(Tok.Fun);
+        slf.skip();
+        if fun_ {
+            slf.skip();
+            if slf.eat(Tok.Colon) { slf.type(); }
+            ret;
+        }
+        if slf.eat(Tok.Dot) { slf.skip(); }
+        if slf.is(Tok.LBrack) { slf.skip(); }
+    }
+    // The tokens from `from` up to here as they are written, but on one line
+    // and without comments.
+    text(from: int): []str {
+        let to: []str;
+        let line: []u8;
+        lop |i| from..slf.at {
+            let t = slf.toks[i];
+            if i > from {
+                let last = slf.toks[i - 1];
+                let gap = slf.src.text[last.end..t.pos];
+                if gap.has("\n") || gap.has("/") {
+                    let ends = t.k == Tok.RParen || t.k == Tok.RBrack;
+                    if last.k == Tok.Comma && (ends || t.k == Tok.RBrace) { line.pop(); }
+                    gap = ends || last.k == Tok.LParen || last.k == Tok.LBrack ? "" : " ";
+                }
+                if last.k == Tok.Comma { to.push(str(line)); line.clear(); }
+                line.append(gap);
+            }
+            line.append(slf.src.text[t.pos..t.end]);
+        }
+        to.push(str(line));
+        ret to;
+    }
+
+    // The comments between the last token and the next one.
+    notes(): []Note {
+        let to: []Note;
+        let from = slf.at == 0 ? 0 : slf.toks[slf.at - 1].end;
+        let lines = slf.src.text[from..slf.toks[slf.at].pos].split("\n");
+        let text: []str;
+        let block = fls;
+        lop |l, i| lines {
+            let s = l.trim_end();
+            let own = i > 0 || from == 0;
+            if !block {
+                s = s.trim();
+                if !own { if s.starts("//") { to.push(Note { Spot.Tail, s[2..].trim() }); } skp; }
+                if s == "" {
+                    if i == lines.len - 1 { skp; }
+                    slf.apart = tru;
+                    if text.len > 0 { to.push(Note { Spot.Free, text.join("\n") }); text = []; }
+                    skp;
+                }
+                if s.starts("// --") {
+                    if text.len > 0 { to.push(Note { Spot.Free, text.join("\n") }); text = []; }
+                    to.push(Note { Spot.Title, s.trim_of("/- ") });
+                    skp;
+                }
+                if s.starts("//") { s = s[2..]; text.push(s.strip_start(" ")); skp; }
+                block = tru;
+                s = s[2..];
+            }
+            if |end| s.rfind("*/") { block = fls; s = s[..end].trim_end(); }
+            // Many write a star in front of every line.
+            if own && s.trim_start().starts("*") { s = s.trim_start()[1..]; }
+            if s != "" || block && text.len > 0 { text.push(s.strip_start(" ")); }
+        }
+        if text.len > 0 { to.push(Note { Spot.Above, text.join("\n") }); }
+        ret to;
+    }
+    // Gives the comment for the next thing; the others find their place in `to`.
+    note(to: []Group): str {
+        let above = "";
+        lop |n| slf.notes() {
+            jmp n.at {
+                .Tail => {
+                    if !slf.tail { skp; }
+                    let g = to.last();
+                    if g.items.len > 1 { to.push(Group { note: n.text, items: [g.items.pop()] }); }
+                    el { g.note = g.note == "" ? n.text : "{g.note}\n{n.text}"; }
+                    slf.apart = tru;
+                }
+                .Title => { to.push(Group { title: n.text }); slf.apart = tru; }
+                .Free => { if to.len > 0 && to.last().title != "" { to.last().note = n.text; } }
+                .Above => { above = n.text; }
+            }
+        }
+        ret above;
+    }
+    // `from`: the token that `x` begins with.
+    put(x: Item, from: int, note: str, to: []Group) {
+        let type = x.k == Tok.Stu || x.k == Tok.Enm;
+        if slf.apart || note != "" || type || to.len == 0 { to.push(Group { note: note, items: [x] }); } el { to.last().items.push(x); }
+        // Only what stands line by line below a comment shares it.
+        slf.apart = type || slf.src.text[slf.toks[from].pos..slf.toks[slf.at - 1].end].has("\n");
+        slf.tail = x.k != Tok.Fun && !type;
+    }
+
+    // From the name on; what is shown begins with token `from`.
+    function(from: int): Item {
+        let n = slf.word();
+        let of = "";
+        if slf.eat(Tok.Dot) { of = n; n = slf.word(); }
+        if slf.is(Tok.LBrack) { slf.skip(); }
+        slf.skip();
+        if slf.eat(Tok.Colon) { slf.type(); }
+        let head = slf.text(from);
+        if slf.is(Tok.LBrace) { slf.skip(); } el { slf.value(); }
+        ret Item { Tok.Fun, n, of, head };
+    }
+    members(of: str, enm_: bool): []Group {
+        let to: []Group;
+        slf.tail = fls;
+        lop {
+            let note = slf.note(to);
+            if slf.is(Tok.RBrace) || slf.is(Tok.Eof) { ret to; }
+            if slf.ahead(1) != Tok.Colon { slf.eat(Tok.Fun); }
+            let from = slf.at;
+            let x = Item { k: Tok.Eof, n: slf.toks[from].s };
+            if !enm_ && slf.ahead(1) != Tok.Colon { x = slf.function(from); }
+            el { slf.at += 1; slf.value(); x.head = slf.text(from); }
+            x.of = of;
+            slf.put(x, from, note, to);
+            if !slf.eat(Tok.Comma) { slf.eat(Tok.Semi); }
+        }
+    }
+    // The next declaration, or nul for a statement and what else says nothing.
+    item(p: Page): ?Item {
+        if slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta { slf.at += 1; }
+        let ext_ = slf.is(Tok.Ext) && slf.ahead(1) != Tok.Str;
+        if ext_ { slf.at += 1; }
+        let from = slf.at;
+        let k = slf.ahead(0);
+        if ext_ && k != Tok.Fun {
+            let x = Item { k: Tok.Ext, n: slf.word() };
+            if slf.eat(Tok.Dot) { x.of = x.n; x.n = slf.word(); }
+            slf.value();
+            x.head = slf.text(from);
+            ret x;
+        }
+        let named = slf.toks[from + 1].s != "" && slf.ahead(1) != Tok.Str;
+        jmp k {
+            .Fun => { if named { slf.at += 1; ret slf.function(from); } }
+            .Stu | .Enm => {
+                slf.at += 1;
+                let n = slf.word();
+                if slf.is(Tok.LBrack) { slf.skip(); }
+                let x = Item { k, n, head: slf.text(from) };
+                slf.at += 1;
+                x.parts = slf.members(n, k == Tok.Enm);
+                slf.at += 1;
+                if x.parts.all(fun(g) => g.note == "" && g.title == "" && g.items.all(fun(i) => i.k != Tok.Fun)) { x.whole = slf.text(from); }
+                ret x;
+            }
+            .Con | .Sta => {
+                if named {
+                    slf.at += 1;
+                    let n = slf.word();
+                    slf.value();
+                    let x = Item { k, n, head: slf.text(from) };
+                    let v = slf.toks[from + 3];
+                    // `con Fs = @("std.fs")` and `con read = Io.read`.
+                    if slf.at == from + 7 && v.k == Tok.At { p.mods[n] = slf.toks[from + 5].s; }
+                    if slf.at == from + 6 && v.k == Tok.Id && slf.toks[from + 4].k == Tok.Dot { x.link = "{v.s}.{slf.toks[from + 5].s}"; }
+                    ret x;
+                }
+            }
+            _ => {}
+        }
+        lop !slf.is(Tok.Eof) && !slf.is(Tok.Semi) {
+            let block = slf.is(Tok.LBrace);
+            slf.skip();
+            if block { out; }
+        }
+        ret nul;
+    }
+    file(p: Page) {
+        // Methods of other types are only known in the file itself.
+        let types: {str: bool};
+        lop |t, i| slf.toks { if t.k == Tok.Pub && i + 2 < slf.toks.len && (slf.toks[i + 1].k == Tok.Stu || slf.toks[i + 1].k == Tok.Enm) { types[slf.toks[i + 2].s] = tru; } }
+        // The first comment is about the file, unless it is right above
+        // something that it could be about.
+        let k = slf.is(Tok.Pub) ? slf.ahead(1) : slf.ahead(0);
+        let import = k == Tok.Con && (slf.ahead(3) == Tok.At || slf.ahead(4) == Tok.At);
+        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Con | .Sta | .Asy | .Tst => tru, _ => fls });
+        let taken = fls;
+        lop |n| slf.notes() {
+            if n.at == .Title { out; }
+            if n.at == .Free || !owned { p.note = n.text; taken = n.at == .Above; }
+        }
+        lop {
+            let start = slf.at;
+            let note = slf.note(p.groups);
+            if slf.is(Tok.Eof) { ret; }
+            let open = slf.eat(Tok.Pub);
+            let x = slf.item(p);
+            if x == nul || !(x!.of == "" ? open : p.n == "std.core" || types.has(x!.of)) { slf.apart = tru; slf.tail = fls; }
+            el { slf.put(x!, start, start == 0 && taken ? "" : note, p.groups); }
+            slf.eat(Tok.Semi);
+        }
+    }
+}
+
+stu Job { path: str, text: str, page: ?Page }
+ext fun try_doc(f: fun(Job, ?int, ?int), j: Job, x: ?int, y: ?int): bool;
+fun do_read(j: Job, x: ?int, y: ?int) {
+    let src = Lex.Source { j.path, j.text };
+    let std = j.path.starts("std");
+    // What comes from outside may have mistakes.
+    if !std { Parse.parse(src); }
+    let p = Page { j.path, std ? j.path : Pth.stem(j.path) };
+    Reader { src, Lex.scan(src) }.file(p);
+    j.page = p;
+}
+// Nul after a mistake, which is in `Lex.diags` then.
+fun read(path: str, text: str): ?Page {
+    let j = Job { path, text };
+    Lex.diags = [];
+    try_doc(do_read, j, nul, nul);
+    ret j.page;
+}
+
+// ---- All that can be found ----
+
+pub stu Docs {
+    std: {str: str},
+    pages: {str: Page},
+
+    // A module by its path, or nul when it cannot be read.
+    page(path: str): ?Page {
+        if |p| slf.pages.get(path) { ret p; }
+        ret slf.take(path, slf.std.get(path) ?? Io.read(path) ?? ret nul);
+    }
+    // The same for a text that is there already.
+    take(path: str, text: str): ?Page {
+        let p = read(path, text) ?? ret nul;
+        slf.add(p);
+        ret p;
+    }
+    add(p: Page) {
+        slf.pages[p.n] = p;
+        if p.n == "std.core" { with_given(p, read("std.core", Given)!); }
+        // Another name for something shows what that is.
+        let to: []Group;
+        lop |g| p.groups {
+            if g.title != "" { to.push(g); }
+            lop |own, i| g.items {
+                let x = own;
+                let note = i == 0 || to.last().note == g.note ? g.note : "";
+                if |(from, y)| slf.linked(p, own) {
+                    x = y;
+                    if i > 0 || note == "" { note = from.note; }
+                }
+                if i > 0 && x.parts.len == 0 && to.last().note == note && to.last().items.last().parts.len == 0 { to.last().items.push(x); }
+                el { to.push(Group { note: note, items: [x] }); }
+            }
+        }
+        p.groups = to;
+    }
+    // Where `x` comes from if it is only another name, and what it is there
+    // under the new one.
+    linked(p: Page, x: Item): ?(Group, Item) {
+        let (mod, n) = x.link.split_once(".") ?? ret nul;
+        let path = p.mods.get(mod) ?? ret nul;
+        lop |g| (slf.page(slf.place(p.n, path)) ?? ret nul).groups {
+            lop |y| g.items {
+                if y.n != n || y.of != "" { skp; }
+                let to = Item { y.k, x.n, "", y.head[..], y.parts, y.whole[..] };
+                lop |h| [to.head, to.whole] { if h.len > 0 { h[0] = h[0].replace(" {n}", " {x.n}"); } }
+                ret (g, to);
+            }
+        }
+        ret nul;
+    }
+    // What the file `from` means by a path.
+    place(from: str, path: str): str => slf.std.has(path) ? path : Pth.clean(Pth.join(Pth.dir(from), path));
+    // The file `main` and all that it imports.
+    program(main: str): []Page {
+        let to: []Page;
+        let paths = [main];
+        lop |path| paths {
+            let p = slf.page(path) ?? skp;
+            to.push(p);
+            lop |_, m| p.mods { let x = slf.place(path, m); if !slf.std.has(x) && !paths.has(x) { paths.push(x); } }
+        }
+        ret to;
+    }
+}
+// Puts those of `more` first in the sections of the same name.
+fun with_given(p: Page, more: Page) {
+    let to: []Group;
+    let titles = more.groups.map(fun(g) => g.title);
+    lop |g| p.groups {
+        to.push(g);
+        if g.title == "" { skp; }
+        let i = titles.find(g.title) ?? skp;
+        titles[i] = "";
+        lop |m| more.groups[i + 1..] { if m.title != "" { out; } to.push(m); }
+    }
+    let i = titles.find("Conversions")!;
+    to.append(more.groups[i..]);
+    p.groups = to;
+}
+
+// Something with a name: a module, a type of the compiler, which has no group,
+// or an item of a group.
+stu Hit { path: str, page: Page, group: ?Group, item: ?Item,
+    // What stands in front of the group.
+    before: ?Group,
+    // Whether it is worth a page of its own.
+    large(): bool { let x = slf.item ?? ret tru; ret x.k == Tok.Stu || x.k == Tok.Enm; }
+}
+fun hits(p: Page): []Hit {
+    let to = [Hit { p.base, p }];
+    lop |g, i| p.groups {
+        lop |x| g.items {
+            // The types of `std/core.o5s`.
+            let of = "{p.base}.{x.of}";
+            if p.n == "std.core" && x.of != "" && !to.any(fun(h) => h.path == of) { to.push(Hit { of, p }); }
+            to.push(Hit { "{x.of == "" ? p.base : of}.{x.n}", p, g, x, i > 0 ? p.groups[i - 1] : nul });
+            lop |m, k| x.parts { lop |y| m.items { to.push(Hit { "{p.base}.{x.n}.{y.n}", p, m, y, k > 0 ? x.parts[k - 1] : nul }); } }
+        }
+    }
+    ret to;
+}
+
+// ---- On the screen ----
+
+// How wide lines may be. Pipes get the same everywhere.
+fun cols(): int => Ui.rich ? Ui.cols() - 2 : 80;
+
+// A comment as paragraphs. Lines that are further to the right are code.
+fun prose(note: str, by: int, to: []str) {
+    let pad = " ".times(by);
+    let par: []str;
+    let flush = fun() {
+        if par.len == 0 { ret; }
+        // Colours come last: `wrap` would take them apart, and a pager forgets
+        // them at the end of a line.
+        let code = fls;
+        lop |l, i| Txt.wrap(par.join(" "), cols() - by).split("\n") {
+            let line: []str;
+            if !Ui.color { line.push(l); }
+            el {
+                lop |s, k| l.split("`") {
+                    if k > 0 { code = !code; }
+                    line.push(code && s != "" ? Ui.prose("`{s}`") : s);
+                }
+            }
+            to.push("{pad}{i > 0 && par[0].starts("- ") ? "  " : ""}{line.join("")}");
+        }
+        par.clear();
+    };
+    lop |l| note == "" ? [] : note.split("\n") {
+        if l == "" { flush(); to.push(""); skp; }
+        if l.starts("  ") && !(par.len > 0 && par[0].starts("- ")) { flush(); to.push("{pad}{Diag.highlight(l)}"); skp; }
+        if l.starts("- ") { flush(); }
+        par.push(l);
+    }
+    flush();
+}
+fun list.map_with(f) {
+    let to = [];
+    lop |x, i| slf { to.push(f(x, i)); }
+    ret to;
+}
+// A head in as many lines as it needs, up to five.
+fun lines(head: []str, w: int): []str {
+    let to: []str;
+    let line = "";
+    lop |s| head {
+        if line != "" && Ui.width(line) + Ui.width(s) > w { to.push(line); line = "    {s.trim()}"; } el { line += s; }
+    }
+    to.push(line);
+    if to.len > 5 { to.cut(5); to.push("    …"); }
+    ret to.map(fun(l) => Txt.short(l, w));
+}
+fun is_short(x: Item, w: int): bool => x.whole.len > 0 && Ui.width(x.whole.join("")) <= w;
+// `lone`: it stands without the type that it belongs to.
+fun draw(g: Group, by: int, lone: bool, to: []str) {
+    let pad = " ".times(by);
+    if g.title != "" {
+        to.push("{pad}{Ui.faint("──")} {Ui.bold(g.title)}");
+        prose(g.note, by, to);
+        ret;
+    }
+    lop |x| g.items {
+        let head = is_short(x, cols() - by) ? x.whole : lone ? x.line() : x.head;
+        lop |l| lines(head, cols() - by) { to.push("{pad}{Diag.highlight(l)}"); }
+    }
+    prose(g.note, by + 4, to);
+    lop |x| g.items {
+        if x.parts.len == 0 || is_short(x, cols() - by) { skp; }
+        let at = to.len;
+        groups(x.parts, by + 4, to);
+        if g.note == "" { to.remove(at); }
+    }
+}
+// With an empty line in front of each, and no title that nothing follows.
+fun groups(list: []Group, by: int, to: []str) {
+    lop |g, i| list {
+        if g.title != "" && (i + 1 == list.len || list[i + 1].title != "") { skp; }
+        to.push("");
+        draw(g, by, fls, to);
+    }
+}
+fun title(p: Page): str {
+    let get = p.n == "std.core" ? "always there" : p.n.starts("std.") ? "con {p.n[4..].capital()} = @(\"{p.n}\");" : "";
+    ret "  {Ui.shine("◆ {p.n}")}{get == "" ? "" : "  {Ui.dim(get)}"}";
+}
+fun whole(p: Page, to: []str) {
+    to.append(["", title(p)]);
+    if p.note != "" { to.push(""); prose(p.note, 2, to); }
+    groups(p.groups, 2, to);
+}
+// The first sentence of a comment.
+fun brief(note: str): str {
+    let text = note.split("\n\n")[0].replace("\n", " ");
+    let code = fls;
+    lop |c, i| text {
+        if c == '`' { code = !code; }
+        if !code && c == '.' && (i + 1 == text.len || text[i + 1] == ' ') { ret text[..i]; }
+    }
+    ret text.strip_end(":");
+}
+fun rows(pages: []Page, to: []str) {
+    let w = pages.map(fun(p) => Ui.width(p.n)).max() + 2;
+    lop |p| pages {
+        let text = brief(p.note);
+        // Names say something too.
+        if text == "" { text = p.groups.flat_map(fun(g) => g.items.map(fun(x) => x.n)).join(", "); }
+        to.push("    {Ui.pad(Ui.accent(p.n), w)} {Ui.prose(Txt.short(text, cols() - w - 5))}".trim_end());
+    }
+}
+
+// Everything that there is. `main`: the program here, or "".
+pub fun overview(d: Docs, main: str): str {
+    let to = [""];
+    if main != "" {
+        let list = d.program(main);
+        if list.len > 0 { to.push("  {Ui.bold("This program")}"); rows(list, to); to.push(""); }
+    }
+    to.push("  {Ui.bold("Standard library")}");
+    rows(d.std.keys().map(fun(k) => d.page(k)!), to);
+    to.append(["", "  {Ui.bold("Keywords")}"]);
+    lop |l| Txt.wrap(Words.map(fun(w) => w.n).join(" "), cols() - 4).split("\n") { to.push("    {l}"); }
+    to.append(["", "  {Ui.dim("`o5s doc std.fs` shows a module, `o5s doc split` everything of that name".replace("`", ""))}", "", ""]);
+    ret to.join("\n");
+}
+pub fun page(p: Page): str { let to: []str; whole(p, to); to.append(["", ""]); ret to.join("\n"); }
+
+// What has this name, or these last parts of a name: "std.fs.read", "fs.read"
+// or "read". Without any it gives the name that was probably meant, or "".
+pub fun find(d: Docs, main: str, name: str): (str, str) {
+    let q = name.split("(")[0].strip_start(".");
+    let all: []Hit;
+    lop |k, _| d.std { all.append(hits(d.page(k)!)); }
+    if main != "" { lop |p| d.program(main) { all.append(hits(p)); } }
+    let list = all.keep(fun(h) => h.path == q || h.path.ends(".{q}"));
+    let word = Words.first_by(fun(w) => w.n == q);
+    // `Io.out` is how a program calls it.
+    if list.len == 0 && word == nul { let low = q.lower(); list = all.keep(fun(h) => { let p = h.path.lower(); p == low || p.ends(".{low}") }); }
+    if list.len == 0 && word == nul {
+        let n = q.split(".").len;
+        let names = Words.map(fun(w) => w.n);
+        lop |h| all { let p = h.path.split("."); names.push(p.drop(p.len - n).join(".")); }
+        ret ("", Txt.nearest(q, names) ?? "");
+    }
+    let to: []str;
+    if |w| word {
+        to.append(["", "  {Ui.shine("◆ {w.n}")}  {Ui.dim("keyword")}", ""]);
+        prose(w.text, 2, to);
+        to.push("");
+        lop |l| w.try.split("\n") { to.push("      {Diag.highlight(l)}"); }
+    }
+    // Next to a whole page, the others are only named.
+    let large = list.keep(fun(h) => h.large());
+    let seen: []Group;
+    let last: ?Page;
+    lop |h| large.len > 0 ? large : list {
+        if h.group == nul && h.path == h.page.base { whole(h.page, to); skp; }
+        if h.page != last { to.append(["", title(h.page)]); last = h.page; }
+        if |g| h.group {
+            if g.note != "" && seen.any(fun(x) => x == g) { skp; }
+            // "The same with ..." needs what comes before it.
+            if |b| h.before { if g.note.starts("The same") && !seen.any(fun(x) => x == b) { to.push(""); draw(b, 2, tru, to); } }
+            seen.push(g);
+            to.push("");
+            // Without a comment the others say nothing about this one.
+            draw(g.note == "" ? Group { items: [h.item!] } : g, 2, tru, to);
+        }
+        // Its methods that are declared outside of it, or everything of a
+        // type that the compiler knows.
+        if !h.large() { skp; }
+        let n = h.path[h.page.base.len + 1..];
+        groups(h.page.groups.map(fun(g) => Group { g.title, g.title == "" ? g.note : "", g.items.keep(fun(x) => x.of == n || h.item == nul && x.of == "" && x.n == n) }).keep(fun(g) => g.title != "" || g.items.len > 0), 2, to);
+    }
+    let more = large.len == 0 ? [] : list.keep(fun(h) => !h.large() && h.path != "std.core.{q}").map(fun(h) => h.path.strip_start("std.core."));
+    if more.len > 0 {
+        to.push("");
+        lop |l, i| Txt.wrap(more.join(", "), cols() - 8).split("\n") { to.push("  {Ui.dim(i == 0 ? "also  {l}" : "      {l}")}"); }
+    }
+    to.append(["", ""]);
+    ret (to.join("\n"), "");
+}
+
+// Prints it, through a pager when it is longer than the screen.
+pub fun print(text: str) {
+    let pager = "";
+    if Ui.rich && Ter.is_tty() && text.count("\n") >= Ter.size().rows {
+        let there = Os.name() == "windows" ? "where less > NUL 2>&1" : "command -v less > /dev/null";
+        pager = Io.env("PAGER") ?? (Io.run(there) == 0 ? "less -R" : "");
+    }
+    if pager != "" {
+        if |dir| Fs.temp_dir() {
+            fin Fs.remove_all(dir);
+            // For a `less` in PAGER that nobody told about colours.
+            if Io.env("LESS") == nul { Os.set_env("LESS", "R"); }
+            if Io.write("{dir}/doc", text) && Io.run("{pager} < {Os.quote("{dir}/doc")}") != 127 { ret; }
+        }
+    }
+    Io.put(text);
+}
+
+// ---- Markdown ----
+
+// A comment as Markdown: code gets a fence, and a `<` is no tag.
+fun marked(note: str): str {
+    let to: []str;
+    let code: []str;
+    lop |l| "{note}\n.".split("\n") {
+        if l.starts("  ") || code.len > 0 && l == "" { code.push(l); skp; }
+        if code.len > 0 { to.append(["```", Txt.dedent(code.join("\n").trim_end()), "```", ""]); code.clear(); }
+        to.push(l.split("`").map_with(fun(s, i) => i % 2 == 0 ? s.replace("<", "\\<") : s).join("`"));
+    }
+    to.pop();
+    ret to.join("\n").trim_end();
+}
+fun source(x: Item, to: []str) {
+    if x.parts.len == 0 || is_short(x, 80) { to.append(lines(x.whole.len > 0 ? x.whole : x.head, 100)); ret; }
+    to.push("{x.head.join("")} \{");
+    lop |g, i| x.parts {
+        if i > 0 && (g.note != "" || g.title != "" || x.parts[i - 1].note != "") { to.push(""); }
+        if g.title != "" { to.push("    // ---- {g.title} ----"); skp; }
+        if g.note != "" { lop |l| g.note.split("\n") { to.push("    // {l}".trim_end()); } }
+        lop |y| g.items { lop |l| lines(y.head, 96) { to.push("    {l}"); } to.push("{to.pop()},"); }
+    }
+    to.push("\}");
+}
+pub fun markdown(p: Page): str {
+    let to = ["# {p.base}"];
+    if p.note != "" { to.append(["", marked(p.note)]); }
+    let deep = p.groups.any(fun(g) => g.title != "") ? "###" : "##";
+    lop |g, i| p.groups {
+        if g.title != "" {
+            if i + 1 == p.groups.len || p.groups[i + 1].title != "" { skp; }
+            to.append(["", "## {g.title}"]);
+        } el {
+            to.append(["", "{deep} {g.items.map(fun(x) => x.of == "" ? x.n : "{x.of}.{x.n}").join(", ")}", "", "```o5s"]);
+            lop |x| g.items { source(x, to); }
+            to.push("```");
+        }
+        if g.note != "" { to.append(["", marked(g.note)]); }
+    }
+    to.push("");
+    ret to.join("\n");
+}

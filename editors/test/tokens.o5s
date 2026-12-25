@@ -1,0 +1,69 @@
+// Reference for the grammar tests: every token as `pos end class`, one per line,
+// with a line `# path` before those of each file. Positions are bytes.
+con Io = @("std.io");
+con Lex = @("../../compiler/lex.o5s");
+con Parse = @("../../compiler/parse.o5s");
+con Tok = Lex.Tok;
+
+fun ends_value(k: Tok): bool => jmp k { .Id | .Int | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang => tru, _ => fls };
+
+fun class_of(all: []Lex.Token, i: int, text: str, names: {int: bool}): str {
+    let t = all[i];
+    let before = i > 0 ? all[i - 1].k : Tok.Eof;
+    let next = i + 1 < all.len ? all[i + 1].k : Tok.Eof;
+    if t.k == Tok.Int && text[t.pos] == '\'' { ret "char"; }
+    if t.k == Tok.Int { ret "int"; }
+    if t.k == Tok.Num { ret "num"; }
+    if t.k == Tok.Label { ret "label"; }
+    if t.k == Tok.Str && text[t.pos] == '`' { ret "raw"; }
+    if t.k == Tok.Str || t.k == Tok.StrBeg || t.k == Tok.StrMid || t.k == Tok.StrEnd { ret "str"; }
+    if t.k == Tok.Id || int(t.k) >= int(Tok.Let) && int(t.k) <= int(Tok.Fin) {
+        if before == Tok.Dot { ret "name"; }
+        if names.has(t.pos) { ret "name"; }
+        if t.k == Tok.Id {
+            // `@str("file")`
+            if before == Tok.At { ret "key"; }
+            if t.s == "slf" { ret "slf"; }
+            if t.s == "by" && ends_value(before) && (before != Tok.Bang || ends_value(all[i - 2].k)) && next != Tok.Colon { ret "key"; }
+            ret "name";
+        }
+        // `Name { out: 1 }`, but not `c ? tru : fls` or a map of `bool`s.
+        let word = t.k != Tok.Tru && t.k != Tok.Fls && t.k != Tok.Nul;
+        if word && next == Tok.Colon && (before == Tok.LBrace || before == Tok.Comma) { ret "name"; }
+        ret word ? "key" : "const";
+    }
+    ret "op";
+}
+
+lop |path| Io.args() {
+    let src = Lex.Source { path, Io.read(path)! };
+    let m = Parse.parse(src);
+    // Where something is declared, any word is a name.
+    let names: {int: bool};
+    lop |f| m.funs { names[f.pos] = tru; }
+    lop |_, d| m.decls {
+        jmp d {
+            .Stu(s) => { lop |f| s.fields { names[f.pos] = tru; } lop |f| s.funs { names[f.pos] = tru; } }
+            .Enm(e) => { lop |v| e.vars { names[v.pos] = tru; } }
+            _ => {}
+        }
+    }
+    Io.out("# {path}");
+    let all = Lex.scan(src);
+    // Inside `{x:08.2}`, from the colon on.
+    let asks = [0];
+    let spec = fls;
+    lop |t, i| all {
+        if t.k == Tok.Eof { out; }
+        if t.k == Tok.StrMid || t.k == Tok.StrEnd { spec = fls; }
+        if t.k == Tok.StrEnd { asks.pop(); }
+        if t.k == Tok.LBrace || t.k == Tok.LParen || t.k == Tok.LBrack || t.k == Tok.StrBeg { asks.push(t.k == Tok.StrBeg ? 0 : -1000000); }
+        if t.k == Tok.StrMid { asks[asks.len - 1] = 0; }
+        if t.k == Tok.RBrace || t.k == Tok.RParen || t.k == Tok.RBrack { asks.pop(); }
+        if asks.len > 1 && asks.last() >= 0 && !spec {
+            if t.k == Tok.Quest { asks[asks.len - 1] += 1; }
+            if t.k == Tok.Colon { if asks.last() == 0 { spec = tru; } el { asks[asks.len - 1] -= 1; } }
+        }
+        Io.out("{t.pos} {t.end} {spec ? "format" : class_of(all, i, src.text, names)}");
+    }
+}

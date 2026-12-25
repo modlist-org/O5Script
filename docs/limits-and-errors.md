@@ -118,7 +118,7 @@ Io.out("done"); // => 0 1 2 done
 | `unwrapped a nul value` | From `x!` |
 | `assertion failed: x == 3 (2 == 3 is false)` | From `asr` |
 | `pop from an empty list` | |
-| `stack overflow (too much recursion)` | With `--native` and `o5s build` it ends the whole program, also from a task |
+| `stack overflow (too much recursion)` | With `--native` and `o5s build` it names no place |
 | `out of memory` | |
 | `the program ran for too long` | Only in a host, see [Embedding](embedding.md#what-a-script-may-do) |
 
@@ -134,7 +134,7 @@ With tasks there are a few more:
 | `another task has waited for this one already` | Only one gets the result |
 | `the task that made this counter has ended` | Also for a cell. Make it in the task that lives longest |
 | ``this cell is used inside of its own `with` `` | Also inside of `update` |
-| `a value that all tasks share cannot be changed` | One from `Tsk.share`. This ends the whole program |
+| `a value that all tasks share cannot be changed` | One from `Tsk.share`. It names no place |
 
 A failure ends the program, or only the task it happens in. There `t.ok()` tells
 about it, and `wat t` fails with the same message; see [When it ends, and when it
@@ -143,6 +143,15 @@ waits for, the message ends with `in a task that nobody waits for`.
 
 Nothing else catches a failure. What can be expected to go wrong, such as a missing
 file or text that is not a number, comes back as `nul`.
+
+A stack overflow in a program that went through the C compiler, and a change of a
+shared value, are found by the processor and not by a check. That has limits:
+
+- With more than 16,384 tasks at once, the stacks of the later ones are only
+  guarded by Linux 6.13 and newer. Elsewhere, one that overflows may destroy the
+  memory of another task.
+- C code of your own must not hold a lock while it calls itself without end. The
+  lock would stay locked.
 
 ## Limits
 
@@ -156,6 +165,8 @@ file or text that is not a number, comes back as `nul`.
 | Nesting of expressions and blocks | 200 levels |
 | Width and decimals in a format | 1000 and 100 |
 | Parameters of a function between script and host | 32 |
+| Encrypted connections, web servers with `https://` | Linux and macOS with OpenSSL 1.1.1 or newer; only tested on Linux |
+| Certificates of one program | 256 |
 | `o5s run`, `test`, `repl`, and scripts in a host | x86-64 with SSE4.2 (any processor since 2009), Linux or Windows |
 
 What tasks cost:
@@ -176,5 +187,3 @@ What tasks cost:
 - Machine code of its own for ARM and for macOS: there, `o5s build` and `--native`
   need a C compiler. The runtime compiles for both, but it is only tested on
   x86-64 with Linux and, less, with Windows.
-- A language server and packages. `o5s check --json` and `o5s fmt -` are what
-  editors have for now.

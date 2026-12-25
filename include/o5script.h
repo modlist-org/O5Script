@@ -10,8 +10,11 @@
  *     o5s_free(p);
  *
  * Any thread may compile and call, but only one at a time may use the same
- * program. Texts are UTF-8. A pointer that a function returns belongs to the
- * program: names and notes stay until o5s_free, the rest until the next call.
+ * program. A call runs on the stack of its thread and fails before that is full.
+ * Texts are UTF-8. A pointer that a function returns belongs to the program:
+ * names and notes stay until o5s_free, the rest until the next call. Numbers of
+ * notes, functions and so on that do not exist are fine; only o5s_free takes 0
+ * for a program. The library installs no signal handlers.
  */
 #ifndef O5SCRIPT_H
 #define O5SCRIPT_H
@@ -57,13 +60,15 @@ O5S_API const char *o5s_note(const o5s_program *, int note, int *line, int *col,
 /* ---- What a script has ---- */
 
 /* Function 0 is the main program, without a name; the others are the
- * `pub fun`s. `type` gets the result's type and `params` their number. */
+ * `pub fun`s with at most 32 parameters, all of them of the types above. `type`
+ * gets the result's type and `params` their number. */
 O5S_API int o5s_functions(const o5s_program *);
 O5S_API const char *o5s_function(const o5s_program *, int fun, o5s_type *type, int *params);
 O5S_API o5s_type o5s_param(const o5s_program *, int fun, int param);
 
 /* `ext Name: num;` is an input. Set it through the array, one value for each,
- * whenever it changes; a text has to stay where it is until it is replaced. */
+ * whenever it changes; a text has to stay where it is until it is replaced. The
+ * array stays until o5s_free, and is 0 for a program with errors. */
 O5S_API int o5s_inputs(const o5s_program *);
 O5S_API const char *o5s_input(const o5s_program *, int input, o5s_type *type);
 O5S_API o5s_value *o5s_input_values(o5s_program *);
@@ -72,7 +77,8 @@ O5S_API int o5s_uses(const o5s_program *, int fun, int input);
 
 /* `ext fun beep(hz: num): bool;` is a function that the host provides. Calling
  * one that is not bound fails, and so does one that returns something other
- * than 0. It may not use the program that calls it. */
+ * than 0. It may use other programs, but not the one that calls it, and has to
+ * return: no longjmp and no exception may pass through the script. */
 typedef int (*o5s_host_fun)(void *user, const o5s_value *args, o5s_value *result);
 O5S_API int o5s_hosts(const o5s_program *);
 O5S_API const char *o5s_host(const o5s_program *, int host, o5s_type *type, int *params);
@@ -88,9 +94,10 @@ typedef enum {
     O5S_MISUSE    /* no such function, too few arguments, or already running */
 } o5s_status;
 /* `result` may be 0. The globals keep what a run did to them, also when it
- * failed half way. */
+ * failed half way. Only when memory ran out they may start over. */
 O5S_API o5s_status o5s_call(o5s_program *, int fun, const o5s_value *args, int count, o5s_value *result);
-/* Why the last call failed, and where in the script; line 0 when unknown. */
+/* Why the last call failed, and where in the script; line 0 when unknown. Empty
+ * when it did not fail. */
 O5S_API const char *o5s_failure(const o5s_program *, int *line, int *col);
 /* What was printed since this was last asked, up to 64 KB. */
 O5S_API const char *o5s_output(o5s_program *, int64_t *len);

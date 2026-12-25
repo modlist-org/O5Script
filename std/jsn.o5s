@@ -8,6 +8,7 @@ pub enm Json {
     Null, Bool(v: bool),
     // Numbers with a point or an exponent are a `Num`.
     Int(v: int), Num(v: num),
+    // A map has the names of an object in their order.
     Str(v: str), List(v: []Json), Map(v: {str: Json}),
 }
 
@@ -32,6 +33,7 @@ pub fun read[T](text: str): ?T {
     let j = parse(text) ?? ret nul;
     ret from(j);
 }
+// The same for what `parse` gave.
 pub fun from[T](j: Json): ?T {
     let r = Reader { };
     let x: T = get(r, j);
@@ -50,10 +52,12 @@ stu Scan {
         let start = (slf.s[..slf.at].rfind("\n") ?? -1) + 1;
         reason = "line {line}, column {slf.at - start + 1}: {what}";
     }
+    // Without a copy of all that is left.
+    next_is(w: str): bool => slf.at + w.len <= slf.s.len && slf.s[slf.at..slf.at + w.len] == w,
     here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
     space() { lop slf.at < slf.s.len && (slf.s[slf.at] == ' ' || slf.s[slf.at] == '\n' || slf.s[slf.at] == '\r' || slf.s[slf.at] == '\t') { slf.at += 1; } }
     word(w: str, v: Json): ?Json {
-        if !slf.s[slf.at..].starts(w) { slf.fail("expected a value"); ret nul; }
+        if !slf.next_is(w) { slf.fail("expected a value"); ret nul; }
         slf.at += w.len;
         ret v;
     }
@@ -164,7 +168,7 @@ stu Scan {
                 '"' | '\\' | '/' => to.push(e),
                 'u' => {
                     let v = slf.four() ?? ret nul;
-                    if v >= 0xD800 && v < 0xDC00 && slf.s[slf.at..].starts(`\u`) {
+                    if v >= 0xD800 && v < 0xDC00 && slf.next_is(`\u`) {
                         // Large characters come in two halves.
                         let back = slf.at;
                         slf.at += 2;
@@ -173,13 +177,17 @@ stu Scan {
                     }
                     Chr.put(to, v >= 0xD800 && v < 0xE000 ? 0xFFFD : v);
                 }
-                _ => { slf.at -= 2; slf.fail("unknown escape"); ret nul; }
+                _ => {
+                    slf.at -= 2;
+                    slf.fail(slf.at + 1 < slf.s.len ? "unknown escape" : "this text is never closed");
+                    ret nul;
+                }
             }
         }
     }
     four(): ?int {
-        let v = slf.at + 4 <= slf.s.len && slf.s[slf.at] != '-' ? slf.s[slf.at..slf.at + 4].int(16) : nul;
-        if v == nul { slf.fail(`\u needs four digits`); ret nul; }
+        let v = slf.at + 4 <= slf.s.len && slf.s[slf.at] != '-' && slf.s[slf.at] != '+' ? slf.s[slf.at..slf.at + 4].int(16) : nul;
+        if v == nul { slf.fail("`\\u` needs four digits"); ret nul; }
         slf.at += 4;
         ret v;
     }
@@ -189,6 +197,7 @@ stu Scan {
 pub stu Reader {
     path: []str,
     bad: str,
+    // Says what was wanted, and what is there.
     fail(want: str, j: Json) {
         if slf.bad != "" { ret; }
         let at = slf.path.join("").strip_start(".");
@@ -266,10 +275,8 @@ fun map.get_json(r: Reader, j: Json): slf {
     ret to;
 }
 fun key[K](r: Reader, k: str): K {
-    if |x| from_text[K](k) { ret x; }
-    r.fail("another name", .Str(k));
-    let x: K;
-    ret x;
+    // What is no name says so as it does for a value.
+    ret from_text[K](k) ?? get(r, .Str(k));
 }
 fun from_text[K](k: str): ?K => K.from(k);
 fun stu.get_json(r: Reader, j: Json): slf {
@@ -314,9 +321,14 @@ fun Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
 fun Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
 fun Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
 fun Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
-// As JSON, so `"\{j\}"` is a text that can be read again.
+// As JSON, so `"{j}"` is a text that can be read again.
 fun Json.show(): str => text(slf);
-fun Json.same(other: Json): bool => text(slf) == text(other);
+// The order of the names in an object does not matter.
+fun Json.same(other: Json): bool => jmp slf {
+    .List(l) => { let o = other.list() ?? ret fls; l.same(o) }
+    .Map(m) => { let o = other.map() ?? ret fls; m.same(o) }
+    _ => text(slf) == text(other),
+};
 
 // ---- Writing ----
 
@@ -388,7 +400,11 @@ fun Json.put_json(to: []u8) {
         .Null => to.append("null"),
         .Bool(v) => v.put_json(to),
         .Int(v) => v.put_json(to),
-        .Num(v) => { v.put_json(to); if v % 1 == 0 && v.abs() < 1e16 { to.append(".0"); } }
+        .Num(v) => {
+            v.put_json(to);
+            // `1e+15` can be seen to be one.
+            if v % 1 == 0 && !"{v}".has("e") { to.append(".0"); }
+        }
         .Str(v) => v.put_json(to),
         .List(v) => v.put_json(to),
         .Map(v) => v.put_json(to),

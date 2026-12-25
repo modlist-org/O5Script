@@ -71,7 +71,8 @@ pub stu Source {
     // Line and column in one number, the way the runtime takes them.
     place(at: int): int => slf.line(at) << 10 | slf.col(at).min(1023);
 
-    // "path:line:col: kind: what", the line itself and a marker under it.
+    // "path:line:col: kind: what", all in one line for editors, the line itself
+    // and a marker under it.
     report(at: int, kind: str, what: str): str {
         let beg = at < slf.text.len ? at : slf.text.len;
         lop beg > 0 && slf.text[beg - 1] != '\n' { beg -= 1; }
@@ -86,7 +87,7 @@ pub stu Source {
             lf (c & 0xC0) != 0x80 { mark.push(' '); }
             if (c & 0xC0) != 0x80 { col += 1; }
         }
-        ret "{slf.path}:{slf.line(at)}:{col}: {kind}: {what}\n    {slf.text[beg..end]}\n    {str(mark)}^";
+        ret "{slf.path}:{slf.line(at)}:{col}: {kind}: {what.replace("\n", "\\n")}\n    {slf.text[beg..end]}\n    {str(mark)}^";
     }
 }
 
@@ -97,6 +98,8 @@ pub stu Spot { src: Source, at: int, what: str }
 // Something to tell about the source.
 pub stu Diag { src: Source, at: int, what: str, warn: bool, near: ?Spot }
 pub sta diags: []Diag;
+// How often something failed because of the source, also the same twice.
+pub sta told = 0;
 // Every file read for the program, also after mistakes.
 pub sta files: []str;
 
@@ -107,8 +110,11 @@ pub fun note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
 }
 pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
     note(src, at, what, fls, near);
+    told += 1;
     o5_fail(src.report(at, "error", what));
 }
+
+pub con Brace = "a value for the text begins here; as a character the brace is `\\\{`";
 
 fun keywords(): {str: Tok} {
     let m: {str: Tok};
@@ -117,6 +123,16 @@ fun keywords(): {str: Tok} {
 }
 sta kw = keywords();
 pub fun is_keyword(s: str): bool => kw.has(s);
+// What fingers write that know another language, and what it is called here.
+con Abroad = {
+    "true": "tru", "True": "tru", "false": "fls", "False": "fls", "null": "nul", "nil": "nul", "None": "nul", "undefined": "nul",
+    "self": "slf", "this": "slf", "return": "ret", "break": "out", "continue": "skp", "else": "el", "elif": "lf", "elsif": "lf",
+    "while": "lop", "for": "lop", "loop": "lop", "match": "jmp", "switch": "jmp", "struct": "stu", "class": "stu", "enum": "enm",
+    "function": "fun", "func": "fun", "fn": "fun", "def": "fun", "var": "let", "const": "con", "static": "sta", "assert": "asr",
+    "defer": "fin", "async": "asy", "await": "wat", "and": "&&", "or": "||", "not": "!",
+    "string": "str", "String": "str", "float": "num", "double": "num", "f64": "num", "i64": "int", "char": "int", "boolean": "bool",
+};
+pub fun here(word: str): ?str => Abroad.get(word);
 
 pub fun is_digit(c: int): bool => c >= '0' && c <= '9';
 pub fun is_word(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
@@ -164,20 +180,24 @@ stu Lexer {
             '0' => to.push(0),
             '\\' | '"' | '\'' | '{' | '}' => to.push(c),
             'x' => {
-                let v = hex_value(slf.peek(0)) * 16 + hex_value(slf.peek(1));
-                if v > 255 { fail(slf.src, at, "\\x needs two hexadecimal digits"); }
+                let (a, b) = (hex_value(slf.peek(0)), hex_value(slf.peek(1)));
+                if a > 15 || b > 15 { fail(slf.src, at, "\\x needs two hexadecimal digits"); }
                 slf.at += 2;
-                to.push(v);
+                to.push(a * 16 + b);
             }
             'u' => {
                 let v = 0;
-                if slf.peek(0) != '{' { fail(slf.src, at, "write \\u\{1F600\}"); }
+                if slf.peek(0) != '{' || hex_value(slf.peek(1)) > 15 { fail(slf.src, at, "write \\u\{1F600\}"); }
                 slf.at += 1;
                 lop slf.peek(0) != '}' {
-                    v = v * 16 + hex_value(slf.peek(0));
+                    let d = hex_value(slf.peek(0));
+                    if d > 15 { fail(slf.src, at, "write \\u\{1F600\}"); }
+                    v = v * 16 + d;
                     slf.at += 1;
                     if v > 0x10FFFF { fail(slf.src, at, "not a Unicode character"); }
                 }
+                // Half of a pair of UTF-16 is none either.
+                if v >= 0xD800 && v <= 0xDFFF { fail(slf.src, at, "not a Unicode character"); }
                 slf.at += 1;
                 push_utf8(to, v);
             }
@@ -190,7 +210,7 @@ stu Lexer {
     string(pos: int, first: bool) {
         let to: []u8;
         lop tru {
-            if slf.at >= slf.text.len { fail(slf.src, pos, "this string is never closed"); }
+            if slf.at >= slf.text.len { fail(slf.src, pos, "this string is never closed", slf.brace()); }
             let c = slf.text[slf.at];
             slf.at += 1;
             if c == '"' {
@@ -292,7 +312,14 @@ stu Lexer {
             '.' => { if d == '.' { slf.at += 1; ret slf.with_eq(three, Tok.DotDotEq, Tok.DotDot); } ret Tok.Dot; }
             _ => {}
         }
-        fail(slf.src, slf.at - 1, "unexpected character");
+        fail(slf.src, slf.at - 1, "unexpected character", slf.brace());
+    }
+    // The first `{` in a text that is still open, which may be the real mistake:
+    // from there on the lexer takes text for code and code for text.
+    brace(): ?Spot {
+        let open: []int;
+        lop |t| slf.toks { if t.k == Tok.StrBeg { open.push(t.end - 1); } lf t.k == Tok.StrEnd { open.pop(); } }
+        ret open.len == 0 ? nul : Spot { slf.src, open[0], Brace };
     }
 
     with_eq(eq: bool, yes: Tok, no: Tok): Tok {
@@ -388,5 +415,28 @@ stu Lexer {
 pub fun scan(src: Source): []Token {
     let lx = Lexer { src: src, text: src.text };
     lx.run();
+    ret lx.toks;
+}
+ext fun try_scan(f: fun(Lexer, ?int, ?int), l: Lexer, x: ?int, y: ?int): bool;
+fun do_scan(l: Lexer, x: ?int, y: ?int) { l.run(); }
+// For editors: goes on after a bad number or character. A mistake in a string
+// leaves the rest open: the end of the file is there then, before the end of the
+// text.
+pub fun some(src: Source): []Token {
+    let lx = Lexer { src: src, text: src.text };
+    lop !try_scan(do_scan, lx, nul, nul) {
+        let at = lx.at;
+        let what = diags.last().what;
+        let digits = what == "a number cannot end in a letter" || what == "digits are missing";
+        if !digits && what != "unexpected character" || diags.len > 100 {
+            let end = lx.toks.len == 0 ? 0 : lx.toks.last().end;
+            lx.toks.push(Token { k: Tok.Eof, pos: end, end: end });
+            out;
+        }
+        if digits {
+            lop is_word(lx.peek(0)) { lx.at += 1; }
+            lx.toks.push(Token { k: Tok.Int, pos: at, end: lx.at });
+        }
+    }
     ret lx.toks;
 }
