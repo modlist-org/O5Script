@@ -46,7 +46,7 @@ ext fun try_stmt(f: fun(Checker, Ast.St, []HE), c: Checker, s: Ast.St, to: []HE)
 ext fun try_body(f: fun(Checker, Inst, []Type), c: Checker, i: Inst, tys: []Type): bool;
 ext fun try_global(f: fun(Checker, GlobalV, Ast.VarD), c: Checker, g: GlobalV, d: Ast.VarD): bool;
 ext fun try_part(f: fun(Checker, Part, Module), c: Checker, p: Part, m: Module): bool;
-ext fun try_check(f: fun(Checker, Job, ?int), c: Checker, j: Job, x: ?int): bool;
+ext fun try_check(f: fun(Checker, Job, ?str), c: Checker, j: Job, x: ?str): bool;
 fun do_stmt(c: Checker, s: Ast.St, to: []HE) {
     let h = c.stmt(s);
     // The variables are for the whole block.
@@ -61,7 +61,7 @@ fun do_body(c: Checker, i: Inst, tys: []Type) {
 }
 fun do_global(c: Checker, g: GlobalV, d: Ast.VarD) { c.global_value(g, d); }
 fun do_part(c: Checker, p: Part, m: Module) { c.part(p, m); }
-fun do_check(c: Checker, j: Job, x: ?int) { c.run(j); }
+fun do_check(c: Checker, j: Job, x: ?str) { c.run(j); }
 
 // What earlier lines of the REPL left behind.
 pub stu Session {
@@ -1676,7 +1676,17 @@ pub stu Checker {
             }
             if !c_ok(f.ret_) { slf.fail(d.pos, "a C ABI function gives a number, `bool`, `str` or nothing, not `{f.ret_.name}`"); }
         }
-        if d.ext_ { ret; }
+        if d.ext_ {
+            // What that is in C differs from one system to the next.
+            let apart = fun(t: Type): bool => jmp t.k { .Opt(e) => !Hir.is_ref(e) || Hir.val_words(e) > 0, _ => fls };
+            lop |p| f.ps {
+                jmp p.ty.k {
+                    .Fun(ps, r) => { lop |t| ps { if apart(t) { slf.fail(d.pos, "C cannot call a function that takes a `{t.name}`"); } } if apart(r) { slf.fail(d.pos, "C cannot call a function that gives a `{r.name}`"); } }
+                    _ => {}
+                }
+            }
+            ret;
+        }
         if d.virt > 0 {
             let at = slf.at(d.pos);
             let all = f.ps.map(fun(v) => node(v.ty, at, HK.Var(v)));
@@ -4600,7 +4610,9 @@ pub stu Checker {
             }
         }
         lop |v| p.globals { keep(v.ty); }
-        lop |f| p.fns { if f.ext_ { keep(f.ret_); lop |v| f.ps { keep(v.ty); } } }
+        // C gets it as an object, and so it does from a function that it calls.
+        let far = fun(t: Type) { keep(t); jmp t.k { .Fun(ps, r) => { lop |x| ps { keep(x); } keep(r); } _ => {} } };
+        lop |f| p.fns { if f.ext_ { far(f.ret_); lop |v| f.ps { far(v.ty); } } }
         let give = fun(t: Type, first: Hir.FieldT, e: Type, res: bool) {
             let fields = [first];
             if e != Hir.Void && e != Hir.Never { fields.push(Hir.FieldT { "val", e, nul }); }
