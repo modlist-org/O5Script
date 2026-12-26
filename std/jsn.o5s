@@ -1,56 +1,49 @@
 // JSON, as values of any shape or straight from and to structs:
 //
-//   let c: ?Config = Jsn.read(text);
+//   let c: Config = Jsn.read(text)!;
 //   Io.out(Jsn.text(c));
 con Chr = @("std.chr");
 
 pub enm Json {
     Null, Bool(v: bool),
-    // Numbers with a point or an exponent are a `Num`.
-    Int(v: int), Num(v: num),
+    // Numbers with a point or an exponent are a `Num`. `Large` is for whole ones
+    // that only a `u64` has room for.
+    Int(v: int), Num(v: num), Large(v: u64),
     // A map has the names of an object in their order.
     Str(v: str), List(v: []Json), Map(v: {str: Json}),
 }
 
 // ---- Reading ----
 
-asy sta reason = "";
-// What was wrong with the last text that gave nul.
-pub fun why(): str => reason;
-
-// Any JSON, or nul.
-pub fun parse(text: str): ?Json {
+// Any JSON.
+pub fun parse(text: str): !Json {
     let r = Scan { s: text };
-    let v = r.value() ?? ret nul;
+    let v = r.value() ?? ret bad(r.bad);
     r.space();
-    if r.at < text.len { r.fail("something follows the value"); ret nul; }
+    if r.at < text.len { r.fail("something follows the value"); ret bad(r.bad); }
     ret v;
 }
 // JSON as a type: structs by the names of their fields, lists, maps, plain
 // enums by the text of their variants, optionals with `null` for nul. A field
 // that is not there keeps its default, and what has no field is left out.
-pub fun read[T](text: str): ?T {
-    let j = parse(text) ?? ret nul;
-    ret from(j);
-}
+pub fun read[T](text: str): !T => from(try parse(text));
 // The same for what `parse` gave.
-pub fun from[T](j: Json): ?T {
+pub fun from[T](j: Json): !T {
     let r = Reader { };
     let x: T = get(r, j);
-    if r.bad == "" { ret x; }
-    reason = r.bad;
-    ret nul;
+    ret r.bad == "" ? x : bad(r.bad);
 }
 
 stu Scan {
     s: str,
     at: int,
     deep: int,
+    bad: str,
 
     fail(what: str) {
         let line = slf.s[..slf.at].count("\n") + 1;
         let start = (slf.s[..slf.at].rfind("\n") ?? -1) + 1;
-        reason = "line {line}, column {slf.at - start + 1}: {what}";
+        slf.bad = "line {line}, column {slf.at - start + 1}: {what}";
     }
     // Without a copy of all that is left.
     next_is(w: str): bool => slf.at + w.len <= slf.s.len && slf.s[slf.at..slf.at + w.len] == w,
@@ -100,7 +93,10 @@ stu Scan {
             if !slf.digits() { ret nul; }
         }
         let s = slf.s[from..slf.at];
-        if !real { if |v| s.int() { ret Json.Int(v); } }
+        if !real {
+            if |v| s.int() { ret Json.Int(v); }
+            if |v| u64.from(s) { ret Json.Large(v); }
+        }
         ret Json.Num(s.num() ?? 0);
     }
     digits(): bool {
@@ -115,7 +111,7 @@ stu Scan {
         if slf.here() == ']' { slf.at += 1; ret Json.List(l); }
         lop {
             l.push(slf.value() ?? ret nul);
-            if !slf.more(']') { ret reason == "" ? Json.List(l) : nul; }
+            if !slf.more(']') { ret slf.bad == "" ? Json.List(l) : nul; }
         }
     }
     map(): ?Json {
@@ -130,15 +126,15 @@ stu Scan {
             if slf.here() != ':' { slf.fail("expected `:`"); ret nul; }
             slf.at += 1;
             m[k] = slf.value() ?? ret nul;
-            if !slf.more('}') { ret reason == "" ? Json.Map(m) : nul; }
+            if !slf.more('}') { ret slf.bad == "" ? Json.Map(m) : nul; }
         }
     }
     // After an element: whether another one comes. Without a comma or the end
-    // there is a reason too.
+    // `bad` tells so.
     more(end: int): bool {
         slf.space();
         let c = slf.here();
-        reason = "";
+        slf.bad = "";
         if c == ',' || c == end { slf.at += 1; ret c == ','; }
         slf.fail(slf.at < slf.s.len ? "expected `,` or `{Chr.text(end)}`" : "the text ends too early");
         ret fls;
@@ -209,18 +205,23 @@ pub fun get[T](r: Reader, j: Json): T => T.get_json(r, j);
 fun some[T](r: Reader, j: Json): ?T { let x: T = get(r, j); ret x; }
 
 fun Json.get_json(r: Reader, j: Json): Json => j;
-fun int.get_json(r: Reader, j: Json): int {
-    jmp j {
-        .Int(v) => { ret v; }
-        .Num(v) => { if v % 1 == 0 && v.abs() < 9000000000000000000 { ret int(v); } }
-        _ => {}
-    }
-    r.fail("a whole number", j);
+fun int.get_json(r: Reader, j: Json): slf => whole(r, j);
+fun u64.get_json(r: Reader, j: Json): u64 => jmp j { .Large(v) => v, _ => whole(r, j) };
+fun whole[T](r: Reader, j: Json): T {
+    let v = jmp j { .Int(v) => v, .Num(v) => v % 1 == 0 && v.abs() < 9000000000000000000 ? some_int(v) : nul, _ => nul } ?? {
+        r.fail("a whole number", j);
+        ret 0;
+    };
+    ret T.fit(v) ?? {
+        r.fail("a whole number from {T.min} to {T.max}", j);
+        ret 0;
+    };
+}
+fun some_int(v: num): ?int => int(v);
+fun num.get_json(r: Reader, j: Json): num => j.num() ?? {
+    r.fail("a number", j);
     ret 0;
-}
-fun num.get_json(r: Reader, j: Json): num {
-    jmp j { .Int(v) => { ret v; } .Num(v) => { ret v; } _ => { r.fail("a number", j); ret 0; } }
-}
+};
 fun bool.get_json(r: Reader, j: Json): bool {
     jmp j { .Bool(v) => { ret v; } _ => { r.fail("true or false", j); ret fls; } }
 }
@@ -317,7 +318,7 @@ fun Json.path(names: str): ?Json {
 // The value as what it is; nul when it is something else.
 fun Json.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
 fun Json.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
-fun Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
+fun Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), .Large(v) => num(v), _ => nul };
 fun Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
 fun Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
 fun Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
@@ -400,6 +401,7 @@ fun Json.put_json(to: []u8) {
         .Null => to.append("null"),
         .Bool(v) => v.put_json(to),
         .Int(v) => v.put_json(to),
+        .Large(v) => v.put_json(to),
         .Num(v) => {
             v.put_json(to);
             // `1e+15` can be seen to be one.

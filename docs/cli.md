@@ -47,7 +47,8 @@ from the standard input; `o5s check -` does the same.
 | `--stacks <file>` | The same as a file with one line for each chain of calls, as programs for flame graphs read it |
 | `--native` | Goes through the C compiler: slower to start, faster to run |
 
-Programs that bring C files with `ext "file.c";` always take the way of
+Programs that bring C files with `ext "file.c";`, C ABI functions with
+`ext "lib" fun` or assembly functions with `asm fun` always take the way of
 `--native`.
 
 As many tasks compute at the same time as there are processors. The variable
@@ -84,8 +85,17 @@ belongs to the program is refused.
 | `-o`, `--output <path>` | Where to put it |
 | `--emit c` | Stops at the C code |
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script) |
+| `--bare` | Linux x86-64 only: a static program with no C library, system calls only |
+| `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
 | `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
+
+`--bare` links nothing but the program and its runtime, and that runtime makes
+Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. A small
+program is one or two kilobytes. It needs a C compiler; the core language, `std.io` and
+all that only computes work, while modules that bring the C runtime (`std.fs`, `std.net`,
+`std.tsk`, ...) and C ABI functions do not. `asm fun` is the way to add system
+calls of your own and works on bare builds.
 
 `zig cc` can build for other systems:
 
@@ -94,6 +104,11 @@ o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
 ```
 
 With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
+
+### chips
+
+Lists the names that `o5s build --chip` knows, with the processor, the flash and the
+RAM of each.
 
 ### test
 

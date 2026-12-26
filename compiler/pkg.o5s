@@ -21,6 +21,7 @@ con Ui = @("ui.o5s");
 ext "pkg.c";
 ext fun pkg_run(args: []str, log: str): int;
 ext fun pkg_lock(path: str): int;
+ext fun o5_why(): str;
 
 // Ends the program with a message and advice, as all commands do.
 pub sta die: ?fun(str, str): !;
@@ -139,6 +140,20 @@ fun above(dir: str, names: []str): ?str {
 
 // ---- For the compiler ----
 
+// The chip that a program is for by its `o5s.ini`, as `--chip` takes it, or "":
+//
+//   [chip]
+//   name = pico
+//   stack = 4K
+pub fun chip(main: str): str {
+    let root = above(Pth.dir(main), ["o5s.ini"]) ?? ret "";
+    let all = Ini.parse(Io.read("{root}o5s.ini") ?? "").get("chip") ?? ret "";
+    let to: []str;
+    if |n| all.get("name") { to.push(n); }
+    lop |k, v| all { if k != "name" { to.push("{k}={v}"); } }
+    ret to.join(",");
+}
+
 // Where `@("vec")` and `@("vec.shape")` lead, see `Check.packages`.
 pub fun find(main: str, home: str, path: str): ?Check.Found {
     let parts = path.split(".");
@@ -164,7 +179,7 @@ pub fun find(main: str, home: str, path: str): ?Check.Found {
     w = needs(root).pin(n) ?? w;
     if !w.takes(p) { ret bad("{w.by} asks for `{n}` {w.label()}, but `o5s.lock` has it {p.label()}; `o5s fetch` puts that right"); }
     let at = p.dir() ? slashed(p.from) : "{root}.o5s/{n}/";
-    if !p.dir() && Io.read("{at}.commit") != p.commit { Lex.files.push("{at}.commit"); ret bad(missing); }
+    if !p.dir() && Io.read("{at}.commit").opt() != p.commit { Lex.files.push("{at}.commit"); ret bad(missing); }
     ret Check.Found { home: at, file: "{at}{parts.len == 1 ? "lib" : parts[1..].join("/")}.o5s" };
 }
 
@@ -188,8 +203,8 @@ stu Offer {
 // Removes what is there. Windows keeps files that are read-only, like those of
 // git.
 fun wipe(path: str) {
-    if Os.name() == "windows" { lop |f| Fs.walk(path) { Fs.chmod(f, "644"); } }
-    Fs.remove_all(path);
+    if Os.name() == "windows" { lop |f| Fs.walk(path) { Fs.chmod(f, "644") ?? {}; } }
+    Fs.remove_all(path) ?? {};
 }
 
 // A command at work in the directory of a program.
@@ -212,7 +227,7 @@ stu Work {
         Ui.rest();
         wipe(slf.tmp);
         // Stays unless it is empty.
-        Fs.remove(slf.base);
+        Fs.remove(slf.base) ?? {};
     }
 
     git(args: []str): bool {
@@ -279,7 +294,7 @@ stu Work {
             ret p;
         }
         p.home = "{slf.base}{p.n}/";
-        if Io.read("{p.home}.commit") != p.commit { slf.fetch(p); }
+        if Io.read("{p.home}.commit").opt() != p.commit { slf.fetch(p); }
         slf.got[id] = p;
         ret p;
     }
@@ -318,7 +333,7 @@ stu Work {
         wipe("{at}.git");
         wipe("{at}.commit");
         if !Fs.is_file("{at}lib.o5s") { slf.stop("`{p.from}` is no package", "there is no `lib.o5s` in {p.label()}"); }
-        if !Io.write("{at}.commit", p.commit) { let why = Io.why(); slf.stop("cannot write to `{slf.base}`", why); }
+        Io.write("{at}.commit", p.commit) ?? |why| slf.stop("cannot write {why}", "");
         p.took = Io.clock() - t;
     }
 
@@ -391,7 +406,7 @@ stu Work {
     save(name: str, text: str) {
         let path = slf.root + name;
         if (Io.read(path) ?? "") == text { ret; }
-        if !(text == "" ? Fs.remove(path) : Fs.replace(path, text)) { let why = Fs.why(); slf.stop("cannot write `{path}`", why); }
+        (text == "" ? Fs.remove(path) : Fs.replace(path, text)) ?? |why| slf.stop("cannot write {why}", "");
     }
     // Puts everything in its place, now that all of it is there, and says how
     // many packages that were.
@@ -404,12 +419,11 @@ stu Work {
             if p.home.starts(slf.tmp) {
                 let to = slf.base + name;
                 let away = "{slf.tmp}{name}-old";
-                let moved = Fs.rename(to, away);
-                if !Fs.rename(p.home.strip_end("/"), to) {
-                    let why = Fs.why();
-                    if moved { Fs.rename(away, to); }
-                    slf.stop("cannot write `{to}`", why);
-                }
+                let moved = Fs.rename(to, away).ok();
+                Fs.rename(p.home.strip_end("/"), to) ?? |why| {
+                    if moved { Fs.rename(away, to) ?? {}; }
+                    slf.stop("cannot move {why}", "")
+                };
             }
             n += 1;
             Ui.done(was == "" ? "Fetched" : "Updated", Ui.prose("{name} {was}{p.label()}"), p.ver == nul ? "" : p.commit[..7], p.took);
@@ -465,11 +479,11 @@ fun begin(root: str): Work {
     Ui.busy("{Ui.bold("Waiting")} for another `o5s` in this directory");
     let how = pkg_lock(dir);
     Ui.rest();
-    if how == 0 { die!("cannot use `{dir}`", "it has to be a directory of its own: {Io.why()}"); }
+    if how == 0 { die!("cannot use `{dir}`", "it has to be a directory of its own: {o5_why()}"); }
     // What one before could not finish. Without locks someone may be at it.
     if how == 1 { lop |n| Fs.list(dir) ?? [] { if n.starts(".new-") { wipe("{dir}/{n}"); } } }
     let w = Work { root: root, base: "{dir}/", tmp: "{dir}/.new-{Os.pid():x}-{int(Io.clock() * 1000000):x}/", asks: needs(root), lock: locked(root) };
-    if !Fs.make_dir(w.tmp) { let why = Fs.why(); w.stop("cannot write to `{dir}`", why); }
+    Fs.make_dir(w.tmp) ?? |why| w.stop("cannot make the directory {why}", "");
     if w.asks.bad != "" { w.refuse(w.asks.bad); }
     if w.lock.bad != "" { w.stop(w.lock.bad.split("; ")[0], "put `{root}o5s.lock` right, or remove it and let `o5s fetch` make a new one"); }
     // Those that a hook of git sets lead to another repository.

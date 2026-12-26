@@ -14,10 +14,12 @@ con Ast = @("ast.o5s");
 con Hir = @("hir.o5s");
 con Parse = @("parse.o5s");
 con Check = @("check.o5s");
+con Lib = @("lib.o5s");
 con Names = @("names.o5s");
 con Diag = @("diag.o5s");
 con Fmt = @("fmt.o5s");
-con Exec = @("exec.o5s");
+con Pkg = @("pkg.o5s");
+con Chip = @("chip.o5s");
 con Json = Jsn.Json;
 con Tok = Lex.Tok;
 con Source = Lex.Source;
@@ -92,6 +94,7 @@ stu Ask { id: str, what: str, p: Json, reply: str = "null", no: str }
 con Most = 192 << 20;
 
 pub fun serve(): int {
+    Check.only_looks = tru;
     lsp_deep(states);
     ret stopped ? 0 : 1;
 }
@@ -101,7 +104,7 @@ fun states() {
     let nothing: []str;
     lop !ended {
         mem {
-            let s = State { lib: Exec.library() };
+            let s = State { lib: Lib.library() };
             lop |name| lsp_names("text:") { s.open[name[5..]] = lsp_kept(name)!; }
             now = s;
             lop !ended && !s.changed && Io.mem() < Most {
@@ -135,7 +138,7 @@ fun tell(what: str, params: str) { send([("method", quote(what)), ("params", par
 fun log(what: str) { tell("window/logMessage", obj([("type", "2"), ("message", quote(what))])); }
 
 fun receive(text: str) {
-    let j = Jsn.parse(text) ?? { fail("null", -32700, "this is no JSON: {Jsn.why()}"); ret; };
+    let j = Jsn.parse(text) ?? |why| { fail("null", -32700, "this is no JSON: {why}"); ret; };
     // An answer to something that was asked here needs nothing more.
     let what = (j.get("method") ?? ret).str() ?? ret;
     let id = (j.get("id") ?? Json.Str("")).show();
@@ -284,17 +287,18 @@ fun shelf(): str {
 fun drive(path: str): str => path.len > 1 && path[1] == ':' ? path[..1].lower() + path[1..] : path;
 // The file that has the module `path` in it.
 fun on_disk(path: str): str {
-    let text = now!.lib.get(path) ?? ret path;
+    let text = library(path) ?? ret path;
     let to = "{shelf()}/{path == "std" ? path : path[4..]}.o5s";
-    if Io.read(to) != text {
-        Fs.make_dir(shelf());
-        if Fs.replace(to, text) { Fs.chmod(to, "444"); }
+    if Io.read(to).opt() != text {
+        Fs.make_dir(shelf()) ?? {};
+        if Fs.replace(to, text).ok() { Fs.chmod(to, "444") ?? {}; }
     }
     ret to;
 }
 // The name of the module for a file of the library.
 fun plain(path: str): str => path.starts("std/") ? path == "std/std.o5s" ? "std" : "std.{Pth.stem(path)}" : path;
-fun text_of(path: str): ?str => now!.open.get(path) ?? now!.lib.get(plain(path)) ?? Io.read(path);
+fun library(path: str): ?str => now!.lib.get(path).map(fun(z) => Lib.text(z));
+fun text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
 
 // The byte at a position of the protocol.
 fun offset(src: Source, p: ?Json): int {
@@ -382,6 +386,7 @@ fun look(path: str, text: str): View {
     let own = Lex.diags;
     // Unless the rest could be read anyway.
     if own.len > 0 && toks.last().pos < text.len { if |(s, list)| mended(src) { src = s; toks = Lex.some(s); own = list; } }
+    Check.target = Chip.target(Pkg.chip(path));
     let l = Check.Look { open: now!.open };
     let c = Check.looker(l, now!.lib);
     let v = View { path, Names.read(src, toks), l, c };
@@ -532,6 +537,7 @@ fun place_of(m: Ast.Module, id: int): Place => Place { plain(m.src.path), id };
 fun type_place(t: Type): ?Place => jmp t.k {
     .Stu(s) => s.lit == nul && s.d.pos > 0 ? place_of(s.d.m, s.d.pos) : nul,
     .Enm(s) => place_of(s.d.m, s.d.pos),
+    .Itf(s) => place_of(s.d.m, s.d.pos),
     _ => nul,
 };
 fun ent_place(e: Ent): ?Place => jmp e {
@@ -558,7 +564,7 @@ fun member(v: View, e: Ent, n: str): ?Place {
     let variants: []Ast.VariantD;
     let m = v.m ?? ret nul;
     jmp e {
-        .Mod(from) => { ret place_of(from, jmp from.decls.get(n) ?? ret nul { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Var(x) => x.pos }); }
+        .Mod(from) => { ret place_of(from, jmp from.decls.get(n) ?? ret nul { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Itf(x) => x.pos, .Var(x) => x.pos }); }
         .Ty(t) => { jmp t.k { .Enm(s) => { (m, variants) = (s.d.m, s.d.vars); } _ => {} } }
         .GEnm(d) => { (m, variants) = (d.m, d.vars); }
         .Var(x) => { jmp x.ty.k { .Stu(s) => { lop |f| s.d.fields { if f.n == n { ret place_of(s.d.m, f.pos); } } } _ => {} } }
@@ -667,7 +673,7 @@ fun prose(src: Source, from: int, to: int): str {
 fun type_of(v: View, d: Def): str {
     let shown = fun(e: Ent): str => jmp e { .Var(x) => x.ty == Hir.Never || x.ty == Hir.Void ? "" : x.ty.name, _ => "" };
     let s = shown(noted(v, d.from));
-    if s != "" && d.k == Kind.Let && v.n.src.text[d.pos - 1] != '(' && v.n.src.text[d.pos - 2] != ',' { ret s; }
+    if s != "" && (d.k == Kind.Bind || d.k == Kind.Let && v.n.src.text[d.pos - 1] != '(' && v.n.src.text[d.pos - 2] != ',') { ret s; }
     lop |u| v.n.uses {
         if u.n != d.n || u.pos == d.pos || u.def == nul || u.def!.id != d.id { skp; }
         let s = shown(noted(v, u.pos));
@@ -691,9 +697,9 @@ fun head_of(src: Source, d: Def, t: str = ""): str {
     let rest = flat(src.text[d.pos + d.n.len..d.head.max(d.pos + d.n.len)]);
     jmp d.k {
         .Fun | .Method => { ret "fun {own}{d.n}{rest}{t}"; }
-        .Stu | .Enm => {
-            let word = d.k == Kind.Stu ? "stu" : "enm";
-            let kids = d.kids.keep(fun(x) => x.k != Kind.Method);
+        .Stu | .Enm | .Itf => {
+            let word = d.k == Kind.Stu ? "stu" : d.k == Kind.Enm ? "enm" : "itf";
+            let kids = d.kids.keep(fun(x) => x.k != Kind.Method || d.k == Kind.Itf && x.to == x.head);
             let list = kids.take(24).map(fun(x) => flat(src.text[x.pos..x.head]));
             if kids.len > list.len { list.push("…"); }
             let line = list.join(", ");
@@ -737,6 +743,7 @@ con Natives = [
     Native { "", "num", "fun num(x): num", "A number with a fraction." },
     Native { "", "str", "fun str(x): str", "Any value as text, or the text that a `[]u8` holds." },
     Native { "", "panic", "fun panic(x): !", "Ends the program with `x` as the reason." },
+    Native { "", "bad", "fun bad(why): !T", "A `!T` without a value, and why there is none." },
 ];
 fun native(of: str, n: str): ?Native => Natives.first_by(fun(x) => x.of == of && x.n == n);
 fun type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
@@ -755,7 +762,7 @@ fun about(v: View, u: Use): ?(str, str) {
         .Label | .Test => { ret nul; }
         .Fun | .Method => { if n.src.text[d.pos + d.n.len..d.head].ends(")") { t = returned(v, d, n.src); } }
         .Field => { jmp e { .Var(x) => { jmp x.ty.k { .Stu(s) => { lop |f| s.fields { if f.n == u.n { t = f.ty.name; } } } _ => {} } } _ => {} } }
-        .Stu | .Enm | .Variant => {}
+        .Stu | .Enm | .Itf | .Variant => {}
         _ => {
             if u.how == How.Member { jmp ent(v, u) { .Var(x) => { t = x.ty.name; } _ => {} } }
             lf p.path == plain(v.path) { t = type_of(v, d); }
@@ -787,7 +794,7 @@ fun hover(a: Ask): str {
 // ---- Symbols and order ----
 
 fun symbol_kind(d: Def): int => jmp d.k {
-    .Fun | .Test => 12, .Method => 6, .Stu => 23, .Enm => 10, .Field => 8, .Variant => 22, .Sta => 13,
+    .Fun | .Test => 12, .Method => 6, .Stu => 23, .Enm => 10, .Itf => 11, .Field => 8, .Variant => 22, .Sta => 13,
     .Con => d.path != "" ? 3 : 14, _ => 13,
 };
 fun symbols(a: Ask): str {
@@ -810,7 +817,7 @@ fun symbols(a: Ask): str {
         to.push(obj(start));
     };
     lop |d| n.tops {
-        let kids = d.k == Kind.Stu || d.k == Kind.Enm ? d.kids : [];
+        let kids = d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf ? d.kids : [];
         let name = d.k == Kind.Test ? "tst {quote(d.n)}" : d.owner == "" ? d.n : "{d.owner}.{d.n}";
         if !nested { add(d, name, ""); lop |x| kids { add(x, x.n, ""); } skp; }
         let mark = to.len;
@@ -913,7 +920,7 @@ fun item(n: str, kind: int, detail: str, text: str, sort: str): str => obj([
     ("sortText", quote(sort + n)),
 ]);
 fun item_kind(d: Def): int => jmp d.k {
-    .Fun => 3, .Method => 2, .Stu => 22, .Enm => 13, .Field => 5, .Variant => 20, .Type => 25, .Con => d.path != "" ? 9 : 21, _ => 6,
+    .Fun => 3, .Method => 2, .Stu => 22, .Enm => 13, .Itf => 8, .Field => 5, .Variant => 20, .Type => 25, .Con => d.path != "" ? 9 : 21, _ => 6,
 };
 fun def_item(src: Source, d: Def, sort: str, t: str = ""): str {
     let head = head_of(src, d, t);
@@ -937,8 +944,18 @@ fun complete(a: Ask): str {
         if i > 0 && n.toks[i - 1].k == Tok.Int { ret "null"; }
         ret arr(behind_dot(v, n, text, from, to).keep(fun(s) => s != ""));
     }
+    if i >= 0 && n.toks[i].k == Tok.At {
+        ret arr([
+            item("os", 14, "str", "The system that the program is made for: `linux`, `windows`, `macos`, or an empty text on a chip.", "0"),
+            item("cpu", 14, "str", "Its processor, such as `x86-64` or `arm`.", "0"),
+            item("chip", 14, "str", "The chip that it is made for, such as `rp2040`; an empty text on a computer.", "0"),
+            item("str", 14, "str", "The contents of a file: `@str(\"logo.txt\")`.", "0"),
+            item("gz", 14, "str", "The contents of a file, packed: `@gz(\"index.html\")`.", "0"),
+            item("type", 14, "str", "The name of the type of a value: `@type(x) == \"int\"`.", "0"),
+        ]);
+    }
     // These want a new name.
-    jmp i < 0 ? Tok.Eof : n.toks[i].k { .Let | .Fun | .Stu | .Enm | .Con | .Sta | .At | .Ext => { ret "null"; } _ => {} }
+    jmp i < 0 ? Tok.Eof : n.toks[i].k { .Let | .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Ext => { ret "null"; } _ => {} }
     ret arr(in_scope(v, n));
 }
 // Modules and files, for `@("`. `at`: where the start of the path is.
@@ -948,7 +965,7 @@ fun paths(path: str, start: str, at: str): str {
         to.push(obj([("label", quote(n)), ("kind", "{kind}"), ("detail", some(detail)), ("sortText", quote(sort + n)), ("textEdit", obj([("range", at), ("newText", quote(n))]))]));
     };
     let dir = start[..(start.rfind("/") ?? -1) + 1];
-    if dir == "" { lop |n, text| now!.lib { if n != "std.core" { add(n, 9, crop(flat(doc_of_file(Source { n, text })), 100), "1"); } } }
+    if dir == "" { lop |n, z| now!.lib { if n != "std.core" { add(n, 9, crop(flat(doc_of_file(Source { n, Lib.text(z) })), 100), "1"); } } }
     let full = Pth.clean(Pth.join(Pth.dir(path), dir == "" ? "." : dir));
     lop |n| Fs.list(full) ?? [] {
         if n[0] == '.' || "{full}/{n}" == path { skp; }
@@ -1013,18 +1030,24 @@ fun methods(m: Ast.Module, name: str, free: bool): []str {
 fun all_methods(v: View, t: Type, free: bool): []str {
     let m = v.m ?? ret [];
     let list: []str;
-    let own: ?Ast.Module = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, _ => nul };
+    let own: ?Ast.Module = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, .Itf(s) => s.d.m, _ => nul };
     let name = Check.plain_name(t);
     if |o| own { list = methods(o, name, free); if o != m { list.append(methods(m, name, free)); } }
     let k = Check.kind(t);
     if k == "" { ret list; }
     if !free { lop |x| Natives { if x.of == k { list.push(item(x.n, x.n == "len" ? 5 : 2, x.head, x.text, "2")); } } }
     lf k == "enm" { list.push(item("all", 2, "fun enm.all()", native("enm", "all")!.text, "2")); }
+    lf k == "int" || k == "num" {
+        list.push(item("min", 21, "{t.name}.min: {t.name}", "The least number of this type.", "1"));
+        list.push(item("max", 21, "{t.name}.max: {t.name}", "The greatest number of this type.", "1"));
+        list.push(item("bits", 21, "{t.name}.bits: int", "How many bits it has.", "1"));
+        if k == "int" { list.push(item("wrap", 3, "fun {t.name}.wrap(x): {t.name}", "The lowest bits of a whole number.", "1")); }
+    }
     list.append(methods(m, k, free));
     if v.c.core != nul && v.c.core! != m { list.append(methods(v.c.core!, k, free)); }
     ret list;
 }
-fun is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
+fun is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
 // Names that can be used at the end of `w`.
 fun in_scope(v: View, w: Names.Names): []str {
     let n = v.n;
@@ -1045,12 +1068,14 @@ fun in_scope(v: View, w: Names.Names): []str {
     }
     lop |d| s.scope.reversed() { if !s.typing || is_type(d) { add(d, "1"); } }
     lop |d| n.tops { if d.owner == "" && d.k != Kind.Test && (!s.typing || is_type(d)) { add(d, "2"); } }
-    lop |t| ["int", "num", "str", "bool", "u8"] {
+    let types = ["str", "bool"];
+    types.append(Hir.Numbers);
+    lop |t| types {
         if s.typing { to.push(item(t, 25, "", "", "0")); } el { if |x| native("", t) { to.push(item(t, 3, x.head, x.text, "3")); } }
     }
     if s.typing { ret to; }
-    to.push(item("panic", 3, native("", "panic")!.head, native("", "panic")!.text, "3"));
-    lop |i| int(Tok.Let)..=int(Tok.Fin) { to.push(item(str(Tok(i)), 14, "", "", "4")); }
+    lop |n| ["panic", "bad"] { let x = native("", n)!; to.push(item(n, 3, x.head, x.text, "3")); }
+    lop |i| int(Tok.Let)..=int(Tok.Asm) { to.push(item(str(Tok(i)), 14, "", "", "4")); }
     ret to;
 }
 

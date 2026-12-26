@@ -228,10 +228,10 @@ tst "random numbers of its own" {
 
 tst "failures of the library stay in their task" {
     let ts = [];
-    lop |i| 20 { ts.push(asy { let bad = Jsn.parse(i % 2 == 0 ? "[1," : "\{\"a\": x\}") == nul; ret "{bad} {Jsn.why()}"; }); }
+    lop |i| 20 { ts.push(asy { ret Jsn.parse(i % 2 == 0 ? "[1," : "\{\"a\": x\}").why(); }); }
     let all = wat ts;
     lop |s, i| all { asr s == all[i % 2]; }
-    asr all[0] != all[1];
+    asr all[0] != "" && all[1] != "" && all[0] != all[1];
 }
 
 tst "connections and programs beside each other" {
@@ -241,7 +241,7 @@ tst "connections and programs beside each other" {
         let n = 0;
         lop 30 {
             let c = l.accept()!;
-            asy { c.write("hello {c.line() ?? ""}\n"); c.close(); };
+            asy { c.write("hello {c.line() ?? ""}\n")!; c.close(); };
             n += 1;
         }
         ret n;
@@ -250,7 +250,7 @@ tst "connections and programs beside each other" {
     lop |i| 30 {
         ts.push(asy {
             let c = Net.dial("127.0.0.1", port)!;
-            c.write("{i}\n");
+            c.write("{i}\n")!;
             let got = c.line()!;
             c.close();
             ret got;
@@ -355,7 +355,7 @@ fun put(l: []int, n: int) { if n == 0 { l[0] = 5; } el { l.push(n); } }
 
 tst "many tasks at one socket" {
     let l = Net.listen("127.0.0.1", 0)!;
-    let ts = [1, 2, 3].map(fun(k) => asy { ret l.accept() != nul; });
+    let ts = [1, 2, 3].map(fun(k) => asy { ret l.accept().ok(); });
     Tim.sleep(0.002);
     let a = Net.dial("127.0.0.1", l.port)!;
     let b = Net.dial("127.0.0.1", l.port)!;
@@ -371,30 +371,30 @@ tst "files with tests one after the other" {
     let dir = Fs.temp_dir("o5s-tasks")!;
     let o5s = Io.env("O5S") ?? "bin/o5s";
     let body = "asy \{ Tim.sleep(0.001); ret 1; \}";
-    Fs.write("{dir}/a.o5s", "con Tim = @(\"std.tim\");\ntst \"a\" \{ wat {body}; \}\n");
+    Fs.write("{dir}/a.o5s", "con Tim = @(\"std.tim\");\ntst \"a\" \{ wat {body}; \}\n")!;
     let vars = "";
     lop |i| 20 { vars += "asy sta v{i}: []int;\nfun f{i}() \{ v{i}.push(1); \}\n"; }
     let calls = "";
     lop |i| 20 { calls += "f{i}(); "; }
-    Fs.write("{dir}/b.o5s", "con Tim = @(\"std.tim\");\n{vars}tst \"b\" \{ asy \{ {calls}\}; asr (wat {body}) == 1; \}\n");
+    Fs.write("{dir}/b.o5s", "con Tim = @(\"std.tim\");\n{vars}tst \"b\" \{ asy \{ {calls}\}; asr (wat {body}) == 1; \}\n")!;
     let r = Os.sh("{Os.quote(o5s)} test {dir}/a.o5s {dir}/b.o5s {dir}/a.o5s 2>&1");
     asr r.out.has("3 passed"), r.out;
-    Fs.remove_all(dir);
+    Fs.remove_all(dir)!;
 }
 tst "too deep, and changes of what is shared, in the main program" {
     let dir = Fs.temp_dir("o5s-tasks")!;
     let o5s = Os.quote(Io.env("O5S") ?? "bin/o5s");
     let deep = "fun f(n: int): int => 1 + f(n + 1);\n";
-    Fs.write("{dir}/a.o5s", "{deep}tst \"a\" \{ f(0); \}\ntst \"b\" \{ f(0); \}\ntst \"c\" \{ \}\n");
+    Fs.write("{dir}/a.o5s", "{deep}tst \"a\" \{ f(0); \}\ntst \"b\" \{ f(0); \}\ntst \"c\" \{ \}\n")!;
     let r = Os.sh("{o5s} test --native {dir}/a.o5s 2>&1");
     asr r.out.has("1 passed, 2 failed"), r.out;
     let share = "con Tsk = @(\"std.tsk\");\nfun f(l: []int) \{ l[0] = 2; \}\n";
     lop |code| ["{deep}Io.out(\"before\");\nf(0);\n", "{share}Io.out(\"before\");\nf(Tsk.share([1]));\n"] {
-        Fs.write("{dir}/b.o5s", "con Io = @(\"std.io\");\n{code}");
+        Fs.write("{dir}/b.o5s", "con Io = @(\"std.io\");\n{code}")!;
         lop |how| ["", "--native"] {
             let r = Os.sh("{o5s} run {how} {dir}/b.o5s 2>&1");
             asr r.code == 1 && r.out.has("before\n") && r.out.has("runtime error: "), "{how} {r.code} {r.out}";
         }
     }
-    Fs.remove_all(dir);
+    Fs.remove_all(dir)!;
 }

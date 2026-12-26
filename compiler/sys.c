@@ -32,12 +32,8 @@ UNUSED static int sys_none(O5 *c) { errno = ENOSYS; return o5_fault(c); }
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <termios.h>
-// Programs that are started later do not get what is opened with this.
 #ifdef __linux__
 #include <sys/syscall.h>
-#define SYS_OWN "e"
-#else
-#define SYS_OWN ""
 #endif
 extern char **environ;
 #endif
@@ -309,7 +305,14 @@ UNUSED static void *sys_read(O5 *c, i64 h, i64 n) {
     if (ferror(f)) o5_fault(c);
     return b.n || n <= 0 ? o5_fend(c, &b) : 0;
 }
-UNUSED static void *sys_line(O5 *c, i64 h) { FILE *f = sys_file(c, h); return f ? o5_line(c, f) : 0; }
+UNUSED static void *sys_line(O5 *c, i64 h) {
+    FILE *f = sys_file(c, h);
+    void *s = f ? o5_line(c, f) : 0;
+    if (f && !s && ferror(f)) o5_fault(c);
+    return s;
+}
+// Whether reading ended because of a failure.
+UNUSED static i64 sys_broken(O5 *c, i64 h) { FILE *f = sys_file(c, h); return f && ferror(f); }
 UNUSED static i64 sys_write(O5 *c, i64 h, void *text) {
     O5Str *s = text;
     FILE *f = sys_file(c, h);
@@ -445,6 +448,31 @@ UNUSED static i64 sys_spawn(O5 *c, void *args) { (void)args; return sys_none(c);
 UNUSED static i64 sys_wait(O5 *c, i64 h, i64 block) { (void)c; (void)h; (void)block; return -1; }
 UNUSED static i64 sys_kill(O5 *c, i64 h, i64 hard) { (void)h; (void)hard; return sys_none(c); }
 #else
+#ifdef __linux__
+// `popen` of musl can take the pipe of another thread for its own.
+UNUSED static FILE *sys_popen(const char *cmd, pid_t *pid) {
+    int p[2], r;
+    if (pipe2(p, O_CLOEXEC)) return 0;
+    posix_spawn_file_actions_t f;
+    posix_spawn_file_actions_init(&f);
+    posix_spawn_file_actions_adddup2(&f, p[1], 1);
+    r = posix_spawn(pid, "/bin/sh", &f, 0, (char *[]){"sh", "-c", (char *)cmd, 0}, environ);
+    posix_spawn_file_actions_destroy(&f);
+    close(p[1]);
+    FILE *to = r ? 0 : fdopen(p[0], "r");
+    if (!to) { close(p[0]); if (r) errno = r; }
+    return to;
+}
+UNUSED static int sys_pclose(FILE *f, pid_t pid) {
+    int r;
+    fclose(f);
+    while (waitpid(pid, &r, 0) < 0) if (errno != EINTR) return -1;
+    return r;
+}
+#else
+#define sys_popen(cmd, pid) popen(cmd, "r")
+#define sys_pclose(f, pid) pclose(f)
+#endif
 // What a shell command prints; `sys_code` is its exit code then.
 UNUSED static void *sys_sh(O5 *c, void *cmd) {
     o5_flush(c);
@@ -460,10 +488,11 @@ UNUSED static void *sys_sh(O5 *c, void *cmd) {
     void *s = o5_slurp(c, f);
     c->code = _pclose(f);
 #else
-    FILE *f = popen(TXT(cmd), "r" SYS_OWN);
+    pid_t pid = 0;
+    FILE *f = sys_popen(TXT(cmd), &pid);
     if (!f) { o5_fault(c); return 0; }
     void *s = o5_slurp(c, f);
-    int r = pclose(f);
+    int r = sys_pclose(f, pid);
     c->code = r < 0 ? r : WIFEXITED(r) ? WEXITSTATUS(r) : 128 + WTERMSIG(r);
 #endif
     return s;
@@ -732,7 +761,6 @@ static void sys_killed(int sig) { sys_put_back(); signal(sig, SIG_DFL); raise(si
 #endif
 // Remembers such a text; null writes it now. An empty one leaves what is there
 // and only sees to it that `sys_raw` ends well too.
-#define SYS_UNDO
 UNUSED static void sys_undo(O5 *c, void *text) {
     O5Str *s = text;
     if (!s) { o5_flush(c); sys_put_back(); return; }

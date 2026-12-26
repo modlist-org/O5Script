@@ -82,7 +82,7 @@ tst "patterns" {
     asr !Rex.new(`(a+)+$`).has("a".times(3000) + "b");
 }
 tst "patterns with mistakes" {
-    lop |p| ["(", ")", "[a", "*a", `\q`, `a{3,1}`, "(?<a>x)(?<a>y)", "a**", "(?i", `a{5000}`, "(?=x)", `((a{100}){100}){100}`, `\`, "[b-a]"] { asr Rex.parse(p) == nul && Rex.why() != ""; }
+    lop |p| ["(", ")", "[a", "*a", `\q`, `a{3,1}`, "(?<a>x)(?<a>y)", "a**", "(?i", `a{5000}`, "(?=x)", `((a{100}){100}){100}`, `\`, "[b-a]"] { asr Rex.parse(p).why() != ""; }
 }
 tst "versions" {
     asr str(Ver.parse("v1.2")!) == "1.2.0" && str(Ver.parse("1.0.0-beta.2+x")!) == "1.0.0-beta.2+x";
@@ -139,12 +139,12 @@ tst "JSON for structs" {
     let c = Conf { items: [Item { name: "a\"b\n\x01", price: 1.5, color: .Green, tags: ["x"] }], size: [2]int{ 1, 2 }, by: { "k": 3 } };
     let t = Jsn.text(c);
     asr t == `{"title":"none","items":[{"name":"a\"b\n\u0001","price":1.5,"color":"green","tags":["x"],"note":null}],"size":[1,2],"by":{"k":3},"deep":null}`;
-    let back: ?Conf = Jsn.read(t);
-    asr back!.same(c);
+    let back: Conf = Jsn.read(t)!;
+    asr back.same(c);
     asr Jsn.pretty([1]) == "[\n  1\n]" && Jsn.pretty(["a", "b"]) == "[\n  \"a\",\n  \"b\"\n]";
     // What is not there keeps its default, and what nobody knows is left out.
-    let few: ?Conf = Jsn.read(`{"title": "x", "more": [1]}`);
-    asr few!.title == "x" && few!.items.len == 0;
+    let few: Conf = Jsn.read(`{"title": "x", "more": [1]}`)!;
+    asr few.title == "x" && few.items.len == 0;
 }
 tst "JSON of any shape" {
     let j = Jsn.parse(`{"a": [1, 2.0, -3e2, {"b": null}], "u": "\u00e9\ud83d\ude00\/", "t": true}`)!;
@@ -156,15 +156,15 @@ tst "JSON of any shape" {
 }
 tst "JSON with mistakes" {
     lop |s| [`{"a": 1,}`, `[1 2]`, `"abc`, `[1, 2`, `nope`, `{"a" 1}`, `01`, `1 2`, "", `[1.]`, `"\x"`, `[1,]`, "\"a\nb\"", `-`, `1e`, `"\u12"`, `"\u+012"`, `"\`, "[".times(2000)] {
-        asr Jsn.parse(s) == nul && Jsn.why() != "", s;
+        asr Jsn.parse(s).why() != "", s;
     }
-    asr Jsn.parse(`[1,\n  2 3]`.replace(`\n`, "\n")) == nul && Jsn.why() == "line 2, column 5: expected `,` or `]`";
-    let a: ?Conf = Jsn.read(`{"items": [{"name": "a"}, {"name": 5}]}`);
-    asr a == nul && Jsn.why() == "`items[1].name`: expected a text, but found 5";
-    let b: ?Conf = Jsn.read(`{"size": [1]}`);
-    asr b == nul && Jsn.why() == "`size`: expected 2 values, but found 1";
-    let c: ?Conf = Jsn.read(`{"items": [{"color": "blue"}]}`);
-    asr c == nul && Jsn.why().has(`one of "Red", "green"`);
+    asr Jsn.parse(`[1,\n  2 3]`.replace(`\n`, "\n")).why() == "line 2, column 5: expected `,` or `]`";
+    let a: !Conf = Jsn.read(`{"items": [{"name": "a"}, {"name": 5}]}`);
+    asr a.why() == "`items[1].name`: expected a text, but found 5";
+    let b: !Conf = Jsn.read(`{"size": [1]}`);
+    asr b.why() == "`size`: expected 2 values, but found 1";
+    let c: !Conf = Jsn.read(`{"items": [{"color": "blue"}]}`);
+    asr c.why().has(`one of "Red", "green"`);
 }
 stu Person { name: str, age: ?int, color: Color }
 tst "tables with commas" {
@@ -173,11 +173,11 @@ tst "tables with commas" {
     asr "{Csv.parse(Csv.text(rows))}" == "{rows}" && Csv.parse("a;b", ';')[0].len == 2 && Csv.text([["a", "b;"]], ';') == "a;\"b;\"\n";
     asr "{Csv.parse("\"\"\n\na\n")}" == "[[], [a]]" && Csv.parse("\"\"")[0].len == 1;
     // Spaces are a part of texts, but numbers do not care.
-    asr Csv.read[Person]("name,age,color\n a , 5 , red\n") == nul && Csv.read[Person]("name,age,color\n a , 5 , Red\n")![0].same(Person { name: " a ", age: 5, color: .Red });
-    let l: ?[]Person = Csv.read("name,age,color\n\"Kim, A\",30,green\nLee,,Red\n");
-    asr l!.len == 2 && l![0].name == "Kim, A" && l![0].age == 30 && l![1].age == nul;
-    asr Csv.write(l!) == "name,age,color\n\"Kim, A\",30,green\nLee,,Red\n";
-    asr Csv.read[Person]("name,color\nx,blue") == nul && Csv.why() == "row 2: `blue` does not fit `color`";
+    asr !Csv.read[Person]("name,age,color\n a , 5 , red\n").ok() && Csv.read[Person]("name,age,color\n a , 5 , Red\n")![0].same(Person { name: " a ", age: 5, color: .Red });
+    let l: []Person = Csv.read("name,age,color\n\"Kim, A\",30,green\nLee,,Red\n")!;
+    asr l.len == 2 && l[0].name == "Kim, A" && l[0].age == 30 && l[1].age == nul;
+    asr Csv.write(l) == "name,age,color\n\"Kim, A\",30,green\nLee,,Red\n";
+    asr Csv.read[Person]("name,color\nx,blue").why() == "row 2: `blue` does not fit `color`";
     asr Csv.records("a,b\n1,2")[0]["b"] == "2";
 }
 stu Window { width: int = 1, title: str, full: bool }
@@ -188,6 +188,6 @@ tst "settings" {
     let late = { "win": { "a": "\"q\"", "b": "" }, "": { "x": "1" } };
     asr Ini.parse(Ini.text(late)).same(late);
     let w = Window { };
-    asr Ini.fill(w, m["win"]) == "" && w.width == 800 && w.title == " hi " && w.full;
-    asr Ini.fill(w, { "width": "x" }) == "`x` does not fit `width`";
+    asr Ini.fill(w, m["win"]).ok() && w.width == 800 && w.title == " hi " && w.full;
+    asr Ini.fill(w, { "width": "x" }).why() == "`x` does not fit `width`";
 }

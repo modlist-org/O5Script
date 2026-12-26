@@ -43,6 +43,15 @@ pub fun compound(k: Tok): Tok => jmp k {
     _ => Tok.Eof,
 };
 
+// `a?.b = r` only happens when there is an `a`, and so does `r`.
+fun assigns(op: Tok, l: Ex, r: Ex, pos: int): St {
+    jmp l.k {
+        .If(c, cap, a, b) => { if cap == There { ret St { pos, StK.Expr(Ex { l.pos, ExK.If(c, cap, Block { pos: a.pos, end: a.end, sts: [assigns(op, a.tail!, r, pos)] }, nul, fls) }) }; } }
+        _ => {}
+    }
+    ret St { pos, StK.Assign(op, l, r) };
+}
+fun name_pat(p: Param): Pat => Pat { p.pos, p.n == "_" ? PatK.Any : PatK.Name(p.n) };
 // Makes the parts of those that are taken apart, before anything else in `b`.
 fun spread(ps: []Param, b: Block) {
     let sts: []St;
@@ -69,6 +78,8 @@ fun spread_all(d: FunD) {
 // The list that `[a..b]` makes, and what goes into it. Nobody can write these.
 pub con Fill = "[]";
 pub con Fill_x = "[x]";
+// What `?.` has found.
+pub con There = "?.";
 
 stu Parser {
     src: Source,
@@ -161,7 +172,14 @@ stu Parser {
     }
     type_kind(): TyK {
         if slf.eat(Tok.Quest) { ret TyK.Opt(slf.type()); }
-        if slf.eat(Tok.Bang) { ret TyK.Never; }
+        if slf.is(Tok.Bang) {
+            // `!int`, and not the `! {` of a function that never comes back.
+            let more = slf.toks[slf.at + 1].pos == slf.t.end && Lex.is_res(slf.ahead(1));
+            slf.adv();
+            if !more { ret TyK.Never; }
+            if slf.is(Tok.LParen) && slf.ahead(1) == Tok.RParen { slf.adv(); slf.adv(); ret TyK.Res(nul); }
+            ret TyK.Res(slf.type());
+        }
         if slf.eat(Tok.LBrack) {
             if slf.eat(Tok.RBrack) { ret TyK.List(slf.type()); }
             let n = slf.expr();
@@ -253,12 +271,8 @@ stu Parser {
     ternary(): Ex {
         let c = slf.binary(1);
         if !slf.is(Tok.Quest) { ret c; }
-        // `x?.name`, and not `c ? .Red : .Blue`.
-        let pos = slf.t.pos;
-        let chain = slf.ahead(1) == Tok.Dot && slf.toks[slf.at + 1].pos == slf.t.end;
         slf.adv();
-        let a = chain && slf.ahead(1) == Tok.LParen ? c : slf.expr();
-        if chain && !slf.is(Tok.Colon) { slf.fail(pos, "there is no `?.`; `x.map(fun(v) => v.name)` looks into an optional, and so does `if |v| x \{ \}`"); }
+        let a = slf.expr();
         slf.need(Tok.Colon);
         let b = slf.expr();
         ret slf.ex(c.pos, ExK.If(c, "", slf.as_block(a), b, tru));
@@ -272,8 +286,10 @@ stu Parser {
             slf.higher();
             let pos = slf.t.pos;
             slf.adv();
+            let why = op == Tok.QQ && slf.is(Tok.Pipe) && Lex.is_why(slf.ahead(1), slf.ahead(2), slf.ahead(3), slf.no_new) ? slf.caught(1) : [];
             // `a ?? b ?? c` tries them in order.
             let r = slf.binary(op == Tok.QQ ? lv : lv + 1);
+            if why.len > 0 { l = slf.ex(pos, ExK.Else(l, why[0], r)); skp; }
             if lv == 3 && level(slf.t.k) == 3 { slf.fail(slf.t.pos, "comparisons do not chain; join them with `&&`"); }
             l = slf.ex(pos, ExK.Bin(op, l, r));
         }
@@ -292,6 +308,7 @@ stu Parser {
                     jmp e.k {
                         .Int(v) => { ret slf.ex(pos, ExK.Int(0 -% v)); }
                         .Num(v) => { ret slf.ex(pos, ExK.Num(-v)); }
+                        .Sized(v, f, of, neg) => { ret slf.ex(pos, ExK.Sized(v, -f, of, !neg)); }
                         _ => {}
                     }
                 }
@@ -312,6 +329,14 @@ stu Parser {
                 let e = slf.unary();
                 slf.depth -= 1;
                 ret slf.ex(pos, ExK.Wat(e));
+            }
+            .Try => {
+                slf.deeper();
+                slf.adv();
+                slf.gives = tru;
+                let e = slf.unary();
+                slf.depth -= 1;
+                ret slf.ex(pos, ExK.Try(e));
             }
             .Asy => {
                 slf.adv();
@@ -360,6 +385,17 @@ stu Parser {
                 .Dot => { slf.adv(); e = slf.ex(pos, ExK.Dot(e, slf.member())); }
                 .LParen => { e = slf.ex(e.pos, ExK.Call(e, slf.args())); }
                 .Bang => { slf.adv(); e = slf.ex(pos, ExK.Unwrap(e)); }
+                .Quest => {
+                    // `x?.name`, and not `c ? .Red : .Blue`.
+                    let close = slf.at > 0 && slf.toks[slf.at - 1].end == pos && slf.ahead(1) == Tok.Dot && slf.toks[slf.at + 1].pos == slf.t.end;
+                    if !close { ret e; }
+                    slf.adv();
+                    slf.deeper();
+                    // All that comes after it only happens when there is something.
+                    let rest = slf.postfix(slf.ex(pos, ExK.Name(There)));
+                    slf.depth -= 1;
+                    ret slf.ex(pos, ExK.If(e, There, slf.as_block(rest), slf.ex(pos, ExK.Nul), tru));
+                }
                 .LBrack => {
                     slf.adv();
                     let a: ?Ex;
@@ -399,6 +435,14 @@ stu Parser {
         let vals: []Ex;
         slf.need(Tok.LBrace);
         lop !slf.is(Tok.RBrace) {
+            if slf.eat(Tok.DotDot) {
+                // What is not given comes from another one.
+                if vals.len > 0 { slf.fail(slf.toks[slf.at - 1].pos, "`..` comes first, before the fields that are different"); }
+                names.push("..");
+                vals.push(slf.inner());
+                if !slf.eat(Tok.Comma) { out; }
+                skp;
+            }
             // A field can have any word as its name.
             if slf.t.s != "" && !slf.is(Tok.Str) && slf.ahead(1) == Tok.Colon { names.push(slf.member()); slf.adv(); } el { names.push(""); }
             vals.push(slf.inner());
@@ -412,8 +456,8 @@ stu Parser {
         let t = slf.t;
         let pos = t.pos;
         jmp t.k {
-            .Int => { slf.adv(); ret slf.ex(pos, ExK.Int(t.i)); }
-            .Num => { slf.adv(); ret slf.ex(pos, ExK.Num(t.f)); }
+            .Int => { slf.adv(); ret slf.ex(pos, t.of == "" ? ExK.Int(t.i) : ExK.Sized(t.i, t.f, t.of, fls)); }
+            .Num => { slf.adv(); ret slf.ex(pos, t.of == "" ? ExK.Num(t.f) : ExK.Sized(t.i, t.f, t.of, fls)); }
             .Str => { slf.adv(); ret slf.ex(pos, ExK.Str(t.s)); }
             .Tru => { slf.adv(); ret slf.ex(pos, ExK.Bool(tru)); }
             .Fls => { slf.adv(); ret slf.ex(pos, ExK.Bool(fls)); }
@@ -481,13 +525,25 @@ stu Parser {
         let pos = slf.t.pos;
         slf.adv();
         let embed = slf.is(Tok.Id);
-        if embed && slf.name() != "str" { slf.fail(pos, "write @(\"module\") or @str(\"file\")"); }
+        let packed = embed && slf.t.s == "gz";
+        if embed && !packed && slf.t.s != "str" {
+            let what = slf.name();
+            if what == "type" {
+                slf.need(Tok.LParen);
+                let x = slf.inner();
+                slf.need(Tok.RParen);
+                ret slf.ex(pos, ExK.TypeOf(x));
+            }
+            if what != "os" && what != "cpu" && what != "chip" { slf.fail(pos, "there is `@(\"module\")`, `@str(\"file\")`, `@gz(\"file\")`, `@type(x)`, `@os`, `@cpu` and `@chip`"); }
+            ret slf.ex(pos, ExK.Made(what));
+        }
+        if embed { slf.adv(); }
         slf.need(Tok.LParen);
         if !slf.is(Tok.Str) { slf.fail(slf.t.pos, "expected a path in quotes"); }
         let path = slf.t.s;
         slf.adv();
         slf.need(Tok.RParen);
-        ret slf.ex(pos, embed ? ExK.Embed(path) : ExK.Import(path));
+        ret slf.ex(pos, embed ? ExK.Embed(path, packed) : ExK.Import(path));
     }
     template(): Ex {
         let pos = slf.t.pos;
@@ -527,6 +583,8 @@ stu Parser {
         slf.adv();
         let items: []Ex;
         lop !slf.is(Tok.RBrack) {
+            let from = slf.t.pos;
+            if slf.eat(Tok.DotDot) { items.push(slf.ex(from, ExK.Spread(slf.inner()))); if !slf.eat(Tok.Comma) { out; } skp; }
             items.push(slf.inner());
             if items.len == 1 && (slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq)) {
                 let l = Ast.LopD { a: items[0], v: Fill_x };
@@ -625,18 +683,56 @@ stu Parser {
     if_(): Ex {
         let pos = slf.t.pos;
         slf.adv();
+        if slf.is(Tok.Pipe) && slf.pattern_ahead() {
+            // `if |.Circle(r)| shape { }` is a `jmp` with that arm and one for the rest.
+            slf.adv();
+            let p = slf.pattern();
+            slf.need(Tok.Pipe);
+            let e = slf.head();
+            let a = Ast.Arm { p.pos, [p], slf.ex(slf.t.pos, ExK.Do(slf.block())) };
+            if slf.why() { slf.fail(slf.toks[slf.at + 1].pos, "`el |why|` goes with `if |x|`; a `jmp` tells more apart than two cases"); }
+            ret slf.ex(pos, ExK.Jmp(e, [a, Ast.Arm { pos, [Pat { pos, PatK.Any }], slf.else_() ?? slf.ex(pos, ExK.Do(Block { pos: pos, end: pos })) }]));
+        }
         let cap = slf.caught(1);
         let c = slf.head();
         let a = slf.block();
         spread(cap, a);
-        let b: ?Ex;
-        if slf.is(Tok.Lf) { slf.higher(); b = slf.if_(); }
-        lf slf.is(Tok.El) {
+        if slf.why() {
+            // `if |x| r { } el |why| { }` is a `jmp` over both variants of a `!T`.
             slf.adv();
-            if slf.is(Tok.If) { slf.fail(slf.t.pos, "else-if is one word: `lf`"); }
-            b = slf.ex(slf.t.pos, ExK.Do(slf.block()));
+            if cap.len == 0 { slf.fail(slf.t.pos, "`el |why|` goes with `if |x|`, for a `!T`"); }
+            let at = slf.t.pos + 1;
+            let why = slf.caught(1);
+            let b = slf.block();
+            spread(why, b);
+            ret slf.ex(pos, ExK.Jmp(c, [
+                Ast.Arm { pos, [Pat { pos, PatK.Variant("!", "Ok", [name_pat(cap[0])]) }], slf.ex(a.pos, ExK.Do(a)) },
+                Ast.Arm { at, [Pat { at, PatK.Variant("!", "Bad", [name_pat(why[0])]) }], slf.ex(b.pos, ExK.Do(b)) },
+            ]));
         }
-        ret slf.ex(pos, ExK.If(c, cap.len > 0 ? cap[0].n : "", a, b, fls));
+        ret slf.ex(pos, ExK.If(c, cap.len > 0 ? cap[0].n : "", a, slf.else_(), fls));
+    }
+    else_(): ?Ex {
+        if slf.is(Tok.Lf) { slf.higher(); ret slf.if_(); }
+        if !slf.eat(Tok.El) { ret nul; }
+        if slf.is(Tok.If) { slf.fail(slf.t.pos, "else-if is one word: `lf`"); }
+        ret slf.ex(slf.t.pos, ExK.Do(slf.block()));
+    }
+    why(): bool => slf.is(Tok.El) && slf.ahead(1) == Tok.Pipe;
+    // Whether there is more than names between these bars.
+    pattern_ahead(): bool {
+        let n = 0;
+        let open = 0;
+        lop {
+            n += 1;
+            jmp slf.ahead(n) {
+                .Id | .Comma => {}
+                .LParen => { open += 1; }
+                .RParen => { open -= 1; }
+                .Pipe | .Eof | .Colon => { ret open > 0; }
+                _ => { ret tru; }
+            }
+        }
     }
     jmp_(): Ex {
         let pos = slf.t.pos;
@@ -648,12 +744,13 @@ stu Parser {
             let at = slf.t.pos;
             let pats: []Pat;
             lop tru { pats.push(slf.pattern()); if !slf.eat(Tok.Pipe) { out; } }
+            let when = slf.eat(Tok.If) ? slf.inner() : nul;
             slf.need(Tok.Arrow);
             // A block ends the arm: the `.` after it starts the next pattern.
             let is_block = slf.is(Tok.LBrace);
             let body = is_block ? slf.primary() : slf.inner();
             slf.no_assign();
-            arms.push(Ast.Arm { at, pats, body });
+            arms.push(Ast.Arm { at, pats, body, when });
             if !slf.eat(Tok.Comma) && !is_block { out; }
         }
         slf.need(Tok.RBrace);
@@ -662,20 +759,31 @@ stu Parser {
     pattern(): Pat {
         let pos = slf.t.pos;
         if slf.is(Tok.Id) && slf.t.s == "_" { slf.adv(); ret Pat { pos, PatK.Any }; }
+        if slf.eat(Tok.Nul) { ret Pat { pos, PatK.Nul }; }
+        if slf.eat(Tok.Pipe) {
+            let n = slf.name();
+            slf.need(Tok.Pipe);
+            ret Pat { pos, PatK.Some(n) };
+        }
+        // A constant has a capital letter, or something goes on behind its name.
+        if slf.is(Tok.Id) && !(slf.t.s[0] >= 'A' && slf.t.s[0] <= 'Z') {
+            let end = jmp slf.ahead(1) { .Arrow | .Comma | .RParen | .RBrack | .Pipe | .If => tru, _ => fls };
+            if end { ret Pat { pos, PatK.Name(slf.name()) }; }
+        }
+        if slf.is(Tok.LBrack) { ret Pat { pos, slf.list_pattern() }; }
+        if slf.is(Tok.LParen) && slf.has_comma() {
+            slf.adv();
+            let ps = slf.sub_patterns(Tok.RParen);
+            slf.need(Tok.RParen);
+            ret Pat { pos, PatK.Tuple(ps) };
+        }
         if slf.is(Tok.Dot) || slf.is(Tok.Id) && slf.ahead(1) == Tok.Dot {
             let ty = slf.is(Tok.Id) ? slf.name() : "";
             slf.adv();
             let n = slf.member();
-            let binds: []str;
-            if slf.eat(Tok.LParen) {
-                lop !slf.is(Tok.RParen) {
-                    if !slf.is(Tok.Id) { slf.fail(slf.t.pos, "a pattern gives the fields of a variant names, and {slf.found()} is none; compare it in the arm"); }
-                    binds.push(slf.name());
-                    if !slf.eat(Tok.Comma) { out; }
-                }
-                slf.need(Tok.RParen);
-            }
-            ret Pat { pos, PatK.Variant(ty, n, binds) };
+            let ps: []Pat;
+            if slf.eat(Tok.LParen) { ps = slf.sub_patterns(Tok.RParen); slf.need(Tok.RParen); }
+            ret Pat { pos, PatK.Variant(ty, n, ps) };
         }
         let a = slf.pattern_value();
         if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) {
@@ -684,6 +792,51 @@ stu Parser {
             ret Pat { pos, PatK.Range(a, slf.pattern_value(), incl) };
         }
         ret Pat { pos, PatK.One(a) };
+    }
+    // Patterns with commas between; `1 | 2` is one of them.
+    sub_patterns(close: Tok): []Pat {
+        let list: []Pat;
+        lop !slf.is(close) { list.push(slf.sub_pattern()); if !slf.eat(Tok.Comma) { out; } }
+        ret list;
+    }
+    sub_pattern(): Pat {
+        slf.deeper();
+        let list = [slf.pattern()];
+        lop slf.eat(Tok.Pipe) { list.push(slf.pattern()); }
+        slf.depth -= 1;
+        ret list.len == 1 ? list[0] : Pat { list[0].pos, PatK.Or(list) };
+    }
+    list_pattern(): PatK {
+        let ps: []Pat;
+        let from = -1;
+        let rest = "";
+        slf.need(Tok.LBrack);
+        lop !slf.is(Tok.RBrack) {
+            if slf.is(Tok.DotDot) {
+                if from >= 0 { slf.fail(slf.t.pos, "`..` can only be there once"); }
+                slf.adv();
+                from = ps.len;
+                if slf.is(Tok.Id) { rest = slf.name(); }
+            } el { ps.push(slf.sub_pattern()); }
+            if !slf.eat(Tok.Comma) { out; }
+        }
+        slf.need(Tok.RBrack);
+        ret PatK.List(ps, from < 0 ? -1 : ps.len - from, rest);
+    }
+    // Whether these parentheses are around several things.
+    has_comma(): bool {
+        let open = 0;
+        let n = 0;
+        lop {
+            jmp slf.ahead(n) {
+                .LParen | .LBrack | .LBrace => { open += 1; }
+                .RParen | .RBrack | .RBrace => { open -= 1; if open == 0 { ret fls; } }
+                .Comma => { if open == 1 { ret tru; } }
+                .Eof => { ret fls; }
+                _ => {}
+            }
+            n += 1;
+        }
     }
     // No `|` here: it separates patterns.
     pattern_value(): Ex => slf.binary(6);
@@ -765,7 +918,7 @@ stu Parser {
             slf.adv();
             let r = slf.expr();
             slf.need(Tok.Semi);
-            b.sts.push(St { pos, StK.Assign(op, e, r) });
+            b.sts.push(assigns(op, e, r, pos));
             ret;
         }
         if slf.eat(Tok.Semi) { b.sts.push(St { pos, StK.Expr(e) }); ret; }
@@ -782,7 +935,7 @@ stu Parser {
         if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
         slf.adv();
         let b = Block { pos: pos, end: pos };
-        b.sts.push(St { pos, StK.Assign(op, e, slf.expr()) });
+        b.sts.push(assigns(op, e, slf.expr(), pos));
         ret slf.ex(pos, ExK.Do(b));
     }
     lop_(): StK {
@@ -827,10 +980,14 @@ stu Parser {
         ret d;
     }
     // From the parameter list on.
-    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+    // `virt` is that of FunD, for one that may be without a body.
+    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0): FunD {
         let saved = slf.slf_;
         slf.slf_ = fls;
         slf.gives = fls;
+        // The same types by other names.
+        if recv == "i64" { recv = "int"; }
+        if recv == "f64" { recv = "num"; }
         slf.names = [];
         let types = slf.type_names();
         let d = slf.fun_head(pos, recv, n, pub_, ext_);
@@ -842,6 +999,12 @@ stu Parser {
             d.arrow = slf.expr();
             if recv == "" || !slf.is(Tok.RBrace) { if !slf.eat(Tok.Comma) { slf.need(Tok.Semi); } }
         } lf slf.is(Tok.LBrace) { d.body = slf.block(); }
+        lf virt > 0 && (slf.is(Tok.Comma) || slf.is(Tok.RBrace)) {
+            lop |p| d.ps { if p.ty == nul { slf.fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
+            if types.len > 0 { slf.fail(pos, "a method without a body cannot have type names"); }
+            d.virt = virt;
+            slf.slf_ = tru;
+        }
         el { slf.fail(slf.t.pos, "expected a body, `\{ \}` or `=> value;`, but found {slf.found()}"); }
         spread_all(d);
         d.slf_ = slf.slf_;
@@ -852,6 +1015,22 @@ stu Parser {
             if slf.m.methods.has("{recv}.{n}") { slf.fail(pos, "`{recv}.{n}` is already declared", slf.at_first(slf.m.methods["{recv}.{n}"].pos)); }
             slf.m.methods["{recv}.{n}"] = d;
         }
+        ret d;
+    }
+    // `asm fun name(x: int): int => "mov rax, x; ret";`. The text is one
+    // string of assembly, assembled by the C compiler with the program.
+    asm_fun(pos: int, n: str, pub_: bool): FunD {
+        let d = FunD { pos: pos, n: n, m: slf.m, pub_: pub_, ext_: tru };
+        let types = slf.type_names();
+        if types.len > 0 { slf.fail(pos, "an `asm fun` cannot have type names"); }
+        d.ps = slf.params(tru);
+        if slf.eat(Tok.Colon) { d.ret_ = slf.type(); }
+        if !slf.eat(Tok.Arrow) { slf.fail(slf.t.pos, "an `asm fun` gives its assembly as a string after `=>`"); }
+        if slf.t.k != Tok.Str { slf.fail(slf.t.pos, "an `asm fun` body is one string of assembly"); }
+        d.asm_ = slf.t.s;
+        slf.adv();
+        slf.need(Tok.Semi);
+        slf.m.funs.push(d);
         ret d;
     }
     stu_(pub_: bool): Ast.StuD {
@@ -874,6 +1053,26 @@ stu Parser {
             if !slf.eat(Tok.Comma) && !slf.is(Tok.RBrace) { slf.need(Tok.Comma); }
         }
         slf.need(Tok.RBrace);
+        ret d;
+    }
+    // `itf Shape { area(): num, twice(): num => slf.area() * 2 }`.
+    itf_(pub_: bool): Ast.ItfD {
+        slf.adv();
+        let d = Ast.ItfD { pos: slf.t.pos, n: slf.type_name(), pub_: pub_, m: slf.m };
+        if slf.is(Tok.LBrack) { slf.fail(slf.t.pos, "an `itf` cannot have type names"); }
+        slf.need(Tok.LBrace);
+        lop !slf.is(Tok.RBrace) {
+            if slf.ahead(1) != Tok.LParen { slf.eat(Tok.Fun); }
+            let pos = slf.t.pos;
+            let n = slf.member();
+            if slf.is(Tok.Colon) { slf.fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
+            let f = slf.fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
+            if f.virt > 0 { d.funs.push(f); }
+            if !slf.eat(Tok.Comma) && f.virt > 0 { out; }
+        }
+        slf.need(Tok.RBrace);
+        if d.funs.len == 0 { slf.fail(d.pos, "`{d.n}` asks for nothing; it needs a method without a body"); }
+        if d.funs.len > 60 { slf.fail(d.pos, "an `itf` has at most 60 methods without a body"); }
         ret d;
     }
     // `Name {` builds a struct only because types start with a capital.
@@ -921,7 +1120,7 @@ stu Parser {
         ret d;
     }
     declare(pos: int, n: str, d: Decl) {
-        if slf.m.decls.has(n) { slf.fail(pos, "`{n}` is already declared in this file", slf.at_first(jmp slf.m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Var(x) => x.pos })); }
+        if slf.m.decls.has(n) { slf.fail(pos, "`{n}` is already declared in this file", slf.at_first(jmp slf.m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Itf(x) => x.pos, .Var(x) => x.pos })); }
         slf.m.decls[n] = d;
     }
 
@@ -958,9 +1157,19 @@ stu Parser {
                     el { slf.declare(pos, n, Decl.Fun(slf.fun_rest(pos, "", n, pub_, fls))); }
                 }
                 .Ext => {
-                    if slf.ahead(1) == Tok.Str {
+                    if slf.ahead(1) == Tok.Str && slf.ahead(2) == Tok.Fun {
+                        let lib = slf.toks[slf.at + 1].s;
                         slf.adv();
-                        m.cs.push(slf.ex(slf.t.pos, ExK.Embed(slf.t.s)));
+                        slf.adv();
+                        slf.adv();
+                        let pos = slf.t.pos;
+                        let n = slf.name();
+                        let d = slf.fun_rest(pos, "", n, pub_, tru);
+                        d.cabi = lib;
+                        slf.declare(pos, n, Decl.Fun(d));
+                    } lf slf.ahead(1) == Tok.Str {
+                        slf.adv();
+                        m.cs.push(slf.ex(slf.t.pos, ExK.Embed(slf.t.s, fls)));
                         slf.adv();
                         slf.need(Tok.Semi);
                     } lf slf.ahead(1) == Tok.Fun {
@@ -975,8 +1184,16 @@ stu Parser {
                         slf.declare(d.pos, d.n, Decl.Var(d));
                     }
                 }
+                .Asm => {
+                    slf.adv();
+                    if !slf.eat(Tok.Fun) { slf.fail(slf.t.pos, "`asm` is followed by `fun`: `asm fun name(...): T => \"...\";`"); }
+                    let pos = slf.t.pos;
+                    let n = slf.name();
+                    slf.declare(pos, n, Decl.Fun(slf.asm_fun(pos, n, pub_)));
+                }
                 .Stu => { let d = slf.stu_(pub_); slf.declare(d.pos, d.n, Decl.Stu(d)); }
                 .Enm => { let d = slf.enm_(pub_); slf.declare(d.pos, d.n, Decl.Enm(d)); }
+                .Itf => { let d = slf.itf_(pub_); slf.declare(d.pos, d.n, Decl.Itf(d)); }
                 .Sta | .Con => {
                     if !pub_ && slf.ahead(1) == Tok.LParen { slf.stmt(m.main); ret; }
                     let d = slf.global(pub_);

@@ -49,7 +49,7 @@ fun search(text: str, r: Rex.Regex, color: bool): []str {
     ret to;
 }
 fun look(path: str, r: Rex.Regex, color: bool): Found {
-    let text = Fs.read(path) ?? ret Found { path, bad: Fs.why() };
+    let text = Fs.read(path) ?? |why| ret Found { path, bad: why };
     // A zero byte near the start is what no text has.
     if text[..text.len.min(8000)].has("\0") { ret Found { path }; }
     let lines = search(text, r, color);
@@ -71,7 +71,7 @@ if f.rest.len == 0 { fail("what to search for? `--help` shows how"); }
 let pattern = f.rest[0];
 if f.word { pattern = `\b(?:` + pattern + `)\b`; }
 if f.ignore_case { pattern = "(?i)" + pattern; }
-let r = Rex.parse(pattern) ?? fail("the pattern `{f.rest[0]}`: {Rex.why()}");
+let r = Rex.parse(pattern) ?? |why| fail("the pattern `{f.rest[0]}`: {why}");
 let color = Ter.has_colors();
 
 let places = f.rest[1..];
@@ -84,15 +84,14 @@ let paths: []str;
 let bad = fls;
 lop |p| places.len == 0 ? ["."] : places {
     if Fs.is_dir(p) { collect(p, f.ending, paths); }
-    lf Fs.exists(p) { paths.push(p); }
-    el { Io.err("{p}: {Fs.why()}"); bad = tru; }
+    el { paths.push(p); }
 }
 
 let from = Io.clock();
 let hits = 0;
 let files = 0;
 lop |x| Tsk.map(paths, fun(p) => look(p, r, color)) {
-    if x.bad != "" { Io.err("{x.path}: {x.bad}"); bad = tru; }
+    if x.bad != "" { Io.err(x.bad); bad = tru; }
     if x.hits == 0 { skp; }
     hits += x.hits;
     files += 1;
@@ -120,9 +119,9 @@ tst "each hit gets a colour, not the whole line" {
 }
 tst "files below a directory, without hidden ones" {
     let dir = Fs.temp_dir()!;
-    fin Fs.remove_all(dir);
-    Fs.make_dir("{dir}/a/.b");
-    lop |n| ["x.txt", "a/y.txt", "a/z.md", "a/.b/no.txt", ".no.txt"] { Fs.write("{dir}/{n}", "hi"); }
+    fin Fs.remove_all(dir)!;
+    Fs.make_dir("{dir}/a/.b")!;
+    lop |n| ["x.txt", "a/y.txt", "a/z.md", "a/.b/no.txt", ".no.txt"] { Fs.write("{dir}/{n}", "hi")!; }
     let to: []str;
     collect(dir, [".txt"], to);
     asr to.map(fun(p) => p[dir.len + 1..]).same(["a/y.txt", "x.txt"]);

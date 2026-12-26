@@ -120,7 +120,7 @@ static i64 h_code(O5 *c, i64 h, void *code, void *data, void *names, void *reloc
     O5List none = {0};
     Jit *j = P(j_open(c, ((O5List *)code)->n + ((O5List *)data)->n, H_HEAP, 0));
     if (!j) return 0;
-    if (!j_add(c, (i64)j, code, data, names, relocs, types, &none, unwind, first)) { j_free(j); return 0; }
+    if (!j_add(c, (i64)j, code, data, names, relocs, types, &none, &none, unwind, first)) { j_free(j); return 0; }
     j->c.capture = H_OUTPUT;
     // There is one file, and `h_failed` finds the line.
     j->c.files = 0;

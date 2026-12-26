@@ -1,0 +1,670 @@
+// Which values the whole numbers of a program can have, for the C code: what cannot
+// fail needs no check, and what fits in 32 bits takes a chip no more than those.
+//
+// Runs through each function as the program would, with a span of values for each
+// local variable. A condition cuts a span down, and where two ways meet it covers
+// both. What a loop starts with is found by going around until nothing is new, in
+// large steps after the first ones. Parameters, globals, fields and results have one
+// span for the whole program; a function is looked at again when one that it counts on
+// has grown. What was noted at a node last holds.
+con Hir = @("hir.o5s");
+con Tok = @("lex.o5s").Tok;
+con HE = Hir.HE;
+con Fn = Hir.Fn;
+con Var = Hir.Var;
+con Type = Hir.Type;
+// From `lo` to `hi`; without any value when that is less than `lo`. A `u64` from
+// 1 << 63 on looks like a number below 0, so one that may be that large has `Full`.
+con Span = Hir.Span;
+
+con Least = 1 << 63;
+con Most = ~Least;
+con Full = Span { Least, Most };
+con None = Span { Most, Least };
+
+// The notes at a node: it cannot fail; its value fits in 32 bits, with a sign or
+// without; both of its operands do; a comparison always has the same result.
+pub con Sure = 1;
+pub con Low = 2;
+pub con LowU = 4;
+pub con Ins = 8;
+pub con InsU = 16;
+pub con Always = 32;
+pub con Never = 64;
+
+fun none(s: Span): bool => s.lo > s.hi;
+fun join(a: Span, b: Span): Span => Span { a.lo.min(b.lo), a.hi.max(b.hi) };
+fun meet(a: Span, b: Span): Span => Span { a.lo.max(b.lo), a.hi.min(b.hi) };
+fun within(a: Span, b: Span): bool => none(a) || a.lo >= b.lo && a.hi <= b.hi;
+fun of(t: Type): Span => jmp t.k { .Small => Span { Hir.lo(t), Hir.hi(t) }, _ => Full };
+pub fun low(s: Span): int => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
+fun ins(a: Span, b: Span): int => (low(a) & low(b)) << 2;
+// The next step of a bound that keeps moving, so that it comes to rest soon.
+fun widen(was: Span, now: Span, step: int): Span {
+    let lo = was.lo.min(now.lo);
+    let hi = was.hi.max(now.hi);
+    if none(was) || step < 2 || within(now, was) { ret Span { lo, hi }; }
+    if lo < was.lo { lo = lo >= 0 ? 0 : step < 4 && lo >= -128 ? -128 : step < 6 && lo >= -0x80000000 ? -0x80000000 : Least; }
+    if hi > was.hi { hi = hi <= -1 ? -1 : step < 4 && hi <= 255 ? 255 : step < 5 && hi <= 0xFFFF ? 0xFFFF : step < 7 && hi <= 0x7FFFFFFF ? 0x7FFFFFFF : Most; }
+    ret Span { lo, hi };
+}
+
+// ---- Calculating with spans ----
+
+// Whether one of the last results was too large for an `int`; it stays at the end then.
+sta over = fls;
+fun plus(a: int, b: int): int {
+    let s = a +% b;
+    if (a < 0) == (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
+    ret s;
+}
+fun minus(a: int, b: int): int {
+    let s = a -% b;
+    if (a < 0) != (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
+    ret s;
+}
+fun times(a: int, b: int): int {
+    let x = a * 1.0 * b;
+    if x > -9.2e18 && x < 9.2e18 { ret a *% b; }
+    over = tru;
+    ret x < 0 ? Least : Most;
+}
+fun size(s: Span): int => s.lo == Least ? Most : s.hi.max(-s.lo);
+// The least 2^k - 1 that is not below `v`, which is not below 0.
+fun ones(v: int): int { let k = 1; lop k < 63 && v >> k > 0 { k += 1; } ret Most >> 63 - k; }
+fun products(a: Span, b: Span): Span {
+    let p = times(a.lo, b.lo);
+    let q = times(a.lo, b.hi);
+    let r = times(a.hi, b.lo);
+    let s = times(a.hi, b.hi);
+    ret Span { p.min(q).min(r).min(s), p.max(q).max(r).max(s) };
+}
+// What `a op b` can be, and whether it never fails. `wide`: for a `u64`.
+fun calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
+    if op == Tok.Amp {
+        // Nothing below 0 on one side is enough.
+        if a.lo >= 0 { ret (Span { 0, b.lo >= 0 ? a.hi.min(b.hi) : a.hi }, tru); }
+        if b.lo >= 0 { ret (Span { 0, b.hi }, tru); }
+    }
+    if wide && (a.lo < 0 || b.lo < 0) {
+        // Something is known of these in any case.
+        if op == Tok.Percent && b.lo > 0 { ret (Span { 0, b.hi - 1 }, tru); }
+        if op == Tok.IDiv && b.lo > 0 { ret (b.lo > 1 ? Span { 0, Most ~/ b.lo * 2 + 1 } : Full, tru); }
+        if op == Tok.Shr && b.lo >= 0 && b.hi < 64 { ret (b.lo > 0 ? Span { 0, Most >> b.lo - 1 } : Full, tru); }
+        ret (Full, op == Tok.Shl && b.lo >= 0 && b.hi < 64);
+    }
+    over = fls;
+    let zero = b.lo <= 0 && b.hi >= 0;
+    // The least number divided by -1 is one too large.
+    let turn = b.lo <= -1 && b.hi >= -1 && a.lo == Least;
+    jmp op {
+        .Plus | .PlusW | .Minus | .MinusW | .Star | .StarW => {
+            let s = jmp op { .Plus | .PlusW => Span { plus(a.lo, b.lo), plus(a.hi, b.hi) }, .Star | .StarW => products(a, b), _ => Span { minus(a.lo, b.hi), minus(a.hi, b.lo) } };
+            let wraps = jmp op { .PlusW | .MinusW | .StarW => tru, _ => fls };
+            if wide && op == Tok.Minus { ret (Span { s.lo.max(0), s.hi }, s.lo >= 0); }
+            // The sum of two that an `int` has room for is always a `u64`.
+            if over && (wide || wraps) || wide && s.lo < 0 { ret (Full, op == Tok.Plus); }
+            ret (s, !over);
+        }
+        .IDiv => {
+            let m = size(a);
+            let s = b.lo > 0 ? Span { a.lo < 0 ? a.lo ~/ b.lo : a.lo ~/ b.hi, a.hi < 0 ? a.hi ~/ b.hi : a.hi ~/ b.lo } : a.lo >= 0 && b.lo >= 0 ? Span { 0, a.hi } : Span { m == Most ? Least : -m, m };
+            ret (s, !zero && !turn);
+        }
+        .Percent => {
+            let m = size(b) - 1;
+            ret (Span { a.lo < 0 ? a.lo.max(-m) : 0, a.hi > 0 ? a.hi.min(m.max(0)) : 0 }, !zero && !turn);
+        }
+        .Shl => {
+            if b.lo < 0 || b.hi > 62 { ret (Full, b.lo >= 0 && b.hi < 64); }
+            let s = products(a, Span { 1 << b.lo, 1 << b.hi });
+            ret (over ? Full : s, tru);
+        }
+        .Shr => {
+            let k = b.lo.clamp(0, 63);
+            ret (Span { a.lo < 0 ? a.lo >> k : 0, a.hi < 0 ? -1 : a.hi >> k }, b.lo >= 0 && b.hi < 64);
+        }
+        .Amp | .Pipe | .Caret => {
+            let m = ones((a.lo < 0 ? ~a.lo : a.lo).max(a.hi < 0 ? ~a.hi : a.hi).max(b.lo < 0 ? ~b.lo : b.lo).max(b.hi < 0 ? ~b.hi : b.hi));
+            ret (Span { a.lo < 0 || b.lo < 0 ? ~m : 0, m }, tru);
+        }
+        _ => { ret (Full, fls); }
+    }
+}
+fun compares(op: Tok): bool => jmp op { .Lt | .Le | .Gt | .Ge | .EqEq | .BangEq => tru, _ => fls };
+fun opposite(op: Tok): Tok => jmp op { .Lt => Tok.Ge, .Le => Tok.Gt, .Gt => Tok.Le, .Ge => Tok.Lt, .EqEq => Tok.BangEq, _ => Tok.EqEq };
+fun mirror(op: Tok): Tok => jmp op { .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => op };
+// Those of `a` for which there is one in `b` so that `a op b`.
+fun limit(op: Tok, a: Span, b: Span): Span => jmp op {
+    .Lt => b.hi == Least ? None : Span { a.lo, a.hi.min(b.hi -% 1) },
+    .Le => Span { a.lo, a.hi.min(b.hi) },
+    .Gt => b.lo == Most ? None : Span { a.lo.max(b.lo +% 1), a.hi },
+    .Ge => Span { a.lo.max(b.lo), a.hi },
+    .EqEq => meet(a, b),
+    _ => b.lo != b.hi ? a : a.lo == a.hi && a.lo == b.lo ? None : Span { a.lo == b.lo ? a.lo + 1 : a.lo, a.hi == b.lo ? a.hi - 1 : a.hi },
+};
+
+// ---- The program ----
+
+// The spans of the local variables at one place, or `dead` when nothing gets there.
+stu Env {
+    at: []Span,
+    dead: bool,
+    copy(): Env => Env { slf.at[0..], slf.dead },
+}
+con Dead = Env { [], tru };
+// Of two that are the same object, neither may change.
+fun merge(a: Env, b: Env): Env {
+    if a.dead { ret b; }
+    if b.dead { ret a; }
+    let to: []Span;
+    // What one of them has more is out of reach by now.
+    lop |i| a.at.len.min(b.at.len) { to.push(join(a.at[i], b.at[i])); }
+    ret Env { to, fls };
+}
+
+// All values that a parameter, a global or a field has in the whole program, or that a
+// function gives. `who`: the functions that count on it.
+stu Fact { at: Span, steps: int, who: {int: bool} }
+fun fact(s: Span): Fact => Fact { at: s };
+
+pub stu Ranges {
+    p: Hir.Program,
+    // How long something in memory can be.
+    far: int,
+    fns: {int: Fn},
+    vars: {int: Fact},
+    gives: {int: Fact},
+    parts: {int: Fact},
+    // Functions that are also called from elsewhere, and types that C code makes.
+    open: {int: bool},
+    loose: {int: bool},
+    // What each local variable has had.
+    held: {int: Span},
+    todo: []int,
+    waits: {int: bool},
+    seen: {int: bool},
+
+    // The function at hand, and where its variables are in an `Env`.
+    f: int,
+    env: Env,
+    slots: {int: int},
+    // What holds at the start of each round, and where a loop is left or goes on.
+    heads: {int: Env},
+    outs: {int: Env},
+    skps: {int: Env},
+
+    // ---- Facts ----
+
+    grow(x: Fact, s: Span) {
+        if within(s, x.at) { ret; }
+        x.at = widen(x.at, s, x.steps);
+        x.steps += 1;
+        lop |id| x.who { slf.again(id); }
+    }
+    read(x: Fact): Span { x.who[slf.f] = tru; ret x.at; }
+    again(id: int) { if !slf.waits.has(id) { slf.waits[id] = tru; slf.todo.push(id); } }
+    of_var(v: Var): Fact => slf.vars.get(v.id) ?? {
+        // Somebody might look at one before the program gets to where it starts.
+        let x = fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
+        slf.vars[v.id] = x;
+        x
+    };
+    of_fn(f: Fn): Fact => slf.gives.get_or_set(f.id, fact(f.body == nul ? of(f.ret_) : None)),
+    // Field `f` of a struct, or of variant `v`.
+    part(t: Type, v: int, f: int, ty: Type): Fact => slf.parts.get_or_set(t.id << 24 | v + 1 << 12 | f, fact(slf.loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
+
+    // What a variable, a field or a function is known to have, for the C type of it.
+    var_(v: Var): Span => jmp v.k { .Local => slf.held.get(v.id) ?? slf.of_var(v).at, _ => slf.of_var(v).at },
+    field(t: Type, v: int, f: int, ty: Type): Span => slf.part(t, v, f, ty).at,
+    gives_(f: Fn): Span => slf.open.has(f.id) ? Full : slf.of_fn(f).at,
+
+    // ---- Variables ----
+
+    get(v: Var): Span {
+        if v.k == Hir.VarKind.Local {
+            let i = slf.slots.get(v.id) ?? -1;
+            ret i >= 0 && i < slf.env.at.len ? meet(slf.env.at[i], of(v.ty)) : of(v.ty);
+        }
+        ret slf.read(slf.of_var(v));
+    }
+    put(v: Var, s: Span) {
+        // Each has a place of its own, or two rounds of a loop could mean different ones.
+        let i = slf.slots.get_or_set(v.id, slf.slots.len);
+        lop slf.env.at.len <= i { slf.env.at.push(Full); }
+        slf.env.at[i] = s;
+        slf.hold(v, s);
+    }
+    hold(v: Var, s: Span) { slf.held[v.id] = join(slf.held.get(v.id) ?? None, s); }
+    // `h`, that has been worked out in `env`, is one of these.
+    learn(env: Env, h: HE, s: Span) {
+        if env.dead { ret; }
+        jmp h.k {
+            .Var(v) => {
+                let i = slf.slots.get(v.id) ?? ret;
+                if v.k != Hir.VarKind.Local || i >= env.at.len { ret; }
+                let now = h.ty == Hir.U64 && s.lo >= 0 && env.at[i].lo < 0 ? s : meet(env.at[i], s);
+                if none(now) { env.dead = tru; ret; }
+                env.at[i] = now;
+            }
+            .Bin(op, l, r) => {
+                let c = jmp r.k { .Int(c) => c, _ => ret };
+                if l.ty == Hir.U64 { ret; }
+                // An end that was cut off says nothing.
+                if op == Tok.Plus { slf.learn(env, l, Span { minus(s.lo, c), s.hi == Most ? Most : minus(s.hi, c) }); }
+                if op == Tok.Minus { slf.learn(env, l, Span { s.lo == Least ? Least : plus(s.lo, c), plus(s.hi, c) }); }
+            }
+            .ToInt(e) => { if Hir.whole(e.ty) && s.lo >= 0 { slf.learn(env, e, s); } }
+            .Fit(e) => { if e.ty != Hir.U64 || s.lo >= 0 { slf.learn(env, e, s); } }
+            _ => {}
+        }
+    }
+
+    // ---- Conditions ----
+
+    // What is known where `h` is true, and where it is not.
+    cond(h: HE): (Env, Env) {
+        if slf.env.dead { ret (Dead, Dead); }
+        jmp h.k {
+            .Bool(v) => { ret v ? (slf.env, Dead) : (Dead, slf.env); }
+            .Not(e) => { let (yes, no) = slf.cond(e); ret (no, yes); }
+            .And(l, r) => {
+                let (yes, no) = slf.cond(l);
+                slf.env = yes;
+                let (both, no2) = slf.cond(r);
+                ret (both, merge(no, no2));
+            }
+            .Or(l, r) => {
+                let (yes, no) = slf.cond(l);
+                slf.env = no;
+                let (yes2, none) = slf.cond(r);
+                ret (merge(yes, yes2), none);
+            }
+            .Bin(op, l, r) => { if compares(op) && Hir.whole(l.ty) { ret slf.compare(h, op, l, r); } }
+            .Seq(sts, val) => { if |v| val { slf.all(sts); ret slf.cond(v); } }
+            _ => {}
+        }
+        slf.go(h);
+        ret (slf.env, slf.env.copy());
+    }
+    compare(h: HE, op: Tok, l: HE, r: HE): (Env, Env) {
+        let a = slf.go(l);
+        let b = slf.go(r);
+        if slf.env.dead { ret (Dead, Dead); }
+        let large = l.ty == Hir.U64 && (a.lo < 0 || b.lo < 0);
+        let yes = slf.env;
+        let no = yes.copy();
+        h.note = ins(a, b);
+        if large {
+            // Below or equal to one that is not so large.
+            let to = jmp op { .Lt | .Le | .EqEq => yes, _ => no };
+            let how = to == yes ? op : opposite(op);
+            if b.lo >= 0 && !Hir.fx(r) { slf.learn(to, l, limit(how, Span { 0, Most }, b)); }
+            ret (yes, no);
+        }
+        slf.both(yes, op, l, r, a, b);
+        slf.both(no, opposite(op), l, r, a, b);
+        // `yes` or `no` is empty already when a variable has nothing left.
+        if none(limit(op, a, b)) { yes.dead = tru; }
+        if none(limit(opposite(op), a, b)) { no.dead = tru; }
+        if yes.dead { h.note |= Never; } lf no.dead { h.note |= Always; }
+        ret (yes, no);
+    }
+    both(env: Env, op: Tok, l: HE, r: HE, a: Span, b: Span) {
+        // What runs on the right can have changed what was read on the left.
+        if !Hir.fx(r) { slf.learn(env, l, limit(op, a, b)); }
+        slf.learn(env, r, limit(mirror(op), b, a));
+    }
+
+    // ---- Values and statements ----
+
+    all(hs: []HE) { lop |h| hs { slf.go(h); } }
+    // Notes what the parts of a new object are.
+    fill(t: Type, v: int, vals: []HE) {
+        let got: []Span;
+        lop |x| vals { got.push(slf.go(x)); }
+        if slf.env.dead { ret; }
+        lop |x, i| vals { if Hir.whole(x.ty) { slf.grow(slf.part(t, v, i, x.ty), got[i]); } }
+    }
+    index(h: HE, i: HE, s: Span) {
+        if slf.env.dead { ret; }
+        h.note = low(s) & (Low | LowU);
+        slf.learn(slf.env, i, Span { 0, slf.far - 1 });
+    }
+    // Runs `h` in a copy of `env`, and gives its value.
+    branch(env: Env, h: HE): Span { slf.env = env; ret slf.go(h); }
+
+    // What `h` can be, for a whole number.
+    go(h: HE): Span {
+        if slf.env.dead { ret None; }
+        let s = slf.value(h);
+        // Nothing has such a value so far, so the program does not get here.
+        if none(s) { slf.env = Dead; }
+        ret h.ty == Hir.U64 && s.lo < 0 ? Full : s;
+    }
+    value(h: HE): Span {
+        let t = h.ty;
+        jmp h.k {
+            .Int(v) => { ret t == Hir.U64 && v < 0 ? Full : Span { v, v }; }
+            .Var(v) => { ret Hir.whole(v.ty) ? slf.get(v) : Full; }
+            .And | .Or | .Not => {
+                let (yes, no) = slf.cond(h);
+                slf.env = merge(yes, no);
+                ret Full;
+            }
+            .Bin(op, l, r) => {
+                if !Hir.whole(l.ty) { slf.go(l); slf.go(r); ret of(t); }
+                if compares(op) {
+                    let (yes, no) = slf.cond(h);
+                    slf.env = merge(yes, no);
+                    ret Full;
+                }
+                let a = slf.go(l);
+                let b = slf.go(r);
+                if slf.env.dead { ret None; }
+                let (s, sure) = calc(op, a, b, l.ty == Hir.U64);
+                let two = ins(a, b);
+                let k = jmp op {
+                    // Those need only the lower half of what they get.
+                    .Plus | .Minus | .Star => (sure ? low(s) : 0) | two,
+                    .PlusW | .MinusW | .StarW | .Amp | .Pipe | .Caret => low(s) | two,
+                    .Shl => (sure && b.hi < 32 ? low(s) : 0) | two,
+                    .Shr => sure && b.hi < 32 ? two : 0,
+                    // -0x80000000 by -1 has no room there.
+                    _ => b.lo <= -1 && b.hi >= -1 && a.lo <= -0x80000000 ? 0 : two,
+                };
+                h.note = k | (sure ? Sure : 0);
+                ret Hir.small(t) ? meet(s, of(t)) : s;
+            }
+            .Neg(e) => {
+                let a = slf.go(e);
+                if slf.env.dead || !Hir.whole(t) { ret Full; }
+                over = fls;
+                let s = Span { minus(0, a.hi), minus(0, a.lo) };
+                h.note = over ? 0 : Sure | low(s);
+                ret s;
+            }
+            .BitNot(e) => {
+                let a = slf.go(e);
+                if slf.env.dead || t == Hir.U64 { ret Full; }
+                let s = Span { ~a.hi, ~a.lo };
+                h.note = low(s);
+                ret s;
+            }
+            .ToNum(e) => { let a = slf.go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
+            .ToF32(e) => { let a = slf.go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
+            .ToInt(e) => {
+                let a = slf.go(e);
+                if Hir.whole(e.ty) { ret (e.ty == Hir.U64) != (t == Hir.U64) && a.lo < 0 ? Full : a; }
+                ret jmp e.ty.k {
+                    .Bool => Span { 0, 1 },
+                    .Enm(d) => {
+                        let s = Span { 0, 0 };
+                        lop |v| d.vars { s = join(s, Span { v.val, v.val }); }
+                        s
+                    }
+                    _ => Full,
+                };
+            }
+            .Fit(e, lo, hi, ty) => {
+                let a = slf.go(e);
+                if slf.env.dead { ret None; }
+                let want = Span { lo, hi };
+                let sure = within(a, want) && (e.ty != Hir.U64 || a.lo >= 0);
+                h.note = (sure ? Sure : 0) | low(a) << 2;
+                if !sure { slf.learn(slf.env, e, want); }
+                ret meet(a, want);
+            }
+            .Let(v, e) => {
+                let s = slf.go(e);
+                if slf.env.dead || !Hir.whole(v.ty) { ret Full; }
+                slf.put(v, s);
+                ret Full;
+            }
+            .Set(v, e) => {
+                let s = slf.go(e);
+                if slf.env.dead || !Hir.whole(v.ty) { ret Full; }
+                if v.k == Hir.VarKind.Local { slf.put(v, s); } el { slf.grow(slf.of_var(v), s); }
+                ret Full;
+            }
+            .SetField(o, f, e) => {
+                slf.go(o);
+                let s = slf.go(e);
+                if !slf.env.dead && Hir.whole(e.ty) { slf.grow(slf.part(o.ty, -1, f, e.ty), s); }
+                ret Full;
+            }
+            .Field(o, f) => {
+                slf.go(o);
+                if slf.env.dead || !Hir.whole(t) { ret Full; }
+                ret slf.read(slf.part(o.ty, -1, f, t));
+            }
+            .Unwrap(e, check) => {
+                slf.go(e);
+                if slf.env.dead || !Hir.whole(t) || !jmp e.ty.k { .Stu => tru, _ => fls } { ret Full; }
+                ret slf.read(slf.part(e.ty, -1, 1, t));
+            }
+            .Payload(e, v, f) => {
+                slf.go(e);
+                if slf.env.dead || !Hir.whole(t) { ret Full; }
+                ret slf.read(slf.part(e.ty, v, f, t));
+            }
+            .New(vals) => { slf.fill(t, -1, vals); ret Full; }
+            .NewVariant(v, vals) => { slf.fill(t, v, vals); ret Full; }
+            .Len(o) => { slf.go(o); ret Span { 0, slf.far }; }
+            .Tag(e) => { slf.go(e); ret Span { 0, jmp e.ty.k { .Enm(d) => d.vars.len, _ => Most } }; }
+            .Index(o, i) => {
+                slf.go(o);
+                slf.index(h, i, slf.go(i));
+                ret jmp o.ty.k { .Str => Span { 0, 255 }, _ => of(t) };
+            }
+            .SetIndex(o, i, e) => {
+                slf.go(o);
+                let s = slf.go(i);
+                slf.go(e);
+                if !Hir.fx(e) { slf.index(h, i, s); } lf !slf.env.dead { h.note = low(s); }
+                ret Full;
+            }
+            .Check(i, n) => {
+                let a = slf.go(i);
+                if slf.env.dead { ret None; }
+                let want = Span { 0, n - 1 };
+                h.note = (within(a, want) ? Sure : 0) | low(a) << 2;
+                slf.learn(slf.env, i, want);
+                ret meet(a, want);
+            }
+            .Call(f, args) => {
+                let got: []Span;
+                lop |x| args { got.push(slf.go(x)); }
+                if slf.env.dead { ret None; }
+                if f.body != nul {
+                    lop |v, i| f.ps { if Hir.whole(v.ty) { slf.grow(slf.of_var(v), got[i]); } }
+                    if !slf.seen.has(f.id) { slf.again(f.id); }
+                }
+                if f.ret_ == Hir.Never { slf.env = Dead; ret None; }
+                ret Hir.whole(f.ret_) ? slf.read(slf.of_fn(f)) : Full;
+            }
+            .Op(op, args) => {
+                let got: []Span;
+                lop |x| args { got.push(slf.go(x)); }
+                if slf.env.dead { ret None; }
+                jmp op {
+                    .Steps => {
+                        // `a..b by k`
+                        let (a, b, k) = (got[0], got[1], got[2]);
+                        over = fls;
+                        let n = plus(k.lo > 0 ? minus(b.hi, a.lo) ~/ k.lo : size(Span { minus(b.lo, a.hi), minus(b.hi, a.lo) }), 1);
+                        ret Span { 0, over ? Most : n.max(0) };
+                    }
+                    .MapNext => { ret Span { -1, slf.far }; }
+                    .MapHas | .MapDel => { ret Span { 0, 1 }; }
+                    _ => { ret of(t); }
+                }
+            }
+            .Seq(sts, val) => {
+                slf.all(sts);
+                ret val == nul ? Full : slf.go(val!);
+            }
+            .If(c, a, b) => {
+                let (yes, no) = slf.cond(c);
+                let x = slf.branch(yes, a);
+                let end = slf.env;
+                let y = None;
+                slf.env = no;
+                if |e| b { y = slf.go(e); }
+                if end.dead { x = None; }
+                if slf.env.dead { y = None; }
+                slf.env = merge(end, slf.env);
+                let s = join(x, y);
+                h.note = low(s);
+                ret Hir.whole(t) ? s : Full;
+            }
+            .Switch(e, arms, other) => {
+                let a = slf.go(e);
+                if slf.env.dead { ret None; }
+                let from = slf.env;
+                let end = Dead;
+                let s = None;
+                let on = Hir.whole(e.ty);
+                lop |arm| arms {
+                    let part = None;
+                    lop |v| arm.vals { part = join(part, on ? meet(a, v) : v); }
+                    if on && none(part) && e.ty != Hir.U64 { skp; }
+                    let env = from.copy();
+                    if on && e.ty != Hir.U64 { slf.learn(env, e, part); }
+                    let x = slf.branch(env, arm.body);
+                    if !slf.env.dead { s = join(s, x); }
+                    end = merge(end, slf.env);
+                }
+                if |o| other {
+                    let x = slf.branch(from.copy(), o);
+                    if !slf.env.dead { s = join(s, x); }
+                    end = merge(end, slf.env);
+                }
+                slf.env = end;
+                h.note = low(s) | (on ? low(a) << 2 : 0);
+                ret Hir.whole(t) ? s : Full;
+            }
+            .Loop(id, c, body, step) => { slf.loop(id, c, body, step); ret Full; }
+            .Out(id) => { slf.outs[id] = merge(slf.outs[id], slf.env); slf.env = Dead; ret None; }
+            .Skp(id) => { slf.skps[id] = merge(slf.skps[id], slf.env); slf.env = Dead; ret None; }
+            .Ret(e) => {
+                if |x| e {
+                    let s = slf.go(x);
+                    if !slf.env.dead && Hir.whole(x.ty) && slf.f >= 0 { slf.grow(slf.of_fn(slf.fns[slf.f]), s); }
+                }
+                slf.env = Dead;
+                ret None;
+            }
+            .Trap(msg) => { slf.go(msg); slf.env = Dead; ret None; }
+            .Mem(body) => { ret slf.go(body); }
+            _ => {
+                slf.all(Hir.kids(h));
+                if t == Hir.Never { slf.env = Dead; ret None; }
+                ret of(t);
+            }
+        }
+    }
+    loop(id: int, c: ?HE, body: HE, step: ?HE) {
+        let start = slf.env;
+        let head = start;
+        // What an outer loop has found out about this one before.
+        if |old| slf.heads.get(id) { head = merge(start, old); }
+        let n = 0;
+        lop {
+            slf.env = head.copy();
+            slf.outs[id] = Dead;
+            slf.skps[id] = Dead;
+            if |x| c {
+                let (yes, no) = slf.cond(x);
+                slf.outs[id] = no;
+                slf.env = yes;
+            }
+            slf.go(body);
+            slf.env = merge(slf.env, slf.skps[id]);
+            if |x| step { slf.go(x); }
+            let more = fls;
+            if !slf.env.dead {
+                let next: []Span;
+                lop |s, i| head.at {
+                    let now = i < slf.env.at.len ? slf.env.at[i] : Full;
+                    if !within(now, s) { more = tru; }
+                    next.push(widen(s, now, n));
+                }
+                if more { head = Env { next, fls }; }
+            }
+            if !more { out; }
+            n += 1;
+        }
+        slf.heads[id] = head;
+        slf.env = slf.outs[id];
+    }
+
+    // ---- The whole of it ----
+
+    // Everything in a value of this type may come from C code.
+    loosen(t: Type) {
+        if slf.loose.has(t.id) { ret; }
+        slf.loose[t.id] = tru;
+        jmp t.k {
+            .List(e) => slf.loosen(e),
+            .Array(n, e) => slf.loosen(e),
+            .Opt(e) => slf.loosen(e),
+            .Map(k, v) => { slf.loosen(k); slf.loosen(v); }
+            .Stu(d) => { lop |f| d.fields { slf.loosen(f.ty); } }
+            .Enm(d) => { lop |v| d.vars { lop |f| v.fields { slf.loosen(f.ty); } } }
+            _ => {}
+        }
+    }
+    opens(f: Fn) {
+        slf.open[f.id] = tru;
+        lop |v| f.ps { slf.vars[v.id] = fact(of(v.ty)); }
+        slf.again(f.id);
+    }
+    turn(id: int) {
+        slf.waits.del(id);
+        slf.seen[id] = tru;
+        slf.f = id;
+        slf.slots = {};
+        slf.heads = {};
+        slf.outs = {};
+        slf.skps = {};
+        slf.env = Env { [], fls };
+        if id < 0 {
+            lop |h| slf.p.init { slf.go(h); slf.env = Env { [], fls }; }
+            ret;
+        }
+        let f = slf.fns[id];
+        lop |v| f.ps {
+            if !Hir.whole(v.ty) { skp; }
+            let s = slf.read(slf.of_var(v));
+            if none(s) { ret; }
+            slf.put(v, s);
+        }
+        slf.go(f.body!);
+    }
+    run(lib: bool) {
+        let p = slf.p;
+        lop |f| p.fns {
+            slf.fns[f.id] = f;
+            if f.ref { slf.opens(f); }
+            if f.body == nul { slf.loosen(f.ret_); lop |v| f.ps { slf.loosen(v.ty); } }
+        }
+        slf.fns[p.main.id] = p.main;
+        lop |t| p.tests { slf.again(t.f.id); }
+        if lib { lop |f| p.exports { slf.opens(f); } }
+        slf.again(p.main.id);
+        // The globals come first, so they are done first.
+        slf.again(-1);
+        lop slf.todo.len > 0 {
+            let id = slf.todo.pop();
+            mem { slf.turn(id); }
+        }
+    }
+}
+
+// `far`: the largest number of elements that memory has room for.
+pub fun look(p: Hir.Program, far: int, lib: bool): Ranges {
+    let r = Ranges { p: p, far: far, env: Dead };
+    r.run(lib);
+    ret r;
+}

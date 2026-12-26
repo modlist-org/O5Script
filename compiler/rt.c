@@ -7,6 +7,9 @@
 // still reachable from outside moves down to where the block started and the
 // rest is gone. There is no collector and no stack scan: the compiler knows
 // every local a block can assign, and stores into older objects are logged.
+// With `O5_BARE` there is no C library and maybe no system: bare.c is in front of
+// this file then, and has what is needed of both.
+#ifndef O5_BARE
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -70,10 +73,25 @@ typedef int jmp_buf[1];
 #define O5_NO_JUMPS
 #endif
 #endif
+#endif
 
 typedef int64_t i64;
 typedef uint64_t u64;
 typedef uint8_t u8;
+// What a whole number of at most 32 bits is kept in: `iw` for those that can be
+// negative, `uw` for the others. Large processors are fastest with whole words.
+// `up` is for addresses and sizes in memory.
+#if UINTPTR_MAX > 0xFFFFFFFFu || defined __wasm__ || defined __i386__
+typedef i64 iw;
+typedef i64 uw;
+typedef u64 up;
+#define O5_SMALL 0
+#else
+typedef int32_t iw;
+typedef uint32_t uw;
+typedef uint32_t up;
+#define O5_SMALL 1
+#endif
 #define LIKELY(x) __builtin_expect(!!(x), 1)
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define COLD __attribute__((noinline, cold))
@@ -84,7 +102,32 @@ typedef struct { u64 stride, refs; } O5Type;
 enum { T_RAW, T_STR, T_REFS, T_LIST, T_MAP, T_ENT, T_ENT_K, T_ENT_V, T_ENT_KV, T_USER };
 #define O5_BASE_TYPES {1, 0}, {1, 0}, {1, 1}, {3, 1}, {8, 3}, {3, 0}, {3, 2}, {3, 4}, {3, 6}
 
-typedef struct { u64 mark, log; } O5Region;
+typedef struct { up mark, log; } O5Region;
+#ifdef O5_BARE
+// There is only one program, so what nobody looks at can be left out of it.
+extern __attribute__((visibility("hidden"))) const O5Type o5_types[];
+extern __attribute__((visibility("hidden"))) const char *const o5_files[];
+extern __attribute__((visibility("hidden"))) const uint32_t o5_lines[];
+#define TYPES(c) o5_types
+typedef struct O5 {
+    up top, lim, mark, base, end;
+    void ***log;
+    up log_n, log_cap;
+    O5Region *regs;
+    up reg_n, reg_cap;
+    // Objects are being moved: a failure now leaves the heap in pieces.
+    int moving;
+    int argc;
+    char **argv;
+    // Why the last function that can fail did so.
+    const char *why;
+#ifdef O5_HAS_mcu_on
+    // The heap for interrupt handlers, and the same while one runs, see mcu.c.
+    up spare, busy;
+#endif
+} O5;
+#else
+#define TYPES(c) (c)->types
 typedef struct O5 {
     // JIT code reads the fields up to `at` by offset.
     u64 top, lim, mark;
@@ -96,21 +139,23 @@ typedef struct O5 {
     u64 fp;
     // Where the program itself has called something last that may wait for other
     // tasks.
-    i64 at;
+    uint32_t at;
     u64 base, end;
     const O5Type *types;
     void ***log;
     u64 log_n, log_cap;
     O5Region *regs;
     u64 reg_n, reg_cap;
-    // `pos` is file << 32 | line << 10 | column, or 0.
+    // `pos` is line << 10 | column, or 0. Lines count on from one file to the next:
+    // `lines` says how many there are before each.
     // Where a failing run continues; null means report and exit.
     jmp_buf *trap;
     void (*unwind)(struct O5 *);
     char *msg;
     u64 msg_cap;
-    i64 pos;
+    uint32_t pos;
     const char *const *files;
+    const uint32_t *lines;
     u8 *out;
     u64 out_n, out_cap;
     // Keeps what is printed instead, up to so many bytes.
@@ -129,14 +174,17 @@ typedef struct O5 {
     struct O5 *root;
     void *task, *result;
 } O5;
+#endif
 
 // Objects consist of words, also where an address needs only half of one.
 #define O5_WORD _Alignas(8)
-typedef struct { i64 n; u8 b[]; } O5Str;
-typedef struct { void *d; i64 n, cap; } O5List;
+typedef struct { O5_WORD iw n; O5_WORD u8 b[]; } O5Str;
+typedef struct { O5_WORD void *d; O5_WORD iw n; O5_WORD iw cap; } O5List;
+// The length of a text or a list, to compare with.
+#define LEN(p) ((u64)(uw)(p)->n)
 typedef struct { u64 h, k, v; } O5Ent;
 // `m.get(k)` is often followed by `m[k] = v`: `last` is where key `last_k` was.
-typedef struct { O5_WORD O5Ent *ent; O5_WORD uint32_t *idx; i64 n, used, mask, kind; u64 last_k; i64 last; } O5Map;
+typedef struct { O5_WORD O5Ent *ent; O5_WORD uint32_t *idx; O5_WORD iw n; O5_WORD iw used; O5_WORD iw mask; O5_WORD iw kind; u64 last_k; O5_WORD iw last; } O5Map;
 #define O5_MAP_KIND offsetof(O5Map, kind)
 // Elements sit behind their own struct types so that the C compiler can tell
 // them from list headers and keep lengths in registers.
@@ -144,15 +192,21 @@ typedef struct { i64 v; } EInt;
 typedef struct { double v; } ENum;
 typedef struct { O5_WORD void *v; } ERef;
 typedef struct { u8 v; } EU8;
+typedef struct { int8_t v; } EI8;
+typedef struct { uint16_t v; } EU16;
+typedef struct { int16_t v; } EI16;
+typedef struct { uint32_t v; } EU32;
+typedef struct { int32_t v; } EI32;
+typedef struct { float v; } EF32;
 
 // The first word of a sum value: which variant it is.
-typedef struct { i64 tag; } O5Tag;
+typedef struct { O5_WORD iw tag; } O5Tag;
 
 #define HDR(p) (((u64 *)(p))[-1])
 #define MKHDR(t, n) (((u64)(t) << 48) | (u64)(n))
-#define HDR_SIZE(h) ((h) & 0xFFFFFFFFFFFFull)
+#define HDR_SIZE(h) ((up)((h) & 0xFFFFFFFFFFFFull))
 #define HDR_TYPE(h) ((h) >> 48 & 0x7FFF)
-#define ROUND8(n) (((u64)(n) + 7) & ~7ull)
+#define ROUND8(n) (((up)(n) + 7) & ~(up)7)
 
 static O5 g_o5;
 #define C (&g_o5)
@@ -161,7 +215,9 @@ static void o5_flush(O5 *c);
 
 // ---- Failures ----
 
-#ifdef _WIN32
+#ifdef O5_BARE
+#define o5_no_room() o5_trap(C, 0, "out of memory")
+#elif defined _WIN32
 // Text for a person, all at once. The C library there would give some or all of
 // it to a console byte by byte, and letters would fall apart.
 static u64 o5_send(FILE *f, const void *p, u64 n) {
@@ -188,17 +244,110 @@ UNUSED __attribute__((format(printf, 2, 3))) static void o5_say(FILE *f, const c
 
 // Small things of the runtime itself are not on the heap of the program.
 // Without room for them nothing can go on.
-COLD static void *o5_no_room(void) { fprintf(stderr, "out of memory: the system gives no more\n"); exit(1); }
+#ifndef O5_BARE
+COLD static void *o5_no_room(void) {
+    fprintf(stderr, "out of memory: the system gives no more\n");
+    exit(1);
+}
 // Fails when a task has so little left of its stack that the C library could be
 // stopped in the middle of something.
 static void (*o5_stack_left)(void);
 UNUSED static void *o5_space(void *p, u64 n) { if (o5_stack_left) o5_stack_left(); p = n > SIZE_MAX ? 0 : realloc(p, n ? n : 1); return p ? p : o5_no_room(); }
 UNUSED static void *o5_zeros(u64 n, u64 size) { if (o5_stack_left) o5_stack_left(); void *p = calloc(n, size); return p ? p : o5_no_room(); }
+#else
+COLD static void o5_more(O5 *c, up size);
+// Blocks for the runtime itself, from the end of the heap downwards. In front of
+// each is where the one above starts, and 1 more when nobody needs it any longer.
+static void o5_free(void *p) {
+    O5 *c = C;
+    if (!p) return;
+    ((up *)p)[-1] |= 1;
+    for (; c->lim < c->end && *(up *)c->lim & 1; c->lim = *(up *)c->lim - 1);
+}
+UNUSED static void *o5_space(void *p, up n) {
+    O5 *c = C;
+    n = ROUND8(n) + 8;
+    if (n > c->lim - c->top) o5_more(c, n);
+    up *to = (up *)(c->lim - n);
+    *to = c->lim;
+    c->lim = (up)to;
+    if (p) {
+        up had = (((up *)p)[-1] & ~1ull) - (up)p;
+        memcpy(to + 1, p, had < n - 8 ? had : n - 8);
+        o5_free(p);
+    }
+    return to + 1;
+}
+UNUSED static void *o5_zeros(up n, up size) { void *p = o5_space(0, n * size); return memset(p, 0, n * size); }
+#define free o5_free
+#endif
 
 // Gives the terminal back when the program has taken it, so that the message
 // of a failure is seen. A task that fails may not be the end of the program.
 static void (*o5_put_back)(void);
 
+// The number of the file with a place, and the line in it.
+COLD UNUSED static int o5_file(const uint32_t *lines, uint32_t pos, int *line) {
+    int i = 0;
+    *line = pos >> 10;
+    if (!lines) return 0;
+    while ((uint32_t)*line > lines[i + 1]) i++;
+    *line -= lines[i];
+    return i;
+}
+
+#ifdef O5_BARE
+COLD static void o5_err_num(u64 v, int neg) {
+    char b[21];
+    int n = o5_digits(b + sizeof b, v);
+    if (neg) b[sizeof b - ++n] = '-';
+    o5_put(2, b + sizeof b - n, n);
+}
+// The first part of a message about a failure: where it was.
+COLD static void o5_place(O5 *c, uint32_t pos) {
+    if (pos) {
+        int line;
+        const char *file = o5_files[o5_file(o5_lines, pos, &line)];
+        o5_put(2, file, strlen(file));
+        o5_put(2, ":", 1);
+        o5_err_num(line, 0);
+        o5_put(2, ":", 1);
+        o5_err_num(pos & 1023, 0);
+        o5_put(2, ": ", 2);
+    }
+    o5_put(2, "runtime error: ", 15);
+}
+// With a message that is complete, and one with values: %s, %lld and %llu.
+COLD __attribute__((noreturn)) static void o5_trap(O5 *c, uint32_t pos, const char *text) {
+    o5_place(c, pos);
+    o5_put(2, text, strlen(text));
+    o5_put(2, "\n", 1);
+    _exit(1);
+}
+COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c, uint32_t pos, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    o5_place(c, pos);
+    for (const char *at = fmt;; at++) {
+        if (*at && *at != '%') continue;
+        o5_put(2, fmt, at - fmt);
+        if (!*at) break;
+        if (at[1] == 's') {
+            const char *s = va_arg(ap, const char *);
+            o5_put(2, s, strlen(s));
+            fmt = at += 2;
+        } else {
+            u64 v = va_arg(ap, u64);
+            int neg = at[3] == 'd' && (i64)v < 0;
+            o5_err_num(neg ? -v : v, neg);
+            fmt = at += 4;
+        }
+        at--;
+    }
+    o5_put(2, "\n", 1);
+    _exit(1);
+}
+#else
 COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
     if (o5_put_back && (!c->root || c->root == c)) { o5_flush(c); o5_put_back(); }
     if (c->unwind) c->unwind(c);
@@ -209,8 +358,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
     o5_say(stderr, "%s\n", c->msg);
     exit(1);
 }
-
-COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c, i64 pos, const char *fmt, ...) {
+COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c, uint32_t pos, const char *fmt, ...) {
     va_list ap;
     char buf[1024];
     va_start(ap, fmt);
@@ -225,19 +373,42 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
     }
     if (!c->msg) { c->msg_cap = 4096; c->msg = o5_space(0, c->msg_cap); }
     c->pos = pos;
-    if (pos && c->files) snprintf(c->msg, c->msg_cap, "%s:%d:%d: runtime error: %s", c->files[pos >> 32], (int)(pos >> 10 & 0x3FFFFF), (int)(pos & 1023), buf);
+    int line, file = o5_file(c->lines, pos, &line);
+    if (pos && c->files) snprintf(c->msg, c->msg_cap, "%s:%d:%d: runtime error: %s", c->files[file], line, (int)(pos & 1023), buf);
     else snprintf(c->msg, c->msg_cap, "runtime error: %s", buf);
     o5_raise(c);
 }
+#endif
 
-COLD UNUSED __attribute__((noreturn)) static void o5_oob(O5 *c, i64 pos, i64 i, i64 n) {
+#ifndef O5_BARE
+#define o5_trap(c, pos, text) o5_trapf(c, pos, "%s", text)
+#endif
+// Whether `c` is known to be the only context there is. Then nobody has to be told.
+#ifdef O5_TASKS
+#define O5_ONE(c) 0
+#else
+#define O5_ONE(c) (__builtin_constant_p((c) == C) && (c) == C)
+#endif
+// A function that hardly ever runs: it shall be small.
+#define O5_RARE __attribute__((cold))
+#define O5_FAILS COLD UNUSED __attribute__((noreturn)) static void
+O5_FAILS o5_oob_in(O5 *c, uint32_t pos, i64 i, i64 n) {
     o5_trapf(c, pos, "index %lld is out of range for length %lld", (long long)i, (long long)n);
 }
-COLD UNUSED __attribute__((noreturn)) static void o5_ovf(O5 *c, i64 pos) { o5_trapf(c, pos, "integer overflow"); }
-COLD UNUSED __attribute__((noreturn)) static void o5_div0(O5 *c, i64 pos) { o5_trapf(c, pos, "integer division by zero"); }
-COLD UNUSED __attribute__((noreturn)) static void o5_null(O5 *c, i64 pos) { o5_trapf(c, pos, "unwrapped a nul value"); }
+O5_FAILS o5_ovf_in(O5 *c, uint32_t pos) { o5_trap(c, pos, "integer overflow"); }
+O5_FAILS o5_div0_in(O5 *c, uint32_t pos) { o5_trap(c, pos, "integer division by zero"); }
+O5_FAILS o5_null_in(O5 *c, uint32_t pos) { o5_trap(c, pos, "unwrapped a nul value"); }
+O5_FAILS o5_oob_one(uint32_t pos, i64 i, i64 n) { o5_oob_in(C, pos, i, n); }
+O5_FAILS o5_ovf_one(uint32_t pos) { o5_ovf_in(C, pos); }
+O5_FAILS o5_div0_one(uint32_t pos) { o5_div0_in(C, pos); }
+O5_FAILS o5_null_one(uint32_t pos) { o5_null_in(C, pos); }
+#define o5_oob(c, pos, i, n) (O5_ONE(c) ? o5_oob_one(pos, i, n) : o5_oob_in(c, pos, i, n))
+#define o5_ovf(c, pos) (O5_ONE(c) ? o5_ovf_one(pos) : o5_ovf_in(c, pos))
+#define o5_div0(c, pos) (O5_ONE(c) ? o5_div0_one(pos) : o5_div0_in(c, pos))
+#define o5_null(c, pos) (O5_ONE(c) ? o5_null_one(pos) : o5_null_in(c, pos))
 // What the C library writes and reads as the decimal point. A program around
 // this one may have chosen a language that has a comma there.
+#ifndef O5_BARE
 INL const char *o5_point(void) {
 #ifdef _WIN32
     return localeconv()->decimal_point;
@@ -256,13 +427,30 @@ static int o5_repoint(char *s, int n) {
     memmove(at + 1, at + k, s + n + 1 - at - k);
     return n + 1 - (int)k;
 }
-COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, i64 pos, double v) {
+#endif
+// What a template can have in it, see `o5_fmt`. The program says in O5_F which of them
+// it has, so that the code for the others can be left out.
+enum { F_END, F_STR, F_INT, F_UINT, F_IW, F_UW, F_BOOL, F_NUM, F_FLT, F_FIX, F_HEX, F_BIN, F_PAD };
+#ifndef O5_F
+#define O5_F (-1)
+#endif
+COLD UNUSED __attribute__((noreturn)) static void o5_badto(O5 *c, uint32_t pos, double v, const char *what) {
+#ifdef O5_BARE
+    if (v != v) o5_trapf(c, pos, "nan does not fit in %s", what);
+    // Four times as much code as all else about this, if nothing else shows such numbers.
+    if (O5_SMALL && !(O5_F >> F_NUM & 1)) o5_trapf(c, pos, "a number does not fit in %s", what);
+    char text[40];
+    text[o5_any_text(text, v, 0)] = 0;
+    o5_trapf(c, pos, "%s does not fit in %s", text, what);
+#else
     // The sign of "not a number" is up to the processor.
-    if (v != v) o5_trapf(c, pos, "nan does not fit in an int");
+    if (v != v) o5_trapf(c, pos, "nan does not fit in %s", what);
     char text[32];
     o5_repoint(text, sprintf(text, "%g", v));
-    o5_trapf(c, pos, "%s does not fit in an int", text);
+    o5_trapf(c, pos, "%s does not fit in %s", text, what);
+#endif
 }
+COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, uint32_t pos, double v) { o5_badto(c, pos, v, "an int"); }
 
 // Calls that go too deep: elsewhere the end of the stack is seen without
 // looking. Here each function that calls others says how many bytes it takes, see
@@ -270,7 +458,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, i64 pos, doub
 #ifdef __wasi__
 #define O5_STACK_MOST 860000
 static int o5_depth;
-COLD static void o5_stack_end(void) { o5_trapf(C, 0, "stack overflow (too much recursion)"); }
+COLD static void o5_stack_end(void) { o5_trap(C, 0, "stack overflow (too much recursion)"); }
 UNUSED INL void o5_up(int *size) { o5_depth -= *size; }
 #define O5_STACK(size) __attribute__((cleanup(o5_up))) int o5_size = size; if (UNLIKELY((o5_depth += o5_size) > O5_STACK_MOST)) o5_stack_end()
 #else
@@ -280,19 +468,43 @@ UNUSED INL void o5_up(int *size) { o5_depth -= *size; }
 // Ends the program with a message of its own: no "runtime error" prefix.
 COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
     O5Str *s = msg;
+#ifdef O5_BARE
+    (void)c;
+    o5_put(2, s->b, s->n);
+    o5_put(2, "\n", 1);
+    _exit(1);
+#else
     if ((u64)s->n + 1 > c->msg_cap) { c->msg_cap = s->n + 4096; c->msg = o5_space(c->msg, c->msg_cap); }
     memcpy(c->msg, s->b, s->n);
     c->msg[s->n] = 0;
     c->pos = 0;
     o5_raise(c);
+#endif
 }
-COLD UNUSED __attribute__((noreturn)) static void o5_panic(O5 *c, i64 pos, void *msg) {
+COLD UNUSED __attribute__((noreturn)) static void o5_panic(O5 *c, uint32_t pos, void *msg) {
     O5Str *s = msg;
+#ifdef O5_BARE
+    o5_place(c, pos);
+    o5_fail(c, msg);
+#else
     o5_trapf(c, pos, "%s", (const char *)s->b);
+#endif
 }
 
 // ---- Heap ----
 
+#ifdef O5_BARE
+static int o5_heap_open(O5 *c) {
+    up size;
+    c->base = c->top = (up)o5_ground(&size);
+    c->lim = c->end = c->base + size;
+    return c->base != 0;
+}
+COLD static void o5_more(O5 *c, up size) {
+    (void)size;
+    o5_trap(c, 0, "out of memory (a mem { } block frees what it allocated)");
+}
+#else
 static int o5_heap_open(O5 *c, u64 size) {
     size = (size + 0xFFFF) & ~0xFFFFull;
 #ifdef _WIN32
@@ -307,7 +519,7 @@ static int o5_heap_open(O5 *c, u64 size) {
         if (p != MAP_FAILED) break;
     }
     if (p == MAP_FAILED) return 0;
-#if defined MADV_DONTDUMP && !defined O5_BARE
+#ifdef MADV_DONTDUMP
     // As large as all memory and nearly empty: when the program dies of a signal,
     // the system should not write out all of it.
     if (size > 1 << 28) madvise((u8 *)p + (1 << 28), size - (1 << 28), MADV_DONTDUMP);
@@ -337,7 +549,7 @@ COLD static void o5_more(O5 *c, u64 size) {
         if (to > c->end) to = c->end;
 #ifdef _WIN32
         // There memory is promised only as far as there is some.
-        if (!VirtualAlloc((void *)c->lim, to - c->lim, MEM_COMMIT, PAGE_READWRITE)) o5_trapf(c, 0, "out of memory: the system gives no more");
+        if (!VirtualAlloc((void *)c->lim, to - c->lim, MEM_COMMIT, PAGE_READWRITE)) o5_trap(c, 0, "out of memory: the system gives no more");
 #endif
         c->lim = to;
         return;
@@ -345,20 +557,138 @@ COLD static void o5_more(O5 *c, u64 size) {
     o5_trapf(c, 0, "out of memory: more than %llu MB are in use (a mem { } block frees what it allocated)",
              (unsigned long long)((c->end - c->base) >> 20));
 }
+#endif
+
+// Slow paths that are hardly ever taken. A call through `O5_CALM` leaves every register
+// as it is: the code around it need not save any, and often calls nothing else. What it
+// passes is on the stack, the context behind the rest. `ret` takes that away, and the
+// 128 bytes below that a function may use without saying so. With `-mno-red-zone` none
+// does, which saves two instructions here.
+#if defined __x86_64__ && defined __ELF__ && !defined __AVX512F__ && !defined O5_BARE
+#define O5_CALM 1
+#ifdef O5_NO_RED_ZONE
+#define O5_OVER ""
+#define O5_UNDER ""
+#define O5_RED 0
+#else
+#define O5_OVER "add $-128,%%rsp\n"
+#define O5_UNDER "\nsub $-128,%%rsp"
+#define O5_RED 128
+#endif
+#ifdef __AVX__
+#define O5_EACH16(op) op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7) op(8) op(9) op(10) op(11) op(12) op(13) op(14) op(15)
+#define O5_KEEP(n) "vmovups %%ymm" #n ",32*" #n "(%%rsp)\n"
+#define O5_BACK(n) "vmovups 32*" #n "(%%rsp),%%ymm" #n "\n"
+#define O5_KEEP_ALL O5_EACH16(O5_KEEP)
+#define O5_BACK_ALL O5_EACH16(O5_BACK)
+#else
+#define O5_KEEP_ALL "fxsave64 (%%rsp)\n"
+#define O5_BACK_ALL "fxrstor64 (%%rsp)\n"
+#endif
+#ifdef O5_TASKS
+#define O5_CALM_CALL(ctx, fn, push, ...) __asm__ volatile(O5_OVER "push %[c]\n" push "call %P[f]" : : [f] "i"(fn), [c] "r"(ctx), __VA_ARGS__ : "memory", "cc")
+#define O5_CALM_MORE 8
+#else
+#define O5_CALM_CALL(ctx, fn, push, ...) __asm__ volatile(O5_OVER push "call %P[f]" : : [f] "i"(fn), __VA_ARGS__ : "memory", "cc")
+#define O5_CALM_MORE 0
+#endif
+// The same for code that serves any context, as that of the JIT, which is not `C`.
+#define O5_CALM_WITH(ctx, fn, arg) __asm__ volatile(O5_OVER "push %[c]\npush %[n]\ncall %P[f]" : : [f] "i"(fn), [c] "r"(ctx), [n] "er"(arg) : "memory", "cc")
+// `size` is that of all that is passed.
+#define O5_CALM_FN(name, f, size) \
+    UNUSED __attribute__((naked, noinline, cold)) static void name(void) { \
+        __asm__("push %%rax\npush %%rcx\npush %%rdx\npush %%rsi\npush %%rdi\npush %%r8\npush %%r9\npush %%r10\npush %%r11\n" \
+                "push %%rbp\nmov %%rsp,%%rbp\nsub $512,%%rsp\nand $-32,%%rsp\n" O5_KEEP_ALL \
+                "mov 88(%%rbp),%%rdi\nmov 96(%%rbp),%%rsi\nmov 104(%%rbp),%%rdx\ncall %P0\n" O5_BACK_ALL \
+                "mov %%rbp,%%rsp\npop %%rbp\npop %%r11\npop %%r10\npop %%r9\npop %%r8\npop %%rdi\npop %%rsi\npop %%rdx\npop %%rcx\npop %%rax\nret %1" \
+                : : "i"(f), "i"(O5_RED + (size))); \
+    }
+// Others happen often enough that all this would take too long. They do without vector
+// registers, and save those they need by themselves; with Clang all but those that their
+// arguments are in.
+#define O5_SPARE __attribute__((noinline, no_caller_saved_registers, target("general-regs-only")))
+#ifdef __clang__
+#define O5_SPARE_CALL(fn, di, si, dx) do { \
+    u64 di_ = (u64)(di), si_ = (u64)(si), dx_ = (u64)(dx); \
+    __asm__ volatile(O5_OVER "call %P[f]" O5_UNDER : "+D"(di_), "+S"(si_), "+d"(dx_) : [f] "i"(fn) : "memory", "cc"); \
+} while (0)
+#define O5_SPARE_CALL2(fn, di, si) O5_SPARE_CALL(fn, di, si, 0)
+#define O5_SPARE_CALL1(fn, di) O5_SPARE_CALL(fn, di, 0, 0)
+#else
+#define O5_SPARE_CALL(fn, di, si, dx) __asm__ volatile(O5_OVER "call %P0" O5_UNDER : : "i"(fn), "D"(di), "S"(si), "d"(dx) : "memory", "cc")
+#define O5_SPARE_CALL2(fn, di, si) __asm__ volatile(O5_OVER "call %P0" O5_UNDER : : "i"(fn), "D"(di), "S"(si) : "memory", "cc")
+#define O5_SPARE_CALL1(fn, di) __asm__ volatile(O5_OVER "call %P0" O5_UNDER : : "i"(fn), "D"(di) : "memory", "cc")
+#endif
+UNUSED COLD static void o5_more_with(up n, O5 *c) { o5_more(c, n); }
+O5_CALM_FN(o5_more_with_calm, o5_more_with, 16)
+#ifdef O5_TASKS
+#define o5_more_calm o5_more_with_calm
+#else
+UNUSED COLD static void o5_more_one(up n) { o5_more(C, n); }
+O5_CALM_FN(o5_more_calm, o5_more_one, 8)
+#endif
+#else
+#define O5_SPARE __attribute__((noinline))
+#endif
+INL void o5_more_here(O5 *c, up n) {
+#ifdef O5_CALM
+    if (O5_CALM_MORE || O5_ONE(c)) { O5_CALM_CALL(c, o5_more_calm, "push %[n]\n", [n] "er"(n)); return; }
+#endif
+    o5_more(c, n);
+}
 
 // The room for `n` elements. A size that does not fit in 64 bits is one that no
 // heap has, instead of a small one.
-INL u64 o5_size(i64 n, i64 elem) {
+INL up o5_size(i64 n, i64 elem) {
+#if O5_SMALL
+    return UNLIKELY((u64)n > (u64)(0x40000000 / (int)elem)) ? 0x7FFFFFF0 : ROUND8((up)n * (up)elem);
+#else
     i64 size;
     return UNLIKELY(__builtin_mul_overflow(n, elem, &size)) ? 1ull << 62 : ROUND8(size);
+#endif
 }
 // `n` is the payload size, a multiple of 8 and not 0. Contents are undefined.
-INL void *o5_alloc(O5 *c, u64 type, u64 n) {
-    u64 at = c->top;
-    if (UNLIKELY(n + 8 > c->lim - at)) o5_more(c, n + 8);
+INL void *o5_alloc_sure(O5 *c, u64 type, up n) {
+    up at = c->top;
     c->top = at + n + 8;
     *(u64 *)at = MKHDR(type, n);
     return (void *)(at + 8);
+}
+// The first of several one behind the other, which take `all` bytes: for those that
+// follow there is enough then, and `o5_alloc_sure` does not look again.
+INL void *o5_alloc_for(O5 *c, u64 type, up n, up all) {
+    up at = c->top;
+#if O5_SMALL
+    if (UNLIKELY(all > c->lim - at)) o5_more(c, all);
+#else
+    // No size is so large that this could go past the end of all addresses.
+    if (UNLIKELY(at + all > c->lim)) o5_more_here(c, all);
+#endif
+    return o5_alloc_sure(c, type, n);
+}
+INL void *o5_alloc(O5 *c, u64 type, up n) { return o5_alloc_for(c, type, n, n + 8); }
+// The same as a call, for where it does not have to be as fast as it can. `h` is the
+// header, and that says how large it is: no program writes down one of 4 GB.
+INL void *o5_new(O5 *c, u64 h) {
+    up at = c->top, n = (uint32_t)h + 8;
+#if O5_SMALL
+    if (UNLIKELY(n > c->lim - at)) o5_more(c, n);
+#else
+    if (UNLIKELY(at + n > c->lim)) o5_more_here(c, n);
+#endif
+    c->top = at + n;
+    *(u64 *)at = h;
+    return (void *)(at + 8);
+}
+UNUSED static __attribute__((noinline)) void *o5_new_in(O5 *c, u64 h) { return o5_new(c, h); }
+UNUSED static __attribute__((noinline)) void *o5_new_one(u64 h) { return o5_new(C, h); }
+// A header in half as many bits, when it is one of a usual size.
+#define O5_HALF(type, n) ((uint32_t)(type) << 16 | (uint32_t)(n))
+#define O5_WHOLE(x) (((u64)(x) << 32 | (x)) & MKHDR(0x7FFF, 0xFFFF))
+UNUSED static __attribute__((noinline)) void *o5_new_half(uint32_t h) { return o5_new(C, O5_WHOLE(h)); }
+INL void *o5_alloc_new(O5 *c, u64 type, up n) {
+    if (!O5_ONE(c)) return o5_new_in(c, MKHDR(type, n));
+    return n < 0x10000 ? o5_new_half(O5_HALF(type, n)) : o5_new_one(MKHDR(type, n));
 }
 
 // ---- Objects that were laid out elsewhere ----
@@ -366,19 +696,20 @@ INL void *o5_alloc(O5 *c, u64 type, u64 n) {
 // Copies of objects, one behind the other as in a heap. References between them
 // count from where they start and have this bit set, which no address has.
 #define O5_INSIDE (1ull << 62)
-INL u64 o5_inside(u64 v, u64 at) { return v & O5_INSIDE ? v - O5_INSIDE + at : v; }
+INL u64 o5_inside(u64 v, up at) { return v & O5_INSIDE ? v - O5_INSIDE + at : v; }
 typedef u64 __attribute__((may_alias)) O5Bits;
 // Turns the references inside of `n` bytes at `d` into addresses, as if they
 // were at `at`.
-UNUSED static void o5_settle(const O5Type *types, u8 *d, u64 n, u64 at) {
-    for (u64 i = 0; i < n;) {
-        u64 h = *(O5Bits *)(d + i), words = HDR_SIZE(h) / 8;
+UNUSED static void o5_settle(const O5Type *types, u8 *d, up n, up at) {
+    for (up i = 0; i < n;) {
+        u64 h = *(O5Bits *)(d + i);
+        up words = HDR_SIZE(h) / 8;
         O5Bits *w = (O5Bits *)(d + i + 8);
         O5Type t = types[HDR_TYPE(h)];
         if (t.refs)
-            for (u64 j = 0; j < words; j += t.stride)
+            for (up j = 0; j < words; j += t.stride)
                 for (u64 bits = t.refs; bits; bits &= bits - 1) {
-                    u64 k = j + __builtin_ctzll(bits);
+                    up k = j + __builtin_ctzll(bits);
                     if (k < words) w[k] = o5_inside(w[k], at);
                 }
         i += words * 8 + 8;
@@ -388,22 +719,22 @@ UNUSED static void o5_settle(const O5Type *types, u8 *d, u64 n, u64 at) {
 // A large constant of the program: `skip` words that are not objects, then the
 // objects. Copies those to the heap; gives where the places in it count from.
 typedef union { u64 u; O5_WORD void *p; } O5Cell;
-static u64 o5_table_copy(O5 *c, const O5Cell *k, u64 skip, u64 size) {
-    u64 at = c->top, n = size - skip * 8;
+static up o5_table_copy(O5 *c, const O5Cell *k, up skip, up size) {
+    up at = c->top, n = size - skip * 8;
     if (UNLIKELY(n > c->lim - at)) o5_more(c, n);
     c->top = at + n;
     memcpy((void *)at, k + skip, n);
     at -= skip * 8;
-    o5_settle(c->types, (u8 *)at + skip * 8, n, at);
+    o5_settle(TYPES(c), (u8 *)at + skip * 8, n, at);
     return at;
 }
 // The first word refers to the value itself.
-UNUSED static void *o5_table(O5 *c, const O5Cell *k, u64 size) { return (void *)o5_inside(k->u, o5_table_copy(c, k, 1, size)); }
+UNUSED static void *o5_table(O5 *c, const O5Cell *k, up size) { return (void *)(up)o5_inside(k->u, o5_table_copy(c, k, 1, size)); }
 
 COLD static void o5_note_grow(O5 *c) {
     // Drop duplicates first: a loop often stores to the same few slots.
-    u64 from = c->reg_n ? c->regs[c->reg_n - 1].log : 0, n = from;
-    for (u64 i = from; i < c->log_n; i++) {
+    up from = c->reg_n ? c->regs[c->reg_n - 1].log : 0, n = from;
+    for (up i = from; i < c->log_n; i++) {
         if (i + 1 < c->log_n && c->log[i] == c->log[i + 1]) continue;
         c->log[n++] = c->log[i];
     }
@@ -413,37 +744,80 @@ COLD static void o5_note_grow(O5 *c) {
         c->log = o5_space(c->log, c->log_cap * sizeof *c->log);
     }
 }
-static __attribute__((noinline)) void o5_note(O5 *c, void **slot) {
+#ifdef O5_CALM
+UNUSED COLD static void o5_note_grow_with(up n, O5 *c) { (void)n; o5_note_grow(c); }
+O5_CALM_FN(o5_note_grow_calm, o5_note_grow_with, 16)
+#endif
+O5_SPARE static void o5_note(O5 *c, void **slot) {
+#ifdef O5_HAS_mcu_on
+    if (c->busy) {
+        if ((up)*slot >= c->base && (up)*slot < c->end) o5_trap(c, 0, "an interrupt handler can only change numbers: what it makes is gone when it returns");
+        return;
+    }
+#endif
     // Every region needs an entry of its own for a slot.
     if (c->reg_n && c->log_n > c->regs[c->reg_n - 1].log && c->log[c->log_n - 1] == slot) return;
+#ifdef O5_CALM
+    if (c->log_n == c->log_cap) O5_CALM_WITH(c, o5_note_grow_calm, 0);
+#else
     if (c->log_n == c->log_cap) o5_note_grow(c);
+#endif
     c->log[c->log_n++] = slot;
+}
+#if defined O5_CALM && !defined O5_TASKS
+UNUSED O5_SPARE static void o5_note_one(void **slot) { o5_note(C, slot); }
+#endif
+// Without anything that a call usually brings: it does not even move the stack there.
+INL void o5_note_here(O5 *c, void **slot) {
+#ifdef O5_CALM
+#ifdef O5_TASKS
+    O5_SPARE_CALL2(o5_note, c, slot);
+    return;
+#else
+    if (O5_ONE(c)) { O5_SPARE_CALL1(o5_note_one, slot); return; }
+#endif
+#endif
+    o5_note(c, slot);
 }
 
 // Every store of a reference into an object.
 INL void o5_set(O5 *c, void **slot, void *v) {
     *slot = v;
 #ifndef O5_NO_REGIONS
-    if (UNLIKELY((u64)slot < c->mark)) o5_note(c, slot);
+    if (UNLIKELY((up)slot < c->mark)) o5_note_here(c, slot);
 #endif
 }
+// The same as a call, for where it hardly matters: it takes far less room.
+UNUSED static __attribute__((noinline)) void o5_set_in(O5 *c, void **slot, void *v) { o5_set(c, slot, v); }
+UNUSED static __attribute__((noinline)) void o5_set_one(void **slot, void *v) { o5_set(C, slot, v); }
+#ifndef O5_NO_REGIONS
+#define o5_set_far(c, slot, v) (O5_ONE(c) ? o5_set_one(slot, v) : o5_set_in(c, slot, v))
+#else
+#define o5_set_far(c, slot, v) o5_set(c, slot, v)
+#endif
 // The same for the words of a map, which are not always references: the C
 // compiler may take it that a `void *` and a `u64` are never the same place.
 INL void o5_set_word(O5 *c, u64 *slot, u64 v) {
     *slot = v;
 #ifndef O5_NO_REGIONS
-    if (UNLIKELY((u64)slot < c->mark)) o5_note(c, (void **)slot);
+    if (UNLIKELY((up)slot < c->mark)) o5_note_here(c, (void **)slot);
 #endif
 }
 // The same for a global, wherever the linker put it.
 INL void o5_set_sta(O5 *c, void **slot, void *v) {
     *slot = v;
 #ifndef O5_NO_REGIONS
-    if (UNLIKELY(c->mark)) o5_note(c, slot);
+    if (UNLIKELY(c->mark)) o5_note_here(c, slot);
 #endif
 }
 
+#ifdef O5_HAS_mcu_on
+#define O5_NOT_BUSY(c) if (c->busy) return
+#else
+#define O5_NOT_BUSY(c)
+#endif
 UNUSED static void o5_mem_begin(O5 *c) {
+    O5_NOT_BUSY(c);
     if (c->reg_n == c->reg_cap) {
         c->reg_cap = c->reg_cap ? c->reg_cap * 2 : 16;
         c->regs = o5_space(c->regs, c->reg_cap * sizeof *c->regs);
@@ -456,68 +830,77 @@ UNUSED static void o5_mem_begin(O5 *c) {
 // Any word that is a reference, whatever the rest of the code takes it for.
 typedef struct { O5_WORD void *v; } __attribute__((may_alias)) O5Word;
 
-typedef struct { O5 *c; u64 mark, top, to; } O5Move;
+typedef struct { O5 *c; up mark, top, to; } O5Move;
 
 // Copies the object above the region once and returns where it will end up.
 static void *o5_forward(O5Move *m, void *p) {
-    if ((u64)p - m->mark >= m->top - m->mark) return p;
+    if ((up)p - m->mark >= m->top - m->mark) return p;
     u64 h = HDR(p);
-    if (h & FORWARDED) return (void *)(h & ~FORWARDED);
-    u64 n = HDR_SIZE(h) + 8;
+    if (h & FORWARDED) return (void *)(up)(h & ~FORWARDED);
+    up n = HDR_SIZE(h) + 8;
     if (UNLIKELY(n > m->c->lim - m->to)) { m->c->top = m->to; o5_more(m->c, n); }
     memcpy((void *)m->to, (u64 *)p - 1, n);
     void *at = (void *)(m->to - m->top + m->mark + 8);
     m->to += n;
-    HDR(p) = FORWARDED | (u64)at;
+    HDR(p) = FORWARDED | (up)at;
     return at;
 }
 
 // Ends the innermost region. `roots` are the outer locals it may have set.
 static void o5_mem_end(O5 *c, void **roots, i64 n) {
+    O5_NOT_BUSY(c);
+#ifdef O5_HAS_mcu_on
+    // An interrupt handler may use what moves here.
+    uint32_t was = o5_quiet();
+#endif
     O5Region r = c->regs[--c->reg_n];
     O5Move m = {c, c->mark, c->top, c->top};
     c->moving = 1;
     for (i64 i = 0; i < n; i++) roots[i] = o5_forward(&m, roots[i]);
     // A slot can be in the log more than once. So its new address first stays in
     // the space above `top`, which `o5_forward` leaves alone.
-    u64 kept = r.log, by = m.top - m.mark;
+    up kept = r.log, by = m.top - m.mark;
     // Where the outermost of the regions around this one starts.
-    u64 first = c->reg_n > 1 ? c->regs[1].mark : r.mark;
-    for (u64 i = r.log; i < c->log_n; i++) {
+    up first = c->reg_n > 1 ? c->regs[1].mark : r.mark;
+    for (up i = r.log; i < c->log_n; i++) {
         O5Word *slot = (O5Word *)c->log[i];
-        if ((u64)slot->v - m.mark < by) slot->v = (u8 *)o5_forward(&m, slot->v) + by;
+        if ((up)slot->v - m.mark < by) slot->v = (u8 *)o5_forward(&m, slot->v) + by;
     }
-    for (u64 i = r.log; i < c->log_n; i++) {
+    for (up i = r.log; i < c->log_n; i++) {
         O5Word *slot = (O5Word *)c->log[i];
-        if ((u64)slot->v - m.top < m.to - m.top) slot->v = (u8 *)slot->v - by;
+        if ((up)slot->v - m.top < m.to - m.top) slot->v = (u8 *)slot->v - by;
         // The region around this one still has to know about slots older than
         // itself, and pass that on: the value may belong further out.
-        if (r.mark && (u64)slot->v >= first && ((u64)slot < r.mark || (u64)slot >= c->end)) c->log[kept++] = (void **)slot;
+        if (r.mark && (up)slot->v >= first && ((up)slot < r.mark || (up)slot >= c->end)) c->log[kept++] = (void **)slot;
     }
     c->log_n = kept;
-    for (u64 at = m.top; at < m.to;) {
-        u64 h = *(u64 *)at, size = HDR_SIZE(h);
-        O5Type t = c->types[HDR_TYPE(h)];
+    for (up at = m.top; at < m.to;) {
+        u64 h = *(u64 *)at;
+        up size = HDR_SIZE(h);
+        O5Type t = TYPES(c)[HDR_TYPE(h)];
         if (t.refs) {
             O5Word *w = (O5Word *)(at + 8);
-            for (u64 i = 0; i < size / 8; i += t.stride)
+            for (up i = 0; i < size / 8; i += t.stride)
                 for (u64 bits = t.refs; bits; bits &= bits - 1) {
-                    u64 k = i + __builtin_ctzll(bits);
+                    up k = i + __builtin_ctzll(bits);
                     if (k < size / 8) w[k].v = o5_forward(&m, w[k].v);
                 }
         }
         at += size + 8;
     }
-    u64 live = m.to - m.top;
+    up live = m.to - m.top;
     if (live) memmove((void *)m.mark, (void *)m.top, live);
     c->top = m.mark + live;
     c->mark = r.mark;
     c->moving = 0;
+#ifdef O5_HAS_mcu_on
+    o5_unquiet(was);
+#endif
 }
 
 typedef struct { void *p; u64 h; } O5Seen;
 // `away`: copies of objects that all tasks share, by a hash of their address.
-typedef struct { O5Seen *v; u64 n, cap, from; void **away; u64 away_n, away_cap; } O5Copy;
+typedef struct { O5Seen *v; up n, cap, from; void **away; up away_n, away_cap; } O5Copy;
 
 // Values that tsk.c made for all tasks: where they are, newest first.
 typedef struct O5Frozen { u64 at, n; struct O5Frozen *next; } O5Frozen;
@@ -537,14 +920,14 @@ static int o5_is_frozen(u64 p) {
 static void **o5_far(O5Copy *s, void *p) {
     if (s->away_n * 2 >= s->away_cap) {
         void **old = s->away;
-        u64 n = s->away_cap;
+        up n = s->away_cap;
         s->away_cap = n ? n * 2 : 64;
         s->away = o5_zeros(s->away_cap, 16);
         s->away_n = 0;
-        for (u64 i = 0; i < n; i++) if (old[i * 2]) *o5_far(s, old[i * 2]) = old[i * 2 + 1];
+        for (up i = 0; i < n; i++) if (old[i * 2]) *o5_far(s, old[i * 2]) = old[i * 2 + 1];
         free(old);
     }
-    u64 i = ((u64)p >> 3) * 0x9E3779B97F4A7C15ull >> 32;
+    up i = ((up)p >> 3) * 0x9E3779B97F4A7C15ull >> 32;
     for (;; i++) {
         void **e = &s->away[(i & s->away_cap - 1) * 2];
         if (!*e) { *e = p; s->away_n++; }
@@ -553,12 +936,12 @@ static void **o5_far(O5Copy *s, void *p) {
 }
 
 static void *o5_copy_one(O5 *c, O5Copy *s, void *p) {
-    if (!p || ((u64)p > s->from && (u64)p < c->top)) return p;
-    int away = (u64)p - c->base >= c->end - c->base;
+    if (!p || ((up)p > s->from && (up)p < c->top)) return p;
+    int away = (up)p - c->base >= c->end - c->base;
     // Constants of the program never change.
-    if (away && !(o5_frozen && o5_is_frozen((u64)p))) return p;
+    if (away && !(o5_frozen && o5_is_frozen((up)p))) return p;
     u64 h = HDR(p);
-    if (h & FORWARDED) return (void *)(h & ~FORWARDED);
+    if (h & FORWARDED) return (void *)(up)(h & ~FORWARDED);
     if (HDR_TYPE(h) == T_STR) return p;
     void **note = away ? o5_far(s, p) : 0;
     if (note && *note) return *note;
@@ -566,12 +949,12 @@ static void *o5_copy_one(O5 *c, O5Copy *s, void *p) {
     memcpy(q, p, HDR_SIZE(h));
     if (away) {
         *note = q;
-        if (HDR_TYPE(h) == T_MAP) *(i64 *)((u8 *)q + O5_MAP_KIND) &= ~KEEP_STILL;
+        if (HDR_TYPE(h) == T_MAP) *(iw *)((u8 *)q + O5_MAP_KIND) &= ~KEEP_STILL;
         return q;
     }
     if (s->n == s->cap) { s->cap = s->cap ? s->cap * 2 : 32; s->v = o5_space(s->v, s->cap * sizeof *s->v); }
     s->v[s->n++] = (O5Seen){p, h};
-    HDR(p) = FORWARDED | (u64)q;
+    HDR(p) = FORWARDED | (up)q;
     return q;
 }
 
@@ -581,18 +964,18 @@ UNUSED static void *o5_copy(O5 *c, void *root) {
     O5Copy s = {.from = c->top};
     c->moving = 1;
     void *result = o5_copy_one(c, &s, root);
-    for (u64 at = s.from; at < c->top; at += HDR_SIZE(*(u64 *)at) + 8) {
-        u64 words = HDR_SIZE(*(u64 *)at) / 8;
-        O5Type t = c->types[HDR_TYPE(*(u64 *)at)];
+    for (up at = s.from; at < c->top; at += HDR_SIZE(*(u64 *)at) + 8) {
+        up words = HDR_SIZE(*(u64 *)at) / 8;
+        O5Type t = TYPES(c)[HDR_TYPE(*(u64 *)at)];
         O5Word *w = (O5Word *)(at + 8);
         if (t.refs)
-            for (u64 i = 0; i < words; i += t.stride)
+            for (up i = 0; i < words; i += t.stride)
                 for (u64 bits = t.refs; bits; bits &= bits - 1) {
-                    u64 k = i + __builtin_ctzll(bits);
+                    up k = i + __builtin_ctzll(bits);
                     if (k < words) w[k].v = o5_copy_one(c, &s, w[k].v);
                 }
     }
-    for (u64 i = 0; i < s.n; i++) HDR(s.v[i].p) = s.v[i].h;
+    for (up i = 0; i < s.n; i++) HDR(s.v[i].p) = s.v[i].h;
     c->moving = 0;
     free(s.v);
     free(s.away);
@@ -602,31 +985,31 @@ UNUSED static void *o5_copy(O5 *c, void *root) {
 // ---- Integers and numbers ----
 
 #define O5_ARITH(name, builtin) \
-    INL i64 name(O5 *c, i64 pos, i64 a, i64 b) { i64 r; if (UNLIKELY(builtin(a, b, &r))) o5_ovf(c, pos); return r; }
+    INL i64 name(O5 *c, uint32_t pos, i64 a, i64 b) { i64 r; if (UNLIKELY(builtin(a, b, &r))) o5_ovf(c, pos); return r; }
 O5_ARITH(o5_add, __builtin_add_overflow)
 O5_ARITH(o5_sub, __builtin_sub_overflow)
 O5_ARITH(o5_mul, __builtin_mul_overflow)
-INL i64 o5_div(O5 *c, i64 pos, i64 a, i64 b) {
+INL i64 o5_div(O5 *c, uint32_t pos, i64 a, i64 b) {
     if (UNLIKELY(b == 0)) o5_div0(c, pos);
     if (UNLIKELY(b == -1)) return o5_sub(c, pos, 0, a);
     return a / b;
 }
-INL i64 o5_rem(O5 *c, i64 pos, i64 a, i64 b) {
+INL i64 o5_rem(O5 *c, uint32_t pos, i64 a, i64 b) {
     if (UNLIKELY(b == 0)) o5_div0(c, pos);
     return b == -1 ? 0 : a % b;
 }
 INL i64 o5_shl(i64 a, i64 b) { return (u64)b < 64 ? (i64)((u64)a << b) : 0; }
 INL i64 o5_shr(i64 a, i64 b) { return (u64)b < 64 ? a >> b : a >> 63; }
 // How many values `a..b by k` has.
-UNUSED static i64 o5_steps(O5 *c, i64 pos, i64 a, i64 b, i64 k, i64 incl) {
-    if (UNLIKELY(!k)) o5_trapf(c, pos, "a step of 0 never ends");
+UNUSED static i64 o5_steps(O5 *c, uint32_t pos, i64 a, i64 b, i64 k, i64 incl) {
+    if (UNLIKELY(!k)) o5_trap(c, pos, "a step of 0 never ends");
     if (k > 0 ? a > b : a < b) return 0;
     u64 span = k > 0 ? (u64)b - (u64)a : (u64)a - (u64)b, step = k > 0 ? (u64)k : -(u64)k;
     if (!span && !incl) return 0;
     u64 n = (span - !incl) / step;
     return n < INT64_MAX ? (i64)n + 1 : INT64_MAX;
 }
-INL i64 o5_n2i(O5 *c, i64 pos, double v) {
+INL i64 o5_n2i(O5 *c, uint32_t pos, double v) {
     if (UNLIKELY(!(v > -9223372036854777856.0 && v < 9223372036854775808.0))) o5_badint(c, pos, v);
     return (i64)v;
 }
@@ -635,17 +1018,69 @@ INL double o5_unbits(u64 u) { double v; memcpy(&v, &u, 8); return v; }
 
 // An optional number, bool or enum that is there. Null is the one that is not.
 UNUSED static void *o5_box(O5 *c, u64 v) { u64 *p = o5_alloc(c, T_RAW, 8); *p = v; return p; }
-UNUSED INL void *o5_some(O5 *c, i64 pos, void *p) { if (UNLIKELY(!p)) o5_null(c, pos); return p; }
-UNUSED INL i64 o5_check(O5 *c, i64 pos, i64 i, i64 n) { if (UNLIKELY((u64)i >= (u64)n)) o5_oob(c, pos, i, n); return i; }
+UNUSED INL void *o5_some(O5 *c, uint32_t pos, void *p) { if (UNLIKELY(!p)) o5_null(c, pos); return p; }
+UNUSED INL void o5_has(O5 *c, uint32_t pos, iw has) { if (UNLIKELY(!has)) o5_null(c, pos); }
+// The same for a `u64`, which has the bits of an `i64`.
+#define O5_ARITHU(name, builtin) \
+    INL i64 name(O5 *c, uint32_t pos, i64 a, i64 b) { u64 r; if (UNLIKELY(builtin((u64)a, (u64)b, &r))) o5_ovf(c, pos); return (i64)r; }
+O5_ARITHU(o5_addu, __builtin_add_overflow)
+O5_ARITHU(o5_subu, __builtin_sub_overflow)
+O5_ARITHU(o5_mulu, __builtin_mul_overflow)
+INL i64 o5_divu(O5 *c, uint32_t pos, i64 a, i64 b) { if (UNLIKELY(!b)) o5_div0(c, pos); return (i64)((u64)a / (u64)b); }
+INL i64 o5_remu(O5 *c, uint32_t pos, i64 a, i64 b) { if (UNLIKELY(!b)) o5_div0(c, pos); return (i64)((u64)a % (u64)b); }
+INL i64 o5_shru(i64 a, i64 b) { return (u64)b < 64 ? (i64)((u64)a >> b) : 0; }
+INL i64 o5_n2u(O5 *c, uint32_t pos, double v) {
+    if (UNLIKELY(!(v > -1.0 && v < 18446744073709551616.0))) o5_badto(c, pos, v, "a u64");
+    return (i64)(u64)v;
+}
+// Whether `v` fits in a type that goes from `lo` to `hi`; `what` is its name.
+COLD UNUSED __attribute__((noreturn)) static void o5_unfit(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%lld does not fit in %s", (long long)v, what); }
+COLD UNUSED __attribute__((noreturn)) static void o5_unfitu(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%llu does not fit in %s", (unsigned long long)v, what); }
+INL i64 o5_fit(O5 *c, uint32_t pos, i64 v, i64 lo, i64 hi, const char *what) {
+    if (UNLIKELY((u64)v - (u64)lo > (u64)hi - (u64)lo)) o5_unfit(c, pos, v, what);
+    return v;
+}
+INL i64 o5_fitu(O5 *c, uint32_t pos, i64 v, i64 hi, const char *what) {
+    if (UNLIKELY((u64)v > (u64)hi)) o5_unfitu(c, pos, v, what);
+    return v;
+}
+INL uint32_t o5_fbits(float v) { union { float f; uint32_t u; } x = {.f = v}; return x.u; }
+INL float o5_unfbits(u64 v) { union { uint32_t u; float f; } x = {.u = (uint32_t)v}; return x.f; }
+UNUSED INL i64 o5_check(O5 *c, uint32_t pos, i64 i, i64 n) { if (UNLIKELY((u64)i >= (u64)n)) o5_oob(c, pos, i, n); return i; }
+#if O5_SMALL
+// The same for what is known to fit in one word of a chip: with `s` at the end numbers
+// that can be less than 0, with `w` the others.
+#define O5_ARITH32(name, T, builtin, op) \
+    INL i64 name(O5 *c, uint32_t pos, T a, T b, const char *what) { T r; if (UNLIKELY(builtin(a, b, &r))) o5_unfit(c, pos, (i64)a op (i64)b, what); return r; }
+O5_ARITH32(o5_adds, iw, __builtin_add_overflow, +)
+O5_ARITH32(o5_subs, iw, __builtin_sub_overflow, -)
+O5_ARITH32(o5_muls, iw, __builtin_mul_overflow, *)
+O5_ARITH32(o5_addw, uw, __builtin_add_overflow, +)
+O5_ARITH32(o5_subw, uw, __builtin_sub_overflow, -)
+O5_ARITH32(o5_mulw, uw, __builtin_mul_overflow, *)
+INL i64 o5_divs(O5 *c, uint32_t pos, iw a, iw b) { if (UNLIKELY(!b)) o5_div0(c, pos); return a / b; }
+INL i64 o5_divw(O5 *c, uint32_t pos, uw a, uw b) { if (UNLIKELY(!b)) o5_div0(c, pos); return a / b; }
+INL i64 o5_rems(O5 *c, uint32_t pos, iw a, iw b) { if (UNLIKELY(!b)) o5_div0(c, pos); return a % b; }
+INL i64 o5_remw(O5 *c, uint32_t pos, uw a, uw b) { if (UNLIKELY(!b)) o5_div0(c, pos); return a % b; }
+INL i64 o5_fits(O5 *c, uint32_t pos, iw v, iw lo, iw hi, const char *what) {
+    if (UNLIKELY((uw)v - (uw)lo > (uw)hi - (uw)lo)) o5_unfit(c, pos, v, what);
+    return v;
+}
+INL i64 o5_fitw(O5 *c, uint32_t pos, uw v, uw lo, uw hi, const char *what) {
+    if (UNLIKELY(v - lo > hi - lo)) o5_unfit(c, pos, v, what);
+    return v;
+}
+UNUSED INL i64 o5_checkw(O5 *c, uint32_t pos, i64 i, uw n) { if (UNLIKELY((uw)i >= n)) o5_oob(c, pos, i, n); return i; }
+#endif
 
 // ---- Strings ----
 
-#define STR_SIZE(n) ROUND8(8 + (n) + 1)
+#define STR_SIZE(n) ROUND8((up)(n) + 9)
 static struct { u64 h; i64 n; u8 b[8]; } o5_empty_lit = {MKHDR(T_STR, 16), 0, {0}};
 #define O5_EMPTY ((void *)&o5_empty_lit.n)
 
 INL O5Str *o5_str_new(O5 *c, i64 n) {
-    u64 size = STR_SIZE(n);
+    up size = STR_SIZE(n);
     O5Str *s = o5_alloc(c, T_STR, size);
     ((u64 *)s)[size / 8 - 1] = 0;
     s->n = n;
@@ -657,14 +1092,24 @@ static void *o5_str(O5 *c, const void *p, i64 n) {
     memcpy(s->b, p, n);
     return s;
 }
+static __attribute__((noinline, pure)) int o5_same_bytes(const O5Str *x, const O5Str *y) {
+    if (x->n > 64) return !memcmp(x->b, y->b, x->n);
+    const u64 *p = (const u64 *)x->b, *q = (const u64 *)y->b;
+    for (iw n = x->n; n > 0; n -= 8) if (*p++ != *q++) return 0;
+    return 1;
+}
 INL int o5_str_eq(void *a, void *b) {
     O5Str *x = a, *y = b;
-    if (x == y) return 1;
+    // With a short constant it is a comparison or two, and all others are far more code.
+    // Then nobody asks whether it is the same place either: a constant that is only
+    // compared does not have to be in the program.
+    int brief = __builtin_constant_p(y->n) && y->n <= 16 || __builtin_constant_p(x->n) && x->n <= 16;
+    if (!brief && x == y) return 1;
     if (x->n != y->n) return 0;
-    if (x->n > 64) return !memcmp(x->b, y->b, x->n);
+    if (!brief) return o5_same_bytes(x, y);
     // Texts are padded with zeros to whole words.
     const u64 *p = (const u64 *)x->b, *q = (const u64 *)y->b;
-    for (i64 n = x->n; n > 0; n -= 8) if (*p++ != *q++) return 0;
+    for (iw n = x->n; n > 0; n -= 8) if (*p++ != *q++) return 0;
     return 1;
 }
 UNUSED static i64 o5_str_cmp(void *a, void *b) {
@@ -672,18 +1117,25 @@ UNUSED static i64 o5_str_cmp(void *a, void *b) {
     int r = memcmp(x->b, y->b, x->n < y->n ? x->n : y->n);
     return r ? r : (x->n > y->n) - (x->n < y->n);
 }
-UNUSED static void *o5_str_slice(O5 *c, i64 pos, void *p, i64 a, i64 b) {
+UNUSED static void *o5_str_slice(O5 *c, uint32_t pos, void *p, i64 a, i64 b) {
     O5Str *s = p;
-    if (UNLIKELY((u64)b > (u64)s->n)) o5_oob(c, pos, b, s->n);
+    if (UNLIKELY((u64)b > LEN(s))) o5_oob(c, pos, b, s->n);
     if (UNLIKELY((u64)a > (u64)b)) o5_oob(c, pos, a, b);
     return a == 0 && b == s->n ? p : o5_str(c, s->b + a, b - a);
 }
 
-UNUSED INL i64 o5_byte(O5 *c, i64 pos, void *p, i64 i) {
+UNUSED INL i64 o5_byte(O5 *c, uint32_t pos, void *p, i64 i) {
     O5Str *s = p;
-    if (UNLIKELY((u64)i >= (u64)s->n)) o5_oob(c, pos, i, s->n);
+    if (UNLIKELY((u64)i >= LEN(s))) o5_oob(c, pos, i, s->n);
     return s->b[i];
 }
+#if O5_SMALL
+UNUSED INL i64 o5_bytew(O5 *c, uint32_t pos, void *p, i64 i) {
+    O5Str *s = p;
+    if (UNLIKELY((uw)i >= (uw)s->n)) o5_oob(c, pos, i, s->n);
+    return s->b[(uw)i];
+}
+#endif
 UNUSED static void *o5_cat(O5 *c, void *a, void *b) {
     O5Str *x = a, *y = b;
     if (!x->n) return b;
@@ -693,6 +1145,8 @@ UNUSED static void *o5_cat(O5 *c, void *a, void *b) {
     memcpy(s->b + x->n, y->b, y->n);
     return s;
 }
+// A text from a C string, for a function of a C library that gives one.
+UNUSED static void *o5_cstr(O5 *c, const char *p) { return p ? o5_str(c, p, (i64)strlen(p)) : O5_EMPTY; }
 
 // The offset of `part` at or after `from`, or -1.
 UNUSED static i64 o5_find(O5 *c, void *p, void *part, i64 from) {
@@ -708,47 +1162,121 @@ UNUSED static i64 o5_find(O5 *c, void *p, void *part, i64 from) {
     return -1;
 }
 
+// Most pieces are short, and calling somebody for those takes longer than the copy.
+INL void o5_lay(u8 *to, const u8 *p, up n) {
+#if !O5_SMALL
+    if (n <= 16) {
+        if (n >= 8) { u64 a, b; memcpy(&a, p, 8); memcpy(&b, p + n - 8, 8); memcpy(to, &a, 8); memcpy(to + n - 8, &b, 8); }
+        else if (n >= 4) { uint32_t a, b; memcpy(&a, p, 4); memcpy(&b, p + n - 4, 4); memcpy(to, &a, 4); memcpy(to + n - 4, &b, 4); }
+        else if (n) { u8 a = p[n / 2], b = p[n - 1]; to[0] = p[0]; to[n / 2] = a; to[n - 1] = b; }
+        return;
+    }
+#endif
+    memcpy(to, p, n);
+}
+// Whether `part` is what `s` has there.
+UNUSED static i64 o5_same_at(O5 *c, void *p, void *part, i64 at) {
+    (void)c;
+    O5Str *s = p, *q = part;
+    return at >= 0 && at + q->n <= s->n && !memcmp(s->b + at, q->b, q->n);
+}
+// All texts of a list in one, with `by` between them.
+UNUSED static void *o5_join(O5 *c, void *list, void *by) {
+    O5List *l = list;
+    ERef *e = l->d;
+    O5Str *gap = by;
+    if (l->n == 1) return e[0].v;
+    i64 all = l->n ? (l->n - 1) * (i64)gap->n : 0;
+    for (iw i = 0; i < l->n; i++) all += ((O5Str *)e[i].v)->n;
+    if (!all) return O5_EMPTY;
+    O5Str *s = o5_str_new(c, all);
+    u8 *to = s->b;
+    for (iw i = 0; i < l->n; i++) {
+        O5Str *x = e[i].v;
+        if (i && gap->n) { o5_lay(to, gap->b, gap->n); to += gap->n; }
+        o5_lay(to, x->b, x->n);
+        to += x->n;
+    }
+    return s;
+}
+
 // Text is formatted straight onto the top of the heap. Every part must be
 // evaluated before the first o5_f* call.
-typedef struct { u8 *b; u64 n; } O5Buf;
-INL u8 *o5_room(O5 *c, O5Buf *f, u64 more) {
+typedef struct { u8 *b; up n; } O5Buf;
+INL u8 *o5_room(O5 *c, O5Buf *f, up more) {
     // Leaves space for the closing NUL and padding.
-    if (UNLIKELY((u64)f->b + f->n + more + 16 > c->lim)) o5_more(c, f->n + more + 48);
+    if (UNLIKELY((up)f->b + f->n + more + 16 > c->lim)) o5_more(c, f->n + more + 48);
     return f->b + f->n;
 }
 INL O5Buf o5_fbegin(O5 *c) { return (O5Buf){(u8 *)c->top + 16, 0}; }
 INL void *o5_fend(O5 *c, O5Buf *f) {
     o5_room(c, f, 0);
-    u64 size = STR_SIZE(f->n);
+    up size = STR_SIZE(f->n);
+#if O5_SMALL
     memset(f->b + f->n, 0, size - 8 - f->n);
+#else
+    // Up to eight bytes, and there is room behind them.
+    memset(f->b + f->n, 0, 8);
+#endif
     ((u64 *)c->top)[0] = MKHDR(T_STR, size);
-    ((u64 *)c->top)[1] = f->n;
+    ((O5Str *)(c->top + 8))->n = f->n;
     c->top += size + 8;
     return f->b - 8;
 }
-INL void o5_ftext(O5 *c, O5Buf *f, const void *p, u64 n) {
+INL void o5_ftext(O5 *c, O5Buf *f, const void *p, up n) {
     memcpy(o5_room(c, f, n), p, n);
     f->n += n;
 }
 INL void o5_fs(O5 *c, O5Buf *f, void *p) { O5Str *s = p; o5_ftext(c, f, s->b, s->n); }
+#ifndef O5_BARE
 static const char o5_pairs[201] =
     "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
     "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+// How many digits `v` has.
+INL int o5_count(u64 v) {
+    static const u64 tens[20] = {0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000,
+        1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000,
+        10000000000000000000ull};
+    int n = (64 - __builtin_clzll(v | 1)) * 1233 >> 12;
+    return n + (v >= tens[n]);
+}
 static int o5_digits(char *end, u64 v) {
     char *p = end;
     while (v >= 100) { p -= 2; memcpy(p, o5_pairs + v % 100 * 2, 2); v /= 100; }
     if (v >= 10) { p -= 2; memcpy(p, o5_pairs + v * 2, 2); } else *--p = '0' + v;
     return end - p;
 }
+#endif
+#ifndef O5_BARE
+// Straight to where it belongs, as it is known how long it is. `p` has room for 24.
+INL int o5_int_at(u8 *p, i64 v) {
+    u64 u = v < 0 ? -(u64)v : (u64)v;
+    *p = '-';
+    int n = o5_count(u) + (v < 0);
+    o5_digits((char *)p + n, u);
+    return n;
+}
+#endif
 static void o5_fi(O5 *c, O5Buf *f, i64 v) {
+#ifndef O5_BARE
+    int n = o5_int_at(o5_room(c, f, 24), v);
+#else
     char buf[24];
     int n = o5_digits(buf + 24, v < 0 ? -(u64)v : (u64)v);
     if (v < 0) buf[24 - ++n] = '-';
     memcpy(o5_room(c, f, 24), buf + 24 - n, n);
+#endif
     f->n += n;
 }
-// The shortest decimal that reads back as `v`.
-static int o5_num_text(char *out, double v) {
+UNUSED static void o5_fu(O5 *c, O5Buf *f, i64 v) {
+    char buf[24];
+    int n = o5_digits(buf + 24, (u64)v);
+    memcpy(o5_room(c, f, 24), buf + 24 - n, n);
+    f->n += n;
+}
+#ifndef O5_BARE
+// The shortest decimal that reads back as `v`, or only as the same `float`.
+static int o5_any_text(char *out, double v, int small) {
     if (v != v) return sprintf(out, "NaN");
     if (isinf(v)) return sprintf(out, v > 0 ? "Infinity" : "-Infinity");
     double m = fabs(v);
@@ -758,7 +1286,7 @@ static int o5_num_text(char *out, double v) {
         for (int places = 0; places < 7; places++, scale *= 10) {
             double s = nearbyint(m * scale);
             if (s >= 1e15) break;
-            if (s / scale != m) continue;
+            if (small ? (float)(s / scale) != (float)m : s / scale != m) continue;
             u64 n = (u64)s, whole = n / (u64)scale;
             if (places) {
                 u64 frac = n % (u64)scale;
@@ -772,22 +1300,26 @@ static int o5_num_text(char *out, double v) {
         }
     }
     int n = 0;
-    for (int digits = 15; digits <= 17; digits++) {
+    // The smallest numbers have fewer digits that mean something.
+    for (int digits = m < (small ? 1.17549435e-38 : 2.2250738585072014e-308) ? 1 : small ? 6 : 15; digits <= (small ? 9 : 17); digits++) {
         n = sprintf(out, "%.*g", digits, v);
-        if (strtod(out, 0) == v) break;
+        if (small ? strtof(out, 0) == (float)v : strtod(out, 0) == v) break;
     }
     return o5_repoint(out, n);
 }
+#endif
+static int o5_num_text(char *out, double v) { return o5_any_text(out, v, 0); }
+UNUSED static void o5_ff(O5 *c, O5Buf *f, float v) { f->n += o5_any_text((char *)o5_room(c, f, 40), v, 1); }
 static void o5_fn(O5 *c, O5Buf *f, double v) { f->n += o5_num_text((char *)o5_room(c, f, 40), v); }
-UNUSED static void o5_pad(O5 *c, O5Buf *f, u64 from, i64 width, int left, int zero) {
+UNUSED static void o5_pad(O5 *c, O5Buf *f, up from, i64 width, int left, int zero) {
     // Width counts characters, not bytes.
-    i64 have = 0;
-    for (u64 i = from; i < f->n; i++) have += (f->b[i] & 0xC0) != 0x80;
+    iw have = 0;
+    for (up i = from; i < f->n; i++) have += (f->b[i] & 0xC0) != 0x80;
     if (have >= width) return;
-    u64 more = width - have;
+    up more = width - have;
     o5_room(c, f, more);
     // No zeros in front of `NaN` and `Infinity`.
-    u64 first = from + (f->n > from && f->b[from] == '-');
+    up first = from + (f->n > from && f->b[from] == '-');
     if (zero && f->n > first && (f->b[first] == 'N' || f->b[first] == 'I')) zero = 0;
     if (left) memset(f->b + f->n, ' ', more);
     else {
@@ -799,24 +1331,111 @@ UNUSED static void o5_pad(O5 *c, O5Buf *f, u64 from, i64 width, int left, int ze
 }
 UNUSED static void o5_fixed(O5 *c, O5Buf *f, double v, i64 prec) {
     if (v - v != 0) { o5_fn(c, f, v); return; }
+#ifdef O5_BARE
+    int n = o5_fixed_text((char *)o5_room(c, f, o5_fixed_room(v, prec) * 2), v, prec);
+#else
     char *p = (char *)o5_room(c, f, 340 + prec);
     int n = o5_repoint(p, snprintf(p, 340 + prec, "%.*f", (int)prec, v));
     // "-0.00" helps nobody.
     if (p[0] == '-' && strspn(p + 1, "0.") == (size_t)n - 1) memmove(p, p + 1, n--);
+#endif
     f->n += n;
 }
-UNUSED static void o5_hex(O5 *c, O5Buf *f, i64 v) { f->n += sprintf((char *)o5_room(c, f, 20), "%llx", (unsigned long long)v); }
+// `bits` are those of one digit.
+INL void o5_base2(O5 *c, O5Buf *f, i64 v, int bits) {
+    int n = v ? (63 - __builtin_clzll(v)) / bits + 1 : 1;
+    u8 *p = o5_room(c, f, 64) + n;
+    f->n += n;
+    for (u64 u = v; n--; u >>= bits) *--p = "0123456789abcdef"[u & ((1 << bits) - 1)];
+}
+UNUSED static void o5_hex(O5 *c, O5Buf *f, i64 v) { o5_base2(c, f, v, 4); }
+UNUSED static void o5_bin(O5 *c, O5Buf *f, i64 v) { o5_base2(c, f, v, 1); }
+
+// The text of a whole template. `how` says what it consists of: 0x80 and a length, with
+// that many bytes behind it, or one of `F_STR` and so on, for which there is an
+// argument.
+#define F_CASE(k) case k: if (!(O5_F >> k & 1)) __builtin_unreachable();
+#ifdef O5_TASKS
+UNUSED static __attribute__((noinline)) void *o5_fmt(O5 *c, const char *how, ...) {
+#else
+#define o5_fmt(c, ...) o5_fmt_one(__VA_ARGS__)
+UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, ...) {
+    O5 *c = C;
+#endif
+    const u8 *h = (const u8 *)how;
+    u8 *b = (u8 *)c->top + 16, *p = b, *from = b;
+    va_list a;
+    va_start(a, how);
+    for (;;) {
+        int op = *h++;
+        const u8 *text = h;
+        up n = op & 0x7F;
+        if (op & 0x80) h += n;
+        else if (op == F_STR) {
+            O5Str *s = va_arg(a, void *);
+            text = s->b;
+            n = s->n;
+        } else if (op == F_END) {
+            va_end(a);
+            // The last piece has left enough room behind it.
+            n = p - b;
+            up size = STR_SIZE(n);
+            memset(p, 0, O5_SMALL ? size - 8 - n : 8);
+            *(u64 *)(b - 16) = MKHDR(T_STR, size);
+            ((O5Str *)(b - 8))->n = n;
+            c->top = (up)b - 8 + size;
+            return b - 8;
+        } else if (O5_F >> F_BOOL & 1 && op == F_BOOL) {
+            text = (const u8 *)(va_arg(a, int) ? "tru" : "fls");
+            n = 3;
+#ifndef O5_BARE
+        } else if (O5_F >> F_INT & 1 && op == F_INT) {
+            if (UNLIKELY((up)p + 40 > c->lim)) o5_more(c, p - b + 72);
+            from = p;
+            p += o5_int_at(p, va_arg(a, i64));
+            continue;
+#endif
+        } else {
+            O5Buf f = {b, p - b};
+            switch (op) {
+                default: __builtin_unreachable();
+                F_CASE(F_INT) from = p; o5_fi(c, &f, va_arg(a, i64)); break;
+                F_CASE(F_UINT) from = p; o5_fu(c, &f, va_arg(a, i64)); break;
+                F_CASE(F_IW) from = p; o5_fi(c, &f, va_arg(a, iw)); break;
+                F_CASE(F_UW) from = p; o5_fi(c, &f, va_arg(a, uw)); break;
+                F_CASE(F_NUM) from = p; o5_fn(c, &f, va_arg(a, double)); break;
+                F_CASE(F_FLT) from = p; o5_ff(c, &f, (float)va_arg(a, double)); break;
+                F_CASE(F_FIX) from = p; o5_fixed(c, &f, va_arg(a, double), *h++ - 1); break;
+                F_CASE(F_HEX) from = p; o5_hex(c, &f, va_arg(a, i64)); break;
+                F_CASE(F_BIN) from = p; o5_bin(c, &f, va_arg(a, i64)); break;
+                // Behind what it is for: the side, and the width in two halves.
+                F_CASE(F_PAD) o5_pad(c, &f, from - b, (h[1] & 0x7F) << 7 | (h[2] & 0x7F), h[0] & 1, h[0] & 2); h += 3; break;
+            }
+            p = b + f.n;
+            continue;
+        }
+        if (UNLIKELY((up)p + n + 16 > c->lim)) o5_more(c, p - b + n + 48);
+        o5_lay(p, text, n);
+        from = p;
+        p += n;
+    }
+}
 
 // Null unless the whole text is a number.
 UNUSED static void *o5_parse_num(O5 *c, void *p) {
     O5Str *s = p;
-    char *text = (char *)s->b, *end, *copy = 0;
-    const char *point = o5_point();
+    char *text = (char *)s->b, *end;
     i64 n = s->n;
     if (!n || s->b[0] <= ' ') return 0;
     // C also takes "0x1p3" and "nan(1)".
     const u8 *d = s->b + (s->b[0] == '-' || s->b[0] == '+');
     if ((d[0] == '0' && (d[1] | 32) == 'x') || s->b[n - 1] == ')') return 0;
+#ifdef O5_BARE
+    double v = o5_read_num(text, &end, 0);
+    return end == text + n ? o5_box(c, o5_bits(v)) : 0;
+#else
+    const char *point = o5_point();
+    char *copy = 0;
     if (UNLIKELY(*point != '.')) {
         if (strstr(text, point)) return 0;
         char *at = strchr(text, '.');
@@ -834,6 +1453,7 @@ UNUSED static void *o5_parse_num(O5 *c, void *p) {
     int all = end == text + n;
     free(copy);
     return all ? o5_box(c, o5_bits(v)) : 0;
+#endif
 }
 
 // ---- Lists ----
@@ -846,57 +1466,173 @@ UNUSED static void *o5_list(O5 *c, u64 type, i64 elem, i64 n, i64 cap) {
     if (cap) l->d = o5_alloc(c, type, o5_size(cap, elem));
     return l;
 }
-static __attribute__((noinline)) void o5_grow(O5 *c, O5List *l, u64 type, i64 elem, i64 want) {
-    i64 cap = l->cap * 2 < 4 ? 4 : l->cap * 2;
+// One with `n` elements that take `size` bytes, a multiple of 8.
+INL void *o5_list_sure(O5 *c, u64 type, iw n, up size) {
+    O5List *l = o5_alloc_sure(c, T_LIST, sizeof *l);
+    l->n = n;
+    l->cap = n;
+    l->d = size ? o5_alloc_sure(c, type, size) : 0;
+    return l;
+}
+INL void *o5_list_for(O5 *c, u64 type, iw n, up size, up all) {
+#if O5_SMALL
+    if (UNLIKELY(all > c->lim - c->top)) o5_more(c, all);
+#else
+    if (UNLIKELY(c->top + all > c->lim)) o5_more_here(c, all);
+#endif
+    return o5_list_sure(c, type, n, size);
+}
+// The list and its elements, for which `h` is 0 when there are none, at once.
+INL void *o5_new_list(O5 *c, u64 h, iw n) {
+    up size = (uint32_t)h, all = 8 + sizeof(O5List) + (size ? size + 8 : 0);
+#if O5_SMALL
+    if (UNLIKELY(all > c->lim - c->top)) o5_more(c, all);
+#else
+    if (UNLIKELY(c->top + all > c->lim)) o5_more_here(c, all);
+#endif
+    u64 *at = (u64 *)c->top;
+    c->top += all;
+    at[0] = MKHDR(T_LIST, sizeof(O5List));
+    O5List *l = (O5List *)(at + 1);
+    l->n = n;
+    l->cap = n;
+    u64 *d = (u64 *)(l + 1);
+    if (size) *d = h;
+    l->d = size ? d + 1 : 0;
+    return l;
+}
+UNUSED static __attribute__((noinline)) void *o5_list_new_in(O5 *c, u64 h, iw n) { return o5_new_list(c, h, n); }
+UNUSED static __attribute__((noinline)) void *o5_list_new_one(u64 h, iw n) { return o5_new_list(C, h, n); }
+UNUSED static __attribute__((noinline)) void *o5_list_none(void) { return o5_new_list(C, 0, 0); }
+UNUSED static __attribute__((noinline)) void *o5_list_new_half(uint32_t h, iw n) { return o5_new_list(C, O5_WHOLE(h), n); }
+INL void *o5_list_new(O5 *c, u64 type, iw n, up size) {
+    if (!O5_ONE(c)) return o5_list_new_in(c, MKHDR(type, size), n);
+    if (!n && !size) return o5_list_none();
+    return size < 0x10000 ? o5_list_new_half(O5_HALF(type, size), n) : o5_list_new_one(MKHDR(type, size), n);
+}
+// Copies whole words, as all objects consist of them, or makes them 0. This and what
+// `o5_grow` does with the heap are written out for its sake: with `O5_SPARE` nothing can
+// be called that takes vector registers, and `memcpy` does.
+#ifdef O5_CALM
+#define O5_WORDS(to, from, n) do { \
+    u64 *to_ = (u64 *)(to), *from_ = (u64 *)(from); \
+    up n_ = (n); \
+    if (n_ > 32) __asm__ volatile("rep movsq" : "+D"(to_), "+S"(from_), "+c"(n_) : : "memory"); \
+    else for (up i = 0; i < n_; i++) { to_[i] = from_[i]; __asm__("" : : : "memory"); } \
+} while (0)
+#define O5_NO_WORDS(to, n) do { \
+    u64 *to_ = (u64 *)(to); \
+    up n_ = (n); \
+    if (n_ > 32) __asm__ volatile("rep stosq" : "+D"(to_), "+c"(n_) : "a"(0ull) : "memory"); \
+    else for (up i = 0; i < n_; i++) { to_[i] = 0; __asm__("" : : : "memory"); } \
+} while (0)
+#define O5_MORE(c, size) O5_CALM_WITH(c, o5_more_with_calm, size)
+#else
+#define O5_WORDS(to, from, n) memcpy((void *)(to), from, (n) * 8)
+#define O5_NO_WORDS(to, n) memset(to, 0, (n) * 8)
+#define O5_MORE(c, size) o5_more(c, size)
+#endif
+O5_SPARE static void o5_grow(O5 *c, O5List *l, u64 type, iw elem, i64 want) {
+    iw cap = l->cap * 2 < 4 ? 4 : l->cap * 2;
     if (elem == 1 && cap < 32) cap = 32;
     if (cap < want) cap = want;
-    u64 old = l->d ? HDR_SIZE(HDR(l->d)) : 0, size = o5_size(cap, elem);
-    if (l->d && (u64)l->d + old == c->top && (u64)l->d >= c->mark && size - old <= c->lim - c->top) {
+#if O5_SMALL
+    up size = o5_size(cap, elem);
+#else
+    i64 bytes;
+    up size = UNLIKELY(__builtin_mul_overflow((i64)cap, (i64)elem, &bytes)) ? 1ull << 62 : ROUND8(bytes);
+#endif
+    up old = l->d ? HDR_SIZE(HDR(l->d)) : 0;
+    if (l->d && (up)l->d + old == c->top && (up)l->d >= c->mark && size - old <= c->lim - c->top) {
         // The buffer is the newest object, and as old as this region: let it
         // grow in place. In an older one the new part would end with the region.
         c->top += size - old;
         HDR(l->d) = MKHDR(type, size);
     } else {
-        void *d = o5_alloc(c, type, size);
-        if (l->n) memcpy(d, l->d, l->n * elem);
-        o5_set(c, &l->d, d);
+        if (UNLIKELY(size + 8 > c->lim - c->top)) O5_MORE(c, size + 8);
+        up at = c->top + 8;
+        c->top = at + size;
+        HDR(at) = MKHDR(type, size);
+        if (l->n) O5_WORDS(at, l->d, ((up)l->n * elem + 7) / 8);
+        l->d = (void *)at;
+#ifndef O5_NO_REGIONS
+        if (UNLIKELY((up)&l->d < c->mark)) o5_note(c, &l->d);
+#endif
     }
     // Slots past the length are still visited when a region ends.
-    if (type == T_REFS) memset((u8 *)l->d + l->n * elem, 0, size - l->n * elem);
+    if (type == T_REFS) O5_NO_WORDS((u64 *)l->d + l->n, size / 8 - l->n);
     l->cap = cap;
 }
+// For an index that fits in one word of a chip.
+#ifdef O5_CALM
+#ifdef O5_TASKS
+UNUSED O5_SPARE static void o5_grow_by(O5List *l, u64 how, O5 *c) { o5_grow(c, l, how >> 8, how & 255, 0); }
+#else
+UNUSED O5_SPARE static void o5_grow_by(O5List *l, u64 how) { o5_grow(C, l, how >> 8, how & 255, 0); }
+#endif
+#endif
+INL void o5_grow_here(O5 *c, O5List *l, u64 type, iw elem) {
+#ifdef O5_CALM
+#ifdef O5_TASKS
+    if (elem < 256) { O5_SPARE_CALL(o5_grow_by, l, type << 8 | elem, c); return; }
+#else
+    if (elem < 256 && O5_ONE(c)) { O5_SPARE_CALL2(o5_grow_by, l, type << 8 | elem); return; }
+#endif
+#endif
+    o5_grow(c, l, type, elem, 0);
+}
+#if O5_SMALL
+#define O5_ELEM_W(x, T, V, store) \
+    UNUSED INL V o5_getw##x(O5 *c, uint32_t pos, void *p, i64 i) { \
+        O5List *l = p; \
+        if (UNLIKELY((uw)i >= (uw)l->n)) o5_oob(c, pos, i, l->n); \
+        return ((T *)l->d)[(uw)i].v; \
+    } \
+    UNUSED INL void o5_putw##x(O5 *c, uint32_t pos, void *p, i64 i, V v) { \
+        O5List *l = p; \
+        if (UNLIKELY((uw)i >= (uw)l->n)) o5_oob(c, pos, i, l->n); \
+        store(((T *)l->d)[(uw)i].v, v); \
+    }
+#else
+#define O5_ELEM_W(x, T, V, store)
+#endif
 // One set of element functions per kind of element: i64, double, reference
 // and byte. A list never shrinks its buffer.
 #define O5_ELEM(x, T, V, type, store) \
-    UNUSED INL V o5_get##x(O5 *c, i64 pos, void *p, i64 i) { \
+    UNUSED INL V o5_get##x(O5 *c, uint32_t pos, void *p, i64 i) { \
         O5List *l = p; \
-        if (UNLIKELY((u64)i >= (u64)l->n)) o5_oob(c, pos, i, l->n); \
+        if (UNLIKELY((u64)i >= LEN(l))) o5_oob(c, pos, i, l->n); \
         return ((T *)l->d)[i].v; \
     } \
-    UNUSED INL void o5_put##x(O5 *c, i64 pos, void *p, i64 i, V v) { \
+    UNUSED INL void o5_put##x(O5 *c, uint32_t pos, void *p, i64 i, V v) { \
         O5List *l = p; \
-        if (UNLIKELY((u64)i >= (u64)l->n)) o5_oob(c, pos, i, l->n); \
+        if (UNLIKELY((u64)i >= LEN(l))) o5_oob(c, pos, i, l->n); \
         store(((T *)l->d)[i].v, v); \
     } \
+    O5_ELEM_W(x, T, V, store) \
     UNUSED INL void o5_push##x(O5 *c, void *p, V v) { \
         O5List *l = p; \
-        i64 n = l->n; \
-        if (UNLIKELY(n == l->cap)) o5_grow(c, l, type, sizeof(T), 0); \
+        iw n = l->n; \
+        if (UNLIKELY(n == l->cap)) o5_grow_here(c, l, type, sizeof(T)); \
         store(((T *)l->d)[n].v, v); \
         l->n = n + 1; \
     } \
-    UNUSED INL V o5_pop##x(O5 *c, i64 pos, void *p) { \
+    /* As a call, see `o5_set_far`. */ \
+    UNUSED static __attribute__((noinline)) void o5_push##x##_in(O5 *c, void *p, V v) { o5_push##x(c, p, v); } \
+    UNUSED static __attribute__((noinline)) void o5_push##x##_one(void *p, V v) { o5_push##x(C, p, v); } \
+    UNUSED INL void o5_push##x##_far(O5 *c, void *p, V v) { if (O5_ONE(c)) o5_push##x##_one(p, v); else o5_push##x##_in(c, p, v); } \
+    UNUSED INL V o5_pop##x(O5 *c, uint32_t pos, void *p) { \
         O5List *l = p; \
-        i64 n = l->n - 1; \
-        if (UNLIKELY(n < 0)) o5_trapf(c, pos, "pop from an empty list"); \
+        iw n = l->n - 1; \
+        if (UNLIKELY(n < 0)) o5_trap(c, pos, "pop from an empty list"); \
         l->n = n; \
         return ((T *)l->d)[n].v; \
     } \
-    UNUSED static void o5_resize##x(O5 *c, i64 pos, void *p, i64 n, V v) { \
+    UNUSED static void o5_resize##x(O5 *c, uint32_t pos, void *p, i64 n, V v) { \
         O5List *l = p; \
         if (UNLIKELY(n < 0)) o5_trapf(c, pos, "a list cannot have %lld elements", (long long)n); \
         if (n > l->cap) o5_grow(c, l, type, sizeof(T), n); \
-        for (i64 i = l->n; i < n; i++) store(((T *)l->d)[i].v, v); \
+        for (iw i = l->n; i < n; i++) store(((T *)l->d)[i].v, v); \
         l->n = n; \
     }
 #define STORE_RAW(slot, v) (slot) = (v)
@@ -905,19 +1641,25 @@ O5_ELEM(i, EInt, i64, T_RAW, STORE_RAW)
 O5_ELEM(n, ENum, double, T_RAW, STORE_RAW)
 O5_ELEM(r, ERef, void *, T_REFS, STORE_REF)
 O5_ELEM(b, EU8, i64, T_RAW, STORE_RAW)
+O5_ELEM(i8, EI8, i64, T_RAW, STORE_RAW)
+O5_ELEM(u16, EU16, i64, T_RAW, STORE_RAW)
+O5_ELEM(i16, EI16, i64, T_RAW, STORE_RAW)
+O5_ELEM(u32, EU32, i64, T_RAW, STORE_RAW)
+O5_ELEM(i32, EI32, i64, T_RAW, STORE_RAW)
+O5_ELEM(f, EF32, float, T_RAW, STORE_RAW)
 // Appends `n` elements starting at `src`, which may be the list's own.
-UNUSED static void o5_append(O5 *c, void *p, u64 type, i64 elem, const void *src, i64 n) {
+UNUSED static void o5_append(O5 *c, void *p, u64 type, iw elem, const void *src, i64 n) {
     O5List *l = p;
     int own = src == l->d;
     if (l->n + n > l->cap) o5_grow(c, l, type, elem, l->n + n);
     if (n) memmove((u8 *)l->d + l->n * elem, own ? l->d : src, n * elem);
-    if (type == T_REFS && c->mark && (u64)l->d < c->mark)
-        for (i64 i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[l->n + i].v);
+    if (type == T_REFS && c->mark && (up)l->d < c->mark)
+        for (iw i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[l->n + i].v);
     l->n += n;
 }
-UNUSED static void *o5_list_slice(O5 *c, i64 pos, void *p, u64 type, i64 elem, i64 a, i64 b) {
+UNUSED static void *o5_list_slice(O5 *c, uint32_t pos, void *p, u64 type, i64 elem, i64 a, i64 b) {
     O5List *l = p;
-    if (UNLIKELY((u64)b > (u64)l->n)) o5_oob(c, pos, b, l->n);
+    if (UNLIKELY((u64)b > LEN(l))) o5_oob(c, pos, b, l->n);
     if (UNLIKELY((u64)a > (u64)b)) o5_oob(c, pos, a, b);
     O5List *r = o5_list(c, type, elem, b - a, b - a);
     if (b > a) memcpy(r->d, (u8 *)l->d + a * elem, (b - a) * elem);
@@ -943,21 +1685,21 @@ INL u64 o5_mix(u64 k) { k *= 0x9E3779B97F4A7C15ull; return k ^ k >> 32; }
 INL u64 o5_hash(const O5Str *s) {
     u64 h = (u64)s->n * 0x9E3779B97F4A7C15ull;
     const u64 *p = (const u64 *)s->b;
-    for (i64 n = s->n; n > 0; n -= 8) { h = (h ^ *p++) * 0xBF58476D1CE4E5B9ull; h ^= h >> 32; }
+    for (iw n = s->n; n > 0; n -= 8) { h = (h ^ *p++) * 0xBF58476D1CE4E5B9ull; h ^= h >> 32; }
     return h;
 }
 #define ENT_DEAD (1ull << 63)
 #define KEY_STR 1
 INL u64 o5_key_hash(O5Map *m, u64 k) {
-    return (m->kind & KEY_STR ? o5_hash((O5Str *)k) : o5_mix(k)) & ~ENT_DEAD;
+    return (m->kind & KEY_STR ? o5_hash((O5Str *)(up)k) : o5_mix(k)) & ~ENT_DEAD;
 }
 // `kind`: 1 for string keys, 2 when values are references.
-UNUSED static void *o5_map(O5 *c, i64 kind) {
+UNUSED static __attribute__((noinline)) void *o5_map(O5 *c, i64 kind) {
     O5Map *m = o5_alloc(c, T_MAP, sizeof *m);
     *m = (O5Map){.kind = kind, .mask = -1};
     return m;
 }
-INL int o5_key_eq(O5Map *m, O5Ent *e, u64 k) { return m->kind & KEY_STR ? o5_str_eq((void *)e->k, (void *)k) : e->k == k; }
+INL int o5_key_eq(O5Map *m, O5Ent *e, u64 k) { return m->kind & KEY_STR ? o5_str_eq((void *)(up)e->k, (void *)(up)k) : e->k == k; }
 INL O5Ent *o5_map_last(O5Map *m, u64 k) {
     if (m->last_k != k || m->last >= m->used) return 0;
     // The address may belong to another text by now.
@@ -966,7 +1708,7 @@ INL O5Ent *o5_map_last(O5Map *m, u64 k) {
 }
 INL O5Ent *o5_map_find(O5Map *m, u64 k, u64 h) {
     if (!m->n) return 0;
-    for (u64 i = h & m->mask;; i = (i + 1) & m->mask) {
+    for (up i = (up)h & m->mask;; i = (i + 1) & m->mask) {
         uint32_t at = m->idx[i];
         if (!at) return 0;
         O5Ent *e = &m->ent[at - 1];
@@ -977,18 +1719,18 @@ INL O5Ent *o5_map_find(O5Map *m, u64 k, u64 h) {
     }
 }
 static __attribute__((noinline)) void o5_rehash(O5 *c, O5Map *m) {
-    i64 cap = m->n * 2 < 8 ? 8 : m->n * 2, slots = 16;
+    iw cap = m->n * 2 < 8 ? 8 : m->n * 2, slots = 16;
     while (slots < cap * 2) slots *= 2;
     // The next rehash comes when half of the slots are taken, not earlier.
     cap = slots / 2;
     O5Ent *ent = o5_alloc(c, T_ENT + (m->kind & 3), cap * sizeof *ent);
     uint32_t *idx = o5_alloc(c, T_RAW, slots * 4);
     memset(idx, 0, slots * 4);
-    i64 n = 0;
-    for (i64 i = 0; i < m->used; i++) {
+    iw n = 0;
+    for (iw i = 0; i < m->used; i++) {
         if (m->ent[i].h & ENT_DEAD) continue;
         ent[n] = m->ent[i];
-        u64 at = ent[n].h & (slots - 1);
+        up at = (up)ent[n].h & (slots - 1);
         while (idx[at]) at = (at + 1) & (slots - 1);
         idx[at] = ++n;
     }
@@ -1011,7 +1753,7 @@ UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k) {
     e->h = h;
     e->v = 0;
     if (m->kind & KEY_STR) o5_set_word(c, &e->k, k); else e->k = k;
-    u64 at = h & m->mask;
+    up at = (up)h & m->mask;
     while (m->idx[at]) at = (at + 1) & m->mask;
     m->idx[at] = m->used;
     m->n++;
@@ -1022,8 +1764,8 @@ UNUSED static void o5_map_set(O5 *c, void *p, u64 k, u64 v) {
     if (((O5Map *)p)->kind & 2) o5_set_word(c, slot, v); else *slot = v;
 }
 // The same as a table, with `n` pairs of keys and values before the objects.
-UNUSED static void *o5_table_map(O5 *c, i64 kind, const O5Cell *k, i64 n, u64 size) {
-    u64 at = o5_table_copy(c, k, n * 2, size);
+UNUSED static void *o5_table_map(O5 *c, i64 kind, const O5Cell *k, i64 n, up size) {
+    up at = o5_table_copy(c, k, n * 2, size);
     O5Map *m = o5_map(c, kind);
     // Room for all of them at once.
     m->n = (n + 1) / 2;
@@ -1039,13 +1781,13 @@ UNUSED static u64 *o5_map_get(void *p, u64 k) {
     if (!e) e = o5_map_find(m, k, o5_key_hash(m, k));
     return e ? &e->v : 0;
 }
-UNUSED INL void *o5_map_ref(void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? (void *)*v : 0; }
+UNUSED INL void *o5_map_ref(void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? (void *)(up)*v : 0; }
 UNUSED static void *o5_map_box(O5 *c, void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? o5_box(c, *v) : 0; }
-COLD UNUSED __attribute__((noreturn)) static void o5_nokey(O5 *c, i64 pos, O5Map *m, u64 k) {
-    if (m->kind & KEY_STR) o5_trapf(c, pos, "no key \"%s\" in the map", (char *)((O5Str *)k)->b);
+COLD UNUSED __attribute__((noreturn)) static void o5_nokey(O5 *c, uint32_t pos, O5Map *m, u64 k) {
+    if (m->kind & KEY_STR) o5_trapf(c, pos, "no key \"%s\" in the map", (char *)((O5Str *)(up)k)->b);
     o5_trapf(c, pos, "no key %lld in the map", (long long)k);
 }
-UNUSED static u64 o5_map_at(O5 *c, i64 pos, void *p, u64 k) {
+UNUSED static u64 o5_map_at(O5 *c, uint32_t pos, void *p, u64 k) {
     u64 *v = o5_map_get(p, k);
     if (UNLIKELY(!v)) o5_nokey(c, pos, p, k);
     return *v;
@@ -1067,7 +1809,7 @@ UNUSED static void o5_map_clear(void *p) {
     m->mask = -1;
 }
 // First live entry at or after `i`, or -1.
-INL i64 o5_map_next(void *p, i64 i) {
+INL iw o5_map_next(void *p, iw i) {
     O5Map *m = p;
     for (; i < m->used; i++) if (!(m->ent[i].h & ENT_DEAD)) return i;
     return -1;
@@ -1076,7 +1818,11 @@ INL i64 o5_map_next(void *p, i64 i) {
 // ---- Functions the standard library declares with `ext` ----
 
 // Notes why a function failed.
+#ifdef O5_BARE
+COLD UNUSED static int o5_fault(O5 *c) { c->why = strerror(errno); return 0; }
+#else
 COLD UNUSED static int o5_fault(O5 *c) { snprintf(c->why, sizeof c->why, "%s", strerror(errno)); return 0; }
+#endif
 UNUSED static void *o5_why(O5 *c) { return o5_str(c, c->why, strlen(c->why)); }
 #ifdef _WIN32
 // Windows wants names in UTF-16. The last four stay valid.
@@ -1101,6 +1847,54 @@ UNUSED static void *o5_narrow(O5 *c, const wchar_t *w) {
 // would mean another file there; the empty name means none.
 UNUSED static int o5_torn(void *text) { O5Str *s = text; return memchr(s->b, 0, s->n) != 0; }
 UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((O5Str *)text)->b; }
+#ifdef O5_BARE
+static void o5_flush(O5 *c) { (void)c; }
+UNUSED static void o5_write(O5 *c, void *p) { O5Str *s = p; (void)c; o5_put(1, s->b, s->n); }
+UNUSED static void o5_write_err(O5 *c, void *p) { O5Str *s = p; (void)c; o5_put(2, s->b, s->n); }
+UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) { (void)c; _exit((int)code); }
+#ifndef O5_CHIP
+UNUSED static void *o5_line(O5 *c, i64 fd) {
+    O5Buf b = o5_fbegin(c);
+    u8 *at = o5_room(c, &b, 1);
+    if (o5_call(SYS_READ, fd, (i64)at, 1, 0) <= 0) return 0;
+    while (*at != '\n') { b.n++; if (o5_call(SYS_READ, fd, (i64)(at = o5_room(c, &b, 1)), 1, 0) <= 0) break; }
+    if (b.n && b.b[b.n - 1] == '\r') b.n--;
+    return o5_fend(c, &b);
+}
+UNUSED static void *o5_read_line(O5 *c) { return o5_line(c, 0); }
+// All that comes from there; null if that fails.
+static void *o5_slurp(O5 *c, i64 fd) {
+    O5Buf b = o5_fbegin(c);
+    for (i64 n; (n = o5_call(SYS_READ, fd, (i64)o5_room(c, &b, 65536), 65536, 0)); b.n += n) if (n < 0) return 0;
+    return o5_fend(c, &b);
+}
+UNUSED static void *o5_read_all(O5 *c) { void *s = o5_slurp(c, 0); return s ? s : O5_EMPTY; }
+UNUSED static void *o5_read_file(O5 *c, void *path) {
+    i64 fd = o5_call(SYS_OPENAT, -100, (i64)o5_name(path), 0, 0);
+    void *s = fd < 0 ? 0 : o5_slurp(c, fd);
+    if (!s) o5_fault(c);
+    if (fd >= 0) o5_call(SYS_CLOSE, fd, 0, 0, 0);
+    return s;
+}
+static int o5_put_file(O5 *c, void *path, void *text, i64 how) {
+    O5Str *s = text;
+    i64 fd = o5_call(SYS_OPENAT, -100, (i64)o5_name(path), how, 0666);
+    int ok = fd >= 0 && o5_put((int)fd, s->b, s->n);
+    if (!ok) o5_fault(c);
+    if (fd >= 0) o5_call(SYS_CLOSE, fd, 0, 0, 0);
+    return ok;
+}
+UNUSED static int o5_write_file(O5 *c, void *path, void *text) { return o5_put_file(c, path, text, 01 | 0100 | 01000); }
+UNUSED static int o5_append_file(O5 *c, void *path, void *text) { return o5_put_file(c, path, text, 01 | 0100 | 02000); }
+UNUSED static i64 o5_remove(O5 *c, void *path) { return o5_call(SYS_UNLINKAT, -100, (i64)o5_name(path), 0, 0) < 0 ? o5_fault(c) - 1 : 0; }
+UNUSED static i64 o5_arg_count(O5 *c) { return c->argc; }
+UNUSED static void *o5_arg(O5 *c, i64 i) { return i >= 0 && i < c->argc ? o5_str(c, c->argv[i], strlen(c->argv[i])) : O5_EMPTY; }
+UNUSED static void *o5_env(O5 *c, void *name) { const char *v = getenv(o5_name(name)); return v ? o5_str(c, v, strlen(v)) : 0; }
+#endif
+#if !defined O5_CHIP || defined O5_TIME
+UNUSED static double o5_clock(O5 *c) { (void)c; return o5_seconds(); }
+#endif
+#else
 // Programs that are started meanwhile do not get the file: on Windows nobody else
 // could open it then until they end.
 UNUSED static FILE *o5_fopen(const char *path, const char *mode) {
@@ -1342,6 +2136,7 @@ UNUSED static double o5_clock(O5 *c) {
     return t.tv_sec + t.tv_nsec * 1e-9;
 #endif
 }
+#endif
 UNUSED static i64 o5_num_bits(O5 *c, double v) { (void)c; return (i64)o5_bits(v); }
 UNUSED static double o5_bits_num(O5 *c, i64 v) { (void)c; return o5_unbits((u64)v); }
 UNUSED static i64 o5_mem_used(O5 *c) { return c->top - c->base; }
@@ -1353,6 +2148,17 @@ O5_MATH(o5_floor, __builtin_floor(x)) O5_MATH(o5_ceil, __builtin_ceil(x)) O5_MAT
 O5_MATH(o5_log, log(x)) O5_MATH(o5_exp, exp(x)) O5_MATH(o5_round, __builtin_round(x))
 O5_MATH(o5_log2, log2(x)) O5_MATH(o5_log10, log10(x)) O5_MATH(o5_cbrt, cbrt(x))
 O5_MATH(o5_sinh, sinh(x)) O5_MATH(o5_cosh, cosh(x)) O5_MATH(o5_tanh, tanh(x))
+#define O5_MATHF(name, f) UNUSED INL float name(O5 *c, float x) { (void)c; return f(x); }
+O5_MATHF(o5_sinf, sinf) O5_MATHF(o5_cosf, cosf) O5_MATHF(o5_tanf, tanf)
+O5_MATHF(o5_asinf, asinf) O5_MATHF(o5_acosf, acosf) O5_MATHF(o5_atanf, atanf)
+O5_MATHF(o5_sqrtf, __builtin_sqrtf) O5_MATHF(o5_fabsf, __builtin_fabsf)
+O5_MATHF(o5_floorf, __builtin_floorf) O5_MATHF(o5_ceilf, __builtin_ceilf) O5_MATHF(o5_truncf, __builtin_truncf)
+O5_MATHF(o5_logf, logf) O5_MATHF(o5_expf, expf) O5_MATHF(o5_roundf, __builtin_roundf)
+O5_MATHF(o5_log2f, log2f) O5_MATHF(o5_log10f, log10f) O5_MATHF(o5_cbrtf, cbrtf)
+O5_MATHF(o5_sinhf, sinhf) O5_MATHF(o5_coshf, coshf) O5_MATHF(o5_tanhf, tanhf)
+UNUSED INL float o5_atan2f(O5 *c, float y, float x) { (void)c; return atan2f(y, x); }
+UNUSED INL float o5_powf(O5 *c, float x, float y) { (void)c; return powf(x, y); }
+UNUSED INL float o5_hypotf(O5 *c, float x, float y) { (void)c; return hypotf(x, y); }
 UNUSED INL double o5_atan2(O5 *c, double y, double x) { (void)c; return atan2(y, x); }
 UNUSED INL double o5_pow(O5 *c, double x, double y) { (void)c; return pow(x, y); }
 UNUSED INL double o5_hypot(O5 *c, double x, double y) { (void)c; return hypot(x, y); }
@@ -1364,6 +2170,14 @@ UNUSED INL i64 o5_ones(O5 *c, i64 x) { (void)c; return __builtin_popcountll((u64
 UNUSED INL i64 o5_lead(O5 *c, i64 x) { (void)c; return x ? __builtin_clzll((u64)x) : 64; }
 UNUSED INL i64 o5_trail(O5 *c, i64 x) { (void)c; return x ? __builtin_ctzll((u64)x) : 64; }
 
+#ifdef O5_BARE
+UNUSED static void o5_start(int argc, char **argv) {
+    O5 *c = C;
+    c->argc = argc;
+    c->argv = argv;
+    if (!o5_heap_open(c)) o5_no_room();
+}
+#else
 // ---- Tests ----
 
 #ifdef O5_TASKS
@@ -1606,3 +2420,4 @@ UNUSED static void o5_start_in(O5 *c, int argc, char **argv, const O5Type *types
     if (!o5_heap_open(c, o5_heap_size())) { fprintf(stderr, "cannot reserve memory\n"); exit(1); }
 }
 UNUSED static void o5_start(int argc, char **argv, const O5Type *types, const char *const *files) { o5_start_in(C, argc, argv, types, files); }
+#endif

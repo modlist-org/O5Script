@@ -4,11 +4,24 @@
 ext fun o5_parse_num(s: str): ?num;
 ext fun o5_fabs(x: num): num;
 ext fun o5_find(s: str, part: str, from: int): int;
+ext fun o5_same_at(s: str, part: str, at: int): bool;
+ext fun o5_join(list: []str, by: str): str;
+
+// ---- What can fail ----
+
+// What `!T` is, and `!()` without the value.
+enm Res[T] { Ok(v: T), Bad(why: str) }
+// Whether there is a value.
+fun Res.ok(): bool => jmp slf { .Ok => tru, _ => fls };
+// Why there is none, or "".
+fun Res.why(): str => jmp slf { .Bad(why) => why, _ => "" };
+// The value or `nul`, without the reason.
+fun Res.opt(): ?T => jmp slf { .Ok(v) => v, _ => nul };
 
 // ---- Text ----
 
-fun str.starts(part: str): bool => slf.len >= part.len && slf[0..part.len] == part;
-fun str.ends(part: str): bool => slf.len >= part.len && slf[slf.len - part.len..] == part;
+fun str.starts(part: str): bool => o5_same_at(slf, part, 0);
+fun str.ends(part: str): bool => o5_same_at(slf, part, slf.len - part.len);
 fun str.has(part: str): bool => o5_find(slf, part, 0) >= 0;
 // The byte offset of the first `part`, from byte `from` on, or nul.
 fun str.find(part: str, from: int = 0): ?int {
@@ -459,14 +472,7 @@ fun list.same(other): bool {
     ret tru;
 }
 // The elements as one text, with `by` between them.
-fun list.join(by: str): str {
-    let to: []u8;
-    lop |x, i| slf {
-        if i > 0 { to.append(by); }
-        to.append("{x}");
-    }
-    ret str(to);
-}
+fun list.join(by: str): str => @type(slf) == "[]str" ? o5_join(slf, by) : o5_join(slf.map(fun(x) => "{x}"), by);
 fun list.show(): str {
     let to: []u8;
     to.push('[');
@@ -529,6 +535,75 @@ fun list.sort_by(before) {
         width *= 2;
     }
 }
+
+// ---- Lists, step by step ----
+
+// The elements one at a time: `xs.lazy().map(f).keep(g).sum()` goes through `xs` once and
+// makes no list in between, so it costs what a loop does. Nothing happens before the
+// step that gives something, and that one stops as soon as it knows.
+fun list.lazy() => Lazy { from: LazyAll { list: slf } };
+// `from.walk(v, g)` calls `g(v, x)` for each element, which gives the next `v` and
+// whether to go on. `from.like()` is nul and only says of which type the elements are.
+stu Lazy[S] { from: S }
+stu LazyAll[L] { list: L }
+stu LazyMap[S, F] { from: S, f: F }
+stu LazyKeep[S, F] { from: S, f: F }
+stu LazyTake[S] { from: S, n: int }
+stu LazySkip[S] { from: S, n: int }
+fun LazyAll.walk(v, g) {
+    let v = v;
+    lop |x| slf.list { let (w, on) = g(v, x); v = w; if !on { out; } }
+    ret v;
+}
+fun LazyMap.walk(v, g) { let f = slf.f; ret slf.from.walk(v, fun(v, x) => g(v, f(x))); }
+fun LazyKeep.walk(v, g) { let f = slf.f; ret slf.from.walk(v, fun(v, x) => f(x) ? g(v, x) : (v, tru)); }
+fun LazyTake.walk(v, g) {
+    if slf.n <= 0 { ret v; }
+    let (r, _) = slf.from.walk((v, slf.n), fun(p, x) {
+        let (v, n) = p;
+        let (w, on) = g(v, x);
+        ret ((w, n - 1), on && n > 1);
+    });
+    ret r;
+}
+fun LazySkip.walk(v, g) {
+    let (r, _) = slf.from.walk((v, slf.n), fun(p, x) {
+        let (v, n) = p;
+        if n > 0 { ret ((v, n - 1), tru); }
+        let (w, on) = g(v, x);
+        ret ((w, 0), on);
+    });
+    ret r;
+}
+fun LazyAll.like() { if slf.list.len < 0 { ret (slf.list[0], 0); } ret nul; }
+fun LazyMap.like() { if |x| slf.from.like() { ret (slf.f(x.0), 0); } ret nul; }
+fun LazyKeep.like() => slf.from.like();
+fun LazyTake.like() => slf.from.like();
+fun LazySkip.like() => slf.from.like();
+fun blank_like[T](like: ?(T, int)): T { let v: T; ret v; }
+fun list_like[T](like: ?(T, int)): []T => [];
+// What `f` makes of each.
+fun Lazy.map(f) => Lazy { from: LazyMap { from: slf.from, f: f } };
+// Those that `f` says `tru` to.
+fun Lazy.keep(f) => Lazy { from: LazyKeep { from: slf.from, f: f } };
+// The first `n`, or fewer if there are fewer.
+fun Lazy.take(n: int) => Lazy { from: LazyTake { from: slf.from, n: n } };
+// All but the first `n`.
+fun Lazy.skip(n: int) => Lazy { from: LazySkip { from: slf.from, n: n } };
+// Begins with `start` and makes `f(value, x)` of it for each.
+fun Lazy.fold(start, f) => slf.from.walk(start, fun(v, x) => (f(v, x), tru));
+// Calls `f` with each.
+fun Lazy.each(f) { slf.from.walk(0, fun(v, x) { f(x); ret (0, tru); }); }
+// They as a list.
+fun Lazy.list() { let to = list_like(slf.from.like()); slf.each(fun(x) { to.push(x); }); ret to; }
+// All added up; 0 if there are none.
+fun Lazy.sum() => slf.fold(blank_like(slf.from.like()), fun(v, x) => v + x);
+// How many there are.
+fun Lazy.count(): int => slf.fold(0, fun(v, x) => v + 1);
+fun Lazy.any(f): bool => slf.from.walk(fls, fun(v, x) { let is: bool = f(x); ret (is, !is); });
+fun Lazy.all(f): bool => slf.from.walk(tru, fun(v, x) { let is: bool = f(x); ret (is, is); });
+// The first one, or nul.
+fun Lazy.first() => slf.take(1).list().get(0);
 
 // ---- Maps ----
 
@@ -674,20 +749,52 @@ fun int.in(base: int): str {
     ret str(to);
 }
 fun int.same(x: int): bool => slf == x;
+// A `u64` can be larger than any `int`.
+fun u64.same(x: u64): bool => slf == x;
+fun u64.min(x: u64): u64 => slf < x ? slf : x;
+fun u64.max(x: u64): u64 => slf > x ? slf : x;
+fun u64.clamp(lo: u64, hi: u64): u64 => slf < lo ? lo : slf > hi ? hi : slf;
+fun u64.sign(): int => slf > 0 ? 1 : 0;
+fun u64.mod(n: u64): u64 => slf % n;
+fun u64.pow(n: int): u64 {
+    if n < 0 { panic("{slf} to the power of {n} is no whole number"); }
+    let v = 1u64;
+    let x = slf;
+    let left = n;
+    lop left > 0 {
+        if left % 2 == 1 { v *= x; }
+        left = left ~/ 2;
+        if left > 0 { x *= x; }
+    }
+    ret v;
+}
+fun u64.in(base: int): str {
+    if base < 2 || base > 36 { panic("numbers in base {base}"); }
+    let to: []u8;
+    let v = slf;
+    lop {
+        let d = int(v % u64(base));
+        to.push(d < 10 ? '0' + d : 'a' + d - 10);
+        v = v ~/ u64(base);
+        if v == 0 { out; }
+    }
+    to.reverse();
+    ret str(to);
+}
 fun bool.same(x: bool): bool => slf == x;
 fun num.same(x: num): bool => slf == x || slf != slf && x != x;
 fun num.sign(): int => slf > 0 ? 1 : slf < 0 ? -1 : 0;
 // The remainder that is never negative.
-fun num.mod(n: num): num { let r = slf % n; ret r < 0 ? r + n.abs() : r; }
+fun num.mod(n: slf): slf { let r = slf % n; ret r < 0 ? r + n.abs() : r; }
 // Neither infinite nor NaN.
 fun num.is_finite(): bool => slf - slf == 0;
 // Whether both are at most `off` apart.
 fun num.near(x: num, off: num = 1e-9): bool => o5_fabs(slf - x) <= off;
-// As for an `int`.
+// As for an `int`, and for an `f32` in its own size.
 fun num.abs(): num => o5_fabs(slf);
-fun num.min(x: num): num => slf < x ? slf : x;
-fun num.max(x: num): num => slf > x ? slf : x;
-fun num.clamp(lo: num, hi: num): num => slf < lo ? lo : slf > hi ? hi : slf;
+fun num.min(x: slf): slf => slf < x ? slf : x;
+fun num.max(x: slf): slf => slf > x ? slf : x;
+fun num.clamp(lo: slf, hi: slf): slf => slf < lo ? lo : slf > hi ? hi : slf;
 // NaN is what `0.0 / 0.0` gives. It is not even equal to itself.
 fun num.is_nan(): bool => slf != slf;
 
@@ -731,8 +838,25 @@ fun stu.cmp(other: slf): int {
 
 // `T.from(text)` works for every type that one word can stand for. For enums
 // that is the text of the variant: `Color.from("red")`.
-fun int.from(text: str): ?int => text.int();
-fun num.from(text: str): ?num => text.num();
+fun int.from(text: str): ?slf => fitting(text.int() ?? ret nul);
+fun u64.from(text: str): ?u64 {
+    let v = 0u64;
+    let s = text.strip_start("+");
+    if s == "" || s.len > 20 { ret nul; }
+    lop |c| s.bytes() {
+        if c < '0' || c > '9' { ret nul; }
+        let more = v *% 10 +% u64.wrap(c - '0');
+        if v > u64.max ~/ 10 || more < v *% 10 { ret nul; }
+        v = more;
+    }
+    ret v;
+}
+fun num.from(text: str): ?slf { let v: slf = text.num() ?? ret nul; ret v; }
+// `x` as a number of this type, if that has room for it: `u8.fit(300)` is nul.
+// `x` is any whole number, also a `u64`.
+fun int.fit(x): ?slf => x > 9223372036854775807 ? nul : fitting(int.wrap(x));
+fun u64.fit(x): ?u64 => x < 0 ? nul : u64.wrap(x);
+fun fitting[T](x: int): ?T { if x < T.min || x > T.max { ret nul; } ret T.wrap(x); }
 fun str.from(text: str): ?str => text;
 fun bool.from(text: str): ?bool => jmp text.lower() { "tru" | "true" | "yes" | "on" | "1" => tru, "fls" | "false" | "no" | "off" | "0" => fls, _ => nul };
 fun opt.from(text: str): slf => text == "" ? nul : from_text(text);

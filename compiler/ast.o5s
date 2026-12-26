@@ -10,11 +10,16 @@ pub stu Ex { pos: int, k: ExK }
 
 pub enm ExK {
     Int(v: int), Num(v: num), Str(v: str), Bool(v: bool), Nul,
+    // A number that says its type, see `of` of a token. The digits of a whole one
+    // are never negative: `v` counts as a `u64`, and `neg` tells of a minus.
+    Sized(v: int, f: num, of: str, neg: bool),
     Fmt(parts: []Part),
     Name(n: str), Dot(e: Ex, n: str),
     // `.Red`: a variant of whatever enum is expected here.
     Variant(n: str),
     Call(f: Ex, args: []Ex), Index(e: Ex, i: Ex), Slice(e: Ex, a: ?Ex, b: ?Ex),
+    // `l ?? |why| r`.
+    Else(l: Ex, why: Param, r: Ex),
     Bin(op: Tok, l: Ex, r: Ex), Un(op: Tok, e: Ex), Unwrap(e: Ex), Copy(e: Ex),
     // `cap` names the unwrapped value in `if |cap| c { }`.
     If(c: Ex, cap: str, a: Block, b: ?Ex, ternary: bool),
@@ -23,7 +28,12 @@ pub enm ExK {
     // `[a..b]`: the list that this loop fills.
     Span(l: LopD),
     New(t: Ex, names: []str, vals: []Ex),
-    Import(path: str), Embed(path: str),
+    // `packed` for `@gz("file")`, which has it as gzip data.
+    Import(path: str), Embed(path: str, packed: bool),
+    // `@os`: something about what the program is made for.
+    Made(what: str),
+    // `@type(x)`: the name of a type, or of that which a value has.
+    TypeOf(x: Ex),
     // `[]int` and `?int` where a value could be: `Queue[[]int] { }`.
     Type(t: TyEx),
     // `fun(x) => x * 2`.
@@ -31,7 +41,9 @@ pub enm ExK {
     // These never yield a value: `x ?? ret;`.
     Ret(e: ?Ex), Out(label: str), Skp(label: str),
     // `asy f(x)` starts a task, `wat t` waits for it.
-    Asy(e: Ex), Wat(e: Ex),
+    Asy(e: Ex), Wat(e: Ex), Try(e: Ex),
+    // `..e` in `[ ]`: all that is in the list.
+    Spread(e: Ex),
     Tuple(items: []Ex),
     // An argument with the name of its parameter, and one that a parameter
     // brings itself: `e` belongs to the module `m`.
@@ -41,10 +53,18 @@ pub enm ExK {
 // Part of an interpolated string. `spec` is what follows the colon.
 pub stu Part { e: Ex, spec: str }
 
-pub stu Arm { pos: int, pats: []Pat, body: Ex }
+// `when` is the condition in `p if c => e`.
+pub stu Arm { pos: int, pats: []Pat, body: Ex, when: ?Ex }
 pub stu Pat { pos: int, k: PatK }
 pub enm PatK {
-    Any, One(e: Ex), Range(a: Ex, b: Ex, incl: bool), Variant(ty: str, n: str, binds: []str),
+    Any, One(e: Ex), Range(a: Ex, b: Ex, incl: bool), Variant(ty: str, n: str, ps: []Pat),
+    // A name for the value, and `|n|` for one that is not `nul`.
+    Name(n: str), Some(n: str), Nul,
+    // `(a, 1)`, and `1 | 2` inside of another pattern.
+    Tuple(ps: []Pat), Or(ps: []Pat),
+    // `[a, .., z]`: `tail` patterns stand behind the dots, -1 without dots; `rest` is
+    // the name behind them.
+    List(ps: []Pat, tail: int, rest: str),
 }
 
 pub stu St { pos: int, k: StK }
@@ -67,6 +87,8 @@ pub enm TyK {
     // `args` are the types in `Set[int]`.
     Name(module: str, n: str, args: []TyEx), List(e: TyEx), Array(n: Ex, e: TyEx), Map(k: TyEx, v: TyEx), Opt(e: TyEx),
     Fun(ps: []TyEx, r: ?TyEx), Tuple(list: []TyEx), Never, Slf,
+    // `!T`, or `!()` without anything but that it went well.
+    Res(e: ?TyEx),
 }
 
 // `init` is what it is when a call leaves it out. With `parts` it is taken apart
@@ -87,6 +109,13 @@ pub stu FunD {
     m: Module,
     // For `fun(x) => ...` as a value: every name in the body.
     names: []str,
+    // A function from a C library: `ext "m" fun cos(...)`. Its code is in
+    // that library, under this name, with the C calling convention.
+    cabi: str,
+    // A function written in assembly: `asm fun name(...) => "...";`.
+    asm_: ?str,
+    // For one without a body, in an `itf`: 1 for the first of them, and so on.
+    virt: int,
     // It stands in the main program, not inside of a declared function.
     main: bool,
     // The `sta`s of the function around it, which it can use directly.
@@ -101,7 +130,10 @@ pub stu EnmD { pos: int, n: str, types: []str, vars: []VariantD, pub_: bool, m: 
 pub stu VarD { pos: int, n: str, ty: ?TyEx, init: ?Ex, con_: bool, ext_: bool, own: bool, pub_: bool, m: Module }
 pub stu TestD { pos: int, n: str, body: Block }
 
-pub enm Decl { Fun(d: FunD), Stu(d: StuD), Enm(d: EnmD), Var(d: VarD) }
+// `funs` are those that a type has to have.
+pub stu ItfD { pos: int, n: str, funs: []FunD, pub_: bool, m: Module }
+
+pub enm Decl { Fun(d: FunD), Stu(d: StuD), Enm(d: EnmD), Itf(d: ItfD), Var(d: VarD) }
 
 // One file.
 pub stu Module {
@@ -114,6 +146,8 @@ pub stu Module {
     // Globals in source order: that is the order they are initialized in.
     vars: []VarD,
     funs: []FunD,
+    // Some of it is for another system or chip, and so was not looked at.
+    asks: bool,
     // By "Type.name".
     methods: {str: FunD},
     main: Block,

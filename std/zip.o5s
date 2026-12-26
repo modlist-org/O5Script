@@ -1,8 +1,8 @@
 // Compression, and archives of files: zip, tar and tar.gz.
 //
 //   let small = Zip.gzip(text);
-//   Zip.pack("site", "site.zip") || panic(Zip.why());
-//   let a = Zip.open("site.zip") ?? panic(Zip.why());
+//   Zip.pack("site", "site.zip")!;
+//   let a = Zip.open("site.zip")!;
 //   lop |e| a.list { Io.out("{e.name} {e.size}"); }
 //   let page = a.read("index.html")!;
 //
@@ -12,14 +12,7 @@ con Fs = @("std.fs");
 con Pth = @("std.pth");
 con Tim = @("std.tim");
 con Chr = @("std.chr");
-ext fun o5_link_to(path: str): ?str;
 ext fun sys_os(): str;
-
-asy sta reason = "";
-// Why the last thing that failed did.
-pub fun why(): str => reason;
-fun none[T](what: str): ?T { reason = what; ret nul; }
-fun no(what: str): bool { reason = what; ret fls; }
 
 // A few bytes can stand for thousands of millions. Whoever expects that much
 // says so.
@@ -29,15 +22,15 @@ con Most = 1000000000;
 
 // The bare format (RFC 1951), and the two that add a checksum: `zlib` (RFC
 // 1950), which other formats have in them, and `gzip` (RFC 1952) for files. What
-// is damaged, cut off or larger than `most` bytes gives nul.
+// is damaged, cut off or larger than `most` bytes fails.
 pub fun deflate(s: str): str => mem {
     let to: []u8;
     pack_into(s, to);
     str(to)
 };
-pub fun inflate(s: str, most: int = Most): ?str {
-    let (text, at) = unpack_at(s, 0, s.len, most) ?? ret nul;
-    ret at == s.len ? text : none(Behind);
+pub fun inflate(s: str, most: int = Most): !str {
+    let (text, at) = try unpack_at(s, 0, s.len, most);
+    ret at == s.len ? text : bad(Behind);
 }
 pub fun zlib(s: str): str => mem {
     let to: []u8;
@@ -47,13 +40,13 @@ pub fun zlib(s: str): str => mem {
     lop |i| 4 { to.push(sum >> 24 - i * 8); }
     str(to)
 };
-pub fun unzlib(s: str, most: int = Most): ?str {
-    if s.len < 2 || s[0] & 15 != 8 || s[0] >> 4 > 7 || (s[0] << 8 | s[1]) % 31 != 0 { ret none("this is no zlib data"); }
-    if s[1] & 32 != 0 { ret none("this needs a dictionary that is not in it"); }
-    let (text, at) = unpack_at(s, 2, s.len, most) ?? ret nul;
-    if at + 4 > s.len { ret none(Cut); }
-    if at + 4 < s.len { ret none(Behind); }
-    ret s[at] << 24 | s[at + 1] << 16 | s[at + 2] << 8 | s[at + 3] == Hsh.adler32(text) ? text : none(Sum);
+pub fun unzlib(s: str, most: int = Most): !str {
+    if s.len < 2 || s[0] & 15 != 8 || s[0] >> 4 > 7 || (s[0] << 8 | s[1]) % 31 != 0 { ret bad("this is no zlib data"); }
+    if s[1] & 32 != 0 { ret bad("this needs a dictionary that is not in it"); }
+    let (text, at) = try unpack_at(s, 2, s.len, most);
+    if at + 4 > s.len { ret bad(Cut); }
+    if at + 4 < s.len { ret bad(Behind); }
+    ret s[at] << 24 | s[at + 1] << 16 | s[at + 2] << 8 | s[at + 3] == Hsh.adler32(text) ? text : bad(Sum);
 }
 pub fun gzip(s: str): str => mem {
     let to: []u8;
@@ -64,16 +57,16 @@ pub fun gzip(s: str): str => mem {
     put(to, s.len, 4);
     str(to)
 };
-pub fun gunzip(s: str, most: int = Most): ?str {
+pub fun gunzip(s: str, most: int = Most): !str {
     let parts: []str;
     let left = most;
     let at = 0;
     // Files that were put together stand for all of their contents.
     lop {
-        at = gzip_body(s, at) ?? ret nul;
-        let (text, next) = unpack_at(s, at, s.len, left) ?? ret nul;
-        if next + 8 > s.len { ret none(Cut); }
-        if get(s, next, 4) != Hsh.crc32(text) || get(s, next + 4, 4) != text.len & 0xFFFFFFFF { ret none(Sum); }
+        at = try gzip_body(s, at);
+        let (text, next) = try unpack_at(s, at, s.len, left);
+        if next + 8 > s.len { ret bad(Cut); }
+        if get(s, next, 4) != Hsh.crc32(text) || get(s, next + 4, 4) != text.len & 0xFFFFFFFF { ret bad(Sum); }
         parts.push(text);
         left -= text.len;
         at = next + 8;
@@ -83,20 +76,20 @@ pub fun gunzip(s: str, most: int = Most): ?str {
     }
 }
 // Where the packed bytes start behind the head at `at`.
-fun gzip_body(s: str, at: int): ?int {
-    if at + 10 > s.len { ret none(at == 0 && !s.starts("\x1F\x8B") ? "this is no gzip data" : Cut); }
-    if s[at] != 0x1F || s[at + 1] != 0x8B { ret none(at == 0 ? "this is no gzip data" : Behind); }
+fun gzip_body(s: str, at: int): !int {
+    if at + 10 > s.len { ret bad(at == 0 && !s.starts("\x1F\x8B") ? "this is no gzip data" : Cut); }
+    if s[at] != 0x1F || s[at + 1] != 0x8B { ret bad(at == 0 ? "this is no gzip data" : Behind); }
     let flags = s[at + 3];
-    if s[at + 2] != 8 || flags > 31 { ret none("this kind of gzip data is not known"); }
+    if s[at + 2] != 8 || flags > 31 { ret bad("this kind of gzip data is not known"); }
     let i = at + 10;
     if flags & 4 != 0 {
-        if i + 2 > s.len { ret none(Cut); }
+        if i + 2 > s.len { ret bad(Cut); }
         i += 2 + get(s, i, 2);
     }
     // A name and a comment, each up to a zero.
-    lop |bit| [8, 16] { if flags & bit != 0 { i = (s.find("\0", i) ?? ret none(Cut)) + 1; } }
+    lop |bit| [8, 16] { if flags & bit != 0 { i = (s.find("\0", i) ?? ret bad(Cut)) + 1; } }
     if flags & 2 != 0 { i += 2; }
-    ret i <= s.len ? i : none(Cut);
+    ret i <= s.len ? i : bad(Cut);
 }
 
 con Cut = "the packed data is cut off";
@@ -121,13 +114,13 @@ con Length = 1 << 24;
 con End = 1 << 25;
 con Wrong = 1 << 26;
 stu Codes {
-    quick: [1024]int,
+    quick: [1024]u32,
     // How many codes have each length, and the symbols in the order of their codes.
-    count: [16]int,
-    sorted: [288]int,
-    base: [288]int,
+    count: [16]u16,
+    sorted: [288]u16,
+    base: [288]u32,
     // For `set`, which makes nothing new: a file can have millions of blocks.
-    next: [16]int,
+    next: [16]u16,
 
     // `fls` when no codes can have the lengths `lens[from..from + n]`.
     set(lens: []int, from: int, n: int): bool {
@@ -215,7 +208,7 @@ stu Bits {
 }
 
 // Unpacks what starts at byte `at`: the text, and where the next thing starts.
-fun unpack_at(s: str, at: int, end: int, most: int): ?(str, int) => mem {
+fun unpack_at(s: str, at: int, end: int, most: int): !(str, int) => mem {
     let from = Bits { s: s, at: at, end: end };
     let lits = Codes { };
     let dists = Codes { };
@@ -235,21 +228,21 @@ fun unpack_at(s: str, at: int, end: int, most: int): ?(str, int) => mem {
         if kind == 0 {
             from.take(from.bits & 7);
             let n = from.take(16);
-            if from.take(16) != n ^ 0xFFFF { ret none(from.over() ? Cut : Damaged); }
+            if from.take(16) != n ^ 0xFFFF { ret bad(from.over() ? Cut : Damaged); }
             let i = from.at - (from.bits >> 3);
-            if i + n > end { ret none(Cut); }
-            if to.len + n > most { ret none(too_large(most)); }
+            if i + n > end { ret bad(Cut); }
+            if to.len + n > most { ret bad(too_large(most)); }
             lop |k| i..i + n { to.push(s[k]); }
             from.at = i + n;
             from.hold = 0;
             from.bits = 0;
             skp;
         }
-        if kind == 3 || !(kind == 2 ? dynamic(from, lits, dists, small, lens) : is_fixed || fixed(lits, dists, lens)) { ret none(from.over() ? Cut : Damaged); }
+        if kind == 3 || !(kind == 2 ? dynamic(from, lits, dists, small, lens) : is_fixed || fixed(lits, dists, lens)) { ret bad(from.over() ? Cut : Damaged); }
         is_fixed = kind == 1;
-        if !block(from, lits, dists, to, most) { ret nul; }
+        try block(from, lits, dists, to, most);
     }
-    if from.over() { ret none(Cut); }
+    if from.over() { ret bad(Cut); }
     (str(to), from.at - (from.bits >> 3))
 };
 fun too_large(most: int): str => "this would be larger than {most} bytes";
@@ -285,7 +278,7 @@ fun dynamic(from: Bits, lits: Codes, dists: Codes, small: Codes, lens: []int): b
     ret lens.len == n + m && lens[256] > 0 && lits.set(lens, 0, n) && dists.set(lens, n, m);
 }
 // Everything up to the end of a block.
-fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): bool {
+fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): !() {
     let s = from.s;
     let end = from.end;
     let at = from.at;
@@ -296,8 +289,8 @@ fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): bool {
     lop {
         // The longest pair of codes has 48 bits.
         if bits < 48 {
-            if at > end + 8 { ret no(Cut); }
-            if to.len > most { ret no(too_large(most)); }
+            if at > end + 8 { ret bad(Cut); }
+            if to.len > most { ret bad(too_large(most)); }
             lop bits < 55 {
                 if at < end { hold = hold | s[at] << bits; }
                 at += 1;
@@ -309,12 +302,12 @@ fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): bool {
         hold = hold >> (e & 15);
         bits -= e & 15;
         if e < 1 << 16 {
-            if e == 0 { ret no(Damaged); }
+            if e == 0 { ret bad(Damaged); }
             to.push(e >> 8);
             skp;
         }
         if e >= End {
-            if e >= Wrong { ret no(Damaged); }
+            if e >= Wrong { ret bad(Damaged); }
             out;
         }
         let x = e >> 4 & 15;
@@ -323,13 +316,13 @@ fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): bool {
         bits -= x;
         let d = quick_dist[hold & 1023];
         if d == 0 { d = dists.long(hold); }
-        if d == 0 || d >= Wrong { ret no(Damaged); }
+        if d == 0 || d >= Wrong { ret bad(Damaged); }
         hold = hold >> (d & 15);
         x = d >> 4 & 15;
         let back = (d >> 8) + (hold & (1 << x) - 1);
         hold = hold >> x;
         bits -= x + (d & 15);
-        if back > to.len { ret no(Damaged); }
+        if back > to.len { ret bad(Damaged); }
         let i = to.len - back;
         // Byte by byte, since it may go on with what it has just written.
         lop |k| i..i + n { to.push(to[k]); }
@@ -337,7 +330,7 @@ fun block(from: Bits, lits: Codes, dists: Codes, to: []u8, most: int): bool {
     from.at = at;
     from.hold = hold;
     from.bits = bits;
-    ret to.len <= most || no(too_large(most));
+    if to.len > most { ret bad(too_large(most)); }
 }
 
 // ---- Packing ----
@@ -706,18 +699,18 @@ pub stu Entry {
     // Why they cannot be read.
     bad: str,
 
-    // The contents, or nul when they are damaged or larger than `most` bytes.
-    read(most: int = Most): ?str {
-        if slf.bad != "" { ret none("`{slf.name}` {slf.bad}"); }
-        if slf.size > most { ret none("`{slf.name}` is larger than {most} bytes"); }
+    // The contents. Fails when they are damaged or larger than `most` bytes.
+    read(most: int = Most): !str {
+        if slf.bad != "" { ret bad("`{slf.name}` {slf.bad}"); }
+        if slf.size > most { ret bad("`{slf.name}` is larger than {most} bytes"); }
         let end = slf.at + slf.packed;
         let text = "";
         if slf.deflated {
-            let (all, at) = unpack_at(slf.from, slf.at, end, slf.size) ?? ret none("`{slf.name}`: {reason}");
+            let (all, at) = unpack_at(slf.from, slf.at, end, slf.size) ?? |why| ret bad("`{slf.name}`: {why}");
             if at == end { text = all; }
         } el { text = slf.from[slf.at..end]; }
-        if text.len != slf.size { ret none("`{slf.name}`: {Damaged}"); }
-        if |n| slf.sum { if n != Hsh.crc32(text) { ret none("`{slf.name}`: {Sum}"); } }
+        if text.len != slf.size { ret bad("`{slf.name}`: {Damaged}"); }
+        if |n| slf.sum { if n != Hsh.crc32(text) { ret bad("`{slf.name}`: {Sum}"); } }
         ret text;
     }
     show(): str => slf.name
@@ -733,8 +726,8 @@ pub stu Archive {
         lop |i| slf.list.len - 1..=0 by -1 { if slf.list[i].name == name { ret slf.list[i]; } }
         ret nul;
     }
-    read(name: str): ?str {
-        let e = slf.get(name) ?? ret none("there is no `{name}` in this archive");
+    read(name: str): !str {
+        let e = slf.get(name) ?? ret bad("there is no `{name}` in this archive");
         ret e.read(slf.most);
     }
 
@@ -745,44 +738,43 @@ pub stu Archive {
     }
     // A file from the disk, or everything that is in a directory, below `name`.
     // Links stay links.
-    add_all(path: str, name: str = ""): bool {
-        let i = Fs.link_info(path) ?? ret no("`{path}`: {Fs.why()}");
-        if i.kind == .Link && name == "" { i = Fs.info(path) ?? ret no("`{path}`: {Fs.why()}"); }
+    add_all(path: str, name: str = ""): !() {
+        let i = try Fs.link_info(path);
+        if i.kind == .Link && name == "" { i = try Fs.info(path); }
         if i.kind == .Dir {
             if name != "" { slf.list.push(Entry { name: name, kind: .Dir, time: i.time, mode: i.mode }); }
-            lop |n| Fs.list(path) ?? ret no("`{path}`: {Fs.why()}") { if !slf.add_all(Pth.join(path, n), Pth.join(name, n)) { ret fls; } }
-            ret tru;
+            lop |n| try Fs.list(path) { try slf.add_all(Pth.join(path, n), Pth.join(name, n)); }
+            ret;
         }
         let e = Entry { name: name == "" ? Pth.name(path) : name, kind: i.kind, time: i.time, mode: i.mode };
-        if i.kind == .Link { e.link = o5_link_to(path) ?? ret no("`{path}`: {Fs.why()}"); }
+        if i.kind == .Link { e.link = try Fs.link_to(path); }
         if i.kind == .File {
-            e.from = Fs.read(path) ?? ret no("`{path}`: {Fs.why()}");
+            e.from = try Fs.read(path);
             e.size = e.from.len;
             e.packed = e.size;
         }
         // Devices and the like only mean something where they are.
         if i.kind != .Other { slf.list.push(e); }
-        ret tru;
     }
 
-    // The bytes of a zip or tar file, or nul when something in here cannot be read.
-    zip(): ?str => mem {
+    // The bytes of a zip or tar file. Fails when something in here cannot be read.
+    zip(): !str => mem {
         let to: []u8;
         let dir: []u8;
         let n = 0;
         lop |e| slf.list {
             if e.kind == .Other { skp; }
-            mem { if !zip_entry(e, to, dir, slf.most) { ret nul; } }
+            mem { try zip_entry(e, to, dir, slf.most); }
             n += 1;
         }
         zip_end(to, dir, n);
         str(to)
     },
-    tar(): ?str => mem {
+    tar(): !str => mem {
         let to: []u8;
         lop |e| slf.list {
             if e.kind == .Other { skp; }
-            mem { if !tar_entry(e, to, slf.most) { ret nul; } }
+            mem { try tar_entry(e, to, slf.most); }
         }
         // Two empty blocks are the end, and tapes want to have 20 at once.
         to.resize((to.len + 1024 + 10239) ~/ 10240 * 10240, 0);
@@ -790,27 +782,26 @@ pub stu Archive {
     },
     // Writes a file: a `.tar`, a `.tar.gz` or `.tgz`, and with every other end a
     // zip.
-    save(path: str): bool => mem {
+    save(path: str): !() => mem {
         let p = path.lower();
-        let s = p.ends(".tar") ? slf.tar() : p.ends(".tar.gz") || p.ends(".tgz") ? slf.tar().map(gzip) : slf.zip();
-        Fs.write(path, s ?? ret fls) || no("`{path}`: {Fs.why()}")
+        Fs.write(path, p.ends(".tar") ? try slf.tar() : p.ends(".tar.gz") || p.ends(".tgz") ? gzip(try slf.tar()) : try slf.zip())
     },
 
     // Writes everything into a directory. Nothing at all is written when one of
     // the names or links leads out of it, or when it is more than `most` bytes.
     // Nobody but the owner gets to change the files, and their times are new.
-    unpack(dir: str): bool {
+    unpack(dir: str): !() {
         let links: {str: str};
         let left = slf.most;
         lop |e| slf.list {
             mem {
-                if !stays(e.name) { ret no("`{shown(e.name)}` is no name inside of a directory"); }
-                if e.kind != .Other && e.bad != "" { ret no("`{shown(e.name)}` {e.bad}"); }
-                if e.size > left { ret no(too_large(slf.most)); }
+                if !stays(e.name) { ret bad("`{shown(e.name)}` is no name inside of a directory"); }
+                if e.kind != .Other && e.bad != "" { ret bad("`{shown(e.name)}` {e.bad}"); }
+                if e.size > left { ret bad(too_large(slf.most)); }
                 left -= e.size;
                 if e.kind != .Link { skp; }
                 let name = Pth.clean(e.name);
-                if !link_stays(name, e.link) { ret no("the link `{name}` could lead out of the directory, to `{shown(e.link)}`"); }
+                if !link_stays(name, e.link) { ret bad("the link `{name}` could lead out of the directory, to `{shown(e.link)}`"); }
                 links[name] = e.link;
             }
         }
@@ -819,50 +810,47 @@ pub stu Archive {
                 mem {
                     let up = Pth.dir(Pth.clean(e.name));
                     lop up != "" {
-                        if links.has(up) { ret no("`{e.name}` goes through the link `{up}`"); }
+                        if links.has(up) { ret bad("`{e.name}` goes through the link `{up}`"); }
                         up = Pth.dir(up);
                     }
                 }
             }
         }
         let to = dir == "" ? "." : dir;
-        if !Fs.make_dir(to) { ret no("`{to}`: {Fs.why()}"); }
+        try Fs.make_dir(to);
         // Directories that are there for sure.
         let ready = { ".": tru, "": tru };
-        lop |e| slf.list { if e.kind == .File || e.kind == .Dir { mem { if !write_entry(e, to, slf.most, ready) { ret fls; } } } }
+        lop |e| slf.list { if e.kind == .File || e.kind == .Dir { mem { try write_entry(e, to, slf.most, ready); } } }
         // Links come last: nothing is ever written through them.
         lop |name, link| links {
             let p = Pth.join(to, name);
-            if !make(to, Pth.dir(name), ready) || !free(p, tru) { ret fls; }
-            if !Fs.link(link, p) { ret no("`{p}`: {Fs.why()}"); }
+            try make(to, Pth.dir(name), ready);
+            try free(p, tru);
+            try Fs.link(link, p);
         }
-        ret tru;
     }
 }
 
 // What is in the bytes of a zip, tar or tar.gz file; `most` as in `Archive`.
-pub fun parse(s: str, most: int = Most): ?Archive {
-    let list = s.starts("\x1F\x8B") ? read_tar(gunzip(s, most) ?? ret nul) : is_tar(s) ? read_tar(s) : read_zip(s, most);
-    ret Archive { list ?? ret nul, most };
+pub fun parse(s: str, most: int = Most): !Archive {
+    let list = s.starts("\x1F\x8B") ? try read_tar(try gunzip(s, most)) : is_tar(s) ? try read_tar(s) : try read_zip(s, most);
+    ret Archive { list, most };
 }
-pub fun open(path: str, most: int = Most): ?Archive => parse(Fs.read(path) ?? ret none("`{path}`: {Fs.why()}"), most);
+pub fun open(path: str, most: int = Most): !Archive => parse(try Fs.read(path), most) ?? |why| bad("`{path}`: {why}");
 // A whole directory, or one file, as an archive, and back: `pack("site",
 // "site.zip")`. The names start inside of the directory. The end of `to` says
 // which kind it is, see `Archive.save`.
-pub fun pack(from: str, to: str): bool => mem {
+pub fun pack(from: str, to: str): !() => mem {
     let a = Archive { };
-    if !a.add_all(from) { ret fls; }
+    try a.add_all(from);
     // Not the archive itself, from the last time.
     if |old| Fs.full(to) {
-        let dir = Fs.full(from) ?? "";
+        let dir = try Fs.full(from);
         a.list.remove_by(fun(e) => Pth.join(dir, e.name) == old);
     }
     a.save(to)
 };
-pub fun unpack(from: str, to: str, most: int = Most): bool => mem {
-    let a = open(from, most) ?? ret fls;
-    a.unpack(to)
-};
+pub fun unpack(from: str, to: str, most: int = Most): !() => mem { (try open(from, most)).unpack(to) };
 
 // Without `./` at the start and `/` at the end.
 fun tidy(name: str): str {
@@ -900,35 +888,35 @@ fun link_stays(name: str, to: str): bool {
 }
 // Makes the directory `name` below `dir`, step by step: a link that is there
 // already could lead anywhere.
-fun make(dir: str, name: str, ready: {str: bool}): bool {
-    if ready.has(name) { ret tru; }
-    if !make(dir, Pth.dir(name), ready) { ret fls; }
+fun make(dir: str, name: str, ready: {str: bool}): !() {
+    if ready.has(name) { ret; }
+    try make(dir, Pth.dir(name), ready);
     let p = Pth.join(dir, name);
-    if |i| Fs.link_info(p) { if i.kind != .Dir { ret no("`{p}` is in the way, since it is no directory"); } }
-    lf !Fs.make_dir(p) { ret no("`{p}`: {Fs.why()}"); }
+    if |i| Fs.link_info(p) { if i.kind != .Dir { ret bad("`{p}` is in the way, since it is no directory"); } }
+    el { try Fs.make_dir(p); }
     ready[name] = tru;
-    ret tru;
 }
 // Takes away what is no plain file, so that nothing is written through it, or
 // a file as well.
-fun free(p: str, files: bool): bool {
-    let i = Fs.link_info(p) ?? ret tru;
-    if i.kind == .Dir { ret no("`{p}` is in the way, since it is a directory"); }
-    ret i.kind == .File && !files || Fs.remove(p) || no("`{p}`: {Fs.why()}");
+fun free(p: str, files: bool): !() {
+    let i = Fs.link_info(p) ?? ret;
+    if i.kind == .Dir { ret bad("`{p}` is in the way, since it is a directory"); }
+    if i.kind != .File || files { try Fs.remove(p); }
 }
-fun write_entry(e: Entry, dir: str, most: int, ready: {str: bool}): bool {
+fun write_entry(e: Entry, dir: str, most: int, ready: {str: bool}): !() {
     let name = Pth.clean(e.name);
     if e.kind == .Dir { ret make(dir, name, ready); }
     let p = Pth.join(dir, name);
-    let text = e.read(most) ?? ret fls;
-    if !make(dir, Pth.dir(name), ready) || !free(p, fls) { ret fls; }
-    if !Fs.write(p, text) { ret no("`{p}`: {Fs.why()}"); }
+    let text = try e.read(most);
+    try make(dir, Pth.dir(name), ready);
+    try free(p, fls);
+    try Fs.write(p, text);
     // 755 at most and 600 at least, but not what this user does not want new
     // files to have.
     let mode = (e.mode.int(8) ?? 0x1A4) & 0x1ED | 0x180;
-    if mode == 0x1A4 { ret tru; }
-    let own = (Fs.info(p) ?? ret no("`{p}`: {Fs.why()}")).mode.int(8) ?? 0x1A4;
-    ret Fs.chmod(p, (mode & (own | own >> 2 & 0x49)).in(8)) || no("`{p}`: {Fs.why()}");
+    if mode == 0x1A4 { ret; }
+    let own = (try Fs.info(p)).mode.int(8) ?? 0x1A4;
+    try Fs.chmod(p, (mode & (own | own >> 2 & 0x49)).in(8));
 }
 // Dates from broken heads would only make trouble for a calendar.
 fun sane(time: num): num => time > -1e11 && time < 1e11 ? time : 0;
@@ -943,14 +931,14 @@ con Old = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáí
 con signs = Old.chars();
 fun old_text(s: str): str => Chr.join(s.bytes().map(fun(c) => c < 128 ? c : signs[c - 128]));
 
-fun read_zip(s: str, most: int): ?[]Entry {
+fun read_zip(s: str, most: int): ![]Entry {
     // The end tells where the list of files is. Only a comment may follow it.
     let end = s.len - 22;
     lop end >= 0 && !(s[end] == 'P' && get(s, end, 4) == 0x06054B50 && end + 22 + get(s, end + 20, 2) <= s.len) {
         end -= 1;
         if end < s.len - 22 - Max2 { end = -1; }
     }
-    if end < 0 { ret none(s.starts("PK") ? "the list of files is missing: the archive is cut off or damaged" : "this is neither a zip nor a tar archive"); }
+    if end < 0 { ret bad(s.starts("PK") ? "the list of files is missing: the archive is cut off or damaged" : "this is neither a zip nor a tar archive"); }
     let n = get(s, end + 10, 2);
     let size = get(s, end + 12, 4);
     let at = get(s, end + 16, 4);
@@ -963,20 +951,20 @@ fun read_zip(s: str, most: int): ?[]Entry {
     }
     // A program that unpacks itself stands in front, and nobody counted it.
     let p = size < 0 || size > end ? -1 : end - size;
-    if n < 0 || at < 0 || at > p { ret none("the list of files is damaged"); }
+    if n < 0 || at < 0 || at > p { ret bad("the list of files is damaged"); }
     let shift = p - at;
     let left = most;
     let list: []Entry;
     lop list.len < n {
-        if p + 46 > end || get(s, p, 4) != 0x02014B50 { ret none("the list of files is damaged"); }
+        if p + 46 > end || get(s, p, 4) != 0x02014B50 { ret bad("the list of files is damaged"); }
         let next = p + 46 + get(s, p + 28, 2) + get(s, p + 30, 2) + get(s, p + 32, 2);
-        if next > end { ret none("the list of files is damaged"); }
+        if next > end { ret bad("the list of files is damaged"); }
         let e = zip_file(s, p, shift);
         list.push(e);
         p = next;
         // Thousands of links can share the same packed bytes.
         left -= e.link.len;
-        if left < 0 { ret none(too_large(most)); }
+        if left < 0 { ret bad(too_large(most)); }
     }
     ret list;
 }
@@ -1047,16 +1035,16 @@ fun to_dos(time: num): int {
 }
 
 // Writes one file to `to`, and what the list at the end says about it to `dir`.
-fun zip_entry(e: Entry, to: []u8, dir: []u8, most: int): bool {
+fun zip_entry(e: Entry, to: []u8, dir: []u8, most: int): !() {
     let name = e.kind == .Dir ? e.name + "/" : e.name;
-    if name.len > Max2 { ret no("`{shown(name)}` is too long for a zip"); }
+    if name.len > Max2 { ret bad("`{shown(name)}` is too long for a zip"); }
     let packed = "";
     let (size, sum, how) = (e.size, e.sum ?? 0, 8);
     if e.kind == .File && e.deflated && e.bad == "" {
         // It comes out of a zip, and goes in again as it is.
         packed = e.from[e.at..e.at + e.packed];
     } el {
-        let text = e.kind == .Link ? e.link : e.kind == .Dir ? "" : e.read(most) ?? ret fls;
+        let text = e.kind == .Link ? e.link : e.kind == .Dir ? "" : try e.read(most);
         size = text.len;
         sum = Hsh.crc32(text);
         packed = deflate(text);
@@ -1109,7 +1097,6 @@ fun zip_entry(e: Entry, to: []u8, dir: []u8, most: int): bool {
     put(dir, big ? Max4 : at, 4);
     dir.append(name);
     dir.append(extra);
-    ret tru;
 }
 fun zip_end(to: []u8, dir: []u8, n: int) {
     let at = to.len;
@@ -1169,8 +1156,8 @@ fun tar_text(s: str, at: int, n: int): str {
     ret s[at..end];
 }
 
-fun read_tar(s: str): ?[]Entry {
-    if !is_tar(s) { ret none("this is neither a zip nor a tar archive"); }
+fun read_tar(s: str): ![]Entry {
+    if !is_tar(s) { ret bad("this is neither a zip nor a tar archive"); }
     let list: []Entry;
     let seen: {str: Entry};
     // What the entry in front says about the next one, or about all.
@@ -1178,7 +1165,7 @@ fun read_tar(s: str): ?[]Entry {
     let always: {str: str};
     let at = 0;
     lop at + 512 <= s.len && !blank(s, at) {
-        if !head_fits(s, at) { ret none("the archive is damaged"); }
+        if !head_fits(s, at) { ret bad("the archive is damaged"); }
         let head = at;
         let kind = s[head + 156];
         let about = kind == 'x' || kind == 'X' || kind == 'g' || kind == 'L' || kind == 'K';
@@ -1194,8 +1181,8 @@ fun read_tar(s: str): ?[]Entry {
         }
         // Links, directories and devices have no contents, whatever they say.
         if kind >= '1' && kind <= '6' { n = 0; }
-        if n < 0 { ret none("the archive is damaged"); }
-        if n > s.len - at { ret none("the archive is cut off"); }
+        if n < 0 { ret bad("the archive is damaged"); }
+        if n > s.len - at { ret bad("the archive is cut off"); }
         let body = at;
         at += n + 511 & ~511;
         if about {
@@ -1206,7 +1193,7 @@ fun read_tar(s: str): ?[]Entry {
                 'g' => { ok = pax(s, body, body + n, always); }
                 _ => { ok = pax(s, body, body + n, more); }
             }
-            if !ok { ret none("the archive is damaged"); }
+            if !ok { ret bad("the archive is damaged"); }
             skp;
         }
         let name = tar_text(s, head, 100);
@@ -1253,8 +1240,8 @@ fun pax(s: str, from: int, end: int, to: {str: str}): bool {
     ret tru;
 }
 
-fun tar_entry(e: Entry, to: []u8, most: int): bool {
-    let text = e.kind == .File ? e.read(most) ?? ret fls : "";
+fun tar_entry(e: Entry, to: []u8, most: int): !() {
+    let text = e.kind == .File ? try e.read(most) : "";
     let name = e.kind == .Dir ? e.name + "/" : e.name;
     let time = int(sane(e.time));
     let more: []u8;
@@ -1276,7 +1263,6 @@ fun tar_entry(e: Entry, to: []u8, most: int): bool {
     tar_head(to, cut > 0 ? name[cut + 1..] : name, name[..cut], e.mode, text.len, time, kind, e.link);
     to.append(text);
     to.resize(to.len + 511 & ~511, 0);
-    ret tru;
 }
 fun pax_line(to: []u8, k: str, v: str) {
     // The length counts itself.

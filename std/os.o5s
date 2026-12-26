@@ -15,12 +15,12 @@ ext fun sys_code(): int;
 ext fun sys_spawn(args: []str): int;
 ext fun sys_wait(h: int, block: bool): int;
 ext fun sys_kill(h: int, hard: bool): bool;
+ext fun o5_why(): str;
 
 pub con args = Io.args;
 pub con env = Io.env;
 pub con exit = Io.exit;
 pub con run = Io.run;
-pub con why = Io.why;
 
 // "linux", "windows", "macos" or "unix", and "x86-64", "arm64", "riscv" or
 // "unknown".
@@ -39,8 +39,9 @@ pub fun home(): ?str => (Io.env("HOME") ?? Io.env("USERPROFILE")).map(fun(p) => 
 // The name of the user, or "".
 pub fun user(): str => Io.env("USER") ?? Io.env("USERNAME") ?? "";
 
-// Sets a variable for this process and those it starts; nul removes it.
-pub fun set_env(name: str, value: ?str): bool => sys_set_env(name, value);
+// Sets a variable for this process and those it starts; nul removes it. No name has a
+// `=` in it, and no value a `\0`.
+pub fun set_env(name: str, value: ?str) { if !sys_set_env(name, value) { panic("the variable `{name}` cannot be set: {o5_why()}"); } }
 // All variables with their values.
 pub fun envs(): {str: str} {
     let to: {str: str};
@@ -110,12 +111,13 @@ pub stu Process {
         ret !slf.over;
     }
     // Asks it to end; `kill` does not ask.
-    stop(): bool => slf.over || sys_kill(slf.h, fls),
-    kill(): bool => slf.over || sys_kill(slf.h, tru)
+    stop(): !() => slf.end(fls),
+    kill(): !() => slf.end(tru),
+    end(hard: bool): !() { if !slf.over && !sys_kill(slf.h, hard) { ret bad(o5_why()); } }
 }
 // Starts a program with its arguments, without a shell: nothing in them has a
-// special meaning. nul when there is no such program.
-pub fun start(args: []str): ?Process {
+// special meaning.
+pub fun start(args: []str): !Process {
     let h = sys_spawn(args);
-    ret h == 0 ? nul : Process { h };
+    ret h == 0 ? bad("`{args.get(0) ?? ""}`: {o5_why()}") : Process { h };
 }

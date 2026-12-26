@@ -8,7 +8,7 @@ let u = "http://localhost:{port}";
 fun raw(port: int, s: str): str {
     let c = Net.dial("localhost", port)!;
     c.limit(5);
-    c.write(s);
+    c.write(s)!;
     let t = c.all();
     c.close();
     ret t.replace("\r", "");
@@ -36,12 +36,12 @@ asr head.headers["content-length"] == "14" && head.body == "";
 let q = Web.get(u + "/inject?v=a%0d%0aevil:1")!;
 asr q.headers["x-q"] == "a  evil:1" && !q.headers.has("evil") && q.cookies[0].starts("a=b;");
 
-asr Web.get("http://localhost:1/") == nul && Web.why().has("localhost");
-asr Web.get("ftp://x/") == nul && Web.get("a b") == nul;
-asr Web.get(u + "/far") == nul && Web.why() == "`ftp://x/` starts with neither http:// nor https://";
+asr Web.get("http://localhost:1/").why().has("localhost");
+asr !Web.get("ftp://x/").ok() && !Web.get("a b").ok();
+asr Web.get(u + "/far").why() == "`ftp://x/` starts with neither http:// nor https://";
 asr Web.get(u + "/host", { "Host": "a.b" })!.body == "a.b" && Web.get(u + "/host")!.body == "localhost:{port}";
-asr Web.send(Web.Request { url: u, headers: { "x": "a\nb" } }) == nul && Web.why().has("`x`");
-asr Web.send(Web.Request { url: u, headers: { "a:b": "c" } }) == nul && Web.why().has("`a:b`");
+asr Web.send(Web.Request { url: u, headers: { "x": "a\nb" } }).why().has("`x`");
+asr Web.send(Web.Request { url: u, headers: { "a:b": "c" } }).why().has("`a:b`");
 
 asr line(port, "GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n").has("400");
 asr line(port, "GET /%zz HTTP/1.1\r\n\r\n").has("400") && line(port, "GET / HTTP/1.1\r\na(b: c\r\n\r\n").has("400");
@@ -52,7 +52,7 @@ asr line(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
 // In pieces, one byte at a time.
 let c = Net.dial("localhost", port)!;
 let slow = "POST /echo HTTP/1.1\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab";
-lop |i| slow.len { c.write(slow[i..i + 1]); }
+lop |i| slow.len { c.write(slow[i..i + 1])!; }
 asr c.all().ends("POST 2 \{\} nul");
 // Many at once, while one of them says nothing.
 let idle = Net.dial("localhost", port)!;

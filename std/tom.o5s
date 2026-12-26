@@ -1,7 +1,7 @@
 // TOML 1.0, as values of any shape or straight from and to structs:
 //
-//   let c: ?Config = Tom.read(text);
-//   Io.out(Tom.text(c!));
+//   let c: Config = Tom.read(text)!;
+//   Io.out(Tom.text(c));
 con Chr = @("std.chr");
 con Tim = @("std.tim");
 con Date = Tim.Date;
@@ -36,25 +36,19 @@ pub stu When {
 
 // ---- Reading ----
 
-asy sta reason = "";
-// What was wrong with the last text that gave nul.
-pub fun why(): str => reason;
-
-// Any TOML, or nul. The whole of it is a table.
-pub fun parse(text: str): ?Toml => mem {
+// Any TOML. The whole of it is a table.
+pub fun parse(text: str): !Toml => mem {
     let r = Scan { s: text };
-    Toml.Map(r.all() ?? ret nul)
+    Toml.Map(r.all() ?? ret bad(r.bad))
 };
 // TOML as a type: structs by the names of their fields, lists, maps, plain
 // enums by the text of their variants, optionals, `Tim.Date` and `When`. A field
 // that is not there keeps its default, and what has no field is left out.
-pub fun read[T](text: str): ?T => mem { from(parse(text) ?? ret nul) };
-pub fun from[T](t: Toml): ?T {
+pub fun read[T](text: str): !T => mem { from(try parse(text)) };
+pub fun from[T](t: Toml): !T {
     let r = Reader { };
     let x: T = get(r, t);
-    if r.bad == "" { ret x; }
-    reason = r.bad;
-    ret nul;
+    ret r.bad == "" ? x : bad(r.bad);
 }
 
 // A table while it is read: `[a.b]` may come long after `[a]`.
@@ -77,8 +71,9 @@ stu Scan {
     at: int,
     // How many tables and lists are around this place.
     deep: int,
+    bad: str,
 
-    fail(what: str) { reason = "{Chr.place(slf.s, slf.at)}: {what}"; }
+    fail(what: str) { slf.bad = "{Chr.place(slf.s, slf.at)}: {what}"; }
     // The same about a place further up.
     fail_at(at: int, what: str) { slf.at = at; slf.fail(what); }
     byte(i: int): int => i < slf.s.len ? slf.s[i] : 0,
@@ -479,7 +474,16 @@ pub fun get[T](r: Reader, t: Toml): T => T.get_toml(r, t);
 fun some[T](r: Reader, t: Toml): ?T { let x: T = get(r, t); ret x; }
 
 fun Toml.get_toml(r: Reader, t: Toml): Toml => t;
-fun int.get_toml(r: Reader, t: Toml): int { ret t.int() ?? { r.fail("a whole number", t); 0 }; }
+fun int.get_toml(r: Reader, t: Toml): slf => whole(r, t);
+// TOML has no whole numbers above those of an `int`; they are written as a text.
+fun u64.get_toml(r: Reader, t: Toml): u64 {
+    if |s| t.str() { if |v| u64.from(s) { ret v; } }
+    ret whole(r, t);
+}
+fun whole[T](r: Reader, t: Toml): T {
+    let v = t.int() ?? { r.fail("a whole number", t); ret 0; };
+    ret T.fit(v) ?? { r.fail("a whole number from {T.min} to {T.max}", t); ret 0; };
+}
 fun num.get_toml(r: Reader, t: Toml): num { ret t.num() ?? { r.fail("a number", t); 0.0 }; }
 fun bool.get_toml(r: Reader, t: Toml): bool { ret t.bool() ?? { r.fail("true or false", t); fls }; }
 fun str.get_toml(r: Reader, t: Toml): str { ret t.str() ?? { r.fail("a text", t); "" }; }
@@ -591,6 +595,7 @@ pub fun text(x): str => mem {
 // A type can say itself how it is written: `fun Name.to_toml(): Toml`.
 fun Toml.to_toml(): Toml => slf;
 fun int.to_toml(): Toml => .Int(slf);
+fun u64.to_toml(): Toml => slf > int.max ? .Str("{slf}") : .Int(int.wrap(slf));
 fun num.to_toml(): Toml => .Num(slf);
 fun bool.to_toml(): Toml => .Bool(slf);
 fun str.to_toml(): Toml => .Str(slf);

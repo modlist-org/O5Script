@@ -18,7 +18,7 @@ fun certs(): ?str {
     if !Net.can_encrypt() || !Os.sh("openssl version 2>&1").ok() { Io.err("    skipped: there is no OpenSSL"); ret nul; }
     // A proxy knows nothing of this machine.
     lop |n| ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { Os.set_env(n, ""); }
-    let dir = Fs.temp_dir("o5s-certs") ?? panic(Fs.why());
+    let dir = Fs.temp_dir("o5s-certs")!;
     lop |(n, names)| [("a", "DNS:localhost,IP:127.0.0.1"), ("b", "DNS:other.example")] {
         let r = Os.sh("cd {dir} && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=o5s -addext subjectAltName={names} -keyout {n}.key -out {n}.pem 2>&1");
         if !r.ok() { panic(r.out); }
@@ -32,7 +32,7 @@ fun echo(s: Net.Server, cert: Net.Cert): ! {
     lop {
         let c = s.accept() ?? { Tim.sleep(0.01); skp; };
         asy {
-            if c.encrypt_as(cert, 5) { c.limit(5); lop { c.write("re: {c.line(9000000) ?? out}\n"); } }
+            if c.encrypt_as(cert, 5).ok() { c.limit(5); lop { c.write("re: {c.line(9000000) ?? out}\n") ?? out; } }
             c.close();
         };
     }
@@ -42,58 +42,58 @@ fun echo(s: Net.Server, cert: Net.Cert): ! {
 fun between(s: Net.Server, port: int, most: int, heard: Tsk.Cell[[]str]) {
     let a = s.accept()!;
     let b = Net.dial("localhost", port)!;
-    let t = asy { lop { let x = a.read() ?? out; heard.with(fun(all) { all.push(x); }); b.write(x); } };
+    let t = asy { lop { let x = a.read() ?? out; heard.with(fun(all) { all.push(x); }); b.write(x) ?? out; } };
     let left = most;
-    lop left > 0 { let x = b.read() ?? out; heard.with(fun(all) { all.push(x); }); a.write(x[..left.min(x.len)]); left -= x.len; }
+    lop left > 0 { let x = b.read() ?? out; heard.with(fun(all) { all.push(x); }); a.write(x[..left.min(x.len)]) ?? out; left -= x.len; }
     a.close();
     b.close();
     wat t;
 }
 tst "encrypted connections" {
     let dir = certs() ?? ret;
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     let (a, b) = (dir + "/a.pem", dir + "/b.pem");
-    let cert = Net.cert(a, dir + "/a.key") ?? panic(Net.why());
+    let cert = Net.cert(a, dir + "/a.key")!;
     let s = Net.listen("localhost", 0)!;
     let t = asy echo(s, cert);
 
-    let c = Net.tls("localhost", s.port, 5, a) ?? panic(Net.why());
-    asr c.write("hello\n") && c.line() == "re: hello" && c.peer() != "";
+    let c = Net.tls("localhost", s.port, 5, a)!;
+    asr c.write("hello\n").ok() && c.line() == "re: hello" && c.peer() != "";
     let big = "0123456789".times(300000);
-    asr c.write(big + "\n") && c.line(9000000) == "re: " + big && Net.ready([c], 0).len == 0;
+    asr c.write(big + "\n").ok() && c.line(9000000) == "re: " + big && Net.ready([c], 0).len == 0;
     // Each text of each task arrives in one piece.
-    wat list_of(8).map(fun(i) => asy { lop 50 { c.write(str(i).times(3000) + "\n"); } });
+    wat list_of(8).map(fun(i) => asy { lop 50 { c.write(str(i).times(3000) + "\n")!; } });
     let seen: {str: int};
     lop 400 { let l = c.line()!; seen[l] = (seen.get(l) ?? 0) + 1; }
     lop |i| 8 { asr seen["re: " + str(i).times(3000)] == 50; }
     let old = c;
     old.close();
-    asr !c.write("x") && Net.why() == "the connection is closed";
+    asr c.write("x").why() == "the connection is closed";
 
     // Whoever cannot prove to be the host is not talked to.
-    asr Net.tls("localhost", s.port, 5) == nul && Net.why().has("not to be trusted");
-    asr Net.tls("localhost", s.port, 5, b) == nul && Net.why().has("not to be trusted");
-    asr Net.tls("localhost", s.port, 5, dir + "/none") == nul && Net.why().has("no certificates");
+    asr Net.tls("localhost", s.port, 5).why().has("not to be trusted");
+    asr Net.tls("localhost", s.port, 5, b).why().has("not to be trusted");
+    asr Net.tls("localhost", s.port, 5, dir + "/none").why().has("no certificates");
     let d = Net.dial("localhost", s.port)!;
-    asr !d.encrypt("other.example", 5, a) && Net.why().has("not to be trusted") && !d.open && !d.write("x");
-    asr Net.cert(a, dir + "/b.key") == nul && Net.cert(a) == nul && Net.cert(dir + "/none") == nul;
+    asr d.encrypt("other.example", 5, a).why().has("not to be trusted") && !d.open && !d.write("x").ok();
+    asr !Net.cert(a, dir + "/b.key").ok() && !Net.cert(a).ok() && !Net.cert(dir + "/none").ok();
     let i = Net.dial("localhost", s.port)!;
-    asr i.encrypt("127.0.0.1", 5, a) && i.write("x\n") && i.line() == "re: x";
+    asr i.encrypt("127.0.0.1", 5, a).ok() && i.write("x\n").ok() && i.line() == "re: x";
     i.close();
     // One who only sends nonsense.
     let e = Net.dial("localhost", s.port)!;
     e.limit(5);
-    e.write("GET / HTTP/1.1\r\n\r\n");
+    e.write("GET / HTTP/1.1\r\n\r\n")!;
     asr !e.all().has("re:");
 
     // Nobody between them can read along, and a cut is no end.
     let m = Net.listen("localhost", 0)!;
     let heard = Tsk.cell([""]);
     let u = asy between(m, s.port, 60000, heard);
-    let f = Net.tls("localhost", m.port, 5, a) ?? panic(Net.why());
+    let f = Net.tls("localhost", m.port, 5, a)!;
     f.limit(5);
-    asr f.write("a secret\n") && f.line() == "re: a secret";
-    f.write(big + "\n");
+    asr f.write("a secret\n").ok() && f.line() == "re: a secret";
+    f.write(big + "\n") ?? {};
     f.line(9000000);
     asr f.bad == "the connection was cut off";
     f.close();
@@ -106,22 +106,22 @@ tst "encrypted connections" {
 }
 tst "https" {
     let dir = certs() ?? ret;
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     let a = dir + "/a.pem";
-    asr Web.listen("localhost", 0, a, dir + "/b.key") == nul && Web.why() != "";
-    let s = Web.listen("localhost", 0, a, dir + "/a.key") ?? panic(Web.why());
+    asr Web.listen("localhost", 0, a, dir + "/b.key").why() != "";
+    let s = Web.listen("localhost", 0, a, dir + "/a.key")!;
     let t = asy s.run(fun(r) => r.path() == "/go" ? Web.go("/there") : Web.text("{r.path()} {r.body}"));
     let u = "https://localhost:{s.port}";
-    asr Web.get(u) == nul && Web.why().has("not to be trusted");
+    asr Web.get(u).why().has("not to be trusted");
     asr Web.send(Web.Request { url: u + "/go", trust: a })!.body == "/there ";
     let big = "x".times(3000000);
     asr Web.send(Web.Request { method: "POST", url: u, body: big, trust: a })!.body == "/ " + big;
     let all = wat list_of(50).map(fun(i) => asy Web.send(Web.Request { url: "{u}/{i}", trust: a }));
-    asr all.all(fun(r) => r != nul && r!.ok());
+    asr all.all(fun(r) => r!.ok());
     // Without encryption there is no answer.
-    asr Web.get("http://localhost:{s.port}/", seconds: 5) == nul;
+    asr !Web.get("http://localhost:{s.port}/", seconds: 5).ok();
     let w = Web.socket("wss://localhost:{s.port}/", {}, 5, a);
-    asr w == nul && Web.why() == "the server has no web socket there: 200 OK";
+    asr w.why() == "the server has no web socket there: 200 OK";
     t.stop();
     s.close();
 }
@@ -131,12 +131,12 @@ fun socket_server(r: Web.Request): Web.Reply => jmp r.path() {
     "/echo" | "/quiet" => Web.upgrade(r, fun(s) {
         s.most = 3000000;
         if r.path() == "/quiet" { s.quiet = 0.2; }
-        lop { mem { let m = s.next() ?? out; s.send(m, s.binary); } }
+        lop { mem { let m = s.next() ?? out; s.send(m, s.binary) ?? out; } }
         Ends.set("{s.code} {s.reason}");
     }),
-    "/kick" => Web.upgrade(r, fun(s) { let t = asy s.close(4001, "enough"); lop |m| s { s.send(m); } wat t; }),
-    "/broken" => Web.upgrade(r, fun(s) { s.send("{s.next()!.int()!}"); }),
-    "/any" => Web.upgrade(r, fun(s) { s.send("hi"); }, ["*"]).with("Sec-WebSocket-Protocol", "chat"),
+    "/kick" => Web.upgrade(r, fun(s) { let t = asy s.close(4001, "enough"); lop |m| s { s.send(m)!; } wat t; }),
+    "/broken" => Web.upgrade(r, fun(s) { s.send("{s.next()!.int()!}")!; }),
+    "/any" => Web.upgrade(r, fun(s) { s.send("hi")!; }, ["*"]).with("Sec-WebSocket-Protocol", "chat"),
     _ => Web.fail(404),
 };
 // What the server answers to some bytes, as hex.
@@ -144,7 +144,7 @@ con Ask = " HTTP/1.1\r\nHost: x\r\nUpgrade: WebSocket\r\nConnection: keep-alive,
 fun raw(port: int, hex: str, path: str = "/echo"): str {
     let c = Net.dial("localhost", port)!;
     c.limit(5);
-    c.write("GET " + path + Ask + Enc.unhex(hex.replace(" ", ""))!);
+    c.write("GET " + path + Ask + Enc.unhex(hex.replace(" ", ""))!)!;
     let (head, rest) = c.all().split_once("\r\n\r\n")!;
     c.close();
     // The example of RFC 6455.
@@ -161,54 +161,54 @@ tst "an answer that is packed" {
     let a = Web.get(at)!;
     asr a.body == "word ".times(10000) && !a.headers.has("content-encoding");
     asr Web.get(at, { "Accept-Encoding": "br" })!.body == "plain" && Web.get(at, { "Range": "bytes=0-" })!.body == "plain";
-    asr Web.get("{at}/broken") == nul && Web.why() == "the answer is damaged: this is no gzip data";
-    asr Web.send(Web.Request { url: at, most: 5000 }) == nul;
+    asr Web.get("{at}/broken").why() == "the answer is damaged: this is no gzip data";
+    asr !Web.send(Web.Request { url: at, most: 5000 }).ok();
     t.stop();
     s.close();
 }
 tst "web sockets" {
-    let s = Web.listen("localhost", 0) ?? panic(Web.why());
+    let s = Web.listen("localhost", 0)!;
     let t = asy s.run(socket_server);
     let (p, u) = (s.port, "ws://localhost:{s.port}");
-    let c = Web.socket(u + "/echo", { "Origin": "http://localhost:{p}" }) ?? panic(Web.why());
+    let c = Web.socket(u + "/echo", { "Origin": "http://localhost:{p}" })!;
     lop |n| [0, 1, 125, 126, 65535, 65536, 1000000] {
         let x = "x".times(n % 2) + "é".times(n ~/ 2);
-        asr c.send(x) && c.next() == x && !c.binary;
+        asr c.send(x).ok() && c.next() == x && !c.binary;
         x = Rng.secret(n);
-        asr c.send(x, tru) && c.next() == x && c.binary;
+        asr c.send(x, tru).ok() && c.next() == x && c.binary;
     }
-    asr !c.send("\xff") && Web.why().has("UTF-8");
+    asr c.send("\xff").why().has("UTF-8");
     // Several tasks send, and one receives.
-    let work = list_of(4).map(fun(i) => asy { lop |k| 100 { c.send("{i} {k}"); } });
+    let work = list_of(4).map(fun(i) => asy { lop |k| 100 { c.send("{i} {k}")!; } });
     let next = [0, 0, 0, 0];
     lop 400 { let l = c.next()!.split(" "); let i = l[0].int()!; asr l[1] == str(next[i]); next[i] += 1; }
     wat work;
     c.close(3000, "done");
-    asr c.next() == nul && !c.send("x") && c.code == 3000;
+    asr c.next() == nul && !c.send("x").ok() && c.code == 3000;
     lop 500 { if Ends.get() != "" { out; } Tim.sleep(0.01); }
     asr Ends.get() == "3000 done";
     // It answers when it is asked whether it is still there.
     let q = Web.socket(u + "/quiet")!;
     let still = asy q.next();
     Tim.sleep(0.5);
-    asr q.send("still") && (wat still) == "still";
+    asr q.send("still").ok() && (wat still) == "still";
     q.close();
 
     let k = Web.socket(u + "/kick")!;
     asr k.next() == nul && k.code == 4001 && k.reason == "enough";
     let b = Web.socket(u + "/broken")!;
-    asr b.send("no number") && b.next() == nul && b.code == 1011;
+    asr b.send("no number").ok() && b.next() == nul && b.code == 1011;
     let e = Web.socket(u + "/echo")!;
-    e.send("x".times(3000001));
+    e.send("x".times(3000001)) ?? {};
     asr e.next() == nul && e.code == 1009;
 
     // Pages of others may not call, unless they are allowed to.
-    asr Web.socket(u + "/echo", { "Origin": "http://evil.example" }) == nul && Web.why().has("403");
+    asr Web.socket(u + "/echo", { "Origin": "http://evil.example" }).why().has("403");
     let o = Web.socket(u + "/any", { "Origin": "http://evil.example", "Sec-WebSocket-Protocol": "soup, chat" })!;
     asr o.next() == "hi" && o.next() == nul && o.code == 1000;
-    asr Web.socket(u + "/any") == nul && Web.why().has("nobody has asked for");
-    asr Web.socket(u + "/none") == nul && Web.why().has("404") && Web.get("http://localhost:{p}/echo")!.status == 426;
-    asr Web.socket("http://localhost:{p}/echo") == nul && Web.why().ends("starts with neither ws:// nor wss://");
+    asr Web.socket(u + "/any").why().has("nobody has asked for");
+    asr Web.socket(u + "/none").why().has("404") && Web.get("http://localhost:{p}/echo")!.status == 426;
+    asr Web.socket("http://localhost:{p}/echo").why().ends("starts with neither ws:// nor wss://");
 
     // A text in parts with a ping between them, then the end.
     asr raw(p, "0181 00000000 61  8981 00000000 70  8081 00000000 62  8882 00000000 03e8") == "8a0170" + "81026162" + "880203e8";

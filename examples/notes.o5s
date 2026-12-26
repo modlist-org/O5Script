@@ -25,9 +25,9 @@ stu Book { next: int = 1, notes: []Note }
 // What a visitor may send. What is missing stays as it is.
 stu Change { text: ?str, done: ?bool }
 
-fun load(path: str): ?Book {
+fun load(path: str): !Book {
     if !Fs.exists(path) { ret Book { }; }
-    ret Jsn.read(Fs.read(path) ?? ret nul);
+    ret Jsn.read(try Fs.read(path)) ?? |why| bad("`{path}`: {why}");
 }
 
 // The application: the notes, which all visitors share, and their file.
@@ -56,7 +56,7 @@ stu App {
         };
     }
     add(body: str): Web.Reply {
-        let c: Change = Jsn.read(body) ?? ret problem(Jsn.why());
+        let c: Change = Jsn.read(body) ?? |why| ret problem(why);
         let text = (c.text ?? "").trim();
         if text == "" || text.len > Longest { ret problem("`text` has 1 to {Longest} bytes"); }
         let note = Note { text: text, done: c.done ?? fls, time: Tim.local(Tim.now()).text("%Y-%m-%d %H:%M") };
@@ -68,7 +68,7 @@ stu App {
         }, 201);
     }
     change(id: int, body: str): Web.Reply {
-        let c: Change = Jsn.read(body) ?? ret problem(Jsn.why());
+        let c: Change = Jsn.read(body) ?? |why| ret problem(why);
         let text = c.text.map(fun(t) => t.trim());
         if text != nul && (text! == "" || text!.len > Longest) { ret problem("`text` has 1 to {Longest} bytes"); }
         ret slf.save(fun(b) {
@@ -91,11 +91,11 @@ stu App {
             let new = |old|;
             let note = f(new) ?? ret old;
             // What could not be written did not happen.
-            if !Fs.replace(path, Jsn.pretty(new)) {
-                Io.err("{path}: {Fs.why()}");
+            Fs.replace(path, Jsn.pretty(new)) ?? |why| {
+                Io.err(why);
                 reply.set(problem("the notes could not be saved", 500));
                 ret old;
-            }
+            };
             reply.set(Web.json(note, status));
             ret new;
         });
@@ -162,15 +162,13 @@ show();
 </script>
 `;
 
+fun fail(why: str): ! { Io.err(why); Io.exit(1) }
 stu Flags { port: int = 8080, file: str = "notes.json" }
 let f = Arg.read(Flags { }, "Notes in the browser.", { "file": "where the notes are kept" });
-let book = load(f.file) ?? {
-    // Starting empty would write over what is there.
-    Io.err("{f.file}: {Fs.exists(f.file) && Fs.read(f.file) != nul ? Jsn.why() : Fs.why()}");
-    Io.exit(1);
-};
+// Starting empty would write over what is there.
+let book = load(f.file) ?? |why| fail(why);
 let app = App { Tsk.cell(book), f.file };
-let server = Web.listen("localhost", f.port) ?? { Io.err("port {f.port}: {Web.why()}"); Io.exit(1); };
+let server = Web.listen("localhost", f.port) ?? |why| fail(why);
 Io.out("{book.notes.len} notes in {f.file}, at http://localhost:{server.port}");
 server.run(fun(r) => app.answer(r));
 
@@ -179,7 +177,7 @@ fun fresh(dir: str): App => App { Tsk.cell(Book { }), dir + "/notes.json" };
 fun ask(a: App, method: str, url: str, body: str = ""): Web.Reply => a.answer(Web.Request { method: method, url: url, body: body });
 tst "a note is added, changed and removed" {
     let dir = Fs.temp_dir()!;
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     let a = fresh(dir);
     asr ask(a, "POST", "/api/notes", `{"text": " tea "}`).status == 201;
     asr ask(a, "PUT", "/api/notes/1", `{"done": true}`).ok();
@@ -192,7 +190,7 @@ tst "a note is added, changed and removed" {
 }
 tst "mistakes of visitors" {
     let dir = Fs.temp_dir()!;
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     let a = fresh(dir);
     asr ask(a, "POST", "/api/notes", `{`).status == 400;
     asr ask(a, "POST", "/api/notes", `{"text": "  "}`).status == 400;

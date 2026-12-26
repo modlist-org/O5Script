@@ -1,0 +1,55 @@
+// `?int`, `?bool`, `?f32` and all others of plain values, for the C generator: a struct of
+// whether there is one and which. That is passed in registers, and stays where a list or
+// another struct has it, so a function that may give nothing costs what it does with a
+// number that means nothing. As an object each value would need memory of its own.
+// The same for `!T`, as why there is none, or nul, and the value; but only where no list,
+// struct or global has one, since those need to know where the references in them are.
+con Hir = @("hir.o5s");
+con HE = Hir.HE;
+con HK = Hir.HK;
+
+// Types that are the same are one object, so this is all of them at once. The nodes of
+// functions follow when `facts` looks at them, which it does anyway.
+pub fun run(p: Hir.Program) {
+    lop |o| p.opts {
+        // Many words are better off in one place.
+        if o.to.fields.len == 1 || Hir.val_words(o.to.fields[1].ty) < 8 { o.t.k = Hir.TyKind.Stu(o.to); }
+    }
+    lop |h| p.init { all(h); }
+}
+fun all(h: HE) { node(h, Hir.Void); lop |k| Hir.kids(h) { all(k); } }
+// The struct that a type is by now, if it was a `?T`, or a `!T`.
+pub fun opt(t: Hir.Type): ?Hir.StuT => jmp t.k { .Stu(s) => s.opt ? s : nul, _ => nul };
+pub fun res(t: Hir.Type): ?Hir.StuT => jmp t.k { .Stu(s) => s.res ? s : nul, _ => nul };
+
+fun fails(t: Hir.Type): bool => jmp t.k { .Stu(s) => s.res, .Enm(d) => d.res, _ => fls };
+
+// `gives`: what the function around it does.
+pub fun node(h: HE, gives: Hir.Type) {
+    let bit = fun(k: HK) => HE { Hir.Bool, h.pos, k };
+    jmp h.k {
+        .Nul => { if opt(h.ty) != nul { h.k = Hir.blank(h.ty, h.pos).k; } }
+        .Some(e) => { if opt(h.ty) != nul { h.k = HK.New([bit(HK.Bool(tru)), e]); } }
+        .IsNul(e) => { if opt(e.ty) != nul { h.k = HK.Not(bit(HK.Field(e, 0))); } }
+        .NewVariant(v, vals) => {
+            let s = res(h.ty) ?? ret;
+            let none = HE { Hir.Str, h.pos, HK.Nul };
+            let to = [v == 1 ? vals[0] : none];
+            // There may be something to work out for a value that is none.
+            if s.fields.len > 1 { to.push(v == 0 ? vals[0] : Hir.blank(s.fields[1].ty, h.pos)); }
+            lf v == 0 && vals.len > 0 { h.k = HK.Seq([vals[0]], HE { h.ty, h.pos, HK.New(to) }); ret; }
+            h.k = HK.New(to);
+        }
+        .Tag(e) => { if res(e.ty) != nul { h.k = HK.ToInt(bit(HK.Not(bit(HK.IsNul(HE { Hir.Str, h.pos, HK.Field(e, 0) }))))); } }
+        .Payload(e, v, f) => { if res(e.ty) != nul { h.k = HK.Field(e, 1 - v); } }
+        // From before it was known that others give something.
+        .Ret(e) => {
+            if e == nul || e!.ty == gives { ret; }
+            if e!.ty == Hir.Nul && opt(gives) != nul { h.k = HK.Ret(HE { gives, h.pos, HK.Seq([HE { Hir.Void, h.pos, HK.Seq([e!], nul) }], Hir.blank(gives, h.pos)) }); }
+            lf fails(e!.ty) && fails(gives) { h.k = HK.Ret(HE { gives, h.pos, HK.NewVariant(1, [HE { Hir.Str, h.pos, HK.Payload(e!, 1, 0) }]) }); }
+        }
+        // The generator writes the check.
+        .Unwrap(e, check) => { if !check && opt(e.ty) != nul { h.k = HK.Field(e, 1); } }
+        _ => {}
+    }
+}

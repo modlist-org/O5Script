@@ -32,7 +32,7 @@ Everything that a program works out is the same, down to the text of a failure.
 | | |
 | :--- | :--- |
 | Tasks | There are no threads. A program with `asy`, or with something that uses it such as the server of `std.web`, is refused while building |
-| Processes, sockets, raw keys | Fail like anything else, with `Function not implemented` as `Io.why()` |
+| Processes, sockets, raw keys | Fail like anything else, with the reason `Function not implemented` |
 | Files | Only those in directories that the host hands over (`preopens`) |
 | Memory | At most 2 GB. The program asks for that at its start and takes less if there is less; what it does not use costs nothing |
 | Calls | May go some thousands deep, 6000 to 11000 for small functions, before the program ends with `stack overflow`. An executable has far more room |

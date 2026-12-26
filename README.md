@@ -61,7 +61,7 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
   no data races.
 - **A large standard library.** Files, a web server with https and web sockets,
   JSON, SQLite, screens in the terminal, regular expressions, big numbers and more,
-  in 35 modules. Only what a program uses gets into it.
+  in 36 modules. Only what a program uses gets into it.
 - **Everything in one file.** `o5s` also formats, tests, measures, shows where the
   time goes, brings in packages and helps editors while you type.
 - **Fits into other programs.** A C library and a .NET package compile scripts at
@@ -71,7 +71,7 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 [Language guide](docs/language-guide.md) ·
 [Standard library](docs/standard-library.md) · [Command line](docs/cli.md) ·
 [Packages](docs/packages.md) · [Editors](docs/editors.md) ·
-[Embedding](docs/embedding.md) · [Examples](docs/examples.md) ·
+[Embedding](docs/embedding.md) · [Chips](docs/chips.md) · [Examples](docs/examples.md) ·
 [Programs to try](examples/README.md) ·
 [Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
 

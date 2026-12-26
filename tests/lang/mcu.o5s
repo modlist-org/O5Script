@@ -1,0 +1,58 @@
+// `std.mcu` as it is on a PC; tests/chip.o5s does the same on chips.
+con Io = @("std.io");
+con Mcu = @("std.mcu");
+
+con Out = Mcu.Reg { 0x4001_0C0C };
+con Small = Mcu.Reg8 { 0x4001_0C10 };
+con Middle = Mcu.Reg16 { 0x4001_0C14 };
+con Mode = Out.field(4, 3);
+
+tst "registers" {
+    Out.put(0xF0);
+    Out.set(0x0F);
+    Out.clear(0x11);
+    Out.flip(0x8000_0000);
+    asr Out.get() == 0x8000_00EE && Out.has(0xE) && !Out.has(0x1);
+    Out.put(-1);
+    asr Out.get() == u32.max && Out.next(4).get() == 0;
+    Out.wait(0xFF);
+    Mode.put(0b1010);
+    asr Mode.get() == 0b010 && Out.get() == 0xFFFF_FFAF;
+    Small.put(0x1FF);
+    Small.clear(0x0F);
+    asr Small.get() == 0xF0 && Small.has(0x30);
+    Middle.put(0x1_2345);
+    Middle.set(0x8000);
+    asr Middle.get() == 0xA345;
+}
+sta hits = 0;
+tst "handlers" {
+    let ring = Mcu.Ring[u16].of(4);
+    Mcu.on(5, fun() { hits += 1; ring.push(hits * 100); });
+    Mcu.fire(5);
+    Mcu.fire(6);
+    // Those that come meanwhile wait until the end.
+    Mcu.alone(fun() { Mcu.fire(5); Mcu.alone(fun() { Mcu.fire(5); }); asr hits == 1; });
+    asr hits == 3 && ring.len() == 3 && ring.pop() == 100 && ring.pop() == 200;
+    Mcu.on(5, fun() { hits = 0; });
+    Mcu.fire(5);
+    asr hits == 0;
+    Mcu.off(5);
+    hits = 9;
+    Mcu.fire(5);
+    asr hits == 9;
+}
+tst "a ring" {
+    let r = Mcu.Ring[i8].of(2);
+    // Also when the counts start again at 0.
+    r.put = u32.max;
+    r.got = u32.max;
+    asr r.push(-5) && r.push(7) && !r.push(1);
+    asr r.len() == 2 && r.pop() == -5 && r.push(3) && r.pop() == 7 && r.pop() == 3 && r.len() == 0;
+}
+tst "time" {
+    let from = Mcu.ms();
+    Mcu.wait(3);
+    asr Mcu.ms() - from >= 2 && Mcu.us() >= from * 1000;
+}
+tst "what this is" { asr @chip == "" && @os != "" && @cpu != ""; }

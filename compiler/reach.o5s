@@ -20,6 +20,8 @@ stu Body {
     muts: []Change,
     calls: []Fn,
     refs: []Fn,
+    // Those of them that C code gets, by their address.
+    outs: []Fn,
     // Calls of functions that are values, by what they take.
     kinds: []str,
     // What comes in from other tasks.
@@ -27,11 +29,11 @@ stu Body {
 }
 
 fun kind_of(ps: []Type): str => ps.map(fun(t) => str(t.id)).join(",");
-fun kind(f: Fn): str => kind_of(f.ps[1..].map(fun(p) => p.ty));
+fun kind(f: Fn): str => f.ps.len == 0 ? "" : kind_of(f.ps[1..].map(fun(p) => p.ty));
 
 // Nobody can change such a value but by putting another one in its place.
 fun plain(t: Type, deep: int): bool => jmp t.k {
-    .List | .Array | .Map | .Fun => fls,
+    .List | .Array | .Map | .Fun | .Itf => fls,
     .Opt(e) => plain(e, deep),
     .Stu(d) => !d.mut && deep < 8 && d.fields.all(fun(f) => plain(f.ty, deep + 1)),
     .Enm(d) => deep < 8 && d.vars.all(fun(v) => v.fields.all(fun(f) => plain(f.ty, deep + 1))),
@@ -130,12 +132,13 @@ stu Scan {
                 if f.ext_ && f.n.starts("tsk_") { slf.b.types.push(h.ty); }
                 lop |a, i| args { if i < f.ps.len { slf.flow(a, f.ps[i]); } el { slf.go(a); } }
             }
-            .CallRef(f, args) => {
-                jmp f.ty.k { .Fun(ps) => slf.b.kinds.push(kind_of(ps)), _ => {} }
+            .CallRef(f, args, at) => {
+                jmp Hir.code_type(f.ty, at).k { .Fun(ps) => slf.b.kinds.push(kind_of(ps)), _ => {} }
                 slf.go(f);
                 slf.list(args);
             }
-            .FunRef(f) => slf.b.refs.push(f),
+            // The first word of a function that is a value is seen as a number.
+            .FunRef(f) => { slf.b.refs.push(f); if h.ty != Hir.Int { slf.b.outs.push(f); } }
             .New(vals) => {
                 if caps(h.ty).len == 0 { slf.list(vals); ret; }
                 lop |v, i| vals { slf.flow(v, slf.taken_at(h.ty, i)); }
@@ -146,7 +149,7 @@ stu Scan {
 }
 con Anywhere = Var { id: -1, n: "", ty: Hir.Void };
 
-stu Reach {
+pub stu Reach {
     p: Hir.Program,
     bodies: {int: Body},
     // The function that a global holds for good.
@@ -181,7 +184,9 @@ stu Reach {
         Lex.note(src, pos & 0xFFFFFFFF, "a task has its own copy of `{v.n}`, so this change would be lost; give the result back, send it through a channel, or {how}", fls);
     }
 
-    run() {
+    // Finds out what changes, and gives the functions that are used as values. With
+    // `out`, a function that is not in O5Script may do anything to what it gets.
+    scan(out_: bool): {int: bool} {
         let all: []Body;
         lop |f| slf.p.fns { if |b| f.body { slf.bodies[f.id] = slf.body([b]); all.push(slf.bodies[f.id]); } }
         all.push(slf.body([slf.p.main.body!]));
@@ -207,6 +212,7 @@ stu Reach {
             lop |c| b.muts { slf.changed[c.v.id] = tru; slf.loose[c.v.id] = tru; }
         }
         slf.loose[Anywhere.id] = tru;
+        if out_ { lop |f| slf.p.fns { if f.body == nul { lop |v| f.ps { slf.loose[v.id] = tru; } } } }
         let more = tru;
         lop more {
             more = fls;
@@ -218,8 +224,14 @@ stu Reach {
                 }
             }
         }
+        ret used;
+    }
+    run() {
+        let used = slf.scan(fls);
         lop |g| slf.p.goes { if used.has(g.f.id) { slf.task(g); } }
     }
+    // Whether `v` always stands for the same object, and nobody ever changes that.
+    still(v: Var): bool => !slf.set.has(v.id) && !slf.loose.has(v.id) && !slf.changed.has(v.id),
     // The functions that run for certain, or at least are called by name.
     straight(f: Fn): {int: bool} {
         let seen = {f.id: tru};
@@ -292,6 +304,7 @@ fun enter(t: Type, types: {int: bool}, to: {str: bool}) {
     types[t.id] = tru;
     jmp t.k {
         .Fun(ps) => { to[kind_of(ps)] = tru; }
+        .Itf(d) => { lop |f| d.funs { enter(f, types, to); } }
         .List(e) => enter(e, types, to),
         .Array(n, e) => enter(e, types, to),
         .Opt(e) => enter(e, types, to),
@@ -302,6 +315,87 @@ fun enter(t: Type, types: {int: bool}, to: {str: bool}) {
     }
 }
 
+// The globals that change after the start and that interrupt handlers of a chip can
+// get to: the C compiler must not take it that they stay as they are meanwhile.
+pub fun shared(p: Hir.Program): {int: bool} {
+    let r = Reach { p: p };
+    let bodies: {int: Body};
+    let all: []Body;
+    lop |f| p.fns { if |b| f.body { bodies[f.id] = r.body([b]); all.push(bodies[f.id]); } }
+    all.push(r.body([p.main.body!]));
+    lop |h| p.init { all.push(r.body([jmp h.k { .Set(v, e) => e, _ => h }])); }
+    let by_kind: {str: []Fn};
+    let set: {int: bool};
+    lop |b| all {
+        lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); }
+        lop |c| b.sets { set[c.v.id] = tru; }
+    }
+    let to: {int: bool};
+    let seen: {int: bool};
+    let list: []Fn;
+    let add = fun(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
+    // What mcu.c calls.
+    lop |f| p.fns { if p.srcs[Hir.file_of(f.pos)].path == "std.mcu" && ["handle", "write"].has(f.n) { add(f); } }
+    lop list.len > 0 {
+        let b = bodies[list.pop().id];
+        lop |f| b.calls { add(f); }
+        lop |k| b.kinds { lop |f| by_kind.get(k) ?? [] { add(f); } }
+        lop |v| b.uses { if set.has(v.id) { to[v.id] = tru; } }
+        lop |c| b.sets { if c.v.k == Hir.VarKind.Global { to[c.v.id] = tru; } }
+    }
+    ret to;
+}
+
+// Whether something in `h` itself takes memory.
+fun takes(h: HE): bool => jmp h.k {
+    // A struct that is a value has its place already.
+    .New(vals) => Hir.val_words(h.ty) == 0 || vals.any(takes),
+    .Fmt | .Empty | .NewVariant | .List | .Array | .Map | .Fill | .Slice => tru,
+    .Some(e) => !Hir.is_ref(e.ty) || takes(e),
+    .Bin(op, l, r) => h.ty == Hir.Str || takes(l) || takes(r),
+    .Op(op, args) => jmp op { .Pop | .Clear | .MapPeek | .MapAt | .MapHas | .MapDel | .MapClear | .MapNext | .ToEnum | .Steps => args.any(takes), _ => tru },
+    .Call(f, args) => f.ext_ && Hir.is_ref(f.ret_) || args.any(takes),
+    // The message of a failure is the last thing that happens.
+    .Trap => fls,
+    _ => Hir.kids(h).any(takes),
+};
+// Rounds of endless loops that take no memory have none to give back.
+pub fun rounds(p: Hir.Program) {
+    let r = Reach { p: p };
+    let bodies: {int: Body};
+    let by_kind: {str: []Fn};
+    let some: {int: bool};
+    let outs: []Fn;
+    let look = fun(b: Body): Body { lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); } outs.append(b.outs); ret b; };
+    let all = p.fns.keep(fun(f) => f.body != nul);
+    all.push(p.main);
+    lop |f| all { bodies[f.id] = look(r.body([f.body!])); if takes(f.body!) { some[f.id] = tru; } }
+    lop |h| p.init { look(r.body([jmp h.k { .Set(v, e) => e, _ => h }])); }
+    // C code can call one that takes some.
+    let does = fun(b: Body): bool => b.calls.any(fun(f) => some.has(f.id) || f.ext_ && outs.any(fun(f) => some.has(f.id))) || b.kinds.any(fun(k) => (by_kind.get(k) ?? []).any(fun(f) => some.has(f.id)));
+    let more = tru;
+    lop more {
+        more = fls;
+        lop |f| all { if !some.has(f.id) && does(bodies[f.id]) { some[f.id] = tru; more = tru; } }
+    }
+    lop |f| all { ease(f.body!, p, fun(b: HE): bool => takes(b) || does(r.body([b]))); }
+}
+fun ease(h: HE, p: Hir.Program, uses: fun(HE): bool) {
+    jmp h.k {
+        .Loop(id, c, body, step) => jmp body.k {
+            .Mem(b, roots) => {
+                // One that somebody wrote is elsewhere.
+                if body.pos == h.pos { if uses(b) { p.uses_mem = tru; } el { h.k = Hir.HK.Loop(id, c, b, step); } }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    lop |k| Hir.kids(h) { ease(k, p, uses); }
+}
+
+// What is known about the variables of a whole program.
+pub fun look(p: Hir.Program): Reach { let r = Reach { p: p }; r.scan(tru); ret r; }
 pub fun run(p: Hir.Program) {
     p.tasks = p.goes.len > 0 || p.fns.any(fun(f) => f.ext_ && f.n.starts("tsk_"));
     if p.goes.len > 0 { let r = Reach { p: p }; r.run(); }

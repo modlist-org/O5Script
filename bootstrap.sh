@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds bin/o5s. bootstrap/o5.c is the compiler as C, made by itself: it
 # compiles the sources in compiler/, and the result compiles them once more.
-# Both have to write the same C.
+# Both have to write the same C. Only the last one is worth the time that it
+# takes to make a fast program of it, and that `o5s build` does.
 #
 #   ./bootstrap.sh          build
 #   ./bootstrap.sh --seed   build, then update bootstrap/o5.c
@@ -17,22 +18,29 @@ case "$(uname)" in MINGW*|MSYS*)
     exe=.exe
     libs="-static -Wl,--stack=8388608 -lws2_32" ;;
 esac
-cc="${CC:-cc} -std=gnu11 -O2 -w -fno-math-errno -fno-trapping-math -ffp-contract=off"
+cc="${CC:-cc} -std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off"
 to_c="build compiler/main.o5s --emit c --rt compiler/rt.c -o"
 export CLICOLOR_FORCE= FORCE_COLOR=
 mkdir -p bin/tmp
-$cc -o bin/tmp/seed$exe bootstrap/o5.c $libs
-bin/tmp/seed$exe $to_c bin/tmp/a.c 2> bin/tmp/log || { cat bin/tmp/log >&2; exit 1; }
-$cc -o bin/tmp/a$exe bin/tmp/a.c $libs
-bin/tmp/a$exe $to_c bin/tmp/b.c 2> bin/tmp/log || { cat bin/tmp/log >&2; exit 1; }
+stage() { $cc -O0 -o "bin/tmp/$1$exe" "$2" $libs; }
+writes() { "bin/tmp/$1$exe" $to_c "$2" 2> bin/tmp/log || { cat bin/tmp/log >&2; exit 1; }; }
+stage seed bootstrap/o5.c
+writes seed bin/tmp/a.c
+stage a bin/tmp/a.c
+writes a bin/tmp/b.c
 if ! cmp -s bin/tmp/a.c bin/tmp/b.c; then
     # The seed is older than the sources: one more round settles it.
-    $cc -o bin/tmp/b$exe bin/tmp/b.c $libs
-    bin/tmp/b$exe $to_c bin/tmp/c.c 2> bin/tmp/log || { cat bin/tmp/log >&2; exit 1; }
+    stage b bin/tmp/b.c
+    writes b bin/tmp/c.c
     cmp bin/tmp/b.c bin/tmp/c.c || { echo "the compiler does not reproduce itself" >&2; exit 1; }
     mv bin/tmp/b$exe bin/tmp/a$exe
 fi
-mv bin/tmp/a$exe bin/o5s$exe
+# Less code, and for a compiler just as fast; not every C compiler knows all of these.
+tight="-freorder-blocks-algorithm=simple -fno-partial-inlining -fno-shrink-wrap-separate"
+echo "int x;" > bin/tmp/x.c
+${CC:-cc} $tight -c -o bin/tmp/x.o bin/tmp/x.c 2> bin/tmp/log || tight=
+bin/tmp/a$exe build compiler/main.o5s --cc "${CC:-cc} $tight" -o bin/tmp/o5s$exe 2> bin/tmp/log || { cat bin/tmp/log >&2; exit 1; }
+mv bin/tmp/o5s$exe bin/o5s$exe
 if [ "$1" = "--seed" ]; then cp bin/tmp/b.c bootstrap/o5.c; fi
 rm -r bin/tmp
 echo "bin/o5s"

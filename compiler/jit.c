@@ -6,6 +6,9 @@
 #endif
 #ifndef _WIN32
 #include <pthread.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 
 // `c` comes first: generated code only knows its fields.
@@ -25,6 +28,7 @@ typedef struct {
     u64 mem_size, used;
     O5Type *types;
     char **files;
+    uint32_t *lines;
     i64 file_n;
     // What a program around this one provides.
     u64 (*host)(O5 *, i64, u64 *);
@@ -41,31 +45,48 @@ _Static_assert(sizeof(Jit) <= J_GLOBALS, "jit.o5s counts on this");
 #define N(x) o5_unbits(x)
 #define F(c) (&((Jit *)(c))->f)
 
-// Kinds of elements: 0 eight bytes, 1 a reference, 2 one byte.
+// Kinds of elements: 0 eight bytes, 1 a reference, then u8, u16, u32, i8, i16, i32
+// and f32. In a message 0 is an int and 9 a u64.
+static const u8 j_sizes[] = {8, 8, 1, 2, 4, 1, 2, 4, 4};
 #define ETYPE(k) ((k) == 1 ? T_REFS : T_RAW)
-#define ESIZE(k) ((k) == 2 ? 1 : 8)
+#define ESIZE(k) j_sizes[k]
 
+#define J_KINDS(X) case 2: X(b); break; case 3: X(u16); break; case 4: X(u32); break; case 5: X(i8); break; case 6: X(i16); break; case 7: X(i32); break; default: X(i);
 static void j_push(O5 *c, void *l, u64 v, u64 k) {
-    if (k == 1) o5_pushr(c, l, P(v)); else if (k == 2) o5_pushb(c, l, v); else o5_pushi(c, l, v);
+#define J_ONE(x) o5_push##x(c, l, v)
+    switch (k) { case 1: o5_pushr(c, l, P(v)); break; case 8: o5_pushf(c, l, o5_unfbits(v)); break; J_KINDS(J_ONE) }
+#undef J_ONE
 }
-static u64 j_pop(O5 *c, i64 pos, void *l, u64 k) { return k == 2 ? o5_popb(c, pos, l) : o5_popi(c, pos, l); }
-static void j_resize(O5 *c, i64 pos, void *l, u64 k, i64 n, u64 v) {
-    if (k == 1) o5_resizer(c, pos, l, n, P(v)); else if (k == 2) o5_resizeb(c, pos, l, n, v); else o5_resizei(c, pos, l, n, v);
+static u64 j_pop(O5 *c, uint32_t pos, void *l, u64 k) {
+    u64 v;
+#define J_ONE(x) v = o5_pop##x(c, pos, l)
+    switch (k) { case 8: v = o5_fbits(o5_popf(c, pos, l)); break; J_KINDS(J_ONE) }
+#undef J_ONE
+    return v;
+}
+static void j_resize(O5 *c, uint32_t pos, void *l, u64 k, i64 n, u64 v) {
+#define J_ONE(x) o5_resize##x(c, pos, l, n, v)
+    switch (k) { case 1: o5_resizer(c, pos, l, n, P(v)); break; case 8: o5_resizef(c, pos, l, n, o5_unfbits(v)); break; J_KINDS(J_ONE) }
+#undef J_ONE
+}
+COLD static void j_unfit(O5 *c, uint32_t pos, i64 v, u64 k) {
+    static const char *const names[] = {"an int", "", "a u8", "a u16", "a u32", "an i8", "an i16", "an i32", "", "a u64"};
+    if (k & 16) o5_unfitu(c, pos, v, names[k & 15]); else o5_unfit(c, pos, v, names[k]);
 }
 static void j_append(O5 *c, void *l, void *from, u64 k) {
     O5List *s = from;
     o5_append(c, l, ETYPE(k), ESIZE(k), s->d, s->n);
 }
-static void *j_array_slice(O5 *c, i64 pos, void *p, u64 n_k, i64 a, i64 b) {
-    O5List l = {p, n_k >> 2, n_k >> 2};
-    return o5_list_slice(c, pos, &l, ETYPE(n_k & 3), ESIZE(n_k & 3), a, b);
+static void *j_array_slice(O5 *c, uint32_t pos, void *p, u64 n_k, i64 a, i64 b) {
+    O5List l = {p, n_k >> 4, n_k >> 4};
+    return o5_list_slice(c, pos, &l, ETYPE(n_k & 15), ESIZE(n_k & 15), a, b);
 }
 
 // An enum: how many variants, its name, then each value and its text.
 static void j_enum_text(O5 *c, i64 *t, i64 v) {
     for (i64 i = 0; i < t[0]; i++) if (t[2 + i * 2] == v) { o5_fs(c, F(c), P(t[3 + i * 2])); return; }
 }
-static i64 j_enum(O5 *c, i64 pos, i64 *t, i64 v) {
+static i64 j_enum(O5 *c, uint32_t pos, i64 *t, i64 v) {
     for (i64 i = 0; i < t[0]; i++) if (t[2 + i * 2] == v) return v;
     o5_trapf(c, pos, "no `%s` has the value %lld", (char *)((O5Str *)t[1])->b, (long long)v);
 }
@@ -83,8 +104,8 @@ static void j_slow(O5 *c, u64 x, u64 what, u64 pc) {
     ((Jit *)c)->pc = pc;
     if (what) o5_more(c, x); else o5_note(c, (void **)x);
 }
-COLD static void j_deep(O5 *c, i64 pos) { o5_trapf(c, pos, "stack overflow (too much recursion)"); }
-COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for too long"); }
+COLD static void j_deep(O5 *c, uint32_t pos) { o5_trapf(c, pos, "stack overflow (too much recursion)"); }
+COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran for too long"); }
 
 #define J_FUNS(X) \
     X(j_slow, (j_slow(c, x, y, z), 0)) \
@@ -95,12 +116,15 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(o5_div0, (o5_div0(c, x), 0)) \
     X(o5_null, (o5_null(c, x), 0)) \
     X(o5_badint, (o5_badint(c, x, N(y)), 0)) \
+    X(j_unfit, (j_unfit(c, x, y, z), 0)) \
+    X(j_n2u, o5_n2u(c, x, N(y))) \
     X(o5_panic, (o5_panic(c, x, P(y)), 0)) \
     X(j_mem_begin, (o5_mem_begin(c), 0)) \
     X(o5_mem_end, (o5_mem_end(c, P(x), y), 0)) \
     X(o5_copy, o5_copy(c, P(x))) \
     X(o5_steps, o5_steps(c, x, y, z, v, w)) \
     X(j_fmod, o5_bits(fmod(N(x), N(y)))) \
+    X(j_fmodf, o5_fbits(fmodf(o5_unfbits(x), o5_unfbits(y)))) \
     X(o5_str_eq, o5_str_eq(P(x), P(y))) \
     X(o5_str_cmp, o5_str_cmp(P(x), P(y))) \
     X(o5_str_slice, o5_str_slice(c, x, P(y), z, v)) \
@@ -110,11 +134,15 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(j_fs, (o5_fs(c, F(c), P(x)), 0)) \
     X(j_fi, (o5_fi(c, F(c), x), 0)) \
     X(j_fn, (o5_fn(c, F(c), N(x)), 0)) \
+    X(j_fu, (o5_fu(c, F(c), x), 0)) \
+    X(j_ff, (o5_ff(c, F(c), o5_unfbits(x)), 0)) \
     X(j_fb, (o5_ftext(c, F(c), x ? "tru" : "fls", 3), 0)) \
     X(j_fe, (j_enum_text(c, P(x), y), 0)) \
     X(j_fixed, (o5_fixed(c, F(c), N(x), y), 0)) \
     X(j_fixed_int, (o5_fixed(c, F(c), (double)(i64)x, y), 0)) \
-    X(j_hex, (o5_hex(c, F(c), x), 0)) \
+    X(j_fixed_u, (o5_fixed(c, F(c), (double)x, y), 0)) \
+    X(j_fixed_f, (o5_fixed(c, F(c), o5_unfbits(x), y), 0)) \
+    X(j_hex, (o5_base2(c, F(c), x, y), 0)) \
     X(j_pad, (o5_pad(c, F(c), ((Jit *)c)->part, x, y, z), 0)) \
     X(j_fend, o5_fend(c, F(c))) \
     X(j_list, o5_list(c, ETYPE(x), ESIZE(x), y, y)) \
@@ -143,15 +171,12 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(j_enum, j_enum(c, x, P(y), z)) \
     X(j_host, ((Jit *)c)->host(c, x, P(y)))
 
-// The seed of `bootstrap.sh` may bring an older sys.c, without this function.
-#ifndef SYS_UNDO
-#define sys_undo(c, text) ((void)(text))
-#endif
-
 // Those the standard library declares with `ext fun`: first the ones that
 // only compute, then those that reach the outside.
 #define J_PURE(X) \
     X(o5_parse_num, o5_parse_num(c, P(x))) \
+    X(o5_same_at, o5_same_at(c, P(x), P(y), z)) \
+    X(o5_join, o5_join(c, P(x), P(y))) \
     X(o5_find, o5_find(c, P(x), P(y), z)) \
     X(o5_num_bits, x) \
     X(o5_bits_num, x) \
@@ -173,6 +198,24 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(o5_sinh, o5_bits(sinh(N(x)))) \
     X(o5_cosh, o5_bits(cosh(N(x)))) \
     X(o5_tanh, o5_bits(tanh(N(x)))) \
+    X(o5_sinf, o5_fbits(sinf(o5_unfbits(x)))) \
+    X(o5_cosf, o5_fbits(cosf(o5_unfbits(x)))) \
+    X(o5_tanf, o5_fbits(tanf(o5_unfbits(x)))) \
+    X(o5_asinf, o5_fbits(asinf(o5_unfbits(x)))) \
+    X(o5_acosf, o5_fbits(acosf(o5_unfbits(x)))) \
+    X(o5_atanf, o5_fbits(atanf(o5_unfbits(x)))) \
+    X(o5_roundf, o5_fbits(roundf(o5_unfbits(x)))) \
+    X(o5_logf, o5_fbits(logf(o5_unfbits(x)))) \
+    X(o5_expf, o5_fbits(expf(o5_unfbits(x)))) \
+    X(o5_log2f, o5_fbits(log2f(o5_unfbits(x)))) \
+    X(o5_log10f, o5_fbits(log10f(o5_unfbits(x)))) \
+    X(o5_cbrtf, o5_fbits(cbrtf(o5_unfbits(x)))) \
+    X(o5_sinhf, o5_fbits(sinhf(o5_unfbits(x)))) \
+    X(o5_coshf, o5_fbits(coshf(o5_unfbits(x)))) \
+    X(o5_tanhf, o5_fbits(tanhf(o5_unfbits(x)))) \
+    X(o5_atan2f, o5_fbits(atan2f(o5_unfbits(x), o5_unfbits(y)))) \
+    X(o5_powf, o5_fbits(powf(o5_unfbits(x), o5_unfbits(y)))) \
+    X(o5_hypotf, o5_fbits(hypotf(o5_unfbits(x), o5_unfbits(y)))) \
     X(o5_small_bits, o5_small_bits(c, N(x))) \
     X(o5_bits_small, o5_bits(o5_bits_small(c, x))) \
     X(o5_ones, o5_ones(c, x)) \
@@ -214,6 +257,7 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(sys_write, sys_write(c, x, P(y))) \
     X(sys_seek, sys_seek(c, x, y, z)) \
     X(sys_flush, sys_flush(c, x)) \
+    X(sys_broken, sys_broken(c, x)) \
     X(sys_close, sys_close(c, x)) \
     X(sys_os, sys_os(c)) \
     X(sys_cpu, sys_cpu(c)) \
@@ -266,7 +310,6 @@ COLD static void j_fuel(O5 *c, i64 pos) { o5_trapf(c, pos, "the program ran for 
     X(sql_step, sql_step(c, x, y)) \
     X(sql_rest, sql_rest(c, x, y)) \
     X(sql_give_up, (sql_give_up(c, x, y), 0)) \
-    X(sql_none, (sql_none(c), 0)) \
     X(sql_width, sql_width(c, x, y)) \
     X(sql_name, sql_name(c, x, y, z)) \
     X(sql_col, sql_col(c, x, y, P(z), v)) \
@@ -370,6 +413,14 @@ static u64 j_stack_lim(void) {
     if (pthread_getattr_np(pthread_self(), &a)) return (u64)&a - (1 << 20) + (192 << 10);
     pthread_attr_getstack(&a, &lo, &size);
     pthread_attr_destroy(&a);
+#ifndef __GLIBC__
+    // Others may say only how far the stack of the first thread has grown by now.
+    struct rlimit r;
+    if (getpid() == syscall(SYS_gettid) && !getrlimit(RLIMIT_STACK, &r) && r.rlim_cur != RLIM_INFINITY && r.rlim_cur > size) {
+        lo = (char *)lo + size - r.rlim_cur;
+        size = r.rlim_cur;
+    }
+#endif
     return lim = j_stack_keep((u64)lo, size);
 #else
     return 0;
@@ -385,6 +436,7 @@ static void j_free(Jit *j) {
 #endif
     for (i64 i = 0; i < j->file_n; i++) free(j->files[i]);
     free(j->files);
+    free(j->lines);
     free(j->types);
     free(j->trace);
     o5_heap_close(&j->c);
@@ -436,10 +488,10 @@ static i64 j_open(O5 *c, i64 size, i64 heap, i64 globals) {
 }
 
 // Puts an image behind those that are there and makes it the current one.
-static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *relocs_, void *types_, void *files_, i64 unwind, i64 first) {
+static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *relocs_, void *types_, void *files_, void *lines_, i64 unwind, i64 first) {
     (void)c;
     Jit *j = P(h);
-    O5List *code = code_, *data = data_, *names = names_, *relocs = relocs_, *types = types_, *files = files_;
+    O5List *code = code_, *data = data_, *names = names_, *relocs = relocs_, *types = types_, *files = files_, *lines = lines_;
     u64 size = (code->n + data->n + 4095) & ~4095ull;
     if (j->used + size > j->mem_size) return 0;
     u8 *at = j->mem + j->used, *d = at + code->n;
@@ -465,6 +517,8 @@ static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *rel
     memcpy(j->types, (O5Type[]){O5_BASE_TYPES}, sizeof(O5Type) * T_USER);
     if (types->n) memcpy(j->types + T_USER, types->d, types->n * 8);
     j->files = o5_space(j->files, sizeof(char *) * (files->n + 1));
+    j->lines = o5_space(j->lines, sizeof(uint32_t) * (files->n + 1));
+    for (i64 i = 0; i <= files->n; i++) j->lines[i] = i < files->n ? (uint32_t)((i64 *)lines->d)[i] : UINT32_MAX;
     for (; j->file_n < files->n; j->file_n++) j->files[j->file_n] = strdup((char *)((O5Str **)files->d)[j->file_n]->b);
 #ifdef _WIN32
     DWORD old;
@@ -479,6 +533,7 @@ static i64 j_add(O5 *c, i64 h, void *code_, void *data_, void *names_, void *rel
     j->leave = (void (*)(O5 *))(at + unwind);
     j->c.types = j->types;
     j->c.files = (const char *const *)j->files;
+    j->c.lines = j->lines;
     j->used += size;
     return 1;
 }

@@ -5,7 +5,7 @@ con Rng = @("std.rng");
 con Tag = Xml.Tag;
 
 // The same as XML again, or why it cannot be read.
-fun says(text: str): str => if |t| Xml.parse(text) { "{t}" } el { Xml.why() };
+fun says(text: str): str => if |t| Xml.parse(text) { "{t}" } el |why| { why };
 
 con Feed = `<?xml version="1.0" encoding="utf-8"?>
 <?xml-stylesheet href="a.css"?>
@@ -57,7 +57,7 @@ tst "mistakes and where they are" {
         ("\xff\xfe<\0a\0/\0>\0", "line 1, column 1: this is UTF-16; only UTF-8 can be read"),
     ];
     lop |(text, why)| cases { asr says(text) == why; }
-    lop |s| ["<", "<a", "<a b", "<a b='", "<a b='<'/>", "<a b='1'c='2'/>", "</a>", "<a>]]></a>", "<a>\u{FFFF}</a>", "<a>&#xD800;</a>", "<a>&#x110000;</a>", "<a>&#99999999999999999999;</a>", "<a>&#x;</a>", "<a>&;</a>", "<1/>", "< a/>", "<a><!-- -- --></a>", "<a><!--", "<a><![CDATA[</a>", "<![CDATA[]]><a/>", "<a/><!DOCTYPE a>", "<!DOCTYPE a", "<?xml version='2.0'?><a/>", "<?xml encoding='UTF-8'?><a/>", "<a/ >"] { asr Xml.parse(s) == nul, s; }
+    lop |s| ["<", "<a", "<a b", "<a b='", "<a b='<'/>", "<a b='1'c='2'/>", "</a>", "<a>]]></a>", "<a>\u{FFFF}</a>", "<a>&#xD800;</a>", "<a>&#x110000;</a>", "<a>&#99999999999999999999;</a>", "<a>&#x;</a>", "<a>&;</a>", "<1/>", "< a/>", "<a><!-- -- --></a>", "<a><!--", "<a><![CDATA[</a>", "<![CDATA[]]><a/>", "<a/><!DOCTYPE a>", "<!DOCTYPE a", "<?xml version='2.0'?><a/>", "<?xml encoding='UTF-8'?><a/>", "<a/ >"] { asr !Xml.parse(s).ok(), s; }
 }
 tst "a DOCTYPE brings nothing along" {
     let bomb = `<!DOCTYPE a [ <!-- ' ]> --> <!ENTITY x "]>"> <!ENTITY y "&x;&x;&x;"> <!ENTITY z SYSTEM "file:///etc/passwd"> ]>`;
@@ -75,7 +75,7 @@ tst "how it is written" {
     asr Xml.text(t) == s && Xml.parse(s)!.same(t);
     // What must not be in XML.
     let odd = Xml.text(Tag { "a", { "b": "\x00\xff" }, [.Text("한\u{FFFF}\u{FFFE}\u{FFFD}\x1b\xffx")] });
-    asr odd == "<a b=\"\u{FFFD}\u{FFFD}\">한{"\u{FFFD}".times(5)}x</a>" && Xml.parse(odd) != nul;
+    asr odd == "<a b=\"\u{FFFD}\u{FFFD}\">한{"\u{FFFD}".times(5)}x</a>" && Xml.parse(odd).ok();
     asr Xml.is_name("media:a-1.b_c") && Xml.is_name("한글") && !Xml.is_name("") && !Xml.is_name("1a") && !Xml.is_name("a b") && !Xml.is_name("a>");
 }
 tst "with lines for people" {
@@ -98,7 +98,7 @@ tst "damaged text is refused, and never more than that" {
             if |t| Xml.parse(s) {
                 read += 1;
                 asr Xml.parse(Xml.text(t))!.same(t), s;
-            } el { asr Xml.why().starts("line "), s; }
+            } el |why| { asr why.starts("line "), s; }
         }
     }
     asr read > 100 && read < 3000;
@@ -113,5 +113,5 @@ tst "long texts leave little behind" {
     asr t.kids.len == 20000 && t.all("item").last().text() == "n & 19999!";
     asr Io.mem() - before < s.len * 14;
     before = Io.mem();
-    asr Xml.parse(s) == nul && Xml.why() == "line 1, column 1: `<r>` is never closed" && Io.mem() - before < s.len * 2;
+    asr Xml.parse(s).why() == "line 1, column 1: `<r>` is never closed" && Io.mem() - before < s.len * 2;
 }

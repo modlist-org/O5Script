@@ -9,6 +9,7 @@
 | [Packages](packages.md) | Using code of others, and sharing yours |
 | [Editors](editors.md) | The language server, and how to start it from Neovim, Helix and others |
 | [Embedding](embedding.md) | Scripts in C and .NET programs, and C code in scripts |
+| [Chips](chips.md) | Programs for microcontrollers without a system: registers, interrupts, time |
 | [WebAssembly](webassembly.md) | Programs and the compiler in a browser or in node |
 | [Examples](examples.md) | Complete programs |
 | [Limits and errors](limits-and-errors.md) | What fails when, and what the limits are |
@@ -20,17 +21,19 @@ The [specification](../SPEC.md) is the short, exact reference.
 | Keyword | Meaning | Keyword | Meaning |
 | :--- | :--- | :--- | :--- |
 | `let` | Variable | `fun` | Function |
-| `con` | Constant or module | `ret` | Return |
-| `sta` | Global variable | `stu` | Struct |
-| `if` | If | `enm` | Enum |
-| `lf` | Else if | `pub` | Visible to other files |
-| `el` | Else | `ext` | Comes from outside |
-| `lop` | Loop | `mem` | Block that gives its memory back |
-| `out` | Leave a loop | `asy` | Start a task |
-| `skp` | Next round of a loop | `wat` | Wait for a task |
-| `jmp` | Pattern match | `tst` | Test |
-| `fin` | Runs when the block is left | `asr` | Assert |
-| `tru` `fls` | True, false | `nul` | Nothing |
+| `asm` | Function in assembly | `con` | Constant or module |
+| `ret` | Return | `sta` | Global variable |
+| `stu` | Struct | `if` | If |
+| `enm` | Enum | `lf` | Else if |
+| `itf` | Interface | `el` | Else |
+| `pub` | Visible to other files | `jmp` | Pattern match |
+| `ext` | Comes from outside | `lop` | Loop |
+| `mem` | Block that gives its memory back | `out` | Leave a loop |
+| `asy` | Start a task | `skp` | Next round of a loop |
+| `wat` | Wait for a task | `fin` | Runs when the block is left |
+| `tst` | Test | `nul` | Nothing |
+| `asr` | Assert | `tru` `fls` | True, false |
+| `try` | The value, or leave with the reason | | |
 
 ## Examples on these pages
 

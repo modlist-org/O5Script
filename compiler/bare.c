@@ -1,0 +1,895 @@
+// What a program needs of a C library when it has none: with `o5s build --bare`,
+// and on chips without a system. The compiler puts this in front of rt.c. It takes
+// only the headers that belong to every C compiler, and what a program does not
+// call the linker leaves out.
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef int64_t i64;
+typedef uint64_t u64;
+typedef uint8_t u8;
+
+// The compiler turns loops into calls of these functions, but not inside of them.
+#ifdef __clang__
+#define O5_LOOPS __attribute__((no_builtin))
+#else
+#define O5_LOOPS __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#endif
+// What one step copies, and whether it may start anywhere.
+#ifdef __x86_64__
+typedef u8 __attribute__((vector_size(16), aligned(1), may_alias)) O5Wide;
+#define O5_ANYWHERE 1
+#else
+#if defined __ARM_FEATURE_UNALIGNED || defined __riscv_misaligned_fast
+#define O5_ANYWHERE 1
+typedef size_t __attribute__((may_alias, aligned(1))) O5Wide;
+#else
+#define O5_ANYWHERE 0
+typedef size_t __attribute__((may_alias)) O5Wide;
+#endif
+#endif
+#define O5_WIDE sizeof(O5Wide)
+
+O5_LOOPS void *memcpy(void *restrict to, const void *restrict from, size_t n) {
+    u8 *d = to;
+    const u8 *s = from;
+    if (O5_ANYWHERE && n >= O5_WIDE) {
+        // The last step may do some of it again.
+        size_t k = 0;
+        for (; k + O5_WIDE < n; k += O5_WIDE) *(O5Wide *)(d + k) = *(const O5Wide *)(s + k);
+        *(O5Wide *)(d + n - O5_WIDE) = *(const O5Wide *)(s + n - O5_WIDE);
+        return to;
+    }
+    if (!O5_ANYWHERE && !(((uintptr_t)d | (uintptr_t)s) & (O5_WIDE - 1)))
+        for (; n >= O5_WIDE; n -= O5_WIDE, d += O5_WIDE, s += O5_WIDE) *(O5Wide *)d = *(const O5Wide *)s;
+    while (n--) *d++ = *s++;
+    return to;
+}
+O5_LOOPS void *memmove(void *to, const void *from, size_t n) {
+    u8 *d = to;
+    const u8 *s = from;
+    int even = O5_ANYWHERE || !(((uintptr_t)d | (uintptr_t)s) & (O5_WIDE - 1));
+    if ((uintptr_t)d - (uintptr_t)s >= n) {
+        if (even) for (; n >= O5_WIDE; n -= O5_WIDE, d += O5_WIDE, s += O5_WIDE) *(O5Wide *)d = *(const O5Wide *)s;
+        while (n--) *d++ = *s++;
+    } else {
+        // From the end, where they overlap.
+        for (; n & (O5_WIDE - 1) || (n && !even); n--) d[n - 1] = s[n - 1];
+        for (; n; n -= O5_WIDE) *(O5Wide *)(d + n - O5_WIDE) = *(const O5Wide *)(s + n - O5_WIDE);
+    }
+    return to;
+}
+O5_LOOPS void *memset(void *to, int c, size_t n) {
+    u8 *d = to;
+#ifdef __x86_64__
+    void *a = d;
+    __asm__ volatile("rep stosb" : "+D"(a), "+c"(n) : "a"(c) : "memory");
+#else
+    size_t all = (size_t)-1 / 255 * (u8)c;
+    if (O5_ANYWHERE || !((uintptr_t)d & (O5_WIDE - 1))) for (; n >= O5_WIDE; n -= O5_WIDE, d += O5_WIDE) *(O5Wide *)d = all;
+    while (n--) *d++ = (u8)c;
+#endif
+    return to;
+}
+int memcmp(const void *a, const void *b, size_t n) {
+    const u8 *x = a, *y = b;
+    for (; n--; x++, y++) if (*x != *y) return *x - *y;
+    return 0;
+}
+void *memchr(const void *s, int c, size_t n) {
+    for (const u8 *p = s; n--; p++) if (*p == (u8)c) return (void *)p;
+    return 0;
+}
+O5_LOOPS size_t strlen(const char *s) {
+    const char *p = s;
+    while (*p) p++;
+    return p - s;
+}
+// What is small and of a known size the compiler does itself.
+#define memcpy(d, s, n) __builtin_memcpy(d, s, n)
+#define memset(d, c, n) __builtin_memset(d, c, n)
+
+// ---- Numbers as text and back, without any mistake ----
+
+// Puts the digits of `v` in front of `end` and gives how many there are. Numbers of
+// half the size are much easier for small processors.
+static int o5_digits(char *end, u64 v) {
+    char *p = end;
+    // On paper, 16 bits at a time: chips cannot divide such numbers, and the function
+    // that does it for them is slower and has 800 bytes.
+    if (sizeof(void *) < 8) while (v >> 32) {
+        u64 q = 0;
+        uint32_t r = 0;
+        for (int at = 48; at >= 0; at -= 16) { r = r << 16 | (v >> at & 0xFFFF); q |= (u64)(r / 10) << at; r %= 10; }
+        *--p = '0' + r;
+        v = q;
+    }
+    for (; v >> 32; v /= 10) *--p = '0' + v % 10;
+    uint32_t u = (uint32_t)v;
+    do *--p = '0' + u % 10; while (u /= 10);
+    return end - p;
+}
+static u64 o5_raw(double v) { union { double v; u64 u; } x = {v}; return x.u; }
+static double o5_unraw(u64 u) { union { u64 u; double v; } x = {u}; return x.v; }
+static uint32_t o5_rawf(float v) { union { float v; uint32_t u; } x = {v}; return x.u; }
+static float o5_unrawf(uint32_t u) { union { uint32_t u; float v; } x = {u}; return x.v; }
+
+// Large whole numbers, the lowest word first and none of them 0 at the end.
+typedef struct { uint32_t *w; int n; } O5Big;
+static void o5_big(O5Big *b, u64 v) { for (b->n = 0; v; v >>= 32) b->w[b->n++] = (uint32_t)v; }
+static void o5_big_mul(O5Big *b, uint32_t by, uint32_t add) {
+    u64 v = add;
+    for (int i = 0; i < b->n; i++, v >>= 32) b->w[i] = (uint32_t)(v += (u64)b->w[i] * by);
+    if (v) b->w[b->n++] = (uint32_t)v;
+}
+static void o5_big_tens(O5Big *b, int n) {
+    for (; n >= 9; n -= 9) o5_big_mul(b, 1000000000, 0);
+    while (n-- > 0) o5_big_mul(b, 10, 0);
+}
+static void o5_big_shl(O5Big *b, int by) {
+    int words = by / 32;
+    if (!b->n) return;
+    for (int i = b->n - 1; words && i >= 0; i--) b->w[i + words] = b->w[i];
+    for (int i = 0; i < words; i++) b->w[i] = 0;
+    b->n += words;
+    if (by % 32) o5_big_mul(b, 1u << by % 32, 0);
+}
+static int o5_big_cmp(const O5Big *a, const O5Big *b) {
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (int i = a->n; i--;) if (a->w[i] != b->w[i]) return a->w[i] < b->w[i] ? -1 : 1;
+    return 0;
+}
+// `to` = `a` - `b`, where `b` is not larger.
+static void o5_big_sub(O5Big *to, const O5Big *a, const O5Big *b) {
+    i64 v = 0;
+    for (int i = 0; i < a->n; i++, v >>= 32) to->w[i] = (uint32_t)(v += (i64)a->w[i] - (i < b->n ? b->w[i] : 0));
+    to->n = a->n;
+    while (to->n && !to->w[to->n - 1]) to->n--;
+}
+static int o5_big_len(const O5Big *b) { return b->n ? b->n * 32 - __builtin_clz(b->w[b->n - 1]) : 0; }
+
+// The digits of `v`, which is finite and above 0, and in `*exp` the power of ten of
+// the first: the fewest that are read as `v` again (as a `float`, if it is `small`),
+// or with `places` >= 0 as many as there are up to there behind the point. Then the
+// last one is rounded, and there may be none at all.
+static int o5_digits_of(double v, int small, int places, char *to, int *exp) {
+    u64 m;
+    int e;
+    if (small) { uint32_t u = o5_rawf((float)v); m = u & 0x7FFFFF; e = u >> 23; if (e) m |= 1 << 23; e -= 150; }
+    else { u64 u = o5_raw(v); m = u & ((1ull << 52) - 1); e = u >> 52; if (e) m |= 1ull << 52; e -= 1075; }
+    if (!(m & 1ull << (small ? 23 : 52))) e++;
+    // Ordinary numbers do not need much of the stack.
+    uint32_t space[4][((e < 0 ? -e : e) + 64) / 32 + 2];
+    O5Big r = {space[0]}, s = {space[1]}, gap = {space[2]}, up = {space[3]};
+    // Below a power of two the numbers are twice as close.
+    int even = !(m & 1), close = m == 1ull << (small ? 23 : 52);
+    // v = r / s, and `gap` / s is half of the way to the next smaller number.
+    o5_big(&r, m);
+    o5_big_shl(&r, (e > 0 ? e : 0) + 1 + close);
+    o5_big(&s, 1);
+    o5_big_shl(&s, (e < 0 ? -e : 0) + 1 + close);
+    o5_big(&gap, 1);
+    o5_big_shl(&gap, e > 0 ? e : 0);
+    // Close to the power of ten, or one too low.
+    int at = ((63 - __builtin_clzll(m) + e) * 78913) >> 18;
+    if (at > 0) o5_big_tens(&s, at);
+    else { o5_big_tens(&r, -at); o5_big_tens(&gap, -at); }
+    if (o5_big_cmp(&r, &s) < 0) { at--; o5_big_mul(&r, 10, 0); o5_big_mul(&gap, 10, 0); }
+    o5_big_mul(&s, 10, 0);
+    if (o5_big_cmp(&r, &s) >= 0) at++;
+    else { o5_big_mul(&r, 10, 0); o5_big_mul(&gap, 10, 0); }
+
+    int n = 0, most = at + 1 + places;
+    *exp = at;
+    if (places >= 0 && most <= 0) {
+        // Only what is more than half of the last place becomes a 1.
+        if (most < 0) return 0;
+        o5_big_mul(&r, 2, 0);
+        o5_big_mul(&s, 10, 0);
+        if (o5_big_cmp(&r, &s) <= 0) return 0;
+        *exp = at + 1;
+        *to = '1';
+        return 1;
+    }
+    for (;;) {
+        int d = 0;
+        while (o5_big_cmp(&r, &s) >= 0) { o5_big_sub(&r, &r, &s); d++; }
+        to[n++] = '0' + d;
+        o5_big_sub(&up, &s, &r);
+        int more = o5_big_cmp(&r, &up);
+        more = more > 0 || (more == 0 && d & 1);
+        int done;
+        if (places >= 0) done = n == most || !r.n;
+        else {
+            // Is the closest number with so many digits close enough?
+            O5Big *off = more ? &up : &r;
+            if (more && close) { o5_big_mul(&gap, 2, 0); }
+            int c = o5_big_cmp(off, &gap);
+            done = c < 0 || (c == 0 && even);
+            if (more && close && !done) { for (int i = 0; i < gap.n; i++) gap.w[i] = gap.w[i] >> 1 | (i + 1 < gap.n ? gap.w[i + 1] << 31 : 0); if (!gap.w[gap.n - 1]) gap.n--; }
+        }
+        if (done) {
+            if (more) {
+                int i = n;
+                while (i && to[i - 1] == '9') i--;
+                // 9.99 becomes 10.0.
+                if (i) { to[i - 1]++; n = i; } else { to[0] = '1'; n = 1; ++*exp; }
+            }
+            return n;
+        }
+        o5_big_mul(&r, 10, 0);
+        o5_big_mul(&gap, 10, 0);
+    }
+}
+// `n` digits with the point behind the one for 10^0, and at least `places` behind it.
+static int o5_lay_out(char *out, const char *d, int n, int exp, int places) {
+    char *p = out;
+    for (int i = exp < 0 ? exp : 0; i <= exp || i < n || i - exp <= places; i++) {
+        if (i == exp + 1 && i > (exp < 0 ? exp : 0)) *p++ = '.';
+        *p++ = i >= 0 && i < n ? d[i] : '0';
+    }
+    return p - out;
+}
+// The shortest text that gives `v` again.
+static int o5_any_text(char *out, double v, int small) {
+    char d[20], *p = out;
+    if (v != v) { memcpy(out, "NaN", 3); return 3; }
+    if (v < 0) { *p++ = '-'; v = -v; }
+    if (v - v != 0) { memcpy(p, "Infinity", 8); return p + 8 - out; }
+    if (v < 1e15 && (double)(i64)v == v) {
+        int n = o5_digits(d + sizeof d, (i64)v);
+        memcpy(p, d + sizeof d - n, n);
+        return p + n - out;
+    }
+    int exp, n = o5_digits_of(v, small, -1, d, &exp), behind = n - 1 - exp;
+    int most = small ? 6 : 15;
+    if (v < (small ? 1.17549435e-38 : 2.2250738585072014e-308)) most = 1;
+    if (n > most) most = n;
+    if ((behind <= 6 && exp + 1 + (behind > 0 ? behind : 0) <= 15) || (exp >= -4 && exp < most)) return p + o5_lay_out(p, d, n, exp, 0) - out;
+    p += o5_lay_out(p, d, n, 0, 0);
+    *p++ = 'e';
+    *p++ = exp < 0 ? '-' : '+';
+    if (exp < 0) exp = -exp;
+    if (exp > 99) *p++ = '0' + exp / 100;
+    *p++ = '0' + exp / 10 % 10;
+    *p++ = '0' + exp % 10;
+    return p - out;
+}
+// With so many digits behind the point. `out` has twice the room that `o5_fixed_room`
+// gives: the digits wait in the second half until they are laid out.
+static int o5_fixed_room(double v, int places) {
+    int e = (int)(o5_raw(v) >> 52 & 2047) - 1023;
+    return (e > 0 ? e * 5 / 16 : 0) + places + 5;
+}
+static int o5_fixed_text(char *out, double v, int places) {
+    char *p = out, *d = out + o5_fixed_room(v, places);
+    int exp = 0, n = 0;
+    if (v < 0) { *p++ = '-'; v = -v; }
+    if (v != 0) n = o5_digits_of(v, 0, places, d, &exp);
+    if (!n) { exp = 0; p = out; }
+    return p + o5_lay_out(p, d, n, exp, places) - out;
+}
+
+// The closest `double`, or `float` for `small`, to a decimal number.
+static double o5_read_num(const char *s, char **end, int small) {
+    const char *p = s;
+    int neg = *p == '-', bits = small ? 24 : 53, least = small ? -126 : -1022;
+    if (neg || *p == '+') p++;
+    double v = 0;
+    const char *word = (*p | 32) == 'i' ? "infinity" : (*p | 32) == 'n' ? "nan" : 0;
+    if (word) {
+        int k = 0;
+        while (word[k] && (p[k] | 32) == word[k]) k++;
+        k = k == 8 ? 8 : k >= 3 ? 3 : 0;
+        if (end) *end = (char *)(k ? p + k : s);
+        return !k ? 0 : word[0] == 'n' ? 0.0 / 0.0 : neg ? -1.0 / 0.0 : 1.0 / 0.0;
+    }
+    // The digits from the first that is not 0, and where the point is in them.
+    const char *from = 0;
+    int count = 0, exp = 0, any = 0, point = 0;
+    u64 few = 0;
+    for (;; p++) {
+        if (*p == '.' && !point) { point = 1; continue; }
+        if (*p < '0' || *p > '9') break;
+        any = 1;
+        if (point) exp--;
+        if (!count && *p == '0') continue;
+        if (!from) from = p;
+        if (count < 19) few = few * 10 + (*p - '0');
+        count++;
+    }
+    if (!any) { if (end) *end = (char *)s; return 0; }
+    if ((*p | 32) == 'e') {
+        const char *q = p + 1;
+        int down = *q == '-', x = 0;
+        if (down || *q == '+') q++;
+        if (*q >= '0' && *q <= '9') {
+            for (; *q >= '0' && *q <= '9'; q++) if (x < 100000) x = x * 10 + (*q - '0');
+            exp += down ? -x : x;
+            p = q;
+        }
+    }
+    if (end) *end = (char *)p;
+    if (!count || count + exp < -330) return neg ? -0.0 : 0.0;
+    if (count + exp > 310) return neg ? -1.0 / 0.0 : 1.0 / 0.0;
+    if (!small && count <= 19 && few >> 53 == 0 && exp >= -22 && exp <= 22) {
+        // Both are exact, so the result is rounded only once.
+        double ten = 1, by = 10;
+        for (int k = exp < 0 ? -exp : exp; k; k >>= 1, by *= by) if (k & 1) ten *= by;
+        v = exp < 0 ? (double)few / ten : (double)few * ten;
+        return neg ? -v : v;
+    }
+    // More digits than this only say that there is something behind the last one.
+    int most = count < 770 ? count : 770, k = 0;
+    uint32_t space[2][((most + (exp < 0 ? -exp : exp)) * 10 / 3 + 128) / 32 + 3];
+    O5Big a = {space[0]}, b = {space[1]};
+    a.n = 0;
+    for (const char *q = from; k < most; q++) if (*q != '.') { o5_big_mul(&a, 10, *q - '0'); k++; }
+    if (count > most) { o5_big_mul(&a, 10, 1); exp += count - most - 1; }
+    o5_big(&b, 1);
+    o5_big_tens(exp > 0 ? &a : &b, exp > 0 ? exp : -exp);
+    // The first 64 bits of a / b, of which the uppermost may be 0.
+    int up = 63 - (o5_big_len(&a) - o5_big_len(&b));
+    o5_big_shl(&a, up > 0 ? up : 0);
+    o5_big_shl(&b, (up < 0 ? -up : 0) + 63);
+    u64 m = 0;
+    for (int i = 0; i < 64; i++) {
+        m <<= 1;
+        if (o5_big_cmp(&a, &b) >= 0) { o5_big_sub(&a, &a, &b); m |= 1; }
+        o5_big_mul(&a, 2, 0);
+    }
+    int high = 63 - __builtin_clzll(m), e = high - up;
+    int keep = e >= least ? bits : bits - (least - e), drop = high + 1 - keep;
+    if (keep < 0) return neg ? -0.0 : 0.0;
+    u64 half = 1ull << (drop - 1), rest = drop == 64 ? m : m & ((1ull << drop) - 1);
+    m = drop == 64 ? 0 : m >> drop;
+    if (rest > half || (rest == half && (a.n || m & 1))) m++;
+    // A carry into the next power of two is right as it is.
+    u64 out = e >= least ? ((u64)(e - least) << (bits - 1)) + m : m;
+    if (small) v = out >= 0x7F800000 ? 1.0 / 0.0 : o5_unrawf((uint32_t)out);
+    else v = out >= 0x7FFull << 52 ? 1.0 / 0.0 : o5_unraw(out);
+    return neg ? -v : v;
+}
+
+// ---- Mathematics ----
+
+double fabs(double x) { return __builtin_fabs(x); }
+float fabsf(float x) { return __builtin_fabsf(x); }
+double trunc(double x) {
+    u64 u = o5_raw(x);
+    int e = (int)(u >> 52 & 2047) - 1023;
+    return e >= 52 ? x : o5_unraw(e < 0 ? u & 1ull << 63 : u & ~((1ull << 52) - 1 >> e));
+}
+double floor(double x) { double t = trunc(x); return t > x ? t - 1 : t; }
+double ceil(double x) { double t = trunc(x); return t < x ? t + 1 : t; }
+double round(double x) { double t = trunc(x); return fabs(x - t) >= .5 ? t + (x < 0 ? -1 : 1) : t; }
+float truncf(float x) {
+    uint32_t u = o5_rawf(x);
+    int e = (int)(u >> 23 & 255) - 127;
+    return e >= 23 ? x : o5_unrawf(e < 0 ? u & 1u << 31 : u & ~((1u << 23) - 1 >> e));
+}
+float floorf(float x) { float t = truncf(x); return t > x ? t - 1 : t; }
+float ceilf(float x) { float t = truncf(x); return t < x ? t + 1 : t; }
+float roundf(float x) { float t = truncf(x); return fabsf(x - t) >= .5f ? t + (x < 0 ? -1 : 1) : t; }
+
+// The sign is that of `a`, and nothing is rounded.
+double fmod(double a, double b) {
+    u64 x = o5_raw(a), y = o5_raw(b) << 1 >> 1, sign = x & 1ull << 63;
+    x ^= sign;
+    if (!y || x >= 0x7FFull << 52 || y > 0x7FFull << 52) return 0.0 / 0.0;
+    if (x < y) return a;
+    int e = x >> 52, f = y >> 52;
+    u64 one = 1ull << 52;
+    if (e) x = (x & (one - 1)) | one; else { e = __builtin_clzll(x) - 11; x <<= e; e = 1 - e; }
+    if (f) y = (y & (one - 1)) | one; else { f = __builtin_clzll(y) - 11; y <<= f; f = 1 - f; }
+    for (; e > f; e--) { if (x >= y) x -= y; x <<= 1; }
+    if (x >= y) x -= y;
+    if (!x) return o5_unraw(sign);
+    int up = __builtin_clzll(x) - 11;
+    x <<= up;
+    e -= up;
+    return o5_unraw(sign | (e > 0 ? (x - one) | (u64)e << 52 : x >> (1 - e)));
+}
+float fmodf(float a, float b) { return (float)fmod(a, b); }
+
+// One bit after the other, for processors that cannot do it.
+double sqrt(double x) {
+    u64 u = o5_raw(x), q = 0, s = 0, one = 1ull << 52;
+    if (x == 0 || u >= 0x7FFull << 52) return x == 0 || x > 0 ? x : 0.0 / 0.0;
+    int e = u >> 52;
+    if (e) u = (u & (one - 1)) | one; else { e = __builtin_clzll(u) - 11; u <<= e; e = 1 - e; }
+    e -= 1023;
+    if (e & 1) u <<= 1;
+    u <<= 1;
+    for (u64 r = one << 1; r; r >>= 1, u <<= 1) if (s + r <= u) { s += r; u -= s; s += r; q += r; }
+    if (u) q += q & 1;
+    return o5_unraw((q >> 1) + ((u64)((e >> 1) + 1022) << 52));
+}
+float sqrtf(float x) {
+    uint32_t u = o5_rawf(x), q = 0, s = 0, one = 1u << 23;
+    if (x == 0 || u >= 0x7F800000) return x == 0 || x > 0 ? x : 0.0f / 0.0f;
+    int e = u >> 23;
+    if (e) u = (u & (one - 1)) | one; else { e = __builtin_clz(u) - 8; u <<= e; e = 1 - e; }
+    e -= 127;
+    if (e & 1) u <<= 1;
+    u <<= 1;
+    for (uint32_t r = one << 1; r; r >>= 1, u <<= 1) if (s + r <= u) { s += r; u -= s; s += r; q += r; }
+    if (u) q += q & 1;
+    return o5_unrawf((q >> 1) + ((uint32_t)((e >> 1) + 126) << 23));
+}
+// x * 2^n
+static double o5_scale(double x, int n) {
+    for (; n > 1023; n -= 1023) x *= 0x1p1023;
+    // Not twice in the range where bits get lost.
+    for (; n < -1022; n += 969) x *= 0x1p-969;
+    return x * o5_unraw((u64)(n + 1023) << 52);
+}
+
+// Sums and products of two parts, which have twice as many digits together.
+typedef struct { double h, l; } O5Two;
+static O5Two o5_two_sum(double a, double b) { double s = a + b, t = s - a; return (O5Two){s, (a - (s - t)) + (b - t)}; }
+static O5Two o5_two_mul(double a, double b) {
+    double p = a * b, t = 134217729.0 * a, ah = t - (t - a), al = a - ah;
+    t = 134217729.0 * b;
+    double bh = t - (t - b), bl = b - bh;
+    return (O5Two){p, ((ah * bh - p) + ah * bl + al * bh) + al * bl};
+}
+static O5Two o5_two_times(O5Two a, O5Two b) {
+    O5Two p = o5_two_mul(a.h, b.h);
+    return o5_two_sum(p.h, p.l + (a.h * b.l + a.l * b.h));
+}
+
+// log x for x > 0, with twice the digits.
+static O5Two o5_log2x(double x) {
+    int k = 0;
+    if (x < 0x1p-1022) { x *= 0x1p54; k = -54; }
+    u64 u = o5_raw(x);
+    k += (int)(u >> 52) - 1023;
+    u = (u & ((1ull << 52) - 1)) | 1023ull << 52;
+    if (u > 0x3FF6A09E667F3BCDull) { u -= 1ull << 52; k++; }
+    double m = o5_unraw(u);
+    // log m = 2 (s + s^3/3 + s^5/5 + ...) for s = (m - 1) / (m + 1). The first two
+    // parts are exact enough to make up for a large `k`.
+    O5Two up = o5_two_sum(m, 1);
+    double f = m - 1, q = f / up.h;
+    O5Two p = o5_two_mul(q, up.h);
+    O5Two s = o5_two_sum(q, ((f - p.h) - p.l - q * up.l) / up.h);
+    double z = s.h * s.h;
+    double t = z * (1.0 / 5 + z * (1.0 / 7 + z * (1.0 / 9 + z * (1.0 / 11 + z * (1.0 / 13 + z * (1.0 / 15 + z * (1.0 / 17 + z * (1.0 / 19 + z / 21))))))));
+    O5Two w = o5_two_sum(0.33333333333333331483, t);
+    w.l += 1.8503717077085942e-17;
+    w = o5_two_times(o5_two_times(s, s), w);
+    w = o5_two_times(s, w);
+    O5Two r = o5_two_sum(s.h, w.h);
+    r = o5_two_sum(2 * r.h, 2 * (r.l + s.l + w.l));
+    O5Two n = o5_two_mul(k, 0.69314718055994528623);
+    n.l += k * 2.3190468138462995584e-17;
+    O5Two all = o5_two_sum(n.h, r.h);
+    return o5_two_sum(all.h, all.l + n.l + r.l);
+}
+static double o5_no_log(double x) { return x == 0 ? -1.0 / 0.0 : x < 0 ? 0.0 / 0.0 : x; }
+#define O5_LOGS(x) ((x) > 0 && (x) - (x) == 0)
+double log(double x) { return O5_LOGS(x) ? o5_log2x(x).h : o5_no_log(x); }
+double log2(double x) {
+    if (!O5_LOGS(x)) return o5_no_log(x);
+    return o5_two_times(o5_log2x(x), (O5Two){1.4426950408889633870, 2.0355273740931032980e-17}).h;
+}
+double log10(double x) {
+    if (!O5_LOGS(x)) return o5_no_log(x);
+    return o5_two_times(o5_log2x(x), (O5Two){0.43429448190325181667, 1.0983196502167650649e-17}).h;
+}
+// e^(h + l) * 2^up, where `l` is far below `h`.
+static double o5_exp2x(double h, double l, int up) {
+    if (h != h) return h;
+    if (h > 720) return 1.0 / 0.0;
+    if (h < -750) return 0;
+    int k = (int)(h * 1.4426950408889633870 + (h < 0 ? -.5 : .5));
+    double hi = h - k * 6.93147180369123816490e-01, lo = k * 1.90821492927058770002e-10 - l, r = hi - lo, t = r * r;
+    double c = r - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+    return o5_scale(1 - ((lo - (r * c) / (2 - c)) - hi), k + up);
+}
+double exp(double x) { return o5_exp2x(x, 0, 0); }
+double pow(double x, double y) {
+    if (y == 0 || x == 1) return 1;
+    if (x != x || y != y) return x + y;
+    double most = fabs(y), way = 1;
+    // Whole numbers for `y`, and odd ones, make a difference below 0.
+    int whole = most >= 0x1p53 || trunc(y) == y, odd = whole && most < 0x1p53 && (i64)most & 1;
+    double a = fabs(x);
+    if (y - y != 0) return a == 1 ? 1 : (a > 1) == (y > 0) ? 1.0 / 0.0 : 0;
+    if (odd && o5_raw(x) >> 63) way = -1;
+    if (a == 0 || a - a != 0) return way * ((a == 0) == (y > 0) ? 0 : 1.0 / 0.0);
+    if (x < 0 && !whole) return 0.0 / 0.0;
+    O5Two g = o5_log2x(a);
+    if (most > 1e300) return way * (a == 1 ? 1 : (g.h > 0) == (y > 0) ? 1.0 / 0.0 : 0);
+    O5Two p = o5_two_mul(y, g.h);
+    // Too large to be told apart from an infinite one.
+    if (p.h > 1000 || p.h < -1000) return way * (p.h > 0 ? 1.0 / 0.0 : 0);
+    return way * o5_exp2x(p.h, p.l + y * g.l, 0);
+}
+double cbrt(double x) {
+    double a = fabs(x);
+    if (a == 0 || a - a != 0) return x;
+    int k = 0;
+    if (a < 0x1p-1022) { a *= 0x1p54; k = -18; }
+    if (a > 0x1p1000) { a *= 0x1p-54; k = 18; }
+    double t = o5_unraw(o5_raw(a) / 3 + 0x2A9F7893782DA1CEull);
+    // Each round has three times as many right digits.
+    for (int i = 0; i < 3; i++) { double c = t * t * t; t *= (c + a + a) / (c + c + a); }
+    // The last one with a remainder that is exact.
+    O5Two q = o5_two_mul(t, t), c = o5_two_mul(q.h, t);
+    t -= ((c.h - a) + (c.l + q.l * t)) / (3 * q.h);
+    t = o5_scale(t, k);
+    return x < 0 ? -t : t;
+}
+double sinh(double x) {
+    double a = fabs(x), z = x * x;
+    if (a < 1) return x + x * z * (1.0 / 6 + z * (1.0 / 120 + z * (1.0 / 5040 + z * (1.0 / 362880 + z * (1.0 / 39916800 + z * (1.0 / 6227020800 + z * (1.0 / 1307674368000 + z / 355687428096000)))))));
+    double e = o5_exp2x(a, 0, -1), r = e - .25 / e;
+    return x < 0 ? -r : r;
+}
+double cosh(double x) { double e = o5_exp2x(fabs(x), 0, -1); return e + .25 / e; }
+double tanh(double x) {
+    double a = fabs(x);
+    if (a < 1) return sinh(x) / cosh(x);
+    double r = a > 20 ? 1 : 1 - 2 / (exp(2 * a) + 1);
+    return x < 0 ? -r : r;
+}
+double hypot(double x, double y) {
+    x = fabs(x);
+    y = fabs(y);
+    if (x - x != 0 || y - y != 0) return x == 1.0 / 0.0 || y == 1.0 / 0.0 ? 1.0 / 0.0 : x + y;
+    if (x < y) { double t = x; x = y; y = t; }
+    if (x + y == x) return x;
+    double by = x > 0x1p500 ? 0x1p-600 : y < 0x1p-450 ? 0x1p600 : 1;
+    x *= by;
+    y *= by;
+    O5Two a = o5_two_mul(x, x), b = o5_two_mul(y, y), s = o5_two_sum(a.h, b.h);
+    double r = __builtin_sqrt(s.h);
+    O5Two q = o5_two_mul(r, r);
+    r += ((s.h - q.h) - q.l + s.l + a.l + b.l) / (2 * r);
+    return r / by;
+}
+
+// 2/pi, enough of it for the largest number there is, behind two empty words.
+static const uint32_t o5_two_pi[] = {
+    0, 0, 0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041,
+    0xFE5163AB, 0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E,
+    0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B, 0xBDF9283B,
+    0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7, 0x4F463F66, 0x9E5FEA2D,
+    0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1, 0x1F8D5D08, 0x56033046, 0xFC7B6BAB,
+};
+// `a` >= pi/4 without the quarters of a circle in it, whose count comes back, and
+// what is left as a sum of two.
+static int o5_quarters(double a, O5Two *r) {
+    int n;
+    if (a < 1647099) {
+        n = (int)(a * 0.63661977236758138243 + .5);
+        // Three parts of pi/2, the first two of 33 bits.
+        *r = o5_two_sum(a - n * 1.57079632673412561417, -n * 6.07710050630396597660e-11);
+        *r = o5_two_sum(r->h, r->l - n * 2.02226624879595063154e-21);
+        if (fabs(r->h) > 0x1p-30) return n;
+    }
+    if (a - a != 0) { r->h = r->l = 0.0 / 0.0; return 0; }
+    // Only 192 bits of 2/pi matter: those before give whole circles.
+    u64 m = (o5_raw(a) & ((1ull << 52) - 1)) | 1ull << 52, c = 0;
+    int at = (int)(o5_raw(a) >> 52) - 1075 + 61;
+    const uint32_t *w = o5_two_pi + at / 32;
+    uint32_t p[6], last = 0;
+    at %= 32;
+    for (int i = 5; i >= 0; i--) {
+        uint32_t part = at ? w[i] << at | w[i + 1] >> (32 - at) : w[i];
+        u64 t = (m & 0xFFFFFFFF) * part + (uint32_t)c;
+        c = (c >> 32) + (t >> 32);
+        t = (m >> 32) * last + (uint32_t)t;
+        p[i] = (uint32_t)t;
+        c += t >> 32;
+        last = part;
+    }
+    // Three bits in front of the point are left of the count.
+    n = p[0] >> 29;
+    double sign = 1;
+    if (p[0] >> 28 & 1) { n++; sign = -1; for (int i = 0; i < 6; i++) p[i] = ~p[i]; }
+    O5Two f = o5_two_sum((p[0] & 0x1FFFFFFF) * 0x1p-29, p[1] * 0x1p-61), g = o5_two_sum(p[2] * 0x1p-93, p[3] * 0x1p-125);
+    f = o5_two_sum(f.h, g.h + f.l);
+    f.l += g.l + p[4] * 0x1p-157;
+    *r = o5_two_times(f, (O5Two){1.57079632679489655800, 6.12323399573676603587e-17});
+    r->h *= sign;
+    r->l *= sign;
+    return n;
+}
+static double o5_sin_of(double x, double y) {
+    double z = x * x, w = z * z, v = z * x;
+    double r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06) + z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10);
+    return x - ((z * (.5 * y - v * r) - y) + v * 1.66666666666666324348e-01);
+}
+static double o5_cos_of(double x, double y) {
+    double z = x * x, w = z * z;
+    double r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)) + w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11));
+    double h = .5 * z;
+    w = 1 - h;
+    return w + (((1 - w) - h) + (z * r - x * y));
+}
+// The sine for `n` quarters more.
+static double o5_wave(double a, int n) {
+    O5Two r = {a, 0};
+    if (!(a < 0.785398)) n += o5_quarters(a, &r);
+    double v = n & 1 ? o5_cos_of(r.h, r.l) : o5_sin_of(r.h, r.l);
+    return n & 2 ? -v : v;
+}
+double sin(double x) { return fabs(x) < 0x1p-26 ? x : x < 0 ? -o5_wave(-x, 0) : o5_wave(x, 0); }
+double cos(double x) { return o5_wave(fabs(x), 1); }
+double tan(double x) {
+    static const double t[] = {
+        1.33333333333201242699e-01, 5.39682539762260521377e-02, 2.18694882948595424599e-02, 8.86323982359930005737e-03, 3.59207910759131235356e-03, 1.45620945432529025516e-03,
+        5.88041240820264096874e-04, 2.46463134818469906812e-04, 7.81794442939557092300e-05, 7.14072491382608190305e-05, -1.85586374855275456654e-05, 2.59073051863633712884e-05,
+    };
+    double a = fabs(x), y = 0;
+    int n = 0;
+    if (a < 0x1p-26) return x;
+    if (!(a < 0.785398)) { O5Two r; n = o5_quarters(a, &r); a = r.h; y = r.l; }
+    int far = fabs(a) >= 0.6744, low = a < 0;
+    if (far) {
+        if (low) { a = -a; y = -y; }
+        a = (7.85398163397448278999e-01 - a) + (3.06161699786838301793e-17 - y);
+        y = 0;
+    }
+    double z = a * a, r = 0, s = z * a;
+    for (int i = 11; i >= 0; i--) r = r * z + t[i];
+    r = y + z * (s * r + y) + 3.33333333333334091986e-01 * s;
+    double w = a + r, v;
+    if (far) {
+        double k = n & 1 ? -1 : 1;
+        v = (low ? -1 : 1) * (k - 2 * (a - (w * w / (w + k) - r)));
+    } else if (n & 1) {
+        // -1 / (a + r), with a remainder.
+        double h = o5_unraw(o5_raw(w) >> 32 << 32), q = -1 / w, g = o5_unraw(o5_raw(q) >> 32 << 32);
+        v = g + q * (1 + g * h + g * (r - (h - a)));
+    } else v = w;
+    return x < 0 ? -v : v;
+}
+double atan(double x) {
+    static const double hi[] = {4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00};
+    static const double lo[] = {2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17};
+    static const double t[] = {
+        3.33333333333329318027e-01, -1.99999999998764832476e-01, 1.42857142725034663711e-01, -1.11111104054623557880e-01, 9.09088713343650656196e-02, -7.69187620504482999495e-02,
+        6.66107313738753120669e-02, -5.83357013379057348645e-02, 4.97687799461593236017e-02, -3.65315727442169155270e-02, 1.62858201153657823623e-02,
+    };
+    double a = fabs(x);
+    int k = -1;
+    if (a >= 0x1p66) return x < 0 ? -hi[3] : hi[3];
+    if (a < 0x1p-27 || x != x) return x;
+    if (a >= 2.4375) { k = 3; a = -1 / a; }
+    else if (a >= 1.1875) { k = 2; a = (a - 1.5) / (1 + 1.5 * a); }
+    else if (a >= .6875) { k = 1; a = (a - 1) / (a + 1); }
+    else if (a >= .4375) { k = 0; a = (2 * a - 1) / (2 + a); }
+    double z = a * a, r = 0;
+    for (int i = 10; i >= 0; i--) r = r * z + t[i];
+    r *= z * a;
+    r = k < 0 ? a - r : hi[k] - ((r - lo[k]) - a);
+    return x < 0 ? -r : r;
+}
+double atan2(double y, double x) {
+    if (x != x || y != y) return x + y;
+    double a = fabs(x), b = fabs(y), r;
+    int back = o5_raw(x) >> 63;
+    if (b == 0) r = 0;
+    else if (a == b && a - a != 0) r = 7.85398163397448278999e-01;
+    // Too far apart, or infinite.
+    else if (a == 0 || b / a > 0x1p60) { r = 1.57079632679489655800; back = 0; }
+    else r = back && b / a < 0x1p-60 ? 0 : atan(b / a);
+    if (back) r = 3.14159265358979311600 - (r - 1.22464679914735317720e-16);
+    return o5_raw(y) >> 63 ? -r : r;
+}
+static double o5_arc(double z) {
+    return z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))))
+        / (1 + z * (-2.40339491173441421878e+00 + z * (2.02094576023350569471e+00 + z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02))));
+}
+// acos a for .5 <= a <= 1, as a sum of two that is half of it.
+static O5Two o5_arc_end(double a) {
+    double z = (1 - a) * .5, s = __builtin_sqrt(z), h = o5_unraw(o5_raw(s) >> 32 << 32);
+    return (O5Two){h, s == 0 ? 0 : (z - h * h) / (s + h) + o5_arc(z) * s};
+}
+double asin(double x) {
+    double a = fabs(x), r;
+    if (!(a <= 1)) return 0.0 / 0.0;
+    if (a < 0x1p-26) return x;
+    if (a < .5) return x + x * o5_arc(x * x);
+    O5Two e = o5_arc_end(a);
+    r = 7.85398163397448278999e-01 - 2 * e.h;
+    r = 7.85398163397448278999e-01 - ((2 * e.l - 6.12323399573676603587e-17) - r);
+    return x < 0 ? -r : r;
+}
+double acos(double x) {
+    if (!(fabs(x) <= 1)) return 0.0 / 0.0;
+    if (fabs(x) < .5) return 1.57079632679489655800 - (x - (6.12323399573676603587e-17 - x * o5_arc(x * x)));
+    O5Two e = o5_arc_end(fabs(x));
+    return x > 0 ? 2 * (e.h + e.l) : 3.14159265358979311600 - 2 * (e.h + (e.l - 6.12323399573676603587e-17));
+}
+
+// The same for `f32`, in its own numbers where that is worth it: many processors
+// know only those.
+static int o5_quartersf(float *a) {
+    if (*a < 0.7853f) return 0;
+    if (*a < 1600) {
+        int n = (int)(*a * 0.63661977f + .5f);
+        // pi/2 in three parts, the first two of 11 bits.
+        float r = ((*a - n * 1.5703125f) - n * 4.837512969970703125e-4f) - n * 7.54978995489188216e-8f;
+        if (fabsf(r) > 0x1p-6f) { *a = r; return n; }
+    }
+    O5Two r;
+    int n = o5_quarters(*a, &r);
+    *a = (float)r.h;
+    return n;
+}
+static float o5_wavef(float a, int n) {
+    n += o5_quartersf(&a);
+    float z = a * a, v;
+    if (n & 1) v = 1 - .5f * z + z * z * (4.166664568298827e-2f + z * (-1.388731625493765e-3f + z * 2.443315711809948e-5f));
+    else v = a + a * z * (-1.6666654611e-1f + z * (8.3321608736e-3f + z * -1.9515295891e-4f));
+    return n & 2 ? -v : v;
+}
+float sinf(float x) { return x == 0 ? x : x < 0 ? -o5_wavef(-x, 0) : o5_wavef(x, 0); }
+float cosf(float x) { return o5_wavef(fabsf(x), 1); }
+float tanf(float x) {
+    float a = fabsf(x);
+    if (x == 0) return x;
+    int n = o5_quartersf(&a);
+    float z = a * a;
+    a += a * z * (3.33331568548e-1f + z * (1.33387994085e-1f + z * (5.34112807005e-2f + z * (2.44301354525e-2f + z * (3.11992232697e-3f + z * 9.38540185543e-3f)))));
+    if (n & 1) a = -1 / a;
+    return x < 0 ? -a : a;
+}
+float atanf(float x) {
+    float a = fabsf(x), far = 0, z;
+    if (x == 0) return x;
+    if (a > 2.41421356f) { far = 1.57079633f; a = -1 / a; }
+    else if (a > 0.41421356f) { far = 0.785398163f; a = (a - 1) / (a + 1); }
+    z = a * a;
+    a = far + (a + far * -2.7827534e-8f + a * z * (-3.33329491539e-1f + z * (1.99777106478e-1f + z * (-1.38776856032e-1f + z * 8.05374449538e-2f))));
+    return x < 0 ? -a : a;
+}
+float atan2f(float y, float x) {
+    if (x != x || y != y) return x + y;
+    float a = fabsf(x), b = fabsf(y), r;
+    if (b == 0) r = 0;
+    else if (a == b) r = 0.785398163f;
+    else r = b > a ? 1.57079633f - atanf(a / b) : atanf(b / a);
+    if (o5_rawf(x) >> 31) r = 3.14159265f - (r + 8.74227766e-8f);
+    return o5_rawf(y) >> 31 ? -r : r;
+}
+static float o5_arcf(float x) {
+    float z = x * x;
+    return x + x * z * (1.6666752422e-1f + z * (7.4953002686e-2f + z * (4.5470025998e-2f + z * (2.4181311049e-2f + z * 4.2163199048e-2f))));
+}
+float asinf(float x) {
+    float a = fabsf(x);
+    if (!(a <= 1)) return 0.0f / 0.0f;
+    if (a <= .5f) return x == 0 ? x : o5_arcf(x);
+    a = 1.57079633f - (2 * o5_arcf(__builtin_sqrtf(.5f * (1 - a))) + 4.37113883e-8f);
+    return x < 0 ? -a : a;
+}
+float acosf(float x) {
+    float a = fabsf(x);
+    if (!(a <= 1)) return 0.0f / 0.0f;
+    if (a <= .5f) return 1.57079633f - (o5_arcf(x) + 4.37113883e-8f);
+    a = 2 * o5_arcf(__builtin_sqrtf(.5f * (1 - a)));
+    return x < 0 ? 3.14159265f - a : a;
+}
+float expf(float x) {
+    if (x != x) return x;
+    if (x > 88.7228394f) return 1.0f / 0.0f;
+    if (x < -104) return 0;
+    int k = (int)(x * 1.44269504f + (x < 0 ? -.5f : .5f));
+    x = (x - k * 0.693359375f) - k * -2.12194440e-4f;
+    float v = 1 + (x + x * x * (5.0000001201e-1f + x * (1.6666665459e-1f + x * (4.1665795894e-2f + x * (8.3334519073e-3f + x * (1.3981999507e-3f + x * 1.9875691500e-4f))))));
+    if (k > 127) { v *= 2; k--; }
+    if (k < -126) return v * o5_unrawf((uint32_t)(k + 252) << 23) * 0x1p-125f;
+    return v * o5_unrawf((uint32_t)(k + 127) << 23);
+}
+float logf(float x) {
+    if (!O5_LOGS(x)) return x == 0 ? -1.0f / 0.0f : x < 0 ? 0.0f / 0.0f : x;
+    int k = 0;
+    if (x < 0x1p-126f) { x *= 0x1p24f; k = -24; }
+    uint32_t u = o5_rawf(x);
+    k += (int)(u >> 23) - 127;
+    u = (u & 0x7FFFFF) | 0x3F800000;
+    if (u > 0x3FB504F3) { u -= 1 << 23; k++; }
+    x = o5_unrawf(u) - 1;
+    float z = x * x;
+    float v = x * z * (3.3333331174e-1f + x * (-2.4999993993e-1f + x * (2.0000714765e-1f + x * (-1.6668057665e-1f + x * (1.4249322787e-1f + x * (-1.2420140846e-1f + x * (1.1676998740e-1f + x * (-1.1514610310e-1f + x * 7.0376836292e-2f))))))));
+    return x + (v - k * 2.12194440e-4f - .5f * z) + k * 0.693359375f;
+}
+// The logarithm to the base 2, with half as many digits more as an `f32` has.
+static double o5_logd(float x) {
+    int k = 0;
+    if (x < 0x1p-126f) { x *= 0x1p24f; k = -24; }
+    uint32_t u = o5_rawf(x);
+    k += (int)(u >> 23) - 127;
+    u = (u & 0x7FFFFF) | 0x3F800000;
+    if (u > 0x3FB504F3) { u -= 1 << 23; k++; }
+    double m = o5_unrawf(u), s = (m - 1) / (m + 1), z = s * s;
+    return k + s * (2.88539008177792681 + z * (0.96179669392597560 + z * (0.57707801635558536 + z * (0.41219858311113240 + z * (0.32059889797532520 + z * (0.26230818925253880 + z * 0.22195308321368668))))));
+}
+float log2f(float x) { return O5_LOGS(x) ? (float)o5_logd(x) : logf(x); }
+float log10f(float x) { return O5_LOGS(x) ? (float)(o5_logd(x) * 0.30102999566398120) : logf(x); }
+float powf(float x, float y) {
+    if (y == 0 || x == 1) return 1;
+    float a = fabsf(x), most = fabsf(y);
+    // What is not an ordinary number on either side has rules of its own.
+    if (a == 0 || !(a - a == 0) || !(most - most == 0)) return (float)pow(x, y);
+    int whole = most >= 0x1p24f || truncf(y) == y;
+    if (x < 0 && !whole) return 0.0f / 0.0f;
+    double p = y * o5_logd(a);
+    float v;
+    if (p > 129) v = 1.0f / 0.0f;
+    else if (p < -151) v = 0;
+    else {
+        int k = (int)(p + (p < 0 ? -.5 : .5));
+        double r = (p - k) * 0.69314718055994531;
+        r = 1 + r * (1 + r * (1.0 / 2 + r * (1.0 / 6 + r * (1.0 / 24 + r * (1.0 / 120 + r * (1.0 / 720 + r * (1.0 / 5040 + r / 40320)))))));
+        v = (float)(r * o5_unraw((u64)(k + 1023) << 52));
+    }
+    return x < 0 && most < 0x1p24f && (int)most & 1 ? -v : v;
+}
+float hypotf(float x, float y) {
+    x = fabsf(x);
+    y = fabsf(y);
+    if (x - x != 0 || y - y != 0) return x == 1.0f / 0.0f || y == 1.0f / 0.0f ? 1.0f / 0.0f : x + y;
+    if (x < y) { float t = x; x = y; y = t; }
+    if (x + y == x) return x;
+    y /= x;
+    return x * __builtin_sqrtf(1 + y * y);
+}
+float cbrtf(float x) { return (float)cbrt(x); }
+float sinhf(float x) { return (float)sinh(x); }
+float coshf(float x) { return (float)cosh(x); }
+float tanhf(float x) { return (float)tanh(x); }
+
+#ifndef O5_CHIP
+// ---- Linux on x86-64, by its system calls ----
+
+static int errno;
+static i64 o5_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
+    register i64 r10 __asm__("r10") = d;
+    i64 r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10) : "rcx", "r11", "memory");
+    if (r < 0) errno = -(int)r;
+    return r;
+}
+enum { SYS_READ = 0, SYS_WRITE = 1, SYS_CLOSE = 3, SYS_CLOCK_GETTIME = 228, SYS_EXIT_GROUP = 231, SYS_OPENAT = 257, SYS_UNLINKAT = 263 };
+__attribute__((noreturn)) static void _exit(int code) { for (;;) o5_call(SYS_EXIT_GROUP, code, 0, 0, 0); }
+// 1 is the output, 2 the one for what goes wrong. Gives whether all of it went out.
+static int o5_put(int fd, const void *p, u64 n) {
+    for (i64 r; n; p = (const u8 *)p + r, n -= r) if ((r = o5_call(SYS_WRITE, fd, (i64)p, n, 0)) <= 0) return 0;
+    return 1;
+}
+static const char *strerror(int e) {
+    return e == 1 || e == 13 ? "Permission denied" : e == 2 ? "No such file or directory" : e == 17 ? "File exists" : e == 20 ? "Not a directory"
+        : e == 21 ? "Is a directory" : e == 28 ? "No space left on device" : e == 30 ? "Read-only file system" : e == 36 ? "File name too long" : "Input/output error";
+}
+// The heap: addresses for 64 GB, of which only those that are used cost memory.
+static u8 *o5_ground(u64 *size) {
+    register i64 r8 __asm__("r8") = -1, r9 __asm__("r9") = 0, r10 __asm__("r10") = 0x4022;
+    i64 r;
+    for (*size = 1ull << 36; *size > 1 << 16; *size >>= 1) {
+        __asm__ volatile("syscall" : "=a"(r) : "a"(9), "D"(0), "S"(*size), "d"(3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+        if (r > 0) return (u8 *)r;
+    }
+    return 0;
+}
+static double o5_seconds(void) { i64 t[2]; o5_call(SYS_CLOCK_GETTIME, 1, (i64)t, 0, 0); return t[0] + t[1] * 1e-9; }
+static char **o5_environ;
+static const char *getenv(const char *name) {
+    size_t n = strlen(name);
+    for (char **e = o5_environ; *e; e++) if (!memcmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
+    return 0;
+}
+int main(int argc, char **argv);
+__attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
+    o5_environ = (char **)sp + *sp + 2;
+    _exit(main((int)*sp, (char **)sp + 1));
+}
+__asm__(".text\n.globl _start\n.type _start, @function\n_start:\nxor %ebp, %ebp\nmov %rsp, %rdi\nand $-16, %rsp\ncall o5_enter\n.size _start, .-_start\n");
+#endif

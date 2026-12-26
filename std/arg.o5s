@@ -25,15 +25,14 @@ pub fun read(into, about: str = "", help: {str: str} = {}) {
         Io.out(usage(into, about, help));
         Io.exit(0);
     }
-    let bad = parse(into, args);
-    if bad != "" {
-        Io.err("{Ter.style("1;31", "error:")} {bad}{bad.ends("?") ? "" : ";"} `--help` shows what there is");
+    parse(into, args) ?? |why| {
+        Io.err("{Ter.style("1;31", "error:")} {why}{why.ends("?") ? "" : ";"} `--help` shows what there is");
         Io.exit(2);
-    }
+    };
     ret into;
 }
-// The same for any arguments. Gives what was wrong, or "".
-pub fun parse(into, args: []str): str {
+// The same for any arguments, without ending the program.
+pub fun parse(into, args: []str): !() {
     let short = letters(into);
     let rest: []str;
     let i = 0;
@@ -52,28 +51,28 @@ pub fun parse(into, args: []str): str {
             if n == "rest" { skp; }
             if hit { skp; }
             if field == "no_" + n && !x.needs_value() {
-                if kv != nul { ret "`{name}` takes no value"; }
+                if kv != nul { ret bad("`{name}` takes no value"); }
                 hit = tru;
                 x = x.switched(fls);
             }
             if field != n { skp; }
             hit = tru;
             if !x.needs_value() && kv == nul { x = x.switched(tru); skp; }
-            if kv == nul && i == args.len { ret "`{a}` needs a value"; }
+            if kv == nul && i == args.len { ret bad("`{a}` needs a value"); }
             let text = kv == nul ? args[i] : kv!.1;
             if kv == nul { i += 1; }
-            x = x.with_arg(text) ?? ret text == "" ? "`{name}` needs a value" : "`{text}` is no {x.what(name)}";
+            x = x.with_arg(text) ?? ret bad(text == "" ? "`{name}` needs a value" : "`{text}` is no {x.what(name)}");
         }
         if !hit {
             let all: []str;
             lop |n, x| into { if n != "rest" { all.push(flag(n)); } }
             let near = Txt.nearest(name, all);
-            ret "there is no flag `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}";
+            ret bad("there is no flag `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}");
         }
     }
     let taken = rest.len == 0;
     lop |n, x| into { if n == "rest" { x = rest; taken = tru; } }
-    ret taken ? "" : "`{rest[0]}` is not expected here";
+    if !taken { ret bad("`{rest[0]}` is not expected here"); }
 }
 fun like[T](old: T, s: str): ?T => T.from(s);
 fun flag(name: str): str => "--" + name.replace("_", "-");
@@ -84,8 +83,8 @@ fun letters(into): {str: str} {
 }
 
 fun bool.switched(on: bool): bool => on;
-fun int.switched(on: bool): int => slf;
-fun num.switched(on: bool): num => slf;
+fun int.switched(on: bool): slf => slf;
+fun num.switched(on: bool): slf => slf;
 fun str.switched(on: bool): str => slf;
 fun enm.switched(on: bool): slf => slf;
 fun opt.switched(on: bool): slf => slf;
@@ -100,8 +99,8 @@ fun opt.needs_value(): bool => tru;
 fun list.needs_value(): bool => tru;
 
 fun bool.with_arg(s: str): ?bool => like(slf, s);
-fun int.with_arg(s: str): ?int => like(slf, s);
-fun num.with_arg(s: str): ?num => like(slf, s);
+fun int.with_arg(s: str): ?slf => like(slf, s);
+fun num.with_arg(s: str): ?slf => like(slf, s);
 fun str.with_arg(s: str): ?str => s;
 fun enm.with_arg(s: str): ?slf => like(slf, s);
 fun opt.with_arg(s: str): slf => like(slf, s);
@@ -114,7 +113,8 @@ fun elem[T](list: []T, s: str): ?T => T.from(s);
 
 // What the flag `name` takes.
 fun bool.what(name: str): str => "value for `{name}`: it takes yes or no";
-fun int.what(name: str): str => "whole number for `{name}`";
+fun int.what(name: str, size: ?slf = nul): str => what_whole(size, name);
+fun what_whole[T](size: ?T, name: str): str => "whole number {"{T.min}" == "{int.min}" ? "" : "from {T.min} to {T.max} "}for `{name}`";
 fun num.what(name: str): str => "number for `{name}`";
 fun str.what(name: str): str => "text for `{name}`";
 fun enm.what(name: str): str => "value for `{name}`: it takes {either(variants(slf))}";

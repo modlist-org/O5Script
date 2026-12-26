@@ -6,7 +6,7 @@ con Rng = @("std.rng");
 con Tsk = @("std.tsk");
 
 // What a text says, in one line, or why it cannot be read.
-fun says(text: str): str => if |t| Tom.parse(text) { "{t}" } el { Tom.why() };
+fun says(text: str): str => if |t| Tom.parse(text) { "{t}" } el |why| { why };
 
 tst "values" {
     asr says("") == "\{\}" && says("\u{FEFF}# only a comment") == "\{\}";
@@ -94,7 +94,7 @@ tst "mistakes and where they are" {
     lop |s| ["a.b = 1\n[a]", "a = \{\}\n[a.b]", "a = \{\}\na.b = 1", "a = []\n[[a]]", "[a]\n[[a]]", "[[a]]\n[a]", "[a.b]\nx = 1\n[a]\nb.y = 2", "a = 1\na.b = 2", "a = [\{b = 1\}]\n[a.c]", "[[a.b]]\n[a]\nb.y = 2"] {
         asr says(s).has("already"), s;
     }
-    lop |s| ["a = 01", "a = 1__0", "a = _1", "a = 1_", "a = .5", "a = 5.", "a = 1e", "a = +0x1", "a = 0x", "a = True", "a =", "= 1", "a", "a.= 1", "a = [1,,2]", "a = \{b = 1,\}", "a = '''x", "a = 1\rb = 2", "a = 1 # \x7f", "a = 2024-1-01", "a = 25:00:00", "a = {"\"".times(9)}", "\"\"\"a\"\"\" = 1", "[ ]", "[a] b = 1"] { asr Tom.parse(s) == nul, s; }
+    lop |s| ["a = 01", "a = 1__0", "a = _1", "a = 1_", "a = .5", "a = 5.", "a = 1e", "a = +0x1", "a = 0x", "a = True", "a =", "= 1", "a", "a.= 1", "a = [1,,2]", "a = \{b = 1,\}", "a = '''x", "a = 1\rb = 2", "a = 1 # \x7f", "a = 2024-1-01", "a = 25:00:00", "a = {"\"".times(9)}", "\"\"\"a\"\"\" = 1", "[ ]", "[a] b = 1"] { asr !Tom.parse(s).ok(), s; }
 }
 tst "a place that is too deep is a mistake too" {
     lop |s| ["a = {"[".times(100000)}", "a = {"\{a = ".times(100000)}", "a = {"[".times(1100)}{"]".times(1100)}", "{"a.".times(5000)}a = 1", "[{"a.".times(5000)}a]"] { asr says(s).ends("this is nested too deeply"); }
@@ -162,8 +162,8 @@ tst "what does not fit a type" {
         ("title =", "line 1, column 8: the text ends too early"),
     ];
     lop |(text, why)| cases {
-        let c: ?Config = Tom.read(text);
-        asr c == nul && Tom.why() == why;
+        let c: !Config = Tom.read(text);
+        asr c.why() == why;
     }
 }
 stu Point { x: num, y: num }
@@ -176,10 +176,10 @@ fun Point.get_toml(r: Tom.Reader, t: Tom.Toml): Point {
 tst "a type with a form of its own" {
     let s = Tom.text({ "p": [Point { 1, 2.5 }] });
     asr s == "p = [\"1;2.5\"]\n";
-    let m: ?{str: []Point} = Tom.read(s);
+    let m: !{str: []Point} = Tom.read(s);
     asr m!["p"][0].y == 2.5;
     m = Tom.read("p = [true]");
-    asr m == nul && Tom.why() == "`p[0]`: expected two numbers, but found true";
+    asr m.why() == "`p[0]`: expected two numbers, but found true";
 }
 tst "how it is written" {
     let t = Tom.parse("z = \{ b = 1, l = [\{ x = 1 \}, \{\}] \}\na = 1\ne = \{\}\nmix = [1, \{ a.b = 2 \}]\nq.w.e = 1")!;
@@ -203,7 +203,7 @@ tst "damaged text is refused, and never more than that" {
             if |t| Tom.parse(s) {
                 read += 1;
                 asr Tom.parse(Tom.text(t))!.same(t), s;
-            } el { asr Tom.why().starts("line "), s; }
+            } el |why| { asr why.starts("line "), s; }
         }
     }
     asr read > 100 && read < 3000;
@@ -217,9 +217,9 @@ tst "long texts leave little behind" {
     asr m["item"].len == 20000 && m["item"][19999]["name"].str() == "n\t19999";
     asr Io.mem() - before < s.len * 20;
     before = Io.mem();
-    asr Tom.parse(s + "?") == nul && Tom.why().starts("line 60001, column 1") && Io.mem() - before < s.len * 2;
+    asr Tom.parse(s + "?").why().starts("line 60001, column 1") && Io.mem() - before < s.len * 2;
 }
 tst "each task has a reason of its own" {
-    let all = Tsk.map(["a = 1\n?", "a = 1", "a = "], fun(s) => Tom.parse(s) == nul ? Tom.why() : "fine");
+    let all = Tsk.map(["a = 1\n?", "a = 1", "a = "], fun(s) => if |_| Tom.parse(s) { "fine" } el |why| { why });
     asr all.join("|") == "line 2, column 1: expected a name|fine|line 1, column 5: the text ends too early";
 }

@@ -34,7 +34,7 @@ For a real file, replace the first `let` with
 
 ```text
 let path = Io.args().get(0) ?? panic("name a file");
-let text = Io.read(path) ?? panic("{path}: {Io.why()}");
+let text = Io.read(path)!;
 ```
 
 ## Words in many files
@@ -48,14 +48,14 @@ con Fs = @("std.fs");
 con Tsk = @("std.tsk");
 
 fun count(path: str): {str: int} {
-    let text = Fs.read(path) ?? panic("{path}: {Fs.why()}");
+    let text = Fs.read(path)!;
     ret text.lower().words().map(fun(w) => w.trim_of(".,!?")).tally();
 }
 
 // Some files to read, in a directory that is gone at the end.
-let dir = Fs.temp_dir() ?? panic(Fs.why());
-fin Fs.remove_all(dir);
-lop |i| 200 { Fs.write("{dir}/{i}.txt", "Day {i}. The sun, the sea, and the wind!\n".times(50)); }
+let dir = Fs.temp_dir()!;
+fin Fs.remove_all(dir)!;
+lop |i| 200 { Fs.write("{dir}/{i}.txt", "Day {i}. The sun, the sea, and the wind!\n".times(50))!; }
 
 let total: {str: int};
 lop |one| Tsk.map(Fs.glob("{dir}/*.txt"), count) {
@@ -101,7 +101,7 @@ fun answer(r: Web.Request): Web.Reply {
     ret Web.text("thanks", 201);
 }
 
-let server = Web.listen("localhost", 0) ?? panic(Web.why());
+let server = Web.listen("localhost", 0)!;
 let running = asy server.run(answer);
 
 // Twenty visitors at once, and one with a mistake.

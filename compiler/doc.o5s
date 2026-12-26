@@ -6,6 +6,7 @@ con Os = @("std.os");
 con Pth = @("std.pth");
 con Ter = @("std.ter");
 con Txt = @("std.txt");
+con Lib = @("lib.o5s");
 con Lex = @("lex.o5s");
 con Parse = @("parse.o5s");
 con Diag = @("diag.o5s");
@@ -16,6 +17,8 @@ con Tok = Lex.Tok;
 
 stu Word { n: str, text: str, try: str }
 con Words = [
+    Word { "asm", "A function written in assembly. The text uses Intel syntax and follows the C calling convention of the machine; x86-64 only for now.", `asm fun answer(): int => "mov eax, 42; ret";
+Io.out(answer());` },
     Word { "asr", "Fails unless what follows is true. Behind a comma stands why.", `asr age >= 0, "an age cannot be {age}";` },
     Word { "asy", "Starts a task and goes on at once; `wat` waits for what the task gives. `asy sta` is a global variable that every task has for itself.", `let page = asy load("a.txt");
 let sum = asy { let n = 0; lop |i| 1000 { n += i; } n };
@@ -27,8 +30,10 @@ con Most = 100;` },
     Word { "enm", "A type with a fixed set of values. These can have numbers or texts of their own, or fields.", `enm Color { Red, Green = 5, Blue }
 enm Sign { Plus = "+", Minus = "-" }
 enm Shape { Empty, Circle(r: num), Rect(w: num, h: num) }` },
-    Word { "ext", "Something from outside: a function or value of the host, a function in C, or a C file that belongs to this one.", `ext "fast.c";
+    Word { "ext", "Something from outside: a function or value of the host, a function in C, a C file that belongs to this one, or a function from a C library with the C calling convention.", `ext "fast.c";
 ext fun fast_sum(list: []int): int;
+ext "c" fun strlen(s: str): int;
+ext "m" fun cos(x: num): num;
 ext player: str;` },
     Word { "fin", "Runs when the block around it is left, whichever way that happens. The last one runs first.", `let f = Fs.open(path)!;
 fin f.close();` },
@@ -38,6 +43,9 @@ fun Shape.is_empty(): bool { ret slf == .Empty; }
 let big = list.keep(fun(x) => x > 9);` },
     Word { "if", "Runs a block when a condition is true; `lf` and `el` go on from there. With `|x|` it runs for the value of an optional, unless that is `nul`.", `if n == 0 { Io.out("none"); } lf n == 1 { Io.out("one"); } el { Io.out("many"); }
 if |home| Io.env("HOME") { Io.out(home); }` },
+    Word { "itf", "Says which methods a type must have. A value of it can be any struct or enum that has them, and a call finds out which while the program runs.", `itf Shape { area(): num, twice(): num => slf.area() * 2 }
+stu Square { a: num, area(): num => slf.a * slf.a }
+let list: []Shape = [Square { 2 }];` },
     Word { "jmp", "Takes the first arm that fits a value. Together they have to cover every value; `_` is all the others.", `let area = jmp shape {
     .Circle(r) => 3.14 * r * r,
     .Rect(w, h) => w * h,
@@ -78,6 +86,7 @@ fun hit(): int { sta last: num; last = Io.clock(); hits += 1; ret hits; }` },
     Word { "stu", "A type with fields, which can have values to start with, and with methods.", `stu Player { name: str, lives: int = 3, alive(): bool => slf.lives > 0 }
 let p = Player { name: "Ada" };` },
     Word { "tru", "The `bool` that is true.", `let done = tru;` },
+    Word { "try", "The value of a `?T` or `!T`. Without one, the function ends right there and gives the same `nul`, or the same reason.", `fun sum(a: str, b: str): ?int => try a.int() + try b.int();` },
     Word { "tst", "A test. `o5s test` runs those of a file, `o5s run` does not.", `tst "numbers add up" { asr 1 + 1 == 2; }` },
     Word { "wat", "Waits for the end of a task and is what it gives. It also takes a list of tasks.", `let pages = wat urls.map(fun(u) => asy Web.get(u));` },
 ];
@@ -215,7 +224,7 @@ stu Reader {
     // To the end of a value.
     value() { lop !slf.is(Tok.Semi) && !slf.is(Tok.Comma) && !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) { slf.skip(); } }
     type() {
-        lop slf.is(Tok.Quest) || slf.is(Tok.LBrack) { slf.skip(); }
+        lop slf.is(Tok.Quest) || slf.is(Tok.LBrack) || slf.is(Tok.Bang) && slf.toks[slf.at + 1].pos == slf.toks[slf.at].end && Lex.is_res(slf.ahead(1)) { slf.skip(); }
         let fun_ = slf.is(Tok.Fun);
         slf.skip();
         if fun_ {
@@ -307,7 +316,7 @@ stu Reader {
     }
     // `from`: the token that `x` begins with.
     put(x: Item, from: int, note: str, to: []Group) {
-        let type = x.k == Tok.Stu || x.k == Tok.Enm;
+        let type = x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf;
         if slf.apart || note != "" || type || to.len == 0 { to.push(Group { note: note, items: [x] }); } el { to.last().items.push(x); }
         // Only what stands line by line below a comment shares it.
         slf.apart = type || slf.src.text[slf.toks[from].pos..slf.toks[slf.at - 1].end].has("\n");
@@ -359,7 +368,7 @@ stu Reader {
         let named = slf.toks[from + 1].s != "" && slf.ahead(1) != Tok.Str;
         jmp k {
             .Fun => { if named { slf.at += 1; ret slf.function(from); } }
-            .Stu | .Enm => {
+            .Stu | .Enm | .Itf => {
                 slf.at += 1;
                 let n = slf.word();
                 if slf.is(Tok.LBrack) { slf.skip(); }
@@ -395,12 +404,12 @@ stu Reader {
     file(p: Page) {
         // Methods of other types are only known in the file itself.
         let types: {str: bool};
-        lop |t, i| slf.toks { if t.k == Tok.Pub && i + 2 < slf.toks.len && (slf.toks[i + 1].k == Tok.Stu || slf.toks[i + 1].k == Tok.Enm) { types[slf.toks[i + 2].s] = tru; } }
+        lop |t, i| slf.toks { if t.k == Tok.Pub && i + 2 < slf.toks.len && (slf.toks[i + 1].k == Tok.Stu || slf.toks[i + 1].k == Tok.Enm || slf.toks[i + 1].k == Tok.Itf) { types[slf.toks[i + 2].s] = tru; } }
         // The first comment is about the file, unless it is right above
         // something that it could be about.
         let k = slf.is(Tok.Pub) ? slf.ahead(1) : slf.ahead(0);
         let import = k == Tok.Con && (slf.ahead(3) == Tok.At || slf.ahead(4) == Tok.At);
-        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Con | .Sta | .Asy | .Tst => tru, _ => fls });
+        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, _ => fls });
         let taken = fls;
         lop |n| slf.notes() {
             if n.at == .Title { out; }
@@ -447,7 +456,7 @@ pub stu Docs {
     // A module by its path, or nul when it cannot be read.
     page(path: str): ?Page {
         if |p| slf.pages.get(path) { ret p; }
-        ret slf.take(path, slf.std.get(path) ?? Io.read(path) ?? ret nul);
+        ret slf.take(path, slf.std.get(path).map(fun(z) => Lib.text(z)) ?? Io.read(path) ?? ret nul);
     }
     // The same for a text that is there already.
     take(path: str, text: str): ?Page {
@@ -526,7 +535,7 @@ stu Hit { path: str, page: Page, group: ?Group, item: ?Item,
     // What stands in front of the group.
     before: ?Group,
     // Whether it is worth a page of its own.
-    large(): bool { let x = slf.item ?? ret tru; ret x.k == Tok.Stu || x.k == Tok.Enm; }
+    large(): bool { let x = slf.item ?? ret tru; ret x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf; }
 }
 fun hits(p: Page): []Hit {
     let to = [Hit { p.base, p }];
@@ -731,10 +740,10 @@ pub fun print(text: str) {
     }
     if pager != "" {
         if |dir| Fs.temp_dir() {
-            fin Fs.remove_all(dir);
+            fin Fs.remove_all(dir) ?? {};
             // For a `less` in PAGER that nobody told about colours.
             if Io.env("LESS") == nul { Os.set_env("LESS", "R"); }
-            if Io.write("{dir}/doc", text) && Io.run("{pager} < {Os.quote("{dir}/doc")}") != 127 { ret; }
+            if Io.write("{dir}/doc", text).ok() && Io.run("{pager} < {Os.quote("{dir}/doc")}") != 127 { ret; }
         }
     }
     Io.put(text);

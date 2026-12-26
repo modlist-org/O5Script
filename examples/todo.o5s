@@ -26,8 +26,8 @@ fun fail(why: str): ! {
 }
 fun load(path: str): []Task {
     if !Fs.exists(path) { ret []; }
-    let text = Fs.read(path) ?? fail("{path}: {Fs.why()}");
-    ret Jsn.read(text) ?? fail("{path}: {Jsn.why()}");
+    let text = Fs.read(path) ?? |why| fail(why);
+    ret Jsn.read(text) ?? |why| fail("`{path}`: {why}");
 }
 
 // "today", "tomorrow", the name of a day or 2026-12-31, as the last of these.
@@ -60,22 +60,22 @@ fun order(list: []Task) {
     list.sort_on(fun(t) => (t.done ? "1" : "0") + (t.due ?? "9999"));
 }
 
-// Changes the list as the command says. Gives what is wrong, or "".
-fun apply(list: []Task, f: Flags, today: Tim.Date): str {
+// Changes the list as the command says.
+fun apply(list: []Task, f: Flags, today: Tim.Date): !() {
     let words = f.rest[1..];
     if f.rest[0] == "add" {
-        if words.len == 0 { ret "what is there to do? `add buy tea`"; }
+        if words.len == 0 { ret bad("what is there to do? `add buy tea`"); }
         let due: ?str;
-        if |text| f.due { due = day(text, today) ?? ret "`{text}` is no day; try tomorrow, friday or 2026-12-31"; }
+        if |text| f.due { due = day(text, today) ?? ret bad("`{text}` is no day; try tomorrow, friday or 2026-12-31"); }
         list.push(Task { list.fold(0, fun(n, t) => n.max(t.id)) + 1, words.join(" "), f.tag, due });
-        ret "";
+        ret;
     }
-    if words.len == 0 { ret "which one? `{f.rest[0]} 1`"; }
+    if words.len == 0 { ret bad("which one? `{f.rest[0]} 1`"); }
     // Everything is looked at first, so that a mistake changes nothing.
     let ids: []int;
     lop |w| words {
-        let id = w.int() ?? ret "`{w}` is no number of a task";
-        if !list.any(fun(t) => t.id == id) { ret "there is no task {id}"; }
+        let id = w.int() ?? ret bad("`{w}` is no number of a task");
+        if !list.any(fun(t) => t.id == id) { ret bad("there is no task {id}"); }
         ids.push(id);
     }
     jmp f.rest[0] {
@@ -83,7 +83,6 @@ fun apply(list: []Task, f: Flags, today: Tim.Date): str {
         "rm" => { list.remove_by(fun(t) => ids.has(t.id)); }
         _ => {}
     }
-    ret "";
 }
 
 let f = Arg.read(Flags { }, "Things to do.", {
@@ -101,10 +100,9 @@ if f.rest.len > 0 {
         let near = Txt.nearest(f.rest[0], commands);
         fail("there is no command `{f.rest[0]}`{near == nul ? "; `--help` shows them" : "; did you mean `{near!}`?"}");
     }
-    let bad = apply(list, f, today);
-    if bad != "" { fail(bad); }
+    apply(list, f, today) ?? |why| fail(why);
     // Never half of a file, whatever happens.
-    if !Fs.replace(path, Jsn.pretty(list) + "\n") { fail("{path}: {Fs.why()}"); }
+    Fs.replace(path, Jsn.pretty(list) + "\n") ?? |why| fail(why);
 }
 order(list);
 let shown = list.keep(fun(t) => (f.all || !t.done) && (f.rest.len > 0 || f.tag.all(fun(s) => t.tags.has(s))));
@@ -123,19 +121,19 @@ tst "days by their names" {
 }
 tst "adding, doing and removing" {
     let list: []Task;
-    asr apply(list, Flags { rest: ["add", "buy", "tea"], tag: ["home"], due: "tomorrow" }, Friday) == "";
-    asr apply(list, Flags { rest: ["add", "sleep"] }, Friday) == "";
+    apply(list, Flags { rest: ["add", "buy", "tea"], tag: ["home"], due: "tomorrow" }, Friday)!;
+    apply(list, Flags { rest: ["add", "sleep"] }, Friday)!;
     asr list[0].text == "buy tea" && list[0].due == "2026-12-26" && list[1].id == 2;
-    asr apply(list, Flags { rest: ["done", "1"] }, Friday) == "";
+    apply(list, Flags { rest: ["done", "1"] }, Friday)!;
     order(list);
     asr list.map(fun(t) => t.id).same([2, 1]);
-    asr apply(list, Flags { rest: ["rm", "1", "2"] }, Friday) == "";
+    apply(list, Flags { rest: ["rm", "1", "2"] }, Friday)!;
     asr list.len == 0;
 }
 tst "a mistake changes nothing" {
     let list = [Task { 1, "tea" }];
-    asr apply(list, Flags { rest: ["done", "1", "7"] }, Friday) == "there is no task 7";
-    asr apply(list, Flags { rest: ["rm", "x"] }, Friday) == "`x` is no number of a task";
-    asr apply(list, Flags { rest: ["add", "x"], due: "never" }, Friday).starts("`never` is no day");
+    asr apply(list, Flags { rest: ["done", "1", "7"] }, Friday).why() == "there is no task 7";
+    asr apply(list, Flags { rest: ["rm", "x"] }, Friday).why() == "`x` is no number of a task";
+    asr apply(list, Flags { rest: ["add", "x"], due: "never" }, Friday).why().starts("`never` is no day");
     asr list.len == 1 && !list[0].done;
 }

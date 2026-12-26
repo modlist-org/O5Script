@@ -8,9 +8,9 @@ pub enm Tok {
     Id = "name", Label = "label",
 
     Let = "let", Sta = "sta", Con = "con", If = "if", Lf = "lf", El = "el", Lop = "lop",
-    Out = "out", Skp = "skp", Fun = "fun", Ret = "ret", Stu = "stu", Enm = "enm", Jmp = "jmp",
+    Out = "out", Skp = "skp", Fun = "fun", Ret = "ret", Stu = "stu", Enm = "enm", Itf = "itf", Jmp = "jmp",
     Tru = "tru", Fls = "fls", Nul = "nul", Pub = "pub", Ext = "ext", Mem = "mem", Tst = "tst", Asr = "asr",
-    Asy = "asy", Wat = "wat", Fin = "fin",
+    Asy = "asy", Wat = "wat", Try = "try", Fin = "fin", Asm = "asm",
 
     Plus = "+", Minus = "-", Star = "*", Slash = "/", Percent = "%", IDiv = "~/",
     PlusW = "+%", MinusW = "-%", StarW = "*%",
@@ -31,6 +31,9 @@ pub stu Token {
     s: str,
     i: int,
     f: num,
+    // The type that a number ends in: `u8` for `10u8`. `0x` and `10` are for one
+    // without, written in hexadecimal or decimal, that only fits in a `u64`.
+    of: str,
 }
 
 pub stu Source {
@@ -108,6 +111,17 @@ pub fun note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
     lop |d| diags { if d.src == src && d.at == at && d.what == what { ret; } }
     diags.push(Diag { src, at, what, warn, near });
 }
+// Whether a `!` with this right behind it is `!T`, and not the `!` of what never comes
+// back.
+pub fun is_res(next: Tok): bool => jmp next { .Id | .Quest | .LBrack | .LBrace | .LParen | .Fun => tru, _ => fls };
+// Whether `|a|`, with `a` and the next two tokens after a `??`, is the name of the reason
+// and no copy: then what is done with it follows. `head`: a `{` would start a body.
+pub fun is_why(a: Tok, b: Tok, next: Tok, head: bool): bool => a == Tok.Id && b == Tok.Pipe && jmp next {
+    .Id | .Int | .Num | .Str | .StrBeg | .Tru | .Fls | .Nul | .Minus | .Bang | .Tilde | .Dot | .At => tru,
+    .LParen | .LBrack | .Ret | .Out | .Skp | .If | .Jmp | .Mem | .Fun | .Try | .Wat | .Asy => tru,
+    .LBrace => !head,
+    _ => fls,
+};
 pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
     note(src, at, what, fls, near);
     told += 1;
@@ -118,7 +132,7 @@ pub con Brace = "a value for the text begins here; as a character the brace is `
 
 fun keywords(): {str: Tok} {
     let m: {str: Tok};
-    lop |i| int(Tok.Let)..=int(Tok.Fin) { m[str(Tok(i))] = Tok(i); }
+    lop |i| int(Tok.Let)..=int(Tok.Asm) { m[str(Tok(i))] = Tok(i); }
     ret m;
 }
 sta kw = keywords();
@@ -128,9 +142,11 @@ con Abroad = {
     "true": "tru", "True": "tru", "false": "fls", "False": "fls", "null": "nul", "nil": "nul", "None": "nul", "undefined": "nul",
     "self": "slf", "this": "slf", "return": "ret", "break": "out", "continue": "skp", "else": "el", "elif": "lf", "elsif": "lf",
     "while": "lop", "for": "lop", "loop": "lop", "match": "jmp", "switch": "jmp", "struct": "stu", "class": "stu", "enum": "enm",
+    "interface": "itf", "trait": "itf", "protocol": "itf",
     "function": "fun", "func": "fun", "fn": "fun", "def": "fun", "var": "let", "const": "con", "static": "sta", "assert": "asr",
     "defer": "fin", "async": "asy", "await": "wat", "and": "&&", "or": "||", "not": "!",
-    "string": "str", "String": "str", "float": "num", "double": "num", "f64": "num", "i64": "int", "char": "int", "boolean": "bool",
+    "string": "str", "String": "str", "float": "num", "double": "num", "char": "int", "boolean": "bool",
+    "usize": "int", "isize": "int", "byte": "u8",
 };
 pub fun here(word: str): ?str => Abroad.get(word);
 
@@ -156,6 +172,8 @@ stu Lexer {
     text: str,
     at: int,
     toks: []Token,
+    // Where the number begins that is being read, or -1.
+    number_at: int = -1,
     // For every open `{`: whether it belongs to a string.
     braces: []bool,
 
@@ -164,6 +182,9 @@ stu Lexer {
     // Whether the last token ends right here and may be a value.
     behind_value(): bool {
         if slf.toks.len == 0 || slf.toks.last().end != slf.at { ret fls; }
+        // `pair?.0`
+        let n = slf.toks.len;
+        if n > 1 && slf.toks[n - 1].k == Tok.Quest && slf.toks[n - 2].end == slf.toks[n - 1].pos { ret tru; }
         ret jmp slf.toks.last().k { .Id | .RParen | .RBrack | .Bang => tru, _ => fls };
     }
     add(k: Tok, pos: int) { slf.toks.push(Token { k: k, pos: pos, end: slf.at }); }
@@ -231,21 +252,33 @@ stu Lexer {
     }
 
     number() {
+        slf.number_at = slf.at;
+        slf.digits();
+        slf.number_at = -1;
+    }
+    digits() {
         let pos = slf.at;
-        let base = 10;
-        if slf.peek(0) == '0' && (slf.peek(1) | 32) == 'x' { base = 16; }
-        if slf.peek(0) == '0' && (slf.peek(1) | 32) == 'b' { base = 2; }
+        let base = slf.peek(0) != '0' ? 10 : jmp slf.peek(1) | 32 { 'x' => 16, 'b' => 2, 'o' => 8, _ => 10 };
         if base != 10 {
             slf.at += 2;
             let v = 0;
             let n = 0;
+            let bits = base == 16 ? 4 : base == 8 ? 3 : 1;
             lop slf.peek(0) == '_' || hex_value(slf.peek(0)) < base {
-                if slf.peek(0) != '_' { v = v *% base +% hex_value(slf.peek(0)); n += 1; }
+                if slf.peek(0) != '_' {
+                    if v >> 64 - bits != 0 { fail(slf.src, pos, "this integer does not fit in 64 bits"); }
+                    v = v << bits | hex_value(slf.peek(0));
+                    n += 1;
+                }
                 slf.at += 1;
             }
             if n == 0 { fail(slf.src, pos, "digits are missing"); }
+            if is_digit(slf.peek(0)) { fail(slf.src, slf.at, "`0{base == 2 ? "b" : "o"}` is for digits below {base}"); }
+            let of = slf.suffix();
+            if of.starts("f") { fail(slf.src, slf.at - 3, "`{of}` works only behind decimal digits"); }
             slf.add(Tok.Int, pos);
             slf.toks[slf.toks.len - 1].i = v;
+            slf.toks[slf.toks.len - 1].of = of == "" && v < 0 ? "0x" : of;
             ret;
         }
         let digits: []u8;
@@ -254,6 +287,12 @@ stu Lexer {
             let c = slf.peek(0);
             if c == '_' { slf.at += 1; skp; }
             if c == '.' && !real && is_digit(slf.peek(1)) { real = tru; }
+            lf c == '.' && !real && slf.peek(1) != '.' && !is_word(slf.peek(1)) && (slf.toks.len == 0 || slf.toks.last().k != Tok.Dot) {
+                // `1.` with nothing behind it that the dot could be for.
+                real = tru;
+                slf.at += 1;
+                out;
+            }
             lf (c | 32) == 'e' && (is_digit(slf.peek(1)) || (slf.peek(1) == '-' || slf.peek(1) == '+') && is_digit(slf.peek(2))) {
                 real = tru;
                 digits.push(c);
@@ -265,13 +304,40 @@ stu Lexer {
             slf.at += 1;
         }
         // The `04x` of "{n:04x}".
-        if slf.peek(0) == 'x' && slf.peek(1) == '}' && slf.braces.len > 0 && slf.braces.last() { slf.at += 1; }
-        if is_word(slf.peek(0)) { fail(slf.src, slf.at, "a number cannot end in a letter"); }
+        if (slf.peek(0) == 'x' || slf.peek(0) == 'b') && slf.peek(1) == '}' && slf.braces.len > 0 && slf.braces.last() { slf.at += 1; }
+        let of = slf.suffix();
+        if real && of != "" && !of.starts("f") { fail(slf.src, pos, "a number with a fraction cannot be {of == "int" ? "an" : "a"} `{of}`"); }
         let text = str(digits);
-        slf.add(real ? Tok.Num : Tok.Int, pos);
+        slf.add(real || of.starts("f") ? Tok.Num : Tok.Int, pos);
         let t = slf.toks[slf.toks.len - 1];
         t.f = text.num() ?? 0.0;
-        if !real { t.i = text.int() ?? fail(slf.src, pos, "this integer does not fit in 64 bits"); }
+        t.of = of;
+        if t.k == Tok.Int {
+            t.i = text.int() ?? {
+                let at = 0;
+                lop at < digits.len && digits[at] == '0' { at += 1; }
+                let large = text[at..];
+                let most = "18446744073709551615";
+                if large.len > most.len || large.len == most.len && large > most { fail(slf.src, pos, "this integer does not fit in 64 bits"); }
+                if of == "" { t.of = "10"; }
+                let v = 0;
+                lop |c| large { v = v *% 10 +% (c - '0'); }
+                v
+            };
+        }
+    }
+    // The type at the end of a number, as in `10u8` and `1.5f32`.
+    suffix(): str {
+        if !is_word(slf.peek(0)) { ret ""; }
+        let from = slf.at;
+        lop is_word(slf.peek(0)) { slf.at += 1; }
+        let of = slf.text[from..slf.at];
+        ret jmp of {
+            "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => of,
+            "int" | "isize" | "usize" => "int",
+            "i128" | "u128" => fail(slf.src, from, "there is no `{of}`; the largest are `i64` and `u64`, and `Big` in `std.big` has no limit"),
+            _ => fail(slf.src, from, "`{of}` is no type that a number could end in, as in `10u8` or `1.5f32`"),
+        };
     }
 
     // The longest operator at the cursor.
@@ -425,9 +491,8 @@ fun do_scan(l: Lexer, x: ?int, y: ?int) { l.run(); }
 pub fun some(src: Source): []Token {
     let lx = Lexer { src: src, text: src.text };
     lop !try_scan(do_scan, lx, nul, nul) {
-        let at = lx.at;
         let what = diags.last().what;
-        let digits = what == "a number cannot end in a letter" || what == "digits are missing";
+        let digits = lx.number_at >= 0;
         if !digits && what != "unexpected character" || diags.len > 100 {
             let end = lx.toks.len == 0 ? 0 : lx.toks.last().end;
             lx.toks.push(Token { k: Tok.Eof, pos: end, end: end });
@@ -435,7 +500,8 @@ pub fun some(src: Source): []Token {
         }
         if digits {
             lop is_word(lx.peek(0)) { lx.at += 1; }
-            lx.toks.push(Token { k: Tok.Int, pos: at, end: lx.at });
+            if lx.toks.len == 0 || lx.toks.last().pos < lx.number_at { lx.toks.push(Token { k: Tok.Int, pos: lx.number_at, end: lx.at }); }
+            lx.number_at = -1;
         }
     }
     ret lx.toks;

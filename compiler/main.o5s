@@ -9,11 +9,13 @@ con Pth = @("std.pth");
 con Lex = @("lex.o5s");
 con Check = @("check.o5s");
 con Cgen = @("cgen.o5s");
+con Chip = @("chip.o5s");
 con Hir = @("hir.o5s");
 con Ui = @("ui.o5s");
 con Diag = @("diag.o5s");
 con Fmt = @("fmt.o5s");
 con Exec = @("exec.o5s");
+con Lib = @("lib.o5s");
 con Repl = @("repl.o5s");
 con Doc = @("doc.o5s");
 con Pkg = @("pkg.o5s");
@@ -23,6 +25,10 @@ con Lsp = @("lsp.o5s");
 
 con Version = "0.6.0";
 con Flags = "-std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off";
+// `-O3` makes programs a third larger and none of those in bench/ faster. The same goes
+// for the gaps that put functions and jumps at round addresses. What does help is to
+// take a function that calls itself into itself, three times.
+con Small = "-O2 -s -falign-functions=1 -falign-jumps=1 -falign-labels=1 -falign-loops=1 --param max-inline-recursive-depth=3";
 
 // What `watch` runs: one shell command at a time, with all that it starts.
 ext fun cli_start(cmd: str): bool;
@@ -74,9 +80,12 @@ con Commands = [
         Flag { "-o, --output <path>", "where to put it" },
         Flag { "    --emit c", "stop at the C code" },
         Flag { "    --lib", "a shared library; a C file named with `ext` is its interface" },
+        Flag { "    --bare", "Linux x86-64 only: no C library, system calls only" },
+        Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
         Flag { "    --debug", "no optimization, with symbols for a debugger" },
-    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe"], "Ship it", "b" },
+    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build blink.o5s --chip pico"], "Ship it", "b" },
+    Cmd { "chips", "", "Show the chips that `o5s build --chip` knows", [], ["o5s chips"], "Ship it" },
     Cmd { "add", "<url>[@version]", "Bring in a package from a git repository", [], ["o5s add https://github.com/ada/vec", "o5s add https://github.com/ada/vec@1.2.0", "o5s add ../vec"], "Packages" },
     Cmd { "remove", "<name>", "Take a package out", [], ["o5s remove vec"], "Packages" },
     Cmd { "fetch", "", "Get the packages that `o5s.lock` names", [], ["o5s fetch"], "Packages" },
@@ -165,8 +174,8 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, check: bool, md: bool,
-    output: str, emit: str, cc: str, filter: str, rt: str,
+    watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, check: bool, md: bool,
+    output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
 }
 
@@ -222,6 +231,8 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--json" => { o.json = tru; }
             "--debug" => { o.debug = tru; }
             "--lib" => { o.lib = tru; }
+            "--bare" => { o.bare = tru; }
+            "--chip" => { o.chip = val; }
             "--check" => { o.check = tru; }
             "--md" => { o.md = tru; }
             "--output" => { o.output = val; }
@@ -244,10 +255,11 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
 fun title(path: str): str => path == "-" ? "input" : path;
 fun source(path: str): str {
     if path == "-" { ret Io.all(); }
-    if |text| Io.read(path) { ret text; }
-    let why = Io.why();
+    ret Io.read(path) ?? |why| unreadable(path, why);
+}
+fun unreadable(path: str, why: str): ! {
     if Fs.is_dir(path) { die("`{path}` is a directory", "name a `.o5s` file in it"); }
-    if Fs.exists(path) { die("cannot read `{path}`", why); }
+    if Fs.exists(path) { die("cannot read {why}", ""); }
     let near = "";
     let at = path.split("/");
     let name = at.pop();
@@ -259,7 +271,7 @@ fun source(path: str): str {
 }
 // The typed program, or the end after showing the mistakes.
 fun load(path: str, tests: bool, warn: bool): Hir.Program {
-    let p = Check.check(title(path), source(path), Exec.library(), tests);
+    let p = Check.check(title(path), source(path), Lib.library(), tests);
     if p == nul {
         let list = Lex.diags.keep(fun(d) => !d.warn);
         Diag.show(list, fls);
@@ -282,13 +294,13 @@ fun nowhere(): str => windows() ? "NUL" : "/dev/null";
 fun temp(end: str = ""): str {
     sta count = 0;
     count += 1;
-    if count == 1 && !Fs.make_dir(Fs.temp()) { die("there is no place for temporary files in `{Fs.temp()}`", Fs.why()); }
+    if count == 1 { Fs.make_dir(Fs.temp()) ?? |why| die("there is no place for temporary files", why); }
     let path = "{Fs.temp()}/o5s-{Os.pid():x}-{int(Io.clock() * 1000000.0):x}-{count}{end != "" || !windows() ? end : ".exe"}";
     cli_temp(path);
     ret path;
 }
 fun save(path: str, text: str) {
-    if !Io.write(path, text) { die("cannot write `{path}`", Io.why()); }
+    Io.write(path, text) ?? |why| die("cannot write {why}", "");
 }
 // A command that takes the place of the shell which reads it.
 fun direct(cmd: str): str => windows() ? cmd : "exec {cmd}";
@@ -301,7 +313,7 @@ fun quiet(cmd: str): int {
     if code == 130 { Io.exit(code); }
     // That there is no such command says the caller.
     if code != 0 && code != 127 { Io.err_put(Io.read(log) ?? ""); }
-    Io.remove(log);
+    Io.remove(log) ?? {};
     ret code;
 }
 // The place for what is made of the program that was loaded last.
@@ -310,10 +322,76 @@ fun target(path: str): str {
     let dir = Pth.dir(path);
     if dir != "" && !Fs.is_dir(dir) { die("there is no directory `{dir}`", ""); }
     let full = Fs.full(path) ?? ret path;
-    if Lex.files.any(fun(f) => Fs.full(f) == full) { die("`{path}` belongs to the program itself", "name another place with `-o`"); }
+    if Lex.files.any(fun(f) => Fs.full(f).opt() == full) { die("`{path}` belongs to the program itself", "name another place with `-o`"); }
     ret path;
 }
+// What bare.c has nothing for.
+fun needs_system(n: str): bool => n.starts("sys_") || n.starts("net_") || n.starts("con_") || n.starts("sql_") || n == "o5_system" || n == "o5_link_to";
+fun needs_files(n: str): bool => ["o5_read_line", "o5_read_all", "o5_read_file", "o5_write_file", "o5_append_file", "o5_remove", "o5_arg", "o5_arg_count", "o5_env"].has(n);
+con Tight = "-std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -static -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,max-page-size=4096";
+fun chips() {
+    let all = Chip.table();
+    let wide = [0, 1, 2, 3].map(fun(i) => all.map(fun(r) => r[i].len).max());
+    lop |r| all { Io.out("  {Ui.bold(r[0].pad_end(wide[0]))}  {Ui.dim("{r[1].pad_end(wide[1])}  {r[2].pad_start(wide[2])} flash  {r[3].pad_start(wide[3])} RAM")}"); }
+    Io.out("");
+    Io.out("  Others are like {Ui.cyan("--chip cpu=m4f,flash=256K@0x08000000,ram=64K@0x20000000")}, and");
+    Io.out("  {Ui.cyan("--chip pico,stack=4K,out=semihosting")} changes something about one of these.");
+    Io.out("  {Ui.cyan("[chip]")} in {Ui.cyan("o5s.ini")} with {Ui.cyan("name = pico")} makes that the usual for {Ui.cyan("o5s build")}.");
+}
+// Compiles a program for a chip and makes the file that its tools take.
+fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
+    let t = Io.clock();
+    let cc = o.cc != "" ? o.cc : Chip.compiler(c) ?? die("there is no C compiler for a `{c.cpu}`", c.riscv() ? "install zig, or `riscv64-unknown-elf-gcc`, or name one with `--cc`" : "install zig, or `arm-none-eabi-gcc`, or name one with `--cc`");
+    let want = o.output == "" ? "" : Pth.ext(o.output);
+    let main_ = o.output == "" ? "{base}{c.has("uf2") ? ".uf2" : ".hex"}" : target(o.output);
+    let elf = want == ".elf" ? main_ : target("{main_[..main_.len - Pth.ext(main_).len]}.elf");
+    let src = o.debug ? "{elf}.debug.c" : temp(".c");
+    let ld = temp(".ld");
+    save(src, code);
+    save(ld, Chip.script(c));
+    Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
+    let ok = quiet("{cc} {Chip.flags(c, cc)} {o.debug ? "-Og -g" : "-Os -g0"} {Tight} -T {Os.quote(ld)} -o {Os.quote(elf)} {Os.quote(src)}{c_libs(p)}{cc.has("zig") ? "" : " -nostdlib -lgcc"}");
+    Ui.rest();
+    Io.remove(ld) ?? {};
+    if ok != 0 { die("the C compiler failed", "`o5s build --emit c` shows what it got"); }
+    if !o.debug { Io.remove(src) ?? {}; }
+    let im = Chip.read(elf, c) ?? die("`{elf}` is no program for a chip", "");
+    if |b| im.elf { save(elf, str(b)); }
+    jmp Pth.ext(main_) {
+        ".uf2" => { save(main_, str(Chip.uf2_file(im, Chip.family(c) ?? 0))); }
+        ".hex" => { save(main_, Chip.hex_file(im)); }
+        ".bin" => { save(main_, str(im.b)); }
+        ".elf" => {}
+        _ => { die("`{main_}` could be anything", "a name for `-o` ends in `.elf`, `.hex`, `.bin` or `.uf2`"); }
+    }
+    Ui.done("Built", Ui.bold(main_), "", Io.clock() - t);
+    // The makers of chips count with 1024.
+    let size = fun(n: int): str => n < 1024 ? "{n} B" : n < 1 << 20 ? "{n / 1024:.1} KB".replace(".0 ", " ") : "{n / 1048576:.1} MB".replace(".0 ", " ");
+    let used = fun(n: int, of: int): str => "{size(n)} of {size(of)} ({n * 100 / of:.1}%)";
+    if c.flash_size > 0 { Ui.note("flash {used(im.flash, c.flash_size)}"); }
+    Ui.note("RAM   {used(im.ram, c.ram_size)}, with a stack of {size(c.stack)}; the rest is for objects");
+}
+// Libraries that C ABI functions were declared from: `ext "m" fun cos(...)`.
+fun c_libs(p: Hir.Program): str {
+    let list = p.fns.map(fun(f) => f.cabi).keep(fun(n) => n != "" && n != "c").uniq();
+    list.sort();
+    ret list.map(fun(n) => n.has("/") || n.has(".so") || n.ends(".a") || n.ends(".o") ? " {Os.quote(n)}" : " -l{n}").join("");
+}
 // Compiles a program as C text to an executable.
+// What else no program needs: tables for exceptions, which only Windows wants even for
+// `longjmp`; a number for each build; gaps in the file between code and constants,
+// about which the linker of zig cannot be told anything; and the 128 bytes below the
+// stack that functions may use without saying so.
+fun spare(cc: str, win: bool, elf: bool): str {
+    let zig = cc.has("zig");
+    let s = win ? "" : " -fno-asynchronous-unwind-tables -fno-unwind-tables";
+    if elf { s += " -Wl,--build-id=none"; }
+    if elf && !zig { s += " -Wl,-z,noseparate-code"; }
+    // Then rare calls of the runtime need not step over it, see `O5_CALM` in rt.c.
+    let own = Os.cpu() == "x86-64" && ["cc", "gcc", "clang", "zig"].has(Pth.name(cc.split(" ")[0])) && !cc.has("target") && !cc.has("-m32");
+    if elf && (own || cc.has("x86_64")) { s += " -mno-red-zone -DO5_NO_RED_ZONE"; }
+    ret s;
+}
 fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let cc = o.cc != "" ? o.cc : c_compiler();
     if cc.has("wasm") && c.has("#define O5_TASKS\n") { die("WebAssembly has no threads, so a program with tasks cannot be built for it", "`asy`, `std.tsk` and what uses them have to go"); }
@@ -321,20 +399,24 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let src = o.debug ? "{to}.debug.c" : temp(".c");
     save(src, c);
     let win = cc.has("windows") || cc.has("mingw") || windows() && !cc.has("linux");
+    let elf = !win && !cc.has("wasm") && (cc.has("linux") || Os.name() != "macos" && !["macos", "darwin", "apple"].any(fun(s) => cc.has(s)));
     // On Windows nothing else has to be there. zig takes `-static` as the wish
     // for an archive when it makes a library. A program gets 8 MB of stack as on
     // Linux; it would be 1 MB.
     let net = c.has("#define O5_SYS\n") || c.has("#define O5_TSK\n");
     let libs = !win ? " -lm -pthread{c.has("#define O5_SQL\n") || c.has("#define O5_CON\n") ? " -ldl" : ""}" : "{o.lib && cc.has("zig") ? "" : " -static"}{o.lib ? "" : " -Wl,--stack=8388608"}{net ? " -lws2_32" : ""}";
+    libs += c_libs(p);
     // C files of the program may include others that are beside them.
     let dirs = p.cs.len == 0 ? [] : p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => " -I{Os.quote(Pth.dir(s.path) == "" ? "." : Pth.dir(s.path))}").uniq();
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
-    let code = quiet("{cc} {Flags} {o.debug ? "-O0 -g" : "-O3 -s"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
+    let code = o.bare
+        ? quiet("{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none -Wl,-z,noseparate-code{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
+        : quiet("{cc} {Flags} {o.debug ? "-O0 -g" : Small}{o.debug ? "" : spare(cc, win, elf)}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
     Ui.rest();
     // The shell of Windows has no code of its own for this.
     if code == 127 || code < 0 || code != 0 && windows() && first_line("{cc} --version") == "" { die("there is no C compiler `{cc}`", "install gcc or clang, or name one with `--cc`; `o5s run` needs none"); }
     if code != 0 { die("the C compiler failed", "`o5s build --emit c` shows what it got"); }
-    if !o.debug { Io.remove(src); }
+    if !o.debug { Io.remove(src) ?? {}; }
 }
 
 // ---- Commands ----
@@ -399,7 +481,7 @@ fun times(list: []Phase) {
 fun run_native(p: Hir.Program, args: []str, o: Opts, began: num): ! {
     let exe = temp();
     let checked = Io.clock();
-    link(p, Cgen.emit(p, @str("rt.c"), fls), exe, o);
+    link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
     let t = Io.clock();
     let size = Fs.size(exe) ?? 0;
     let cmd = direct(Os.quote(exe));
@@ -407,8 +489,8 @@ fun run_native(p: Hir.Program, args: []str, o: Opts, began: num): ! {
     // Lines for the shell of Windows may not be long.
     let list = [exe];
     list.append(args);
-    let code = windows() ? (Os.start(list) ?? die("cannot start `{exe}`", Os.why())).wait() : cli_run(cmd);
-    Io.remove(exe);
+    let code = windows() ? (Os.start(list) ?? |why| die("cannot start {why}", "")).wait() : cli_run(cmd);
+    Io.remove(exe) ?? {};
     if o.time {
         times([
             Phase { "check", began, checked, Ui.count(p.srcs.len, "file") },
@@ -436,10 +518,38 @@ fun build(o: Opts) {
     }
     if file == "-" && o.output == "" { die("a program from the standard input has no name", "give it one with `-o`"); }
     let t = Io.clock();
+    let chip: ?Chip.Chip;
+    let spec = o.chip != "" ? o.chip : o.bare || o.lib ? "" : Pkg.chip(file);
+    if spec != "" && spec != "none" {
+        let (found, bad) = Chip.find(spec);
+        if bad != "" && o.chip == "" { die("`[chip]` in `o5s.ini`: {bad}", "`o5s chips` lists them; `--chip none` builds for this machine"); }
+        if bad != "" { die(bad, bad.starts("no chip") ? "`o5s chips` lists them; others are like `--chip cpu=m4f,flash=256K@0x08000000,ram=64K@0x20000000`" : ""); }
+        chip = found;
+        Check.target = found!.target();
+        o.bare = tru;
+    }
     let p = load(file, fls, tru);
-    if whole && o.output == "" && !Fs.make_dir("{dir}bin") { die("cannot make the directory `{dir}bin`", Fs.why()); }
+    if whole && o.output == "" { Fs.make_dir("{dir}bin") ?? |why| die("cannot make the directory {why}", ""); }
     if o.lib && p.tasks { die("a library cannot have tasks or channels", "they belong to a program; its tasks may call a library"); }
-    let c = Cgen.emit(p, o.rt == "" ? @str("rt.c") : o.rt, o.lib);
+    if chip != nul {
+        if o.lib { die("a chip has no libraries", ""); }
+        if p.tasks { die("a chip has no tasks", "`std.mcu` has interrupts, and `asy`, `wat` and `std.tsk` need a system"); }
+        lop |f| p.fns {
+            let own = f.cabi == "" || f.cabi == "c" && p.cs.len > 0 || f.cabi.ends(".a") || f.cabi.ends(".o");
+            if !own { die("`{f.n}` comes from the library `{f.cabi}`, which is not on a chip", "a C file of the program can have it with `ext \"file.c\";`, or a library for the chip with `ext \"file.a\" fun`"); }
+            if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[f.pos >> 32].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
+        }
+    } lf o.bare {
+        if Os.name() != "linux" || Os.cpu() != "x86-64" { die("`--bare` makes a Linux x86-64 program", "leave `--bare` out here"); }
+        if o.lib { die("`--bare` makes a program, not a library", ""); }
+        if p.tasks { die("`--bare` has no tasks", "`asy`, `wat` and `std.tsk` need threads from the C library"); }
+        if p.fns.any(fun(f) => f.cabi != "") { die("`--bare` links no C libraries", "write system calls as `asm fun`, or leave `--bare` out"); }
+        lop |f| p.fns {
+            if f.ext_ && f.cabi == "" && f.asm_ == nul && needs_system(f.n) { die("`{p.srcs[f.pos >> 32].path}` needs the C library, which `--bare` leaves out", "`std.io`, and what only computes, work without it"); }
+        }
+        if p.tests.len > 0 { die("`--bare` has no tests", ""); }
+    }
+    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!)) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
     if o.emit == "c" {
         let to = target(o.output == "" ? "{base}.c" : o.output);
@@ -447,6 +557,7 @@ fun build(o: Opts) {
         Ui.done("Wrote", to, Ui.size(c.len), Io.clock() - t);
         ret;
     }
+    if |x| chip { link_chip(p, x, c, base, o); ret; }
     let to = target(o.output != "" ? o.output : "{base}{o.lib ? (windows() ? ".dll" : ".so") : windows() ? ".exe" : ""}");
     link(p, c, to, o);
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
@@ -477,7 +588,7 @@ fun collect(dir: str, to: []str) {
         let path = dir == "." ? n : dir.ends("/") ? "{dir}{n}" : "{dir}/{n}";
         if n.ends(".o5s") { to.push(path); }
         // Links may lead back up.
-        lf n != "node_modules" && n != "bin" && n != "obj" && Fs.link_info(path).map(fun(i) => i.kind) == Fs.Kind.Dir { collect(path, to); }
+        lf n != "node_modules" && n != "bin" && n != "obj" && (Fs.link_info(path) ?? skp).kind == .Dir { collect(path, to); }
     }
 }
 
@@ -488,8 +599,10 @@ fun check(o: Opts, args: []str) {
     let t = Io.clock();
     let errors = 0;
     let all: []Lex.Diag;
+    Check.only_looks = tru;
     lop |f| list {
-        Check.check(title(f), source(f), Exec.library(), tru);
+        Check.target = Chip.target(Pkg.chip(f));
+        Check.check(title(f), source(f), Lib.library(), tru);
         // A file that others use comes up again and again.
         lop |d| Lex.diags {
             let seen = all.any_same(d);
@@ -594,19 +707,19 @@ fun tests_here(l: Exec.Loaded, p: Hir.Program, only: str, title: str, sum: Sum) 
 // Makes an executable of them first.
 fun tests_native(p: Hir.Program, all: int, o: Opts, title: str, sum: Sum) {
     let exe = temp();
-    link(p, Cgen.emit(p, @str("rt.c"), fls), exe, o);
+    link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
     let log = title == "" ? "" : temp(".log");
     let count = temp(".count");
     let code = cli_run(direct("{Os.quote(exe)} {Ui.color ? 1 : 0}{title == "" ? "" : "q"} {Os.quote(o.filter)} {Os.quote(count)}{log == "" ? "" : " 2> {Os.quote(log)}"}"));
     if code == 130 { Io.exit(code); }
     // It is missing when a test has ended the program.
     let bad = (Io.read(count) ?? "").int() ?? -1;
-    Io.remove(exe);
-    Io.remove(count);
+    Io.remove(exe) ?? {};
+    Io.remove(count) ?? {};
     if log != "" {
         if bad != 0 { Io.err("  {Ui.red("✗")} {title}"); }
         Io.err_put(Io.read(log) ?? "");
-        Io.remove(log);
+        Io.remove(log) ?? {};
     }
     if bad < 0 { Io.err("o5s: a test ended the program, so all of them count as failed"); bad = all; }
     sum.failed += bad;
@@ -640,7 +753,7 @@ fun format(o: Opts) {
 
 fun doc(o: Opts) {
     Ui.to(1);
-    let d = Doc.Docs { Exec.library() };
+    let d = Doc.Docs { Lib.library() };
     let main = above().map(fun(up) => "{up}main.o5s") ?? "";
     if o.md && o.files.len != 1 { die("`--md` needs one file or module", "as in `o5s doc --md shapes.o5s`"); }
     if o.files.len == 0 { Doc.print(Doc.overview(d, main)); ret; }
@@ -658,7 +771,7 @@ fun doc(o: Opts) {
     Doc.print(to);
 }
 
-fun changed_at(path: str): num => Fs.info(path).map(fun(i) => i.time) ?? -1.0;
+fun changed_at(path: str): num => (Fs.info(path) ?? ret -1.0).time;
 // Runs the same command again after each change of a file that it uses.
 fun watch(cmd: str, o: Opts, args: []str) {
     if o.files.has("-") { die("only files can be watched", ""); }
@@ -677,7 +790,7 @@ fun round(cmd: str, o: Opts, line: str) {
     lop |f| list {
         used[f] = changed_at(f);
         if used[f] < 0 { skp; }
-        Check.check(f, Io.read(f) ?? "", Exec.library(), cmd != "run");
+        Check.check(f, Io.read(f) ?? "", Lib.library(), cmd != "run");
         lop |x| Lex.files { if !x.starts("std.") && !used.has(x) { used[x] = changed_at(x); } }
     }
     if Ui.rich { Io.put("\x1b[2J\x1b[3J\x1b[H"); }
@@ -739,9 +852,9 @@ fun bench(o: Opts) {
         let more = o.files.len > 1 ? "{f.split("/").last().replace(".o5s", "")} " : "";
         if Exec.jits(p) { rows.push(measure("{more}run", "{Os.quote(Os.self())} --color {Ui.color ? "always" : "never"} run {Os.quote(f.starts("-") ? "./{f}" : f)}", o.rounds)); }
         let exe = temp();
-        link(p, Cgen.emit(p, @str("rt.c"), fls), exe, o);
+        link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
         rows.push(measure("{more}build", Os.quote(exe), o.rounds));
-        Io.remove(exe);
+        Io.remove(exe) ?? {};
     }
     Ui.to(1);
     let best = rows[0].mean;
@@ -777,7 +890,7 @@ fun new(o: Opts) {
     lop dir.len > 1 && dir.ends("/") { dir = dir[..dir.len - 1]; }
     if dir == "" { die("the name is empty", "as in `o5s new game`"); }
     if Fs.exists(dir) { die("`{dir}` is already there", Fs.is_dir(dir) ? "`o5s init` starts a program in a directory that exists" : ""); }
-    if !Fs.make_dir(dir) { die("cannot make the directory `{dir}`", Fs.why()); }
+    Fs.make_dir(dir) ?? |why| die("cannot make the directory {why}", "");
     begin("{dir}/");
 }
 fun init() {
@@ -802,7 +915,7 @@ fun first_line(cmd: str): str {
     let log = temp();
     let code = Io.run("{cmd} > {Os.quote(log)} 2> {nowhere()}");
     let text = Io.read(log) ?? "";
-    Io.remove(log);
+    Io.remove(log) ?? {};
     ret code == 0 && text != "" ? text.lines()[0] : "";
 }
 fun doctor() {
@@ -816,7 +929,7 @@ fun doctor() {
     let line = first_line("{cc} --version");
     Io.out(line != "" ? "  {ok} {Ui.pad("build", 12)} {line}" : "  {Ui.yellow("!")} {Ui.pad("build", 12)} {Ui.prose("there is no `{cc}`; only `o5s build` needs a C compiler")}");
     let mods: []str;
-    lop |k, v| Exec.library() { if k.starts("std.") && k != "std.core" { mods.push(k[4..]); } }
+    lop |k, v| Lib.library() { if k.starts("std.") && k != "std.core" { mods.push(k[4..]); } }
     Io.out("  {ok} {Ui.pad("library", 12)} {Ui.count(mods.len, "module")}");
     lop |l| Txt.wrap(mods.join(" "), (Ui.cols() - 18).clamp(20, 64)).lines() { Io.out("    {" ".times(12)} {Ui.dim(l)}"); }
     Io.out("  {Ui.color ? ok : Ui.yellow("!")} {Ui.pad("terminal", 12)} {Ui.colors()}  {Ui.dim("{Ui.cols()} columns")}\n");
@@ -939,6 +1052,7 @@ if cmd.args == "" && o.files.len > 0 { die("`o5s {cmd.n}` takes no `{o.files[0]}
 jmp cmd.n {
     "run" => run(o, args),
     "build" => build(o),
+    "chips" => chips(),
     "test" => test(o, args),
     "check" => check(o, args),
     "doc" => doc(o),

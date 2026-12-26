@@ -92,8 +92,33 @@ out;
 === contains itself, so it has no empty value
 stu Node { next: Node }
 let n = Node { };
-=== `u8` is only for elements
-let x: u8 = 5;
+=== 256 does not fit in a `u8`, which goes from 0 to 255
+let x: u8 = 256;
+=== -1 does not fit in a `u32`
+let x: u32 = 0;
+x = -1;
+=== 200 does not fit in an `i8`, which goes from -128 to 127
+fun f(x: i8) => x;
+f(200);
+=== 300 does not fit in a `u8`
+let x = 300u8;
+=== is no type that a number could end in
+let x = 10u12;
+=== `Big` in `std.big` has no limit
+let x = 1u128;
+=== a number with a fraction cannot be a `u8`
+let x = 1.5u8;
+=== works only behind decimal digits
+let x = 0b11f32;
+=== `u64.wrap(x)`
+let n = 1; n += 1;
+let x = 1u64 + n;
+=== a `u64` is never below 0
+let x = 1u64;
+let y = -x;
+=== this `jmp` needs a `_` arm for every other `u8`
+fun f(x: u8): int => jmp x { 0..200 => 1, 201..=255 => 2 };
+f(1);
 === does not compare the contents of a `[]int`
 let a = [1]; let b = [1];
 a == b;
@@ -111,6 +136,8 @@ let a: [0]int;
 let n = 5;
 let a: [n]int;
 === this integer does not fit in 64 bits
+let x = 18446744073709551616;
+=== `9223372036854775808u64`
 let x = 9223372036854775808;
 === a row of an array is not a value
 let g: [2][2]int;
@@ -150,6 +177,34 @@ let c = C(n);
 !!! 1e+300 does not fit in an int
 let x = 1e300;
 int(x);
+!!! :3:11: runtime error: 300 does not fit in a u8
+let xs = [300];
+let x = 1u8;
+x = xs[0] + 0;
+!!! runtime error: -1 does not fit in a u8
+stu P { x: u8 }
+let p = P { };
+p.x -= 1;
+!!! runtime error: 256 does not fit in a u8
+let xs = [256];
+fun f(x: u8) => x;
+f(xs[0]);
+!!! runtime error: -1 does not fit in a u64
+let xs = [-1];
+let x = u64(xs[0]);
+!!! runtime error: 18446744073709551615 does not fit in an int
+let xs = [u64.max];
+let x = int(xs[0]);
+!!! runtime error: integer overflow
+let xs = [0u64];
+let x = xs[0] - 1;
+!!! runtime error: integer overflow
+let xs = [u64.max];
+let x = xs[0] * 2;
+!!! runtime error: 2147483648 does not fit in an i32
+let xs = [i32.max];
+let x: i32 = 0;
+x = xs[0] + 1;
 !!! pop from an empty list
 let xs: []int;
 xs.pop();
@@ -188,7 +243,7 @@ con Io = @("std.io");
 let k = 1;
 let f = fun() => k;
 Io.out(f);
-=== `fun(int): str` is wanted
+=== `fun(x)` returns `int`, but `str` is wanted
 fun f(g: fun(int): str) { g(1); }
 let k = 1;
 f(fun(x) => x + k);
@@ -484,9 +539,182 @@ jmp a.len { 0 => a[0] = 1, _ => {} }
 === an assignment is a statement, so it needs braces here
 let a = [0];
 let f = fun() => a[0] += 1;
-=== `'('` is none; compare it in the arm
-enm Op { Sign(c: int), End }
-jmp Op.Sign(5) { .Sign('(') => {}, _ => {} }
+=== this `jmp` does not say what to do with `(.Red, fls)`; add that or a `_` arm
+enm Color { Red, Blue }
+fun f(c: Color, b: bool): int => jmp (c, b) { (.Blue, _) => 1, (.Red, tru) => 2 };
+=== this `jmp` does not say what to do with `.Two(nul, _)`
+enm E { One, Two(a: ?int, b: int) }
+fun f(e: E): int => jmp e { .One => 1, .Two(|x|, _) => x };
+=== this `jmp` does not say what to do with `[_, _, ..]`
+fun f(a: []int): int => jmp a { [] => 1, [x] => x };
+=== this `jmp` does not say what to do with `0`; add that or a `_` arm
+fun f(a: int): int => jmp a { 1 => 1, x if x > 1 => x };
+=== an earlier arm already takes this
+fun f(a: ?int): int => jmp a { nul => 1, 1..10 => 2, 5 => 3, _ => 4 };
+=== the arms before this already take everything
+fun f(a: ?int): int => jmp a { nul => 1, x => x, _ => 4 };
+=== `limit` is a constant, but a small letter in a pattern is a new name for the value
+con limit = 5;
+fun f(a: int): int => jmp a { limit => 1, _ => 2 };
+=== `y` is only named in one of these patterns
+fun f(a: ?int, b: ?int): int => jmp (a, b) { (|x|, nul) | (nul, |y|) => 1, _ => 2 };
+=== `x` is only named in one of these patterns
+fun f(a: (int, int)): int => jmp a { (1 | x, 2) => 1, _ => 2 };
+=== `x` is a `str` here and an `int` in the pattern before
+fun f(a: (int, str)): int => jmp a { (x, "") | (0, x) => 1, _ => 2 };
+=== `x` needs a type to start as a failure, as in `let x: !str = bad(...);`
+let x = bad("a");
+=== `try` ends a function, but this is the main program; `!` stops it, and `??` goes on with something else
+fun f(): !int => 1;
+let x = try f();
+=== `try` takes a `?T` or `!T`, but an `int` is always there
+fun f(): int { ret try 5; }
+=== `try` hands on why this failed, but `f` gives an `int`, not `!int`
+fun g(): !int => 1;
+fun f(): int { ret try g(); }
+=== `nul` does not say why; `x ?? ret bad("why")` does
+fun f(): !int { let x = try "1".int(); ret x; }
+=== one side of `+` is `!int`, which may have failed
+fun f(): !int => 1;
+let x = f() + 1;
+=== which may have failed: put `try` in front to hand the reason on
+fun f(): !int => 1;
+let x: int = f();
+=== only a `!T` knows why it has no value, but this is a `?int`
+if |x| "1".int() { } el |why| { }
+=== a `?int` that is `nul` does not say why; only a `!T` has a reason
+let x = "1".int() ?? |why| 5;
+=== `why` cannot change
+fun f(): !int => 1;
+let x = f() ?? |why| { why = "a"; 1 };
+=== there is no `why`
+fun f(): !int => 1;
+let x = f() ?? |why| 1;
+str(why);
+=== the fallback is `str`, but the value is `int`
+fun f(): !int => 1;
+let x = f() ?? |why| why;
+=== the fallback is `int`, but the value is `nothing`
+fun f(): !() {}
+let x = f() ?? 5;
+=== the left side of `??` is `int`, which is never `nul`
+5 ?? {};
+=== `!int` is never `nul`; `.ok()` tells whether it worked
+fun f(): !int => 1;
+let x = f() == nul;
+=== `.ok()` tells whether it worked, and `.opt()` makes a `?T` of it
+fun f(): !int => 1;
+let x = f() == 1;
+=== `.ok()` tells whether it worked
+fun f(): !int => 1;
+if f() { }
+=== what `T` is for `f` is not clear here
+fun f[T](n: ?T) {}
+f(nul);
+=== nobody will know when this fails
+fun f(): !() {}
+f();
+=== 2:14: warning: nobody will know when this fails
+fun f(): !() {}
+{ fin f() ?? f(); }
+=== warning: nobody will know when this fails
+fun f(): !int => 1;
+fun g() { fin f(); }
+g();
+=== a `!()` has no value to be named; write `_`
+fun f(): !() {}
+if |x| f() { } el |why| { }
+=== a `!()` has no value to be called `x`; write `_`
+fun f(): !() {}
+if |x| f() { }
+=== `f` returns `!int`, but can reach its end without `ret`
+fun f(): !int { }
+=== `bad` alone does not tell a type
+let l = [bad("a")];
+=== `el |why|` goes with `if |x|`, for a `!T`
+if tru { } el |why| { }
+=== `el |why|` goes with `if |x|`; a `jmp` tells more apart than two cases
+if |(x, 1)| (1, 1) { } el |why| { }
+=== `?.` looks into a `?T`, but `int` is always there; a `.` is enough
+let x = 5;
+let y = x?.abs();
+=== `..` comes first, before the fields that are different
+stu V { x: num, y: num }
+let v = V { 1, 2 };
+let w = V { x: 1, ..v };
+=== `..` takes the rest from another `V`, but this is an `int`
+stu V { x: num, y: num }
+let w = V { ..5 };
+=== after `..` each field needs its name
+stu V { x: num, y: num }
+let v = V { 1, 2 };
+let w = V { ..v, 5 };
+=== `..` takes a list, not an `int`
+let l = [..5];
+=== `..` takes a list, not a `[2]int`; `x[..]` makes one of it
+let a = [2]int{ 1, 2 };
+let l = [..a];
+=== expected `[]str`, but this is `[]int`
+let n = [5];
+let l = [..["a"], ..n];
+=== a `V` cannot be indexed; a method `at` can say what that means
+stu V { x: num, y: num }
+let v = V { 1, 2 };
+let x = v[0];
+=== a `V` has no method `set`, so nothing can be put in with `[ ]`
+stu V { x: num, y: num, at(i: int): num => i == 0 ? slf.x : slf.y }
+let v = V { 1, 2 };
+v[0] = 5;
+=== a `Dog` is no `Shape`, because it has no method `area`
+itf Shape { area(): num, grow(by: num) }
+stu Dog { name: str }
+let s: Shape = Dog { "a" };
+=== `Bad.area` returns `str`, but `num` is wanted
+itf Shape { area(): num }
+stu Bad { area(): str => "x" }
+let s: Shape = Bad { };
+=== `Shape.grow` passes 1 argument, but `Bad.grow` takes 0
+itf Shape { grow(by: num) }
+stu Bad { grow() {} }
+let s: Shape = Bad { };
+=== parameter `by` of `grow` is `str`, not `num`
+itf Shape { grow(by: num) }
+stu Bad { grow(by: str) {} }
+let s: Shape = Bad { };
+=== an `int` is no `Shape`, because it has no method `area`
+itf Shape { area(): num }
+let s: Shape = 5;
+=== a `Shape` has no empty value; give one
+itf Shape { area(): num }
+let s: Shape;
+=== a `Shape` cannot be shown as text, unless it has `show(): str`
+itf Shape { area(): num }
+fun f(s: Shape): str => "{s}";
+=== two `Shape` cannot be compared, unless it has `same(o: Shape): bool`
+itf Shape { area(): num }
+fun f(s: Shape): bool => s == s;
+=== `E` asks for nothing; it needs a method without a body
+itf E { f(): int => 1 }
+=== an `itf` only has methods; one can give the field: `x(): ...`
+itf E { x: int }
+=== `x` needs a type, because each type has a function of its own for this
+itf E { f(x) }
+=== `interface` is `itf` here
+interface E { f(): int }
+=== this pattern names `x` twice
+fun f(a: (int, int)): int => jmp a { (x, x) => 1, _ => 2 };
+=== an earlier arm already takes this
+fun f(a: (int, int)): int => jmp a { (0, _) | (_, 0) | (0, 0) => 1, _ => 2 };
+=== an `int` is never `nul`
+fun f(a: int): int => jmp a { nul => 1, _ => 2 };
+=== a `(int, int)` has 2 parts, not 3
+fun f(a: (int, int)): int => jmp a { (1, 2, 3) => 1, _ => 2 };
+=== `..` can only be there once
+fun f(a: []int): int => jmp a { [.., 1, ..] => 1, _ => 2 };
+=== expected `bool`, but this is `int`; compare it, as in `x != 0`
+fun f(a: int): int => jmp a { x if x => 1, _ => 2 };
+=== there are no patterns for a `{int: int}`
+fun f(a: {int: int}): int => jmp a { _ => 2 };
 === a function inside of another one has no name: `let g = fun(...) { };`
 fun f() { fun g() { } }
 === there is no `++` and no `--`
@@ -495,9 +723,6 @@ i++;
 === there is no `++` and no `--`
 let i = 0;
 i--;
-=== there is no `?.`
-let a: ?str = "x";
-str(a?.len);
 === `while` is `lop` here
 let a = 1;
 while a < 3 { a += 1; }
@@ -517,8 +742,12 @@ let s = "{" + "x";
 "abc"[0..-1];
 === `a.append(b)` puts all of `b` at the end of `a`
 [1, 2] + [3];
-=== other bases have `n.in(2)`
-"{5:b}";
+=== other bases have `n.in(8)`
+let a = "{5:o}";
+=== `b` is for whole numbers, but this is `num`
+let a = "{5.5:b}";
+=== nothing calls `main`; a program does what stands at the top of its file, so end it with `main();`
+fun main() { }
 === what this map holds is not known here
 let m: {str: {str: int}} = {};
 m.get_or_set("a", {});
@@ -528,3 +757,7 @@ let s = "{" + x + "}";
 let t = "{" + "x" + "}";
 === this is nested too deeply
 let x: [][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]int;
+=== `str` has no method `nothing`
+let a = @type("x".nothing());
+=== `@type(x)`
+let a = @typ(5);

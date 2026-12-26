@@ -2,14 +2,19 @@
 // conversion explicit, and only a few kinds of node left.
 con Ast = @("ast.o5s");
 con Tok = @("lex.o5s").Tok;
+con Flat = @("flat.o5s");
 
 // Types are interned: equal types are the same object.
 pub stu Type { id: int, name: str, k: TyKind }
 pub enm TyKind {
-    // `U8` only occurs as an element of a list or array.
-    Void, Never, Nul, Int, Num, Bool, U8, Str,
+    // `Small`: whole numbers of 8, 16 or 32 bits, `neg` when they can be negative.
+    // `U64` and `Int` are kept in the same 64 bits.
+    Void, Never, Nul, Int, Num, Bool, Small(bits: int, neg: bool), U64, F32, Str,
     List(e: Type), Array(n: int, e: Type), Map(k: Type, v: Type), Opt(e: Type),
     Stu(d: StuT), Enm(d: EnmT), Fun(ps: []Type, r: Type),
+    // Any type with certain methods. A value is an object with the code of each, and
+    // behind those what it was made of.
+    Itf(d: ItfT),
     // One particular function, so that calls through it can be generic and inlined.
     Item(d: Ast.FunD),
 }
@@ -21,13 +26,18 @@ pub stu FieldT { n: str, ty: Type, init: ?Ast.Ex }
 // of those, `caps` says where each is.
 // `args`: what the type names of `d` stand for; `binds`: the same for a `lit`
 // that uses those of the function around it.
-pub stu StuT { n: str, d: Ast.StuD, args: []Type, fields: []FieldT, mut: bool, lit: ?Ast.FunD, caps: []CapT, binds: {str: Type} }
+// `opt`: it stands for a `?T`, and `res`: for a `!T`, see flat.o5s.
+pub stu StuT { n: str, d: Ast.StuD, args: []Type, fields: []FieldT, mut: bool, lit: ?Ast.FunD, caps: []CapT, binds: {str: Type}, opt: bool, res: bool }
 // `at` is -1 for a function: its type says everything. `wide` and `pos` as in Var.
 pub stu CapT { n: str, ty: Type, at: int, wide: str, pos: int }
 // `sum`: some variant carries fields, so values are references to objects
 // whose first word is the variant's index.
-pub stu EnmT { n: str, d: Ast.EnmD, args: []Type, vars: []VariantT, sum: bool }
+// `res`: it is a `!T`, that is the `Res[T]` of `std/core.o5s`.
+pub stu EnmT { n: str, d: Ast.EnmD, args: []Type, vars: []VariantT, sum: bool, res: bool }
 pub stu VariantT { n: str, val: int, text: str, fields: []FieldT }
+
+// `funs`: the type of each method, without `slf`.
+pub stu ItfT { n: str, d: Ast.ItfD, funs: []Type }
 
 pub enm VarKind { Local, Global, Input }
 pub stu Var {
@@ -47,6 +57,8 @@ pub stu Var {
     used: bool,
     // The value of a `con` that is known while compiling.
     known: ?HE,
+    // The small type of the place that a `con` was read from.
+    from: ?Type,
     // Stands for field `at` of the object `env`: a copy of a variable from
     // around this function, or in `lop |name, x| value { }` the field itself.
     env: ?Var,
@@ -72,28 +84,42 @@ pub stu Fn {
     body: ?HE,
     ext_: bool,
     pub_: bool,
+    // A function from a C library, or one written in assembly.
+    cabi: str,
+    asm_: ?str,
     // Where it was declared.
     pos: int,
     // The program around this one provides it, as number `at`.
     host: bool,
     at: int,
+    // It is also a value, so nobody knows all calls of it.
+    ref: bool,
+    // See there.
+    facts: ?Facts,
 }
+pub fun fun_ref(f: Fn): HK { f.ref = tru; ret HK.FunRef(f); }
 
 // `pos` is the file's number shifted left by 32, plus the byte offset.
 // `fx` and `call` are notes of the generators: 0 not known yet, 1 no, 2 yes.
 // Code that opt.o5s put in place of a call has its number in the bits above.
-pub stu HE { ty: Type, pos: int, k: HK, fx: int, call: int }
+// `note` is what range.o5s has found out.
+pub stu HE { ty: Type, pos: int, k: HK, fx: int, call: int, note: int }
 
 pub enm HK {
     Int(v: int), Num(v: num), Bool(v: bool), Str(v: str), Nul,
     // A new empty list or map.
     Empty,
     Var(v: Var), FunRef(f: Fn),
-    // Both sides have the same type. `Lt` and friends work on int, num and str.
+    // Both sides have the same type, and that says how it is done. `Lt` and friends
+    // work on int, u64, num, f32 and str. A node of a small whole type may stand
+    // where an int is wanted: its value is the same.
     Bin(op: Tok, l: HE, r: HE),
     And(l: HE, r: HE), Or(l: HE, r: HE), Not(e: HE), Neg(e: HE), BitNot(e: HE),
-    // `ToInt` also takes a bool or a plain enum.
-    ToNum(e: HE), ToInt(e: HE),
+    // `ToInt` also takes a bool or a plain enum, and gives an `int` or a `u64`.
+    ToNum(e: HE), ToInt(e: HE), ToF32(e: HE),
+    // A whole number that has to be at least `lo` and at most `hi`, both seen as
+    // an `int`. The type is the one that it has to fit in.
+    Fit(e: HE, lo: int, hi: int, ty: Type),
     // Joins ints, nums, bools, strings and enum names to one string.
     Fmt(parts: []FmtPart),
     Let(v: Var, e: HE), Set(v: Var, e: HE), SetField(o: HE, f: int, e: HE), SetIndex(o: HE, i: HE, e: HE),
@@ -111,8 +137,9 @@ pub enm HK {
     // T to ?T, and back with or without a check.
     Some(e: HE), Unwrap(e: HE, check: bool), IsNul(e: HE),
     // A function as a value is an object that starts with the address of the
-    // code. The code gets the object as its first argument.
-    Call(f: Fn, args: []HE), CallRef(f: HE, args: []HE),
+    // code. The code gets the object as its first argument. Of a value that has more
+    // than one, `at` says which.
+    Call(f: Fn, args: []HE), CallRef(f: HE, args: []HE, at: int),
     // What the runtime does: list.push and the like.
     Op(op: Rt, args: []HE),
     Seq(sts: []HE, val: ?HE),
@@ -138,7 +165,8 @@ pub enm Rt {
 
 pub stu FmtPart { e: HE, spec: ?Spec }
 // `prec` is -1 when absent.
-pub stu Spec { width: int, left: bool, zero: bool, prec: int, hex: bool }
+// `bits` are those of one digit: 4 in hexadecimal, 1 in binary, 0 for a decimal number.
+pub stu Spec { width: int, left: bool, zero: bool, prec: int, bits: int }
 pub stu SwArm { vals: []Span, body: HE }
 // Both ends included.
 pub stu Span { lo: int, hi: int }
@@ -153,8 +181,12 @@ pub stu Program {
     // What a host can call: the main program, then the `pub fun`s of its file.
     exports: []Fn,
     srcs: []Ast.Source,
+    // See `lines`.
+    lines: []int,
     // C files to paste in: `ext "file.c";`.
     cs: []str,
+    // Each `?T` and `!T` for which a struct can stand, and that one.
+    opts: []Opt,
     uses_mem: bool,
     inlines: []Inline,
     // Where tasks are started, and whether tsk.c is needed.
@@ -165,6 +197,7 @@ pub stu Program {
     // The globals that tasks start with, for each `asy`.
     sets: [][]Need,
 }
+pub stu Opt { t: Type, to: StuT }
 // `f` is what the task runs. The second of `args`, those of `tsk_go`, becomes
 // the number in `sets`, counted from 1.
 pub stu Go { f: Fn, args: []HE }
@@ -189,13 +222,31 @@ pub fun place(p: Program, at: int): int {
     }
     ret 0;
 }
+// How many lines there are before each file. The runtime counts them on from one to
+// the next, so that a place has room in 32 bits.
+pub fun lines(p: Program): []int {
+    if p.lines.len != p.srcs.len {
+        let n = 0;
+        p.lines = [];
+        lop |s| p.srcs {
+            p.lines.push(n);
+            n += s.text.count("\n") + 1;
+        }
+    }
+    ret p.lines;
+}
+// A file << 32 | line << 10 | column in this way.
+pub fun short(p: Program, at: int): int {
+    let line = at == 0 ? 0 : lines(p)[at >> 32] + (at >> 10 & 0x3FFFFF);
+    ret line >> 22 != 0 ? 0 : line << 10 | at & 1023;
+}
 // The same for a call of `f` that may wait for other tasks: when it fails, that
 // is the place to name.
 pub fun wait_place(p: Program, pos: int, f: Fn): int {
     if !p.tasks { ret 0; }
     let file = file_of(f.pos);
     let waits = f.ext_ ? f.n.starts("tsk_") && f.n != "tsk_go" && f.n != "tsk_give" : f.n == "list.wait" || file < p.srcs.len && p.srcs[file].path == "std.tsk";
-    ret waits ? place(p, pos) : 0;
+    ret waits ? short(p, place(p, pos)) : 0;
 }
 
 fun base(id: int, name: str, k: TyKind): Type => Type { id, name, k };
@@ -205,8 +256,78 @@ pub con Nul = base(2, "nul", TyKind.Nul);
 pub con Int = base(3, "int", TyKind.Int);
 pub con Num = base(4, "num", TyKind.Num);
 pub con Bool = base(5, "bool", TyKind.Bool);
-pub con U8 = base(6, "u8", TyKind.U8);
+pub con U8 = base(6, "u8", TyKind.Small(8, fls));
 pub con Str = base(7, "str", TyKind.Str);
+pub con U16 = base(8, "u16", TyKind.Small(16, fls));
+pub con U32 = base(9, "u32", TyKind.Small(32, fls));
+pub con I8 = base(10, "i8", TyKind.Small(8, tru));
+pub con I16 = base(11, "i16", TyKind.Small(16, tru));
+pub con I32 = base(12, "i32", TyKind.Small(32, tru));
+pub con U64 = base(13, "u64", TyKind.U64);
+pub con F32 = base(14, "f32", TyKind.F32);
+// The number of the first type that a program makes.
+pub con First = 15;
+// The number types by their names; `int` and `num` have two.
+pub fun number(name: str): ?Type => jmp name {
+    "int" | "i64" => Int, "num" | "f64" => Num,
+    "u8" => U8, "u16" => U16, "u32" => U32, "u64" => U64, "i8" => I8, "i16" => I16, "i32" => I32, "f32" => F32,
+    _ => nul,
+};
+pub con Numbers = ["int", "num", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64"];
+// A whole number of fewer than 64 bits.
+pub fun small(t: Type): bool => jmp t.k { .Small => tru, _ => fls };
+// `h` as another type of whole numbers, with the same bits. What an operator does
+// depends on its type where a `u64` is on one side only, so it keeps that.
+pub fun same_bits(h: HE, ty: Type): HE {
+    if h.ty == ty { ret h; }
+    let own = (h.ty == U64) != (ty == U64) && jmp h.k { .Bin | .Neg | .BitNot | .ToInt => tru, _ => fls };
+    ret HE { ty, pos: h.pos, k: own ? HK.ToInt(h) : h.k };
+}
+pub fun whole(t: Type): bool => t == Int || t == U64 || small(t);
+pub fun real(t: Type): bool => t == Num || t == F32;
+// The least and the largest value of a whole type, as far as an `int` has them.
+pub fun lo(t: Type): int => jmp t.k { .Small(bits, neg) => neg ? -(1 << bits - 1) : 0, .U64 => 0, _ => 1 << 63 };
+pub fun hi(t: Type): int => jmp t.k { .Small(bits, neg) => (1 << (neg ? bits - 1 : bits)) - 1, _ => ~(1 << 63) };
+// How many bytes an element of a list or array takes.
+pub fun width(t: Type): int => jmp t.k { .Small(bits) => bits ~/ 8, .Bool => 1, .F32 => 4, _ => 8 };
+
+ext fun o5_num_bits(v: num): int;
+ext fun o5_bits_num(v: int): num;
+// The bits of the `f32` that is nearest to `v`; of two, the one with an even end.
+pub fun f32_bits(v: num): int {
+    let b = o5_num_bits(v);
+    let sign = b >> 32 & 0x80000000;
+    let e = b >> 52 & 0x7FF;
+    let m = b & (1 << 52) - 1;
+    if e == 0x7FF { ret sign | 0x7F800000 | (m == 0 ? 0 : 0x400000); }
+    // How many bits at the end there is no room for: more in the smallest ones,
+    // which have no exponent.
+    let drop = 29;
+    e -= 1023 - 127;
+    if e <= 0 {
+        drop += 1 - e;
+        e = 0;
+        if drop > 60 { ret sign; }
+        m |= 1 << 52;
+    }
+    let r = m >> drop;
+    let rest = m & (1 << drop) - 1;
+    let half = 1 << drop - 1;
+    if rest > half || rest == half && r & 1 == 1 { r += 1; }
+    // One more may be the next power of two; that is how the bits are laid out.
+    r += e << 23;
+    ret sign | (r > 0x7F800000 ? 0x7F800000 : r);
+}
+pub fun round(v: num): num {
+    let b = f32_bits(v);
+    let sign = (b & 0x80000000) << 32;
+    let e = b >> 23 & 0xFF;
+    let m = b & 0x7FFFFF;
+    if e == 255 { ret o5_bits_num(sign | 0x7FF << 52 | m << 29); }
+    // 2 to the power of -149.
+    if e == 0 { ret m * o5_bits_num(sign | (1023 - 149) << 52); }
+    ret o5_bits_num(sign | (e - 127 + 1023) << 52 | m << 29);
+}
 
 // How many words a struct takes that nobody can tell from its value, and that
 // is therefore passed and stored as one; 0 for every other type.
@@ -215,7 +336,8 @@ pub fun val_words(t: Type): int => jmp t.k {
         let n = 0;
         if s.mut { ret 0; }
         lop |f| s.fields {
-            let w = jmp f.ty.k { .Int | .Num | .Bool => 1, .Enm(e) => e.sum ? 0 : 1, .Stu => val_words(f.ty), _ => 0 };
+            let w = jmp f.ty.k { .Int | .Num | .Bool | .Small | .U64 | .F32 => 1, .Enm(e) => e.sum && !s.res ? 0 : 1, .Stu => val_words(f.ty), _ => 0 };
+            if w == 0 && s.res { w = 1; }
             if w == 0 { ret 0; }
             n += w;
         }
@@ -224,12 +346,24 @@ pub fun val_words(t: Type): int => jmp t.k {
     _ => 0,
 };
 
+// The type of the function that is number `at` of a value of the type `t`.
+pub fun code_type(t: Type, at: int): Type => jmp t.k { .Itf(d) => d.funs[at], _ => t };
+
 pub fun is_ref(t: Type): bool => jmp t.k {
-    .Str | .List | .Map | .Array | .Stu | .Opt | .Nul | .Fun => tru,
+    .Str | .List | .Map | .Array | .Stu | .Opt | .Nul | .Fun | .Itf => tru,
     .Enm(d) => d.sum,
     _ => fls,
 };
 
+// Something for a variable that gets its value later.
+pub fun blank(t: Type, pos: int): HE => HE { t, pos, jmp t.k {
+    .Int | .Small | .U64 | .Item => HK.Int(0),
+    .Num | .F32 => HK.Num(0.0),
+    .Bool => HK.Bool(fls),
+    .Enm(d) => d.sum ? HK.Nul : HK.Int(0),
+    .Stu(s) => val_words(t) > 0 ? HK.New(s.fields.map(fun(f) => blank(f.ty, pos))) : HK.Nul,
+    _ => HK.Nul,
+} };
 // The nodes right below `h`, in the order they run.
 pub fun kids(h: HE): []HE => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .Empty | .Var | .FunRef | .Out | .Skp => [],
@@ -241,6 +375,8 @@ pub fun kids(h: HE): []HE => jmp h.k {
     .BitNot(e) => [e],
     .ToNum(e) => [e],
     .ToInt(e) => [e],
+    .ToF32(e) => [e],
+    .Fit(e) => [e],
     .Fmt(parts) => { let list: []HE; lop |p| parts { list.push(p.e); } list }
     .Let(v, e) => [e],
     .Set(v, e) => [e],
@@ -303,11 +439,13 @@ pub fun fx(h: HE): bool {
 // Whether evaluating `h`, which has no `fx`, can end in a failure.
 pub fun fails(h: HE): bool {
     let any = jmp h.k {
-        .Bin(op, l, r) => l.ty == Int && jmp op { .Plus | .Minus | .Star | .IDiv | .Percent => tru, _ => fls },
-        .Neg(e) => h.ty == Int,
-        .ToInt(e) => e.ty == Num,
+        .Bin(op, l, r) => h.note & 1 == 0 && whole(l.ty) && jmp op { .Plus | .Minus | .Star | .IDiv | .Percent => tru, _ => fls },
+        .Neg(e) => h.ty == Int && h.note & 1 == 0,
+        .ToInt(e) => real(e.ty),
+        .Fit => h.note & 1 == 0,
         .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },
-        .Slice | .Check => tru,
+        .Slice => tru,
+        .Check => h.note & 1 == 0,
         .Unwrap(e, check) => check,
         .Op(op) => jmp op { .Pop | .MapAt | .ToEnum | .Steps => tru, _ => fls },
         _ => fls,
@@ -323,24 +461,72 @@ pub fun fixed(h: HE): bool => jmp h.k {
 
 // Whether functions of the program are called in it.
 pub fun calls(h: HE): bool => jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls } || kids(h).any(fun(k) => calls(k));
-// About how many bytes of stack a function with this body takes in WebAssembly,
-// where nobody but the program itself can tell when there is no more: a little
-// more than what V8 was seen to use. Not everything in a large one is needed at
-// the same time.
-pub fun frame(h: HE): int {
-    let n = weight(h);
-    // No frame is smaller than that.
-    ret (48 + n.min(256) + n ~/ 32).max(76);
+// What a generator wants to know about a function before it begins: whether it calls any
+// of the program, and itself; and about how many bytes of stack it takes in WebAssembly,
+// where nobody but the program itself can tell when there is no more: a little more than
+// what V8 was seen to use. Not everything in a large one is needed at the same time.
+pub stu Facts {
+    calls: bool,
+    again: bool,
+    frame: int,
+    loops: bool,
+    // The functions that it calls, and whether from a loop.
+    to: []Fn,
+    in_loop: []bool,
 }
-fun weight(h: HE): int {
+pub fun facts(f: Fn): Facts => f.facts ?? {
+    let to = Facts { };
+    if |b| f.body { gather(b, f, to, fls); }
+    // No frame is smaller than that.
+    to.frame = (48 + to.frame.min(256) + to.frame ~/ 32).max(76);
+    f.facts = to;
+    to
+};
+fun gather(h: HE, f: Fn, to: Facts, looped: bool) {
+    Flat.node(h, f.ret_);
     let list = kids(h);
-    let n = jmp h.k {
+    to.frame += jmp h.k {
         // Code of the runtime ends up in the middle of these.
         .Fmt | .New | .NewVariant | .List | .Array | .Map | .Fill | .Slice | .Index | .SetIndex | .Op | .Mem => 32,
-        .Call(f, args) => f.ext_ ? 32 : 4 + args.len * 4,
+        .Call(g, args) => {
+            if !g.ext_ { to.calls = tru; to.to.push(g); to.in_loop.push(looped); }
+            if g == f { to.again = tru; }
+            g.ext_ ? 32 : 4 + args.len * 4
+        }
+        .CallRef => { to.calls = tru; 4 }
         .Seq => 0,
+        .Loop => { to.loops = tru; looped = tru; 4 }
         _ => list.len == 0 ? 0 : 4,
     };
-    lop |k| list { n += weight(k); }
-    ret n;
+    lop |k| list { gather(k, f, to, looped); }
 }
+// The ids of functions that run a few times at most and have no loop: what starts a
+// program, or ends it. How fast they are makes no difference.
+pub fun rare(p: Program): {int: bool} {
+    // How many calls of each one there are to look at, and how often those run.
+    let left: {int: int};
+    let times: {int: int};
+    let all = p.fns.keep(fun(f) => f.body != nul);
+    lop |f| all { lop |g| facts(f).to { left[g.id] = (left.get(g.id) ?? 0) + 1; } }
+    lop |g| facts(p.main).to { left[g.id] = (left.get(g.id) ?? 0) + 1; }
+    lop |f| p.exports { times[f.id] = Often; }
+    lop |t| p.tests { times[t.f.id] = Often; }
+    times[p.main.id] = 1;
+    // Whoever calls itself, over others or not, never gets here, nor does what it calls.
+    let next = [p.main];
+    lop |f| all { if !left.has(f.id) { next.push(f); } }
+    let is: {int: bool};
+    lop next.len > 0 {
+        let f = next.pop();
+        let x = facts(f);
+        let n = f.ref ? Often : times.get(f.id) ?? Often;
+        if n < Often && !x.loops { is[f.id] = tru; }
+        lop |g, i| x.to {
+            times[g.id] = ((times.get(g.id) ?? 0) + (x.in_loop[i] ? Often : n)).min(Often);
+            left[g.id] -= 1;
+            if left[g.id] == 0 { next.push(g); }
+        }
+    }
+    ret is;
+}
+con Often = 10;

@@ -2,7 +2,7 @@
 //
 //   09:30:12.250 WARN  the disk is almost full
 //
-// They go to the error output, or to a file after `to(path)`.
+// They go to the error output, or to a file after `to(path)`; `to(nul)` ends that.
 con Io = @("std.io");
 con Fs = @("std.fs");
 con Tim = @("std.tim");
@@ -15,11 +15,11 @@ asy sta file: ?Fs.File;
 // Only messages of this level and above are shown; at first that is `Info`.
 pub fun level(l: Level) { least = l; }
 pub fun shows(l: Level): bool => int(l) >= int(least);
-// Adds the messages to a file from now on. `fls` when that cannot be written.
-pub fun to(path: str): bool {
-    if |f| file { f.close(); }
-    file = Fs.extend(path);
-    ret file != nul;
+// Adds the messages to a file from now on, or with `nul` to none.
+pub fun to(path: ?str): !() {
+    if |f| file { f.close() ?? {}; }
+    file = nul;
+    if |p| path { file = try Fs.extend(p); }
 }
 
 // Each takes any value.
@@ -33,8 +33,8 @@ pub fun error(x) { if shows(.Error) { put(.Error, "{x}"); } }
 pub fun put(l: Level, text: str) {
     let d = Tim.today();
     if |f| file {
-        f.write("{d.text("%F %T.%f")} {name(l)} {text}\n");
-        f.flush();
+        f.write("{d.text("%F %T.%f")} {name(l)} {text}\n") ?? {};
+        f.flush() ?? {};
         ret;
     }
     let time = d.text("%T.%f");

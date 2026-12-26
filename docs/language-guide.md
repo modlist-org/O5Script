@@ -6,8 +6,9 @@
 [Conditions](#conditions) · [Loops](#loops) · [Pattern matching](#pattern-matching) ·
 [Functions](#functions) · [Functions as values](#functions-as-values) ·
 [Lists](#lists) · [Arrays](#arrays) · [Maps](#maps) · [Tuples](#tuples) ·
-[Structs](#structs) · [Enums](#enums) · [Types for any type](#types-for-any-type) ·
+[Structs](#structs) · [Enums](#enums) · [Interfaces](#interfaces) · [Types for any type](#types-for-any-type) ·
 [Values that may be missing](#values-that-may-be-missing) ·
+[Things that can fail](#things-that-can-fail) ·
 [Cleaning up](#cleaning-up) · [References and copies](#references-and-copies) ·
 [Memory](#memory) · [Tasks](#tasks) · [Modules](#modules) · [Tests](#tests)
 
@@ -96,6 +97,52 @@ Io.out(big + 1); // error: integer overflow
 
 `'a'` is an `int` too: the number of a character. `c.char()` is the text of it.
 
+### Numbers with a size
+
+`int` and `num` are right almost everywhere; the compiler finds out by itself where
+fewer bits would do. For files, networks, hardware and large tables there are
+numbers that say how large they are:
+
+| Type | |
+| :--- | :--- |
+| `u8` `u16` `u32` `u64` | From 0 up to 255, 65535, 4294967295, 18446744073709551615 |
+| `i8` `i16` `i32` `i64` | With a sign: -128 to 127 and so on. `i64` is another name for `int` |
+| `f32` `f64` | Floating point. `f64` is another name for `num` |
+
+```o5s
+let red: u8 = 200;
+let mask = 0xFFu8; // the type can stand behind the number
+let half = 0.5f32;
+Io.out("{red + 100} {red & mask} {half * 3}"); // => 300 200 1.5
+Io.out("{u8.max} {i16.min} {u64.max}"); // => 255 -32768 18446744073709551615
+```
+
+One can calculate with them as with any `int`: `red + 100` is an `int` and does not
+overflow. Only what is stored has to fit, and that is checked:
+
+```o5s
+let red: u8 = 200;
+red += 100; // error: 300 does not fit in a u8
+```
+
+To cut off what does not fit, say so. `+%`, `-%` and `*%` wrap around in the type
+that both sides have, and `wrap` keeps the lowest bits of any number:
+
+```o5s
+let red: u8 = 200;
+Io.out("{red +% 100} {u8.wrap(1000)} {i8.wrap(200)}"); // => 44 232 -56
+fun hash(text: str): u32 {
+    let h = 2166136261u32;
+    lop |b| text.bytes() { h = (h ^ b) *% 16777619; }
+    ret h;
+}
+Io.out("{hash("hello"):08x}"); // => 4f9f2cab
+```
+
+`u8(x)`, `i32(x)` and so on convert any number and fail if it does not fit, as `int(x)`
+does. A `u64` can be larger than any `int`, so the two do not mix by accident:
+`u64(n)` turns an `int` into one.
+
 ## Text
 
 A `str` is UTF-8 text that never changes. Braces insert any value:
@@ -116,6 +163,7 @@ Io.out("a \{brace\} and a \"quote\""); // => a {brace} and a "quote"
 | `{x:.2}` | Two decimals |
 | `{x:8.2}` | Both |
 | `{x:x}` | Hexadecimal |
+| `{x:b}` | Binary, as in `{x:08b}` |
 
 Escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\{`, `\}`, `\x41` and `\u{1F600}`.
 `{{` and `}}` also stand for single braces. A text may go over several lines.
@@ -250,7 +298,7 @@ Io.out(p.hp); // => name: Ada; hp: 7; 7
 
 ## Pattern matching
 
-`jmp` picks the first arm that fits. It works on numbers, text, `bool` and enums:
+`jmp` picks the first arm that fits:
 
 ```o5s
 fun grade(acc: num): str => jmp acc {
@@ -273,6 +321,63 @@ jmp key {
 - The arms have to cover every value, and none may be out of reach. `_` takes the
   rest.
 - After an arm with a block the comma may be left out.
+
+A name takes the rest too, and stands for the value from there on. With `if` an arm
+gets a condition:
+
+```o5s
+fun size(n: int): str => jmp n {
+    0 => "nothing",
+    n if n < 0 => "{-n} too few",
+    1..10 => "some",
+    n => "{n}, which is a lot",
+};
+Io.out([0, -2, 5, 70].map(size).join("; ")); // => nothing; 2 too few; some; 70, which is a lot
+```
+
+`jmp` also looks inside of tuples, structs, lists and what may be missing, as deep
+as needed:
+
+```o5s
+fun fizz(n: int): str => jmp (n % 3, n % 5) {
+    (0, 0) => "FizzBuzz",
+    (0, _) => "Fizz",
+    (_, 0) => "Buzz",
+    _ => str(n),
+};
+Io.out([9..=15].map(fizz).join(" ")); // => Fizz Buzz 11 Fizz 13 14 FizzBuzz
+
+fun run(args: []str): str => jmp args {
+    [] => "help",
+    ["add", name] => "add {name}",
+    ["add", name, ..more] => "add {name} and {more.len} more",
+    [first, ..] => "what is {first}?",
+};
+Io.out(run(["add", "a", "b", "c"])); // => add a and 2 more
+
+fun add(a: ?int, b: ?int): int => jmp (a, b) {
+    (|a|, |b|) => a + b,
+    (|x|, nul) | (nul, |x|) => x,
+    (nul, nul) => 0,
+};
+Io.out("{add(1, 2)} {add(nul, 2)}"); // => 3 2
+```
+
+| Pattern | Fits |
+| :--- | :--- |
+| `5` `"up"` `'a'..='z'` `Limit` | This value or range. A constant needs a capital letter, for `limit` would be a new name |
+| `x` `_` | Everything |
+| `.Circle(r)` | A variant of an [enum](#enums), and what it carries |
+| `(x, 0)` | A tuple, or a struct by the order of its fields |
+| `[x, y]` `[x, ..]` `[x, ..rest, y]` | A list of this length, or at least that long |
+| `nul` `\|x\|` | No value, and any value; see [below](#values-that-may-be-missing) |
+| `p \| q` `p if c` | Either; and only if `c` is true |
+
+Where one pattern is enough, it can stand in an `if`:
+
+```o5s
+if |(name, value)| "speed=5".split_once("=") { Io.out("{name}: {value}"); } // => speed: 5
+```
 
 ## Functions
 
@@ -397,6 +502,13 @@ let board = [0..2].map(fun(y) => [0..3].map(fun(x) => x * y));
 Io.out(board); // => [[0, 0, 0], [0, 1, 2]]
 ```
 
+- `..` puts all elements of a list into a new one:
+
+```o5s
+let some = [2, 3];
+Io.out([1, ..some, 4, ..some]); // => [1, 2, 3, 4, 2, 3]
+```
+
 [Standard library](standard-library.md#lists-and-arrays) has all methods.
 
 ## Arrays
@@ -419,8 +531,15 @@ One value in the braces fills the whole array. Arrays have the methods of lists,
 except for those that change the length. An index that is known to be wrong is
 found while compiling.
 
-`u8` and `bool` elements take one byte: `[]u8` is a buffer of bytes. Reading one
-gives an `int`; writing keeps the lowest 8 bits.
+Elements take only the space of their type: one byte for `[]u8` and `[]bool`, two
+for `[]i16`, four for `[]f32`. Writing keeps the lowest bits, so that a buffer can be
+filled without a word about it; reading a small one gives an `int`.
+
+```o5s
+let bytes: []u8 = [1, 2, 3];
+bytes[0] = 0x1234;
+Io.out("{bytes} {bytes[0] * 1000}"); // => [52, 2, 3] 52000
+```
 
 ## Maps
 
@@ -511,10 +630,18 @@ Io.out(Vec.unit().dot(v)); // => 3
   `Vec.unit()`.
 - `==` asks whether two variables mean the same object, and `a.same(b)` whether
   everything in them is equal.
+- `..` makes a new one that differs only in the fields that are given:
+
+```o5s
+stu Style { color: str, size: int = 12, bold: bool }
+let plain = Style { "black" };
+let title = Style { ..plain, size: 20, bold: tru };
+Io.out("{title.color} {title.size} {plain.size}"); // => black 20 12
+```
 
 Some methods have a meaning for the language: `add` `sub` `mul` `div` `rem` `neg`
-for the operators, `cmp` for `<` and sorting, `same` for `==`, `show` for text,
-`next` for loops and `wait` for `wat`.
+for the operators, `cmp` for `<` and sorting, `same` for `==`, `at` and `set` for
+`[ ]`, `show` for text, `next` for loops and `wait` for `wat`.
 
 ```o5s
 stu Money {
@@ -529,6 +656,18 @@ let price = Money { 250 };
 Io.out(price * 2 + Money { 5 }); // => $5.05
 Io.out([price * 3, price].min()); // => $2.50
 Io.out(price + price == price * 2); // => tru
+```
+
+```o5s
+stu Board {
+    cells: []str = [0..9].map(fun(_) => "."),
+    at(x: int, y: int): str => slf.cells[y * 3 + x],
+    set(x: int, y: int, to: str) { slf.cells[y * 3 + x] = to; }
+}
+let b = Board { };
+b[1, 1] = "x";
+b[2, 1] += "!";
+Io.out("{b[1, 1]} {b[2, 1]}"); // => x .!
 ```
 
 Methods can be added to built-in types the same way:
@@ -572,6 +711,49 @@ Io.out(shapes[1]); // => Rect(2, 3)
 A `jmp` that forgets a variant does not compile, so a new variant shows every
 place that has to know about it.
 
+In a variant there can be more [patterns](#pattern-matching):
+
+```o5s
+enm Ex { Num(v: num), Neg(of: Ex), Mul(a: Ex, b: Ex) }
+fun Ex.simple(): Ex => jmp slf {
+    .Neg(.Neg(x)) => x.simple(),
+    .Mul(.Num(0), _) | .Mul(_, .Num(0)) => .Num(0),
+    .Mul(.Num(a), .Num(b)) => .Num(a * b),
+    _ => slf,
+};
+Io.out(Ex.Neg(.Neg(.Mul(.Num(2), .Num(3)))).simple()); // => Num(6)
+if |.Num(v)| Ex.Num(2).simple() { Io.out("just {v}"); } // => just 2
+```
+
+## Interfaces
+
+An `itf` says which methods a type must have. A value of it can be of any type that
+has them, so different ones fit in one list:
+
+```o5s
+itf Shape {
+    area(): num,
+    name(): str,
+    about(): str => "{slf.name()} of {slf.area()}",
+}
+stu Circle { r: num, area(): num => 3 * slf.r * slf.r, name(): str => "circle" }
+stu Square { a: num, area(): num => slf.a * slf.a, name(): str => "square" }
+
+let shapes: []Shape = [Circle { 1 }, Square { 2 }];
+lop |s| shapes { Io.out(s.about()); } // => circle of 3
+Io.out(shapes.sum_by(fun(s) => s.area())); // => square of 4
+                                           // => 7
+```
+
+- A type says nowhere that it is a `Shape`. It becomes one where a `Shape` is wanted.
+  If a method is missing, the compiler names it there.
+- A method with a body, such as `about`, is there for all of them. More can be added
+  outside: `fun Shape.twice(): num => slf.area() * 2;`.
+- It stays the same object: what a method changes, everyone sees.
+- The way back does not exist. When all types are known, an [enum](#enums) is the
+  better choice: `jmp` can tell its variants apart, and it is faster. When only one type
+  is used at a time, a [parameter without a type](#functions) costs nothing at all.
+
 ## Types for any type
 
 A struct or enum can leave a type open. Every combination that is used becomes a
@@ -583,17 +765,17 @@ stu Stack[T] {
     push(x: T) { slf.items.push(x); }
     pop(): ?T => slf.items.len == 0 ? nul : slf.items.pop(),
 }
-enm Result[T] { Ok(v: T), Bad(why: str) }
-
-fun port(text: str): Result[int] {
-    let n = text.int() ?? ret .Bad("`{text}` is no number");
-    ret n < 65536 ? .Ok(n) : .Bad("{n} is too large");
-}
+enm Tree[T] { Leaf(v: T), Fork(a: Tree[T], b: Tree[T]) }
+fun Tree.all(): []T => jmp slf {
+    .Leaf(v) => [v],
+    .Fork(a, b) => { let to = a.all(); to.append(b.all()); to }
+};
 
 let s: Stack[str];
 s.push("a");
 Io.out("{s.pop()} {s.pop()}"); // => a nul
-Io.out([port("80"), port("x")]); // => [Ok(80), Bad(`x` is no number)]
+let t: Tree[str] = .Fork(.Leaf("x"), .Fork(.Leaf("y"), .Leaf("z")));
+Io.out(t.all()); // => [x, y, z]
 ```
 
 [`std.col`](standard-library.md#stdcol) has sets, queues, heaps and sorted maps
@@ -616,8 +798,11 @@ Io.out(half(4)! + 1); // => 3
 | :--- | :--- |
 | `x ?? other` | `x`, or `other` if it is `nul` |
 | `if \|v\| x { }` | Runs with `v` as the value, if there is one |
+| `jmp x { nul => ..., v => ... }` | One arm without, others with the value |
+| `x?.name`, `x?.f(1)` | A field, or a call, of the value; `nul` without one |
 | `x!` | The value; stops the program if there is none |
 | `x == nul` | Asks |
+| `try x` | The value; without one the function ends here and gives `nul` too |
 
 The right side of `??` may leave the function or go on with the loop:
 
@@ -634,9 +819,67 @@ lop |s| ["1", "x", "2"] { whole += s.int() ?? skp; }
 Io.out(whole); // => 3
 ```
 
-There are no exceptions. A function that can fail returns an optional or an enum
-with the reason. `panic("why")` is for mistakes in the program itself and ends it.
-Only a [task](#tasks) can fail without the rest of the program.
+Behind `?.` nothing happens when there is no value, however long it goes on:
+
+```o5s
+stu Pet { name: str }
+stu Person { name: str, pet: ?Pet }
+let people = { "Ada": Person { "Ada", Pet { "Rex" } }, "Bob": Person { "Bob" } };
+Io.out(people.get("Ada")?.pet?.name.upper()); // => REX
+Io.out(people.get("Bob")?.pet?.name ?? "no pet"); // => no pet
+people.get("Eve")?.pet = Pet { "Tom" }; // there is no Eve
+```
+
+## Things that can fail
+
+`!int` is an `int`, or the reason why there is none. `bad` makes one of those:
+
+```o5s
+fun port(text: str): !int {
+    let n = text.int() ?? ret bad("`{text}` is no number");
+    ret n < 65536 ? n : bad("{n} is too large");
+}
+
+Io.out(port("80") ?? 0); // => 80
+if |n| port("x") { Io.out(n); } el |why| { Io.out(why); } // => `x` is no number
+Io.out(port("99999").why()); // => 99999 is too large
+```
+
+`try` in front of such a call is its value. When it has failed, the function ends
+there and fails for the same reason:
+
+```o5s
+fun port(text: str): !int => text.int() ?? bad("`{text}` is no number");
+fun range(text: str): !(int, int) {
+    let (from, to) = text.split_once("-") ?? ret bad("there is no `-`");
+    let a = try port(from);
+    let b = try port(to);
+    ret a <= b ? (a, b) : bad("{a} comes after {b}");
+}
+Io.out("{range("80-90")} {range("80")} {range("80-x")}"); // => Ok((80, 90)) Bad(there is no `-`) Bad(`x` is no number)
+```
+
+`?? |why|` has the reason for what is done instead, for example to say more about it:
+
+```o5s
+fun port(text: str): !int => text.int() ?? bad("`{text}` is no number");
+fun line(n: int, text: str): !int => port(text) ?? |why| ret bad("line {n}: {why}");
+Io.out(line(3, "x").why()); // => line 3: `x` is no number
+
+let p = port("http") ?? |why| { Io.out("{why}, so it is 80"); 80 }; // => `http` is no number, so it is 80
+port("-") ?? |why| Io.out(why); // => `-` is no number
+```
+
+- `!()` is for what has no value: `fun save(): !()`. It went well when the end is
+  reached.
+- The compiler warns when nobody looks at what such a call gives. `save() ?? {};`
+  says that it does not matter.
+- `??`, `!`, `if |x|` and `jmp` work as with `?T`. The variants for `jmp` are
+  `.Ok(v)` and `.Bad(why)`.
+- `r.ok()` asks, `r.why()` is the reason, and `r.opt()` a `?T`.
+
+There are no exceptions. `panic("why")` is for mistakes in the program itself and
+ends it. Only a [task](#tasks) can fail without the rest of the program.
 
 ## Cleaning up
 
@@ -821,7 +1064,50 @@ Shop.cheap(tea);
   [standard library](standard-library.md).
 - An imported file only declares things. Statements belong to the main file.
 - `@str("logo.txt")` is the contents of a file, taken in while compiling.
+  `@gz("index.html")` is the same as gzip data, which is much smaller for texts. A
+  browser takes it as it is, with the header `Content-Encoding: gzip`, and `gunzip` of
+  [`std.zip`](standard-library.md#stdzip) gives the text back.
+- `@os`, `@cpu` and `@chip` are texts that say what the program is made for. An `if`
+  or `jmp` that asks for one only looks at the branch that fits, so the others may
+  use what is not there. `@chip` is empty but for [chips](chips.md).
+- `@type(x)` is the name of the type of a value, or of a type, and works in the same
+  way: a function for any type can do something else for some of them, and nothing of
+  the question is left in the program.
 - `o5s fmt` brings spaces and indentation of a file into one form.
+
+## C libraries and assembly
+
+`ext "lib" fun name(params): type;` takes a function from a C library. The
+library is linked as `-l<lib>`, as in `ext "m" fun cos(x: num): num;`. With
+`"c"` it is the C library, which is linked anyway. The C compiler makes the
+program (`o5s run` takes its native path), not the JIT.
+
+```text
+ext "c" fun strlen(s: str): int;
+ext "m" fun cos(x: num): num;
+Io.out(strlen("hello")); // 5
+Io.out(cos(0.0));        // 1
+```
+
+Arguments and results are passed as the C ABI of the machine says. `int` is a
+64-bit C integer, `num` a `double`, `bool` a 64-bit 0 or 1, and `str` a
+NUL-terminated `char *`; a `str` that a C function gives back is copied into
+an O5Script text. Other types are refused.
+
+`asm fun name(params): type => "...";` defines a function whose body is
+assembly, called like any other function and following the C calling
+convention. The text is assembled by the C compiler in Intel syntax:
+
+```text
+asm fun sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+
+let s = "hello\n";
+let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
+```
+
+On Linux x86-64, `o5s build --bare` makes a program that links no C library at
+all and speaks to the system only through system calls. For a
+[chip](chips.md) the text is in the language of its assembler.
 
 ## Tests
 

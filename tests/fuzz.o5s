@@ -1,7 +1,9 @@
 // Makes random programs and compares what they print as machine code from
 // `o5s run` with what they print through the C compiler and without `mem`,
 // which may only change how much memory they need:
-//     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed]
+//     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed] [board]
+// `board` is one that QEMU has and `o5s chips` knows, such as `mps2-an386`: the C code
+// is then the one for that.
 con Io = @("std.io");
 con Rng = @("std.rng");
 
@@ -9,12 +11,15 @@ sta o5s = Io.args().len > 0 ? Io.args()[0] : "bin/o5s";
 fun roll(n: int): int => Rng.between(0, n - 1);
 fun chance(percent: int): bool => roll(100) < percent;
 
-enm Ty { Int, Num, Bool, Str, Pt, Ints, Strs, Map, Opt, Fun, Two, Box }
-con Types = 12;
+enm Ty { Int, Num, Bool, Str, Pt, Ints, Strs, Map, Opt, Fun, Two, Box, U8, I16, U32, I32, U64, F32, Shorts, Floats, Regs, Res, Word }
+con Types = 23;
 fun Ty.text(): str => jmp slf {
     .Int => "int", .Num => "num", .Bool => "bool", .Str => "str", .Pt => "Pt", .Ints => "[]int", .Strs => "[]str",
     .Map => "\{int: int\}", .Opt => "?int", .Fun => "fun(int): int", .Two => "(int, str)", .Box => "Box[int]",
+    .Shorts => "[]i16", .Floats => "[]f32", .Regs => "Regs", .Res => "!int", .Word => "!str", _ => "{slf}".lower(),
 };
+fun Ty.small(): bool => slf == .U8 || slf == .I16 || slf == .U32 || slf == .I32;
+fun a_small(): Ty => [Ty.U8, Ty.I16, Ty.U32, Ty.I32][roll(4)];
 stu V { n: str, t: Ty, fixed: bool }
 // From parameter `own` on they have values of their own.
 stu F { n: str, ps: []Ty, own: int, ret_: Ty }
@@ -61,7 +66,44 @@ stu Gen {
             };
         }
         ret jmp t {
-            .Int => jmp roll(22) {
+            .U8 | .I16 | .U32 | .I32 => jmp roll(9) {
+                0 | 1 => "({slf.ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {slf.ex(t, d)})",
+                2 | 3 => "{t.text()}.wrap({slf.ex([Ty.Int, Ty.Int, Ty.U64, a_small()][roll(4)], d)})",
+                4 => "(~{slf.ex(t, d)})",
+                5 => "({slf.ex(t, d)} >> {roll(33)})",
+                6 => "{t.text()}({slf.ex([Ty.Int, a_small()][roll(2)], d)} & 0x7F)",
+                7 => "{slf.ex(Ty.Regs, d)}.{jmp t { .U8 => "a", .I16 => "b", .U32 => "c", _ => "d" }}",
+                _ => slf.call(t, d),
+            },
+            .U64 => jmp roll(12) {
+                0..=2 => "({slf.ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {slf.ex(t, d)})",
+                3 => "({slf.ex(t, d)} {["~/", "%"][roll(2)]} {[2, 3, 7, 8, 10, 1000, 4096, 1000003][roll(8)]})",
+                4 => "({slf.ex(t, d)} {["~/", "%"][roll(2)]} ({slf.ex(t, d)} & 31 | 1))",
+                5 => "({slf.ex(t, d)} {["<<", ">>"][roll(2)]} ({slf.ex(Ty.Int, d)} & 63))",
+                6 => "(({slf.ex(t, d)} & 0xFFFFFF) {["+", "*"][roll(2)]} ({slf.ex(t, d)} & 0xFFFF))",
+                7 | 8 => "u64.wrap({slf.ex([Ty.Int, a_small()][roll(2)], d)})",
+                9 => "{slf.ex(Ty.Regs, d)}.e",
+                10 => "({slf.ex(t, d)} & 0xFF {["|", "^", "&"][roll(3)]} {slf.ex([Ty.U8, Ty.U32][roll(2)], d)})",
+                _ => slf.call(t, d),
+            },
+            .F32 => jmp roll(9) {
+                0..=3 => "({slf.ex(t, d)} {["+", "-", "*", "/"][roll(4)]} {slf.ex(t, d)})",
+                4 => "f32({slf.ex([Ty.Int, Ty.Num, Ty.Num, a_small()][roll(4)], d)})",
+                5 => "{slf.ex(Ty.Regs, d)}.f",
+                6 => "{slf.ex(t, d)}.{["min", "max"][roll(2)]}({slf.ex(t, d)})",
+                7 => { let l = slf.ex(Ty.Floats, 0); "({l}.len > 0 ? {l}[({slf.ex(Ty.Int, d)} & 0xFFFFFF) % {l}.len] : {slf.ex(t, 0)})" }
+                _ => slf.call(t, d),
+            },
+            .Shorts => "[{slf.ex(Ty.I16, d)}, {slf.ex(Ty.I16, d)}]",
+            .Floats => "[{slf.ex(Ty.F32, d)}, {slf.ex(Ty.F32, d)}]",
+            .Regs => chance(80) ? "(Regs \{ {slf.ex(Ty.U8, d)}, {slf.ex(Ty.I16, d)}, {slf.ex(Ty.U32, d)}, {slf.ex(Ty.I32, d)}, {slf.ex(Ty.U64, d)}, {slf.ex(Ty.F32, d)} \})" : slf.call(t, d),
+            .Int => jmp roll(30) {
+                28 | 29 => "({slf.ex(Ty.Res, d)} ?? {slf.ex(t, d)})",
+                22 | 23 => "({slf.ex(a_small(), d)} {["+", "-", "*"][roll(3)]} {slf.ex(a_small(), d)})",
+                24 => "int.wrap({slf.ex(Ty.U64, d)})",
+                25 => "int({slf.ex(a_small(), d)})",
+                26 => "{slf.ex(Ty.Shorts, 0)}.sum()",
+                27 => { let l = slf.ex(Ty.Shorts, 0); "({l}.len > 0 ? {l}[({slf.ex(t, d)} & 0xFFFFFF) % {l}.len] : 5)" }
                 19 => "{slf.ex(Ty.Two, d)}.0",
                 20 => "{slf.ex(Ty.Box, d)}.v",
                 21 => "[{slf.ex(Ty.Two, d)}, {slf.ex(Ty.Two, d)}].fold({slf.ex(t, d)}, fun(a, (b, s)) => a *% 31 +% b - s.len)",
@@ -82,7 +124,10 @@ stu Gen {
                 15 => "({slf.ex(Ty.Map, 0)}.get({slf.ex(t, d)} & 7) ?? {slf.ex(t, 0)})",
                 _ => slf.call(t, d),
             },
-            .Num => jmp roll(9) {
+            .Num => jmp roll(12) {
+                9 => "num({slf.ex([Ty.F32, Ty.U64, a_small()][roll(3)], d)})",
+                10 => "({slf.ex(Ty.F32, d)} {["+", "-", "*", "/"][roll(4)]} {slf.ex(t, d)})",
+                11 => "({slf.ex(t, d)} {["+", "-", "*", "/"][roll(4)]} {slf.ex([a_small(), Ty.F32][roll(2)], d)})",
                 0..=3 => "({slf.ex(t, d)} {["+", "-", "*", "/"][roll(4)]} {slf.ex(t, d)})",
                 4 => "num({slf.ex(Ty.Int, d)} & 0xFFFFFFFF)",
                 5 => "{slf.ex(Ty.Pt, d)}.{["x", "y"][roll(2)]}",
@@ -90,7 +135,13 @@ stu Gen {
                 7 => "{slf.ex(t, d)}.{["min", "max"][roll(2)]}({slf.ex(t, d)})",
                 _ => slf.call(t, d),
             },
-            .Bool => jmp roll(9) {
+            .Bool => jmp roll(12) {
+                11 => "{slf.ex([Ty.Res, Ty.Word][roll(2)], d)}.ok()",
+                9 | 10 => {
+                    let of = [Ty.U64, Ty.F32, a_small()][roll(3)];
+                    let on = of.small() ? [Ty.Int, a_small()][roll(2)] : of;
+                    "({slf.ex(of, d)} {["<", "<=", ">", ">=", "==", "!="][roll(6)]} {slf.ex(on, d)})"
+                }
                 8 => "({slf.ex(Ty.Two, d)} {["==", "!="][roll(2)]} {slf.ex(Ty.Two, d)})",
                 0 | 1 => { let of = [Ty.Int, Ty.Num, Ty.Str][roll(3)]; "({slf.ex(of, d)} {["<", "<=", ">", ">=", "==", "!="][roll(6)]} {slf.ex(of, d)})" }
                 2 => "({slf.ex(t, d)} && {slf.ex(t, d)})",
@@ -100,7 +151,12 @@ stu Gen {
                 6 => "{slf.ex(Ty.Map, 0)}.has({slf.ex(Ty.Int, d)} & 7)",
                 _ => slf.call(t, d),
             },
-            .Str => jmp roll(8) {
+            .Str => jmp roll(13) {
+                10 => "({slf.ex(Ty.Word, d)} ?? {slf.ex(t, d)})",
+                11 => "{slf.ex([Ty.Res, Ty.Word][roll(2)], d)}.why()",
+                12 => "\"\{{slf.ex([Ty.Res, Ty.Word][roll(2)], d)}\}\".cut_to(30)",
+                8 => "\"\{{slf.ex([Ty.U64, Ty.F32, a_small()][roll(3)], d)}\}\"",
+                9 => "\"\{{slf.ex([Ty.U64, Ty.Regs, Ty.Shorts, Ty.Floats][roll(4)], d)}\}\"",
                 6 => "{slf.ex(Ty.Two, d)}.1",
                 7 => "\"\{{slf.ex([Ty.Two, Ty.Box, Ty.Opt][roll(3)], d)}\}\".cut_to(40)",
                 0 | 1 => "\"{slf.word()}\{{slf.ex([Ty.Int, Ty.Num, Ty.Bool, Ty.Str][roll(4)], d)}\}{slf.word()}\"",
@@ -124,6 +180,8 @@ stu Gen {
                 _ => slf.call(t, d),
             },
             .Fun => chance(80) ? "({slf.fun_ex(d)})" : slf.call(t, d),
+            .Res => "firm({slf.ex(Ty.Int, d)}, {slf.ex(Ty.Bool, d)})",
+            .Word => "said({slf.ex(Ty.Str, d)}, {slf.ex(Ty.Bool, d)})",
             .Opt => chance(50) ? "{slf.ex(Ty.Map, 0)}.get({slf.ex(Ty.Int, d)} & 7)" : "{slf.ex(Ty.Ints, 0)}.find({slf.ex(Ty.Int, d)})",
         };
     }
@@ -141,6 +199,15 @@ stu Gen {
     word(): str => ["", "a", "xy", "한", "-", "0"][roll(6)];
     lit(t: Ty): str => jmp t {
         .Int => ["0", "1", "2", "7", "100", "255", "65536", "(-1)", "(-9)", "1000000007", "4294967296", "(-9223372036854775807)", "9223372036854775807"][roll(13)],
+        .U8 => "{[0, 1, 7, 128, 200, 255][roll(6)]}u8",
+        .I16 => "({[0, 1, -1, 300, -32768, 32767][roll(6)]}i16)",
+        .U32 => "{[0, 1, 7, 65536, 2147483648, 4294967295][roll(6)]}u32",
+        .I32 => "({[0, 1, -1, 65536, -2147483648, 2147483647][roll(6)]}i32)",
+        .U64 => "{["0", "1", "9", "4294967296", "9223372036854775808", "18446744073709551615"][roll(6)]}u64",
+        .F32 => ["0f32", "1f32", "0.1f32", "(-2.5f32)", "1e10f32", "16777216f32"][roll(6)],
+        .Shorts => "[{roll(50)}i16, {roll(50)}, -{roll(50)}]",
+        .Floats => "[{roll(50)}.5f32, 0.{roll(50)}]",
+        .Regs => "(Regs \{ {roll(9)}, {roll(9)}, {roll(9)}, {roll(9)}, {roll(9)}, {roll(9)} \})",
         .Num => ["0.0", "1.0", "0.5", "(-2.5)", "3.25", "1e10", "(-0.001)", "123.456"][roll(8)],
         .Bool => chance(50) ? "tru" : "fls",
         .Str => "\"{slf.word()}{roll(100)}\"",
@@ -150,6 +217,8 @@ stu Gen {
         .Map => "ones({roll(9)})",
         .Opt => "some({roll(9)}, {roll(3)} > 0)",
         .Fun => chance(50) ? "adder({roll(9)})" : "next",
+        .Res => "firm({roll(9)}, {roll(3)} > 0)",
+        .Word => "said(\"{slf.word()}\", {roll(3)} > 0)",
         .Two => "({roll(9)}, \"{slf.word()}\")",
         .Box => "(Box \{ {roll(9)} \})",
     };
@@ -177,7 +246,27 @@ stu Gen {
     st() {
         slf.left -= 1;
         if slf.left < 0 { ret; }
-        jmp roll(23) {
+        jmp roll(27) {
+            23 => {
+                let t = [Ty.U64, a_small(), a_small()][roll(3)];
+                let v = slf.old(t, tru);
+                if v != "" { slf.line("{v} {["&=", "|=", "^="][roll(3)]} {slf.ex(t, 2)};"); }
+            }
+            24 => {
+                let v = slf.old(Ty.F32, tru);
+                if v != "" { slf.line("{v} {["+=", "-=", "*=", "/="][roll(4)]} {slf.ex(Ty.F32, 2)};"); }
+            }
+            25 => {
+                let v = slf.old(Ty.Regs, tru);
+                let i = roll(6);
+                if v != "" { slf.line("{v}.{"abcdef"[i..i + 1]} = {slf.ex([Ty.U8, Ty.I16, Ty.U32, Ty.I32, Ty.U64, Ty.F32][i], 2)};"); }
+            }
+            26 => {
+                let l = slf.old(Ty.Shorts, fls);
+                if l != "" { slf.line("if {l}.len < 40 \{ {l}.push({slf.ex(Ty.Int, 2)}); \}"); }
+                let f = slf.old(Ty.Floats, fls);
+                if f != "" { slf.line("if {f}.len < 40 \{ {f}.push({slf.ex(Ty.F32, 2)}); \} el \{ {f}.pop(); \}"); }
+            }
             19 => {
                 let (a, b) = (slf.name(), slf.name());
                 slf.line("let ({a}, {b}) = {slf.ex(Ty.Two, 2)};");
@@ -254,7 +343,7 @@ stu Gen {
     }
     fun_(i: int) {
         let f = F { n: "f{i}", ret_: Ty(roll(Types)) };
-        slf.vars = [V { "g0", Ty.Int }, V { "g1", Ty.Num }, V { "g2", Ty.Str }, V { "g3", Ty.Ints }, V { "g4", Ty.Strs }, V { "g5", Ty.Fun }];
+        slf.vars = [V { "g0", Ty.Int }, V { "g1", Ty.Num }, V { "g2", Ty.Str }, V { "g3", Ty.Ints }, V { "g4", Ty.Strs }, V { "g5", Ty.Fun }, V { "g6", Ty.Regs }, V { "g7", Ty.U32 }, V { "g8", Ty.Floats }];
         slf.left = 120;
         slf.ret_ = f.ret_;
         let ps: []str;
@@ -295,6 +384,7 @@ stu Pt \{
     x: num, y: num, k: int,
     add(o: Pt): Pt => Pt \{ x: slf.x + o.x, y: slf.y * 0.5 - o.y, k: slf.k ^ o.k \};
 \}
+stu Regs \{ a: u8, b: i16, c: u32, d: i32, e: u64, f: f32 \}
 stu Box[T] \{
     v: T, more: ?T,
     add(o: Box[T]): Box[T] => Box \{ v: o.v, more: slf.more ?? slf.v \},
@@ -302,6 +392,8 @@ stu Box[T] \{
 fun pick[T](yes: bool, a: T, b: T): T => yes ? a : b;
 fun ones(n: int): \{int: int\} \{ let m: \{int: int\}; lop |i| n \{ m[i] = i * i; \} ret m; \}
 fun some(n: int, yes: bool): ?int => yes ? n : nul;
+fun firm(n: int, yes: bool): !int => yes ? n : bad(\"no \{n\}\");
+fun said(s: str, yes: bool): !str \{ if !yes \{ ret bad(s + \"?\"); \} ret s + \"!\"; \}
 fun via(f: fun(int): int): fun(int): int => f;
 fun next(x: int): int => x +% 1;
 fun adder(k: int): fun(int): int => fun(x) => x +% k;
@@ -312,6 +404,9 @@ sta g2 = \"g\";
 sta g3: []int;
 sta g4: []str;
 sta g5: fun(int): int = next;
+sta g6 = Regs \{ 1, 2, 3, 4, 5, 6.5 \};
+sta g7 = 7u32;
+sta g8: []f32;
 ";
 
 fun make(): str {
@@ -327,7 +422,7 @@ fun make(): str {
             lop |p| f.ps { list.push(g.ex(p, 1)); }
             g.line("Io.out(\"{i}.{k} \{{f.n}({list.join(", ")}){f.ret_ == .Fun ? "(5)" : ""}\}\");");
         }
-        g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\}\");");
+        g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\} \{g6\} \{g7\} \{g8\}\");");
     }
     ret str(g.o);
 }
@@ -335,17 +430,30 @@ fun make(): str {
 // The exit code, what was printed, and the first line about a failure: only
 // `run` adds the calls that led there.
 fun result(how: str, file: str, text: str): str {
-    Io.write(file, text);
+    Io.write(file, text)!;
     let code = Io.run("timeout 60 {o5s} {how} {file} > {file}.out 2> {file}.err");
     let all = "{code}\n{Io.read("{file}.out")!}{(Io.read("{file}.err")!).split("\n")[0]}";
-    Io.remove("{file}.out");
-    Io.remove("{file}.err");
+    Io.remove("{file}.out") ?? {};
+    Io.remove("{file}.err") ?? {};
     ret all;
+}
+
+// The same on a board, where a failure is told in between.
+fun on_board(board: str, file: str, text: str, want: str): bool {
+    Io.write(file, text)!;
+    let made = Io.run("{o5s} build {file} --chip {board},out=semihosting -o {file}.elf > {file}.out 2>&1");
+    if made != 0 { Io.out("{Io.read("{file}.out")!}"); ret fls; }
+    let code = Io.run("timeout 100 qemu-system-arm -M {board} -kernel {file}.elf -nographic -monitor none -serial none -semihosting-config enable=on,target=native > {file}.out 2>&1 < /dev/null");
+    let all = "{code}\n{Io.read("{file}.out")!}".trim();
+    lop |end| ["elf", "out"] { Io.remove("{file}.{end}") ?? {}; }
+    // It has less memory than a computer.
+    ret all == want.trim() || all.has("runtime error: out of memory") || all.has("runtime error: stack overflow");
 }
 
 let args = Io.args();
 let count = args.len > 1 ? args[1].int()! : 20;
 let seed = args.len > 2 ? args[2].int()! : 1;
+let board = args.get(3) ?? "";
 let bad = 0;
 let failed = 0;
 let dir = Io.env("TMPDIR") ?? "/tmp";
@@ -358,10 +466,10 @@ lop |i| count {
     let one = result("run", file, text);
     if one.has(": error: ") { bad += 1; Io.out("seed {seed + i} does not compile: {one}"); skp; }
     if !one.starts("0\n") { failed += 1; }
-    let what = result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
-    if what == "" { Io.remove(file); skp; }
+    let what = board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
+    if what == "" { Io.remove(file) ?? {}; skp; }
     bad += 1;
-    Io.write(file, text);
+    Io.write(file, text)!;
     Io.out("seed {seed + i} is different {what}, see {file}");
 }
 Io.out("{count - bad} of {count} programs agree, {failed} of them ended early");

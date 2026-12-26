@@ -24,15 +24,20 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 | Text | [`std.txt`](#stdtxt) [`std.chr`](#stdchr) [`std.rex`](#stdrex) [`std.ver`](#stdver) |
 | Collections | [`std.col`](#stdcol) |
 | Numbers | [`std.mat`](#stdmat) [`std.big`](#stdbig) [`std.vec`](#stdvec) [`std.bit`](#stdbit) [`std.rng`](#stdrng) [`std.nos`](#stdnos) [`std.hsh`](#stdhsh) |
+| Chips without a system | [`std.mcu`](chips.md#stdmcu) |
 | Debugging | [`std.dbg`](#stddbg) |
 
 `con Std = @("std");` has all of them as `Std.Io`, `Std.Mat` and so on.
 
 Some things are the same everywhere:
 
-- What can fail for a reason outside of the program gives `nul` or `fls`, and the
-  `why()` of that module tells the reason in words. What is a mistake in the
-  program, such as a wrong index, stops it.
+- What can fail for a reason outside of the program gives a
+  [`!T`](#what-can-fail): the value, or the reason in words, which also names the
+  file or the host. `!()` is the same without a value. Where there is only one
+  reason, as when a text is no number or a key is not there, it is a `?T`. What is
+  a mistake in the program, such as a wrong index, stops it.
+- What is read piece by piece (`f.line()`, `c.read()`, `rows.next()`) gives `nul` at
+  the end. A field `bad` tells whether that was a failure; it is `""` if not.
 - Times are a `num` of seconds. A limit `seconds: ?num = nul` means: as long as it
   takes, unless you say otherwise.
 - Paths use `/`, on Windows too.
@@ -119,6 +124,24 @@ Io.out("7".pad_start(3, "0")); // => 007
 | `l.join(by)` | One text |
 | `l.wait()` | What a list of tasks gives; `wat l` is the same |
 
+| Step by step | |
+| :--- | :--- |
+| `l.lazy()` | The elements one at a time, for what follows |
+| `.map(f)`, `.keep(f)`, `.take(n)`, `.skip(n)` | Steps. Nothing runs yet |
+| `.sum()`, `.count()`, `.fold(start, f)`, `.each(f)` | Go through all of them |
+| `.any(f)`, `.all(f)`, `.first()` | Stop as soon as they know |
+| `.list()` | They as a list |
+
+No step makes a list, so this needs no memory, however many elements there are, and is as
+quick as a loop:
+
+```o5s
+let sizes = [3, 8, 1, 9, 4];
+let big = sizes.lazy().map(fun(n) => n * n).keep(fun(n) => n > 10);
+Io.out(big.sum()); // => 161
+Io.out(big.take(2).list()); // => [64, 81]
+```
+
 ```o5s
 let names = ["Grace", "Ada", "Alan"];
 names.sort();
@@ -170,9 +193,14 @@ be 2
 | `x.abs()` `x.sign()` | |
 | `x.min(y)` `x.max(y)` `x.clamp(lo, hi)` | |
 | `x.mod(n)` | The remainder that is never negative: `(-1).mod(7)` is 6 |
-| `x.pow(n)` `x.in(base)` | Of an `int`: `255.in(16)` is `ff` |
+| `x.pow(n)` `x.in(base)` | Of whole numbers: `255.in(16)` is `ff` |
 | `c.char()` | The character with the number `c` as text: `'a'.char()` is `a` |
-| `x.is_nan()` `x.is_finite()` `x.near(y, off = 1e-9)` | Of a `num` |
+| `x.is_nan()` `x.is_finite()` `x.near(y, off = 1e-9)` | Of a `num` or `f32` |
+| `T.min` `T.max` `T.bits` | The ends of a number type such as `u8`, and how many bits it has |
+| `T.wrap(n)` | The lowest bits of a whole number: `u8.wrap(257)` is 1 |
+| `T.fit(n)` | `?T`; `nul` for a whole number that `T` has no room for |
+
+A small number such as a `u8` has the methods of an `int`.
 
 ## Optionals
 
@@ -188,17 +216,29 @@ be 2
 | :--- | :--- |
 | `x.same(y)` | Whether they are equal all the way down, also for lists, maps and structs |
 | `T.all()` | The variants of a plain enum |
-| `T.from(text)` | `?T` for `int`, `num`, `bool`, `str`, plain enums and optionals |
+| `T.from(text)` | `?T` for numbers of all types, `bool`, `str`, plain enums and optionals |
 
 ## Conversions
 
 | | |
 | :--- | :--- |
-| `int(x)` | A `num` without its fraction, a `bool` as 0 or 1, the number of an enum |
-| `num(n)` | |
+| `int(x)`, `u8(x)` ... | A `num` without its fraction, a `bool` as 0 or 1, the number of an enum, any other number. Fails for what does not fit |
+| `num(n)`, `f32(n)` | |
 | `str(x)` | Any value as text, a `[]u8` as the text in it |
 | `Color(5)` | The variant of a plain enum with this number |
 | `panic(x)` | Ends the program with `x` as the reason |
+| `bad(x)` | A `!T` without a value, with `x` as the reason |
+
+## What can fail
+
+A `!T` has a value or the reason why there is none, see
+[the guide](language-guide.md#things-that-can-fail).
+
+| | |
+| :--- | :--- |
+| `r.ok()` | Whether there is a value |
+| `r.why()` | Why there is none, or `""` |
+| `r.opt()` | The value or `nul` |
 
 ## std.io
 
@@ -210,10 +250,9 @@ The console, and the shortest way to files.
 | `err(x)`, `err_put(x)` | The same to the error output |
 | `line()`, `all()` | `?str`, the next line of input, `nul` at its end; everything that is left |
 | `ask(question)` | Shows it and reads the answer |
-| `read(path)` | `?str`, a whole file |
-| `write(path, text)`, `append(path, text)` | `bool`, whether it worked |
-| `remove(path)` | `bool` |
-| `why()` | Why the last thing that failed did |
+| `read(path)` | `!str`, a whole file |
+| `write(path, text)`, `append(path, text)` | `!()` |
+| `remove(path)` | `!()` |
 | `args()`, `env(name)` | `[]str`, the arguments of the program; `?str` |
 | `run(command)` | Runs a shell command and gives its exit code |
 | `exit(code)` | Ends the program |
@@ -229,41 +268,42 @@ Files and directories.
 | | |
 | :--- | :--- |
 | `read` `write` `append` | As in `std.io` |
-| `lines(path)` | `?[]str` |
-| `replace(path, text)` | Writes a file so that nobody ever finds half of it |
-| `info(path)`, `link_info(path)` | `?Info` with `kind`, `size`, `time` and `mode` |
+| `lines(path)` | `![]str` |
+| `replace(path, text)` | `!()`. Writes a file so that nobody ever finds half of it |
+| `info(path)`, `link_info(path)` | `!Info` with `kind`, `size`, `time` and `mode` |
 | `exists` `is_file` `is_dir` | `bool` |
-| `size(path)` | `?int` |
-| `list(path)`, `walk(path)` | The names in a directory; the paths of all files below it. Sorted |
+| `size(path)` | `!int` |
+| `list(path)`, `walk(path)` | `![]str`, the names in a directory; `[]str`, the paths of all files below it. Sorted |
 | `glob("src/**/*.c")` | The paths that fit a pattern. Names that start with a dot only fit one that says so |
-| `make_dir(path)` | With those around it |
-| `remove(path)`, `remove_all(path)` | |
-| `copy(from, to)`, `copy_all(from, to)`, `rename(from, to)` | `copy_all` takes a whole directory; links in it stay links |
-| `link(to, path)`, `chmod(path, "755")` | |
-| `full(path)`, `cwd()`, `cd(path)` | |
-| `temp()`, `temp_dir(name)` | Where files belong that nobody needs for long; a new directory there |
+| `make_dir(path)` | `!()`. With those around it |
+| `remove(path)`, `remove_all(path)` | `!()` |
+| `copy(from, to)`, `copy_all(from, to)`, `rename(from, to)` | `!()`. `copy_all` takes a whole directory; links in it stay links |
+| `link(to, path)`, `link_to(path)` | `!()`, makes `path` a link; `!str`, where one leads |
+| `chmod(path, "755")`, `cd(path)` | `!()` |
+| `full(path)`, `cwd()` | `!str`; `str` |
+| `temp()`, `temp_dir(name)` | Where files belong that nobody needs for long; `!str`, a new directory there |
 
 For files that are read or written piece by piece there are `open(path)` to read,
 `create(path)` for a new one, `extend(path)` to add to its end and `edit(path)` to
-change what is there. Each gives a `?File`:
+change what is there. Each gives a `!File`:
 
 | | |
 | :--- | :--- |
-| `f.read(n)`, `f.line()` | `?str`; `nul` at the end |
-| `f.write(text)`, `f.flush()` | |
-| `f.seek(at)`, `f.at()` | Below 0 it counts from the end |
-| `f.close()` | `fls` when something that was written did not arrive |
+| `f.read(n)`, `f.line()` | `?str`; `nul` at the end, or when `f.bad` says why |
+| `f.write(text)`, `f.flush()` | `!()` |
+| `f.seek(at)`, `f.at()` | `!()`, below 0 it counts from the end; `int` |
+| `f.close()` | `!()`. Fails when something that was written did not arrive |
 
 ```o5s
 con Fs = @("std.fs");
 let dir = Fs.temp_dir()!;
-fin Fs.remove_all(dir);
-let f = Fs.create("{dir}/log.txt") ?? panic(Fs.why());
-lop |i| 3 { f.write("line {i}\n"); }
-f.close();
+fin Fs.remove_all(dir)!;
+let f = Fs.create("{dir}/log.txt")!;
+lop |i| 3 { f.write("line {i}\n")!; }
+f.close()!;
 Io.out(Fs.lines("{dir}/log.txt")!); // => [line 0, line 1, line 2]
 Io.out(Fs.list(dir)!); // => [log.txt]
-if Fs.read("{dir}/none") == nul { Io.out(Fs.why()); } // => No such file or directory
+Fs.read("/none.txt") ?? |why| Io.out(why); // => `/none.txt`: No such file or directory
 ```
 
 ## std.pth
@@ -282,8 +322,8 @@ Paths as text; nothing here looks at files.
 
 ## std.os
 
-The machine, this process and others. It has `args`, `env`, `exit`, `run` and
-`why` of `std.io` too.
+The machine, this process and others. It has `args`, `env`, `exit` and
+`run` of `std.io` too.
 
 | | |
 | :--- | :--- |
@@ -293,7 +333,7 @@ The machine, this process and others. It has `args`, `env`, `exit`, `run` and
 | `set_env(name, value)`, `envs()` | |
 | `sh(command)` | Runs a shell command; gives `code`, `out` and `ok()` |
 | `quote(word)` | Text as one word of a shell command, whatever is in it |
-| `start(args)` | Starts a program beside this one, without a shell: `?Process` with `wait()`, `running()`, `stop()` and `kill()` |
+| `start(args)` | Starts a program beside this one, without a shell: `!Process` with `wait()`, `running()`, `stop()` and `kill()` |
 
 ```o5s
 con Os = @("std.os");
@@ -341,9 +381,9 @@ what is no flag.
 con Arg = @("std.arg");
 stu Flags { output: str = "a.out", level: int = 3, quiet: bool, rest: []str }
 let f = Flags {};
-asr Arg.parse(f, ["-o", "x", "--level=5", "--quiet", "a.txt", "b.txt"]) == "";
+Arg.parse(f, ["-o", "x", "--level=5", "--quiet", "a.txt", "b.txt"])!;
 Io.out(f); // => Flags { output: x, level: 5, quiet: tru, rest: [a.txt, b.txt] }
-Io.out(Arg.parse(f, ["--level", "much"])); // => `much` is no whole number for `--level`
+Io.out(Arg.parse(f, ["--level", "much"]).why()); // => `much` is no whole number for `--level`
 ```
 
 `Arg.read(Flags {}, "Packs files.", { "output": "where to write" })` does it all
@@ -381,7 +421,7 @@ con Tui = @("std.tui");
 
 let files = ["a.txt", "b.txt", "한글.txt"];
 let at = 0;
-let s = Tui.open() ?? panic("this needs a terminal");
+let s = Tui.open()!;
 fin s.close();
 lop |key| s {
     jmp key {
@@ -398,7 +438,7 @@ lop |key| s {
 
 | | |
 | :--- | :--- |
-| `open(every = nul, mouse = fls)` | `?Screen`, `nul` without a terminal. `every` is the time between two rounds in seconds; without it only keys start one |
+| `open(every = nul, mouse = fls)` | `!Screen`; fails without a terminal. `every` is the time between two rounds in seconds; without it only keys start one |
 | `lop \|key\| s { }` | The key as `Ter.key` names it, `""` in the first round and when it is time for the next, `resize` when the window has another size. Ends with ctrl-c |
 | `s.close()` | Gives the terminal back. The end of the program does so too, also when it fails or is stopped |
 | `s.pause(f)` | Gives it back while `f` runs, for an editor or a shell |
@@ -457,8 +497,8 @@ hours puts the body of its loop into `mem { }`.
 ## std.log
 
 `debug(x)`, `info(x)`, `warn(x)` and `error(x)` write lines with the time to the
-error output, or to a file after `to(path)`. `level(.Warn)` leaves out what
-matters less.
+error output, or to a file after `to(path)`, until `to(nul)`. `level(.Warn)` leaves
+out what matters less.
 
 ## std.tsk
 
@@ -518,28 +558,28 @@ only the task that does it.
 
 | | |
 | :--- | :--- |
-| `dial(host, port, seconds = 30)` | `?Conn` |
-| `listen(host, port)` | `?Server`; with the host `localhost` only this machine can call, with `""` everyone. Port 0 is any free one, see `s.port` |
-| `s.accept()`, `s.close()` | `?Conn` |
-| `c.read()`, `c.line()`, `c.take(n)`, `c.all()` | What has arrived; a line; `n` bytes; everything up to the end. `nul` at the end |
-| `c.write(text)` | `bool`. Several tasks may write: each text arrives in one piece |
+| `dial(host, port, seconds = 30)` | `!Conn` |
+| `listen(host, port)` | `!Server`; with the host `localhost` only this machine can call, with `""` everyone. Port 0 is any free one, see `s.port` |
+| `s.accept()`, `s.close()` | `!Conn` |
+| `c.read()`, `c.line()`, `c.take(n)`, `c.all()` | What has arrived; a line; `n` bytes; everything up to the end. `nul` at the end, or when `c.bad` says why |
+| `c.write(text)` | `!()`. Several tasks may write: each text arrives in one piece |
 | `c.limit(seconds)` | How long reading and writing may wait |
 | `c.done()`, `c.close()` | Nothing more to write; the end |
 | `c.peer()` | The address of the other side |
-| `lookup(host)` | Its addresses |
+| `lookup(host)` | `![]str`, its addresses |
 | `ready(conns, seconds)`, `called(server, seconds)` | Which have something, for programs without tasks |
-| `packets(host, port)` | `?Box` with `send(host, port, text)` and `read()` |
+| `packets(host, port)` | `!Box` with `send(host, port, text)` and `read()` |
 
 ```o5s
 con Net = @("std.net");
-let server = Net.listen("localhost", 0) ?? panic(Net.why());
+let server = Net.listen("localhost", 0)!;
 let echo = asy {
     let c = server.accept()!;
-    c.write("you said: {c.line()!}\n");
+    c.write("you said: {c.line()!}\n")!;
     c.close();
 };
 let c = Net.dial("localhost", server.port)!;
-c.write("hello\n");
+c.write("hello\n")!;
 Io.out(c.line()!); // => you said: hello
 ```
 
@@ -547,10 +587,10 @@ Encrypted (TLS), where nobody in between can read or change anything:
 
 | | |
 | :--- | :--- |
-| `tls(host, port, seconds = 30, trust = "")` | A `dial` where the other side has proven to be `host` |
-| `c.encrypt(host, seconds = 30, trust = "")` | The same for a connection that began in the open |
-| `cert(file, key = "")` | `?Cert`: who a server is, from files in the PEM format. Without `key` both are in the first one |
-| `c.encrypt_as(cert, seconds = 30)` | For the side that was called |
+| `tls(host, port, seconds = 30, trust = "")` | `!Conn`. A `dial` where the other side has proven to be `host` |
+| `c.encrypt(host, seconds = 30, trust = "")` | `!()`. The same for a connection that began in the open |
+| `cert(file, key = "")` | `!Cert`: who a server is, from files in the PEM format. Without `key` both are in the first one |
+| `c.encrypt_as(cert, seconds = 30)` | `!()`. For the side that was called |
 | `can_encrypt()` | Whether there is OpenSSL |
 
 The proof is a certificate that the system trusts, or, when `trust` names a file,
@@ -566,23 +606,23 @@ time holds up nobody:
 ```o5s
 con Net = @("std.net");
 fun visit(c: Net.Conn, me: Net.Cert) {
-    if !c.encrypt_as(me, 10) { ret; }
-    c.write("you said: {c.line() ?? ""}\n");
+    c.encrypt_as(me, 10) ?? ret;
+    c.write("you said: {c.line() ?? ""}\n") ?? {};
     c.close();
 }
 let me = Net.cert("site.pem", "site.key");
-if me == nul { Io.out(Net.why().has("site.pem") || !Net.can_encrypt()); } // => tru
+Io.out(me.why().has("site.pem") || !Net.can_encrypt()); // => tru
 ```
 
 ## std.web
 
 | Asking | |
 | :--- | :--- |
-| `get(url, headers = {}, seconds = 30)` | `?Reply` with `status`, `headers`, `body`, `cookies` and `ok()` |
-| `post(url, body, type, headers = {}, seconds = 30)` | |
-| `send(Request { ... })` | Any `method`, with `most` bytes, `jumps` to other addresses, and `trust` as in [`std.net`](#stdnet) |
+| `get(url, headers = {}, seconds = 30)` | `!Reply` with `status`, `headers`, `body`, `cookies` and `ok()` |
+| `post(url, body, type, headers = {}, seconds = 30)` | `!Reply` |
+| `send(Request { ... })` | `!Reply`. Any `method`, with `most` bytes, `jumps` to other addresses, and `trust` as in [`std.net`](#stdnet) |
 
-A 404 is a reply too; `nul` means that none came. `https://` needs OpenSSL. Where
+A 404 is a reply too; a failure means that none came. `https://` needs OpenSSL. Where
 that is missing, as on Windows, the program `curl` does the work, and also where
 the environment names a proxy for it (`https_proxy` or `all_proxy`, with `no_proxy`
 for what goes past it). `http://` never takes a proxy. Pages come packed with gzip
@@ -591,8 +631,8 @@ where the server can do that, and `body` is what was in them; whoever asks with 
 
 | Answering | |
 | :--- | :--- |
-| `serve(host, port, f)` | Calls `f(request)` for each request, for ever |
-| `listen(host, port)` | `?Server` with `port`, `run(f)` and `close()` |
+| `serve(host, port, f)` | Calls `f(request)` for each request, for ever; `!()`, since the port may be taken |
+| `listen(host, port)` | `!Server` with `port`, `run(f)` and `close()` |
 | `serve(host, port, f, cert, key)` `listen(host, port, cert, key)` | The same for `https://`, with the files of a [certificate](#stdnet) |
 | `r.path()` `r.query()` `r.form()` `r.cookies()` | Of a request, next to `method`, `url`, `headers`, `body` and `peer` |
 | `text(s)` `page(html)` `json(x)` `typed(type, body)` | Replies; the last argument can be a `status` |
@@ -608,7 +648,7 @@ share goes into a `Tsk.cell` or a `Tsk.Count`. When `f` fails, that visitor gets
 con Web = @("std.web");
 con Tsk = @("std.tsk");
 let hits = Tsk.Count {};
-let server = Web.listen("localhost", 0) ?? panic(Web.why());
+let server = Web.listen("localhost", 0)!;
 let running = asy server.run(fun(r) => jmp r.path() {
     "/" => Web.page("<h1>Hello</h1>"),
     "/hits" => Web.json({ "hits": hits.add(1) }),
@@ -633,20 +673,20 @@ A server reads its certificate at the start, so start it again after a new one.
 | Web sockets | |
 | :--- | :--- |
 | `upgrade(request, f, origins = [])` | The reply that makes the connection a `Socket` and calls `f` with it |
-| `socket(url, headers = {}, seconds = 30, trust = "")` | `?Socket`, for `ws://` and `wss://` |
-| `s.send(text)`, `s.send(bytes, tru)` | `bool`. Other tasks may send too |
+| `socket(url, headers = {}, seconds = 30, trust = "")` | `!Socket`, for `ws://` and `wss://` |
+| `s.send(text)`, `s.send(bytes, tru)` | `!()`. Other tasks may send too |
 | `s.next()`, `lop \|m\| s { }` | The next message, `nul` at the end. `s.binary` tells whether it was bytes. Only one task can receive |
 | `s.close(code = 1000, reason = "")` | From any task; `s.code` and `s.reason` tell how it ended |
 | `s.most`, `s.quiet` | The largest message; after how many quiet seconds it asks whether the other side is still there |
 
 ```o5s
 con Web = @("std.web");
-let server = Web.listen("localhost", 0) ?? panic(Web.why());
+let server = Web.listen("localhost", 0)!;
 let running = asy server.run(fun(r) => Web.upgrade(r, fun(s) {
-    lop { mem { s.send("you said: {s.next() ?? out}"); } }
+    lop { mem { s.send("you said: {s.next() ?? out}") ?? out; } }
 }));
-let s = Web.socket("ws://localhost:{server.port}/") ?? panic(Web.why());
-s.send("hello");
+let s = Web.socket("ws://localhost:{server.port}/")!;
+s.send("hello")!;
 Io.out(s.next()!); // => you said: hello
 s.close();
 running.stop();
@@ -670,21 +710,20 @@ that comes twice it has the last value. `join(base, link)` says where a link lea
 | | |
 | :--- | :--- |
 | `text(x)`, `pretty(x)` | Any value as JSON, in one line or in many |
-| `read(text)` | `?T`, straight into structs, lists, maps, enums and optionals |
-| `parse(text)` | `?Json`, whatever is in it |
-| `why()` | What was wrong, and where |
+| `read(text)` | `!T`, straight into structs, lists, maps, enums and optionals. The reason says what is wrong, and where |
+| `parse(text)` | `!Json`, whatever is in it |
 | `j.get(name)` `j.at(i)` `j.path("users.0.name")` | `?Json` |
 | `j.str()` `j.int()` `j.num()` `j.bool()` `j.list()` `j.map()` | The value, or `nul` when it is something else |
 
 ```o5s
 con Jsn = @("std.jsn");
 stu User { name: str, age: int = 18, tags: []str }
-let u: ?User = Jsn.read(`{"name": "Ada", "tags": ["a", "b"]}`);
-Io.out(u!); // => User { name: Ada, age: 18, tags: [a, b] }
-Io.out(Jsn.text(u!)); // => {"name":"Ada","age":18,"tags":["a","b"]}
+let u: User = Jsn.read(`{"name": "Ada", "tags": ["a", "b"]}`)!;
+Io.out(u); // => User { name: Ada, age: 18, tags: [a, b] }
+Io.out(Jsn.text(u)); // => {"name":"Ada","age":18,"tags":["a","b"]}
 Io.out(Jsn.parse(`{"list": [1, {"x": 2.5}]}`)!.path("list.1.x")!.num()!); // => 2.5
-let bad: ?User = Jsn.read(`{"name": 5}`);
-Io.out("{bad} {Jsn.why()}"); // => nul `name`: expected a text, but found 5
+let none: !User = Jsn.read(`{"name": 5}`);
+Io.out(none.why()); // => `name`: expected a text, but found 5
 ```
 
 A type can say itself how it is written and read, with `put_json` and `get_json`.
@@ -695,9 +734,8 @@ TOML 1.0, the format of many configuration files. It works like `std.jsn`.
 
 | | |
 | :--- | :--- |
-| `read(text)` | `?T`, straight into structs, lists, maps, enums and optionals |
-| `parse(text)` | `?Toml`, whatever is in it |
-| `why()` | What was wrong, and where |
+| `read(text)` | `!T`, straight into structs, lists, maps, enums and optionals |
+| `parse(text)` | `!Toml`, whatever is in it |
 | `text(x)` | A struct, a map or a `Toml` as TOML. A field that is `nul` is left out |
 | `t.get(name)` `t.at(i)` `t.path("servers.0.name")` | `?Toml` |
 | `t.str()` `t.int()` `t.num()` `t.bool()` `t.when()` `t.list()` `t.map()` | The value, or `nul` when it is something else |
@@ -706,19 +744,17 @@ TOML 1.0, the format of many configuration files. It works like `std.jsn`.
 con Tom = @("std.tom");
 stu Server { host: str = "localhost", port: int = 80 }
 stu Config { title: str, servers: []Server }
-let c: ?Config = Tom.read(`
+let c: Config = Tom.read(`
 title = "Home"
 [[servers]]
 port = 8080
 [[servers]]
 host = "example.org"
-`);
-Io.out(c!.servers[1]); // => Server { host: example.org, port: 80 }
+`)!;
+Io.out(c.servers[1]); // => Server { host: example.org, port: 80 }
 Io.out(Tom.parse("day = 2026-12-25")!.get("day")!.when()!.date.year); // => 2026
-c = Tom.read("title = \"Home\"\ntitle = 5");
-Io.out(Tom.why()); // => line 2, column 1: `title` is there already
-c = Tom.read("title = 5");
-Io.out(Tom.why()); // => `title`: expected a text, but found 5
+Io.out(Tom.parse("title = \"Home\"\ntitle = 5").why()); // => line 2, column 1: `title` is there already
+Io.out(Tom.read[Config]("title = 5").why()); // => `title`: expected a text, but found 5
 ```
 
 A date can go into a `Tim.Date`; without a zone it is UTC there. A `Tom.When` also
@@ -734,8 +770,7 @@ Feeds, SVG, configuration files and other XML as a small tree. A `Tag` has a
 
 | | |
 | :--- | :--- |
-| `parse(text)` | `?Tag`, the outermost element |
-| `why()` | What was wrong, and where |
+| `parse(text)` | `!Tag`, the outermost element |
 | `text(tag)`, `pretty(tag)` | As XML: exactly as it is, or with a line for each element |
 | `t.child("channel/title")` | `?Tag`, the first one there; `*` is any name |
 | `t.all("channel/item")` | `[]Tag`, every one there |
@@ -749,14 +784,14 @@ con Xml = @("std.xml");
 let feed = Xml.parse(`<rss><channel>
   <item id="1"><title>Bread &amp; butter</title></item>
   <item id="2"><title>Tea</title></item>
-</channel></rss>`) ?? panic(Xml.why());
+</channel></rss>`)!;
 lop |item| feed.all("channel/item") {
     Io.out("{item.attr("id")!}: {item.child("title")!.text()}");
 }
 let svg = Xml.Tag { "svg", { "width": "9" } };
 svg.kids.push(.Tag(Xml.Tag { "text", {}, [.Text("a < b")] }));
 Io.out(svg);
-if Xml.parse("<a>\n<b></a>") == nul { Io.out(Xml.why()); }
+Io.out(Xml.parse("<a>\n<b></a>").why());
 ```
 
 ```text
@@ -775,55 +810,58 @@ from there is a mistake where it is used.
 
 `parse(text, by = ',')` gives rows of cells and `text(rows)` writes them.
 `records(text)` has each row as a map with the names from the first one,
-`read(text)` as a struct, and `write(structs)` goes the other way.
+`read(text)` as a struct (`![]T`), and `write(structs)` goes the other way.
 
 ## std.ini
 
 `parse(text)` gives the sections by their names, each a map; `text(sections)`
-writes them. `fill(struct, section)` puts the values into fields.
+writes them. `fill(struct, section)` puts the values into fields; it is a `!()`, for
+one that does not fit.
 
 ## std.sql
 
 SQLite databases, through the library that the system has. Windows from 10 on and
-macOS bring it along, and so does nearly every Linux; without it `open` gives `nul`
-and `why()` says so.
+macOS bring it along, and so does nearly every Linux; without it `open` fails and
+says so.
 
 ```o5s
 con Sql = @("std.sql");
 stu User { id: int, name: str, age: ?int }
 
-let db = Sql.memory() ?? panic(Sql.why()); // or Sql.open("app.db")
-db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER)");
-db.run("INSERT INTO users (name, age) VALUES (?, ?)", ("Ada", 36));
-db.run("INSERT INTO users (name) VALUES (?)", "Alan");
+let db = Sql.memory()!; // or Sql.open("app.db")
+db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER)")!;
+db.run("INSERT INTO users (name, age) VALUES (?, ?)", ("Ada", 36))!;
+db.run("INSERT INTO users (name) VALUES (?)", "Alan")!;
 Io.out(Sql.last_id()); // => 2
 
-let users: []User = db.all("SELECT * FROM users ORDER BY name") ?? panic(Sql.why());
+let users: []User = db.all("SELECT * FROM users ORDER BY name")!;
 Io.out(users[0]); // => User { id: 1, name: Ada, age: 36 }
-let old: ?str = db.one("SELECT name FROM users WHERE age > ?", 30);
-Io.out(old!); // => Ada
+let old: str = db.one("SELECT name FROM users WHERE age > ?", 30)!;
+Io.out(old); // => Ada
 
-let ok = db.atomic(fun() => db.run("DELETE FROM users") && db.run("INSERT INTO user VALUES (1)"));
-Io.out("{ok}, {Sql.why()}"); // => fls, no such table: user
+let r = db.atomic(fun() {
+    try db.run("DELETE FROM users");
+    try db.run("INSERT INTO user VALUES (1)");
+});
+Io.out(r.why()); // => no such table: user
 let rows: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users");
 lop |(id, name)| rows { Io.put("{id} {name}; "); }
 Io.out("all still there"); // => 1 Ada; 2 Alan; all still there
-db.close();
+db.close()!;
 ```
 
 | | |
 | :--- | :--- |
-| `open(path, read_only = fls, seconds = 5)` | `?Db`. Makes the file if there is none, unless it is `read_only`. Statements wait so many seconds when others have locked it |
-| `memory()` | `?Db` without a file, gone when it is closed |
-| `db.run(sql, values)` | `bool`. For what changes something; without values also several statements with `;` between |
-| `db.all(sql, values)` | `?[]T`, all rows of a query; `nul` when it fails |
-| `db.one(sql, values)` | `?T`, the first row; `nul` when there is none too |
+| `open(path, read_only = fls, seconds = 5)` | `!Db`. Makes the file if there is none, unless it is `read_only`. Statements wait so many seconds when others have locked it |
+| `memory()` | `!Db` without a file, gone when it is closed |
+| `db.run(sql, values)` | `!()`. For what changes something; without values also several statements with `;` between |
+| `db.all(sql, values)` | `![]T`, all rows of a query |
+| `db.one(sql, values)` | `!T`, the first row; fails when there is none, too |
 | `db.each(sql, values)` | `Rows[T]`, one row after the other, for `lop` |
-| `db.atomic(f)` | Runs `f` as one transaction: all of it counts, or nothing |
-| `db.close()` | `bool`. A second time does nothing |
+| `db.atomic(f)` | `!T` like `f`. Runs it as one transaction: all of it counts, or nothing |
+| `db.close()` | `!()`. A second time does nothing |
 | `last_id()`, `changes()` | The number of the row that the last `INSERT` of this task added; how many rows its last `run` changed |
 | `trust(text)` | SQL that the program has put together |
-| `why()` | |
 
 **Values** go behind the SQL, one alone, several as a tuple, and each `?` takes the
 next one. A struct gives its fields in their order to `?`, or by their names to
@@ -835,9 +873,9 @@ together while the program runs stops it.
 con Sql = @("std.sql");
 let db = Sql.memory()!;
 let name = "x' OR 'x' = 'x";
-let n: ?int = db.one("SELECT ? = 'x'", name);
-Io.out(n!); // => 0
-db.run("SELECT '{name}' = 'x'"); // error: this SQL was put together while the program runs
+let n: int = db.one("SELECT ? = 'x'", name)!;
+Io.out(n); // => 0
+db.run("SELECT '{name}' = 'x'")!; // error: this SQL was put together while the program runs
 ```
 
 Where a table or a column only gets its name while running, `Sql.trust("SELECT *
@@ -851,21 +889,21 @@ other type takes the only one.
 
 | SQLite | O5Script |
 | :--- | :--- |
-| `INTEGER` | `int`; `num` up to 2^53; `bool` for 0 and 1 |
+| `INTEGER` | `int`; `u8` and so on if it fits; `num` up to 2^53; `bool` for 0 and 1. A `u64` comes back as it was, but the largest ones count as below 0 in the database |
 | `REAL` | `num`; `int` when it is whole |
 | `TEXT` | `str`; a plain enum by the text of its variant |
 | `BLOB` | `[]u8` |
 | `NULL` | `nul` of any `?T` |
 | All of them | `Sql.Value`: `Null`, `Int(v)`, `Num(v)`, `Str(v)`, `Bytes(v)` |
 
-What does not fit is a failure, and `why()` names the column, the row and what was
-there. After a loop over `Rows`, `rows.bad` is `""` if it came to the end. Whoever
+What does not fit is a failure, and the reason names the column, the row and what
+was there. After a loop over `Rows`, `rows.bad` is `""` if it came to the end. Whoever
 leaves such a loop early calls `rows.close()`, or other programs cannot change the
 database. For very many rows, `lop { mem { let r = rows.next() ?? out; ... } }` keeps
 the memory small.
 
-**Transactions.** The function for `atomic` gives a `bool` or an optional: with `fls`
-or `nul` everything is as before, and so it is when the task fails in there. One
+**Transactions.** The function for `atomic` gives a `!T`: when it fails, everything
+is as before, and so it is when the task ends in there. One
 `atomic` inside of another goes back alone. Many `run`s in one are also much faster
 than each by itself, which waits for the disk every time.
 
@@ -901,40 +939,40 @@ Compression, and archives of files.
 
 | | |
 | :--- | :--- |
-| `gzip(s)`, `gunzip(s)` | For files and the web. What is in several that were put together comes out as one |
+| `gzip(s)`, `gunzip(s)` | `str`; `!str`. For files and the web. What is in several that were put together comes out as one |
 | `zlib(s)`, `unzlib(s)` | What PNG, PDF and git have inside |
 | `deflate(s)`, `inflate(s)` | The same without a checksum |
-| `pack(from, to)` | `bool`; a directory as a `.zip`, `.tar`, `.tar.gz` or `.tgz` |
-| `unpack(from, to)` | `bool`; an archive into a directory, whichever kind it is |
-| `open(path)`, `parse(bytes)` | `?Archive`, to look into it |
+| `pack(from, to)` | `!()`; a directory as a `.zip`, `.tar`, `.tar.gz` or `.tgz` |
+| `unpack(from, to)` | `!()`; an archive into a directory, whichever kind it is |
+| `open(path)`, `parse(bytes)` | `!Archive`, to look into it |
 
 | `Archive` | |
 | :--- | :--- |
 | `a.list` | Every `Entry`, with `name`, `kind`, `size`, `time`, `mode` and `link` |
-| `a.get(name)`, `a.read(name)`, `e.read()` | `?Entry`; `?str`, the contents |
+| `a.get(name)`, `a.read(name)`, `e.read()` | `?Entry`; `!str`, the contents |
 | `a.add(name, text)` | One more file, and an empty directory if the name ends with `/`; `time` and `mode` can follow |
-| `a.add_all(path, name = "")` | `bool`; a file or directory from the disk, below `name` |
-| `a.save(path)`, `a.unpack(dir)` | `bool` |
-| `a.zip()`, `a.tar()` | `?str`, the bytes of the file |
+| `a.add_all(path, name = "")` | `!()`; a file or directory from the disk, below `name` |
+| `a.save(path)`, `a.unpack(dir)` | `!()` |
+| `a.zip()`, `a.tar()` | `!str`, the bytes of the file |
 
 ```o5s
 con Zip = @("std.zip");
 let page = "<li>one</li>".times(1000);
 let small = Zip.gzip(page);
-Io.out("{page.len} {small.len < 100} {Zip.gunzip(small) == page}"); // => 12000 tru tru
+Io.out("{page.len} {small.len < 100} {Zip.gunzip(small)! == page}"); // => 12000 tru tru
 
 let a = Zip.Archive {};
 a.add("readme.txt", "Hello!");
 a.add("site/index.html", page);
-let b = Zip.parse(a.zip()!) ?? panic(Zip.why());
+let b = Zip.parse(a.zip()!)!;
 Io.out(b.list); // => [readme.txt, site/index.html]
 Io.out("{b.get("site/index.html")!.size} {b.read("readme.txt")!}"); // => 12000 Hello!
-if Zip.gunzip("what?") == nul { Io.out(Zip.why()); } // => this is no gzip data
+Io.out(Zip.gunzip("what?").why()); // => this is no gzip data
 ```
 
 Archives and packed data from strangers are safe to open:
 
-- What is damaged or cut off gives `nul` or `fls`.
+- What is damaged or cut off fails, and the reason says so.
 - Nothing gets larger than 1,000,000,000 bytes, unless the last argument `most` of
   `gunzip`, `open`, `unpack` and the others says so.
 - `unpack` writes nothing at all when a name or a link would lead out of the
@@ -1017,7 +1055,7 @@ like `2.0.0-rc.1` only fits a rule that names such a one, as `>=2.0.0-beta` does
 | `Set[T]` | Each value once: `add` `del` `has` `or` `and` `minus` `within` `list` |
 | `Queue[T]` | In at one end and out at the other: `push` `pop` `first` `last` `push_first` `pop_last` |
 | `Heap[T]` | Always gives the first by an order of yours: `push` `pop` `first` |
-| `Tree[K, V]` | A map in the order of its keys: `set` `get` `del` `first` `last` `up_to` `from` `between` `each` |
+| `Tree[K, V]` | A map in the order of its keys: `t[k]` `t[k] = v` `get` `del` `first` `last` `up_to` `from` `between` `each` |
 | `Lru[K, V]` | Remembers the last `most` entries that were used: `set` `get` |
 | `Bits` | A set of whole numbers from 0 on, one bit for each |
 | `Grid[T]` | A board: `Grid.new(w, h, x)`, `at(x, y)`, `set(x, y, v)`, `row(y)` |
@@ -1048,11 +1086,16 @@ Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
 | `gcd` `lcm` `isqrt` `is_prime` `pow_mod(a, n, m)` `mul_mod(a, b, m)` | Of `int` |
 | `mean` `median` `dev` `quantile(list, p)` | Of a list |
 
+As soon as one of the numbers is an `f32`, what comes out is one too, and all of it is
+worked out in that size.
+
 ```o5s
 con Mat = @("std.mat");
 Io.out(Mat.round(-2.5)); // => -3
 Io.out(Mat.remap(5, 0, 10, 100, 200)); // => 150
 Io.out("{Mat.max(3, 7)} {Mat.gcd(12, 18)} {Mat.median([3, 1, 2])}"); // => 7 6 2
+let small: f32 = 2;
+Io.out("{Mat.sqrt(small)} {Mat.sqrt(2)}"); // => 1.4142135 1.4142135623730951
 ```
 
 ## std.big
@@ -1080,10 +1123,18 @@ Io.out("{p} {p.len():.3}"); // => (2.5, 2) 3.202
 
 ## std.bit
 
-The 64 bits of an `int`: `ones` `lead` `trail` `len` count them; `has` `set`
-`clear` `flip` are for a single one; `shr` `rotl` `rotr` `rotl32` `rotr32` `swap`
-`reverse` move them; `is_pow2` and `next_pow2`. `less`, `div`, `rem` and `text` take
-an `int` as a number from 0 to 2^64 - 1.
+The bits of whole numbers: `ones` `lead` `trail` `len` count them; `has` `set`
+`clear` `flip` are for a single one; `shr` `rotl` `rotr` `swap` `reverse` move them;
+`is_pow2` and `next_pow2`. They work on as many bits as the type has, and give that
+type: `Bit.rotl(x, 3)` turns the 32 bits of a `u32` and the 64 of an `int`. `rotl32`
+and `rotr32` take the low half of an `int`; `less`, `div`, `rem` and `text` take one as
+a number from 0 to 2^64 - 1.
+
+```o5s
+con Bit = @("std.bit");
+let x = 0x1234_5678u32;
+Io.out("{Bit.rotl(x, 8):x} {Bit.swap(x):x} {Bit.lead(1u8)} {Bit.lead(1)}"); // => 34567812 78563412 7 63
+```
 
 ## std.rng
 

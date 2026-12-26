@@ -8,13 +8,19 @@ con HK = Hir.HK;
 con Var = Hir.Var;
 con Fn = Hir.Fn;
 con Type = Hir.Type;
+con Tok = @("lex.o5s").Tok;
 
 // Nodes a function may have to be put in place of a call, and nodes a function
 // may grow to that way.
 con Small = 48;
 con Large = 4000;
+// The same for one that is called from a single place, since that leaves nothing twice.
+con Once = 400;
 
 fun node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
+// `x` in place of a node of type `ty`. Whole numbers of several types share their
+// bits, and the node says which one is meant.
+fun as(x: HE, ty: Type): HE => Hir.whole(ty) && Hir.whole(x.ty) ? Hir.same_bits(x, ty) : x;
 
 // `h` with other nodes below it, in the order of `Hir.kids`.
 pub fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
@@ -27,6 +33,8 @@ pub fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
     .BitNot(e) => HK.BitNot(ks[0]),
     .ToNum(e) => HK.ToNum(ks[0]),
     .ToInt(e) => HK.ToInt(ks[0]),
+    .ToF32(e) => HK.ToF32(ks[0]),
+    .Fit(e, lo, hi, ty) => HK.Fit(ks[0], lo, hi, ty),
     .Fmt(parts) => {
         let list: []Hir.FmtPart;
         lop |p, i| parts { list.push(Hir.FmtPart { ks[i], p.spec }); }
@@ -59,7 +67,7 @@ pub fun rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
     .Unwrap(e, check) => HK.Unwrap(ks[0], check),
     .IsNul(e) => HK.IsNul(ks[0]),
     .Call(f, args) => HK.Call(f, ks),
-    .CallRef(f, args) => HK.CallRef(ks[0], ks[1..]),
+    .CallRef(f, args, at) => HK.CallRef(ks[0], ks[1..], at),
     .Op(op, args) => HK.Op(op, ks),
     .Seq(sts, val) => val == nul ? HK.Seq(ks, nul) : HK.Seq(ks[0..ks.len - 1], ks[ks.len - 1]),
     .If(c, a, b) => HK.If(ks[0], ks[1], b == nul ? nul : ks[2]),
@@ -94,7 +102,7 @@ stu Copier {
     go(h: HE): HE {
         jmp h.k {
             .Var(v) => {
-                if |a| slf.args.get(v.id) { ret node(a.ty, a.pos, a.k); }
+                if |a| slf.args.get(v.id) { ret as(node(a.ty, a.pos, a.k), h.ty); }
                 if |w| slf.vars.get(v.id) { ret node(h.ty, slf.at(h), HK.Var(w)); }
                 ret node(h.ty, slf.at(h), h.k);
             }
@@ -132,6 +140,8 @@ stu Opt {
     size: int,
     // How many functions deep `shape` is.
     deep: int,
+    // How many places call each function.
+    calls: {int: int},
 
     id(): int { slf.ids += 1; ret slf.ids; }
     copy(v: Var): Var => Var { id: slf.id(), n: v.n, ty: v.ty, k: v.k, con_: v.con_, region: v.region, assigned: v.assigned };
@@ -151,6 +161,10 @@ stu Opt {
 
     // ---- Calls ----
 
+    calls_in(h: HE) {
+        jmp h.k { .Call(f) | .FunRef(f) => { slf.calls[f.id] = (slf.calls.get(f.id) ?? 0) + 1; } _ => {} }
+        lop |k| Hir.kids(h) { slf.calls_in(k); }
+    }
     shape(f: Fn): Shape {
         if |s| slf.shapes.get(f.id) { ret s; }
         let s = Shape { busy: tru };
@@ -175,7 +189,7 @@ stu Opt {
         };
         if e == nul { ret s; }
         s.size = count(e!, s);
-        if s.size <= Small && e!.ty == f.ret_ { s.body = e; }
+        if s.size <= (slf.calls.get(f.id) == 1 ? Once : Small) && e!.ty == f.ret_ { s.body = e; }
         ret s;
     }
     call(h: HE, f: Fn, args: []HE): HE {
@@ -201,7 +215,7 @@ stu Opt {
         }
         let b = c.go(s.body!);
         if f.ret_ == Hir.Void { sts.push(b); ret node(h.ty, h.pos, HK.Seq(sts, nul)); }
-        ret sts.len == 0 ? b : node(h.ty, h.pos, HK.Seq(sts, b));
+        ret sts.len == 0 ? as(b, h.ty) : node(h.ty, h.pos, HK.Seq(sts, b));
     }
     inline(h: HE): HE {
         let ks: []HE;
@@ -245,8 +259,9 @@ fun list.any_mention(v: Var): bool {
 // ---- Structs into variables ----
 
 // A variable with a struct: how often it is made anew, how often it is needed
-// as a whole, and where it is copied to.
-stu Whole { v: Var, made: int, needed: int, to: []Var, parts: []Var, off: bool }
+// as a whole, and where and how often it is copied to. A `?int` counts as a struct of whether there is
+// one and which, and a `!int` as one of why there is none, or nul, and the value.
+stu Whole { v: Var, made: int, needed: int, to: [](Var, int), parts: []Var, off: bool }
 
 stu Split {
     o: Opt,
@@ -256,9 +271,10 @@ stu Split {
     // `weight` grows inside loops.
     look(h: HE, weight: int) {
         jmp h.k {
-            .Let(v, e) => { if Hir.val_words(v.ty) > 0 { slf.all[v.id] = Whole { v: v }; slf.value(e, v, weight); ret; } }
+            .Let(v, e) => { if Hir.val_words(v.ty) > 0 || may(v.ty) { slf.all[v.id] = Whole { v: v }; slf.value(e, v, weight); ret; } }
             .Set(v, e) => { if slf.all.has(v.id) { slf.value(e, v, weight); ret; } }
             .Field(o, f) => { if slf.known(o) != nul { ret; } slf.tail(o, weight); ret; }
+            .IsNul(o) | .Unwrap(o) | .Tag(o) | .Payload(o) => { if slf.known(o) != nul { ret; } }
             .Var(v) => { if |w| slf.all.get(v.id) { w.needed += weight; } }
             _ => {}
         }
@@ -277,9 +293,9 @@ stu Split {
     }
     // What a variable gets.
     value(h: HE, to: Var, weight: int) {
-        if |w| slf.known(h) { w.to.push(to); ret; }
+        if |w| slf.known(h) { w.to.push((to, weight)); slf.all[to.id].made += weight; ret; }
+        if |vals| makes(h) { slf.all[to.id].made += weight; lop |x| vals { slf.look(x, weight); } ret; }
         jmp h.k {
-            .New(vals) => { slf.all[to.id].made += weight; lop |x| vals { slf.look(x, weight); } }
             .Seq(sts, val) => { lop |s| sts { slf.look(s, weight); } if |v| val { slf.value(v, to, weight); } }
             .If(c, a, b) => { slf.look(c, weight); slf.value(a, to, weight); if |x| b { slf.value(x, to, weight); } }
             _ => slf.look(h, weight),
@@ -292,9 +308,13 @@ stu Split {
             again = fls;
             lop |id, w| slf.all {
                 if w.off { skp; }
-                let whole = w.needed > w.made;
-                lop |t| w.to { if |x| slf.all.get(t.id) { if x.off { whole = tru; } } }
-                if whole { w.off = tru; again = tru; }
+                let needed = w.needed;
+                lop |t| w.to { if slf.all[t.0.id].off { needed += t.1; } }
+                // Where all come from elsewhere as an object, it is as good as two variables.
+                if needed <= w.made && (w.made > 0 || !may(w.v.ty)) { skp; }
+                w.off = tru;
+                again = tru;
+                lop |t| w.to { slf.all[t.0.id].made -= t.1; }
             }
         }
         let any = fls;
@@ -313,9 +333,21 @@ stu Split {
     go(h: HE): HE {
         jmp h.k {
             .Var(v) => {
-                if |w| slf.split(v) { ret node(h.ty, h.pos, HK.New(w.parts.map_read(h.pos))); }
+                if |w| slf.split(v) { ret together(h, w.parts.map_read(h.pos), v.ty); }
                 ret h;
             }
+            .IsNul(o) => { if |w| slf.whole(o) { ret node(h.ty, h.pos, HK.Not(read(w.parts[0], h.pos))); } }
+            .Unwrap(o, check) => {
+                if |w| slf.whole(o) {
+                    let x = as(read(w.parts[1], h.pos), h.ty);
+                    if !check { ret x; }
+                    let none = node(Hir.Bool, h.pos, HK.Not(read(w.parts[0], h.pos)));
+                    let trap = node(Hir.Never, h.pos, HK.Trap(node(Hir.Str, h.pos, HK.Str("unwrapped a nul value"))));
+                    ret node(h.ty, h.pos, HK.Seq([node(Hir.Void, h.pos, HK.If(none, trap, nul))], x));
+                }
+            }
+            .Tag(o) => { if |w| slf.whole(o) { ret node(h.ty, h.pos, HK.ToInt(node(Hir.Bool, h.pos, HK.Not(node(Hir.Bool, h.pos, HK.IsNul(read(w.parts[0], h.pos))))))); } }
+            .Payload(o, v, f) => { if |w| slf.whole(o) { ret as(read(w.parts[1 - v], h.pos), h.ty); } }
             .Field(o, f) => { ret slf.pick(slf.go_inner(o), f, h); }
             .Seq(sts, val) => {
                 let list: []HE;
@@ -328,7 +360,10 @@ stu Split {
             .Set(v, e) => { if |w| slf.split(v) { ret slf.fill(w, e, h.pos); } }
             .Mem(b, roots) => {
                 let left: []Var;
-                lop |r| roots { if slf.split(r) == nul { left.push(r); } }
+                lop |r| roots {
+                    let w = slf.split(r) ?? { left.push(r); skp; };
+                    lop |p| w.parts { if Hir.is_ref(p.ty) { left.push(p); } }
+                }
                 ret node(h.ty, h.pos, HK.Mem(slf.go(b), left));
             }
             _ => {}
@@ -345,7 +380,7 @@ stu Split {
             .Var(v) => { if |w| slf.split(v) { ret node(h.ty, h.pos, HK.Var(w.parts[f])); } }
             .New(vals) => {
                 lop |x, i| vals { if i != f && !plain(x) { ret node(h.ty, h.pos, HK.Field(o, f)); } }
-                ret vals[f];
+                ret as(vals[f], h.ty);
             }
             .Seq(sts, val) => { if |v| val { ret node(h.ty, h.pos, HK.Seq(sts, slf.pick(v, f, h))); } }
             _ => {}
@@ -355,27 +390,45 @@ stu Split {
     st(s: HE, to: []HE) {
         jmp s.k {
             .Let(v, e) => {
-                if |w| slf.split(v) {
-                    jmp e.k {
-                        // Nothing in it can mean the new variable.
-                        .New(vals) => {
-                            lop |x, i| vals { to.push(node(Hir.Void, s.pos, HK.Let(w.parts[i], slf.go(x)))); }
-                            ret;
-                        }
-                        _ => {}
-                    }
-                    if |old| slf.whole(e) {
-                        lop |p, i| w.parts { to.push(node(Hir.Void, s.pos, HK.Let(p, read(old.parts[i], s.pos)))); }
-                        ret;
-                    }
-                    lop |p| w.parts { to.push(node(Hir.Void, s.pos, HK.Let(p, zero(p.ty, s.pos)))); }
-                    to.push(slf.fill(w, e, s.pos));
+                if |w| slf.split(v) { slf.begin(w, e, s.pos, to); ret; }
+            }
+            _ => {}
+        }
+        to.push(slf.go(s));
+    }
+    // `let` for the parts of `w`, with the struct `e`, in which nothing can mean them.
+    begin(w: Whole, e: HE, pos: int, to: []HE) {
+        let start = fun(i: int, x: HE) { to.push(node(Hir.Void, pos, HK.Let(w.parts[i], x))); };
+        if |vals| makes(e) { lop |x, i| vals { start(i, slf.go(x)); } ret; }
+        if |old| slf.whole(e) { lop |p, i| old.parts { start(i, read(p, pos)); } ret; }
+        jmp e.k {
+            .Seq(list, val) => {
+                if |v| val { lop |s| list { slf.st(s, to); } slf.begin(w, v, pos, to); ret; }
+            }
+            .If => {
+                if e.ty != Hir.Never {
+                    lop |p, i| w.parts { start(i, Hir.blank(p.ty, pos)); }
+                    to.push(slf.fill(w, e, pos));
                     ret;
                 }
             }
             _ => {}
         }
-        to.push(slf.go(s));
+        if e.ty == Hir.Never {
+            // Never gets there, but what comes next may still speak of them.
+            to.push(slf.go(e));
+            lop |p, i| w.parts { start(i, Hir.blank(p.ty, pos)); }
+            ret;
+        }
+        let t = slf.held(w, e, pos, to);
+        lop |p, i| w.parts { start(i, part(t, p.ty, i, pos)); }
+    }
+    // A variable with the object `e`.
+    held(w: Whole, e: HE, pos: int, to: []HE): Var {
+        jmp e.k { .Var(v) => { if v.k == Hir.VarKind.Local { ret v; } } _ => {} }
+        let t = slf.o.temp(w.v.ty, "t");
+        to.push(node(Hir.Void, pos, HK.Let(t, slf.go(e))));
+        ret t;
     }
     whole(e: HE): ?Whole => jmp e.k { .Var(v) => slf.split(v), _ => nul };
     // Stores the struct `e` in the parts of `w`.
@@ -385,22 +438,23 @@ stu Split {
             if old != w { lop |p, i| w.parts { sts.push(set(p, read(old.parts[i], pos), pos)); } }
             ret node(Hir.Void, pos, HK.Seq(sts, nul));
         }
-        jmp e.k {
-            .New(vals) => {
-                let news: []HE;
-                lop |x| vals { news.push(slf.go(x)); }
-                let after: []HE;
-                lop |x, i| news {
-                    // A later value may still need what is here now.
-                    let used = fls;
-                    lop |k| i + 1..news.len { if mentions(news[k], w.parts[i]) { used = tru; } }
-                    if !used { sts.push(set(w.parts[i], x, pos)); skp; }
-                    let t = slf.o.temp(x.ty, "t");
-                    sts.push(node(Hir.Void, pos, HK.Let(t, x)));
-                    after.push(set(w.parts[i], read(t, pos), pos));
-                }
-                sts.append(after);
+        if |vals| makes(e) {
+            let news: []HE;
+            lop |x| vals { news.push(slf.go(x)); }
+            let after: []HE;
+            lop |x, i| news {
+                // A later value may still need what is here now.
+                let used = fls;
+                lop |k| i + 1..news.len { if mentions(news[k], w.parts[i]) { used = tru; } }
+                if !used { sts.push(set(w.parts[i], x, pos)); skp; }
+                let t = slf.o.temp(w.parts[i].ty, "t");
+                sts.push(node(Hir.Void, pos, HK.Let(t, x)));
+                after.push(set(w.parts[i], read(t, pos), pos));
             }
+            sts.append(after);
+            ret node(Hir.Void, pos, HK.Seq(sts, nul));
+        }
+        jmp e.k {
             .Seq(list, val) => {
                 lop |s| list { slf.st(s, sts); }
                 if |v| val { sts.push(slf.fill(w, v, pos)); }
@@ -410,15 +464,52 @@ stu Split {
             }
             _ => {
                 if e.ty == Hir.Never { ret slf.go(e); }
-                let t = slf.o.temp(w.v.ty, "t");
-                sts.push(node(Hir.Void, pos, HK.Let(t, slf.go(e))));
-                lop |p, i| w.parts { sts.push(set(p, node(p.ty, pos, HK.Field(read(t, pos), i)), pos)); }
+                let t = slf.held(w, e, pos, sts);
+                lop |p, i| w.parts { sts.push(set(p, part(t, p.ty, i, pos), pos)); }
             }
         }
         ret node(Hir.Void, pos, HK.Seq(sts, nul));
     }
 }
-fun fields(t: Type): []Hir.FieldT => jmp t.k { .Stu(s) => s.fields, _ => [] };
+// A `?T` of a plain value, or a `!T` with one of any kind.
+fun may(t: Type): bool => jmp t.k { .Opt(e) => !Hir.is_ref(e) || Hir.val_words(e) > 0, .Enm(d) => d.res && d.args[0] != Hir.Void && d.args[0] != Hir.Never, _ => fls };
+fun fields(t: Type): []Hir.FieldT => jmp t.k {
+    .Stu(s) => s.fields,
+    .Opt(e) => [Hir.FieldT { "has", Hir.Bool, nul }, Hir.FieldT { "val", e, nul }],
+    .Enm(d) => [Hir.FieldT { "why", Hir.Str, nul }, Hir.FieldT { "val", d.args[0], nul }],
+    _ => [],
+};
+// The parts of a value that is made right here.
+fun makes(h: HE): ?[]HE => jmp h.k {
+    .New(vals) => vals,
+    .Some(e) => may(h.ty) ? [node(Hir.Bool, h.pos, HK.Bool(tru)), e] : nul,
+    .Nul => may(h.ty) ? [node(Hir.Bool, h.pos, HK.Bool(fls)), Hir.blank(fields(h.ty)[1].ty, h.pos)] : nul,
+    .NewVariant(v, vals) => !may(h.ty) ? nul : v == 1 ? [vals[0], Hir.blank(fields(h.ty)[1].ty, h.pos)] : [node(Hir.Str, h.pos, HK.Nul), vals[0]],
+    _ => nul,
+};
+// The whole again, for `h`, from its parts.
+fun together(h: HE, vals: []HE, t: Type): HE => jmp t.k {
+    .Opt => node(h.ty, h.pos, HK.If(vals[0], node(t, h.pos, HK.Some(vals[1])), node(t, h.pos, HK.Nul))),
+    .Enm => node(h.ty, h.pos, HK.If(node(Hir.Bool, h.pos, HK.IsNul(vals[0])), node(t, h.pos, HK.NewVariant(0, [vals[1]])), node(t, h.pos, HK.NewVariant(1, [read_again(vals[0])])))),
+    _ => node(h.ty, h.pos, HK.New(vals)),
+};
+fun read_again(h: HE): HE => node(h.ty, h.pos, h.k);
+// Part `i`, of the type `ty`, of an object in the variable `t`.
+fun part(t: Var, ty: Type, i: int, pos: int): HE {
+    let all = read(t, pos);
+    let bit = fun(k: HK) => node(Hir.Bool, pos, k);
+    jmp t.ty.k {
+        .Opt => {
+            let none = bit(HK.IsNul(all));
+            ret i == 0 ? bit(HK.Not(none)) : node(ty, pos, HK.If(none, Hir.blank(ty, pos), node(ty, pos, HK.Unwrap(read(t, pos), fls))));
+        }
+        .Enm => {
+            let good = bit(HK.Bin(Tok.EqEq, node(Hir.Int, pos, HK.Tag(all)), node(Hir.Int, pos, HK.Int(0))));
+            ret node(ty, pos, HK.If(good, i == 0 ? node(ty, pos, HK.Nul) : node(ty, pos, HK.Payload(read(t, pos), 0, 0)), i == 0 ? node(ty, pos, HK.Payload(read(t, pos), 1, 0)) : Hir.blank(ty, pos)));
+        }
+        _ => { ret node(ty, pos, HK.Field(all, i)); }
+    }
+}
 fun read(v: Var, pos: int): HE => node(v.ty, pos, HK.Var(v));
 fun set(v: Var, e: HE, pos: int): HE { v.assigned = tru; ret node(Hir.Void, pos, HK.Set(v, e)); }
 fun list.map_read(pos: int): []HE {
@@ -426,20 +517,12 @@ fun list.map_read(pos: int): []HE {
     lop |v| slf { to.push(read(v, pos)); }
     ret to;
 }
-fun zero(t: Type, pos: int): HE {
-    if Hir.val_words(t) > 0 {
-        let vals: []HE;
-        lop |f| fields(t) { vals.push(zero(f.ty, pos)); }
-        ret node(t, pos, HK.New(vals));
-    }
-    ret node(t, pos, t == Hir.Num ? HK.Num(0.0) : t == Hir.Bool ? HK.Bool(fls) : HK.Int(0));
-}
 // Cannot fail and does nothing, so it may be left out.
 fun plain(h: HE): bool {
     let ok = jmp h.k {
-        .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef | .ToNum | .Field | .New | .Not | .And | .Or => tru,
-        .Bin(op, l, r) => l.ty == Hir.Num,
-        .Neg(e) => h.ty == Hir.Num,
+        .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef | .ToNum | .ToF32 | .Field | .New | .Not | .And | .Or => tru,
+        .Bin(op, l, r) => Hir.real(l.ty),
+        .Neg(e) => Hir.real(h.ty),
         _ => fls,
     };
     ret ok && Hir.kids(h).all(fun(k) => plain(k));
@@ -447,6 +530,9 @@ fun plain(h: HE): bool {
 
 pub fun run(p: Hir.Program) {
     let o = Opt { p: p, ids: 1 << 40 };
+    o.calls_in(p.main.body!);
+    lop |f| p.fns { if |b| f.body { o.calls_in(b); } }
+    lop |h| p.init { o.calls_in(h); }
     o.do_fn(p.main);
     lop |f| p.fns { if !f.ext_ { o.shape(f); } }
     lop |h, i| p.init { p.init[i] = o.inline(h); }

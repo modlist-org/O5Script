@@ -1,8 +1,8 @@
 // SQLite databases, through the library that the system has.
 //
-//   let db = Sql.open("app.db") ?? panic(Sql.why());
-//   db.run("INSERT INTO users (name, age) VALUES (?, ?)", (name, age));
-//   let old: ?[]User = db.all("SELECT * FROM users WHERE age > ?", 60);
+//   let db = Sql.open("app.db")!;
+//   db.run("INSERT INTO users (name, age) VALUES (?, ?)", (name, age))!;
+//   let old: []User = db.all("SELECT * FROM users WHERE age > ?", 60)!;
 //
 // Values stand behind the SQL, and a `?` in it says where they go. They are
 // never part of the SQL itself, where a name could end one statement and begin
@@ -25,7 +25,6 @@ ext fun sql_leave(h: int, old: int): int;
 ext fun sql_step(h: int, id: int): int;
 ext fun sql_rest(h: int, id: int): bool;
 ext fun sql_give_up(h: int, id: int);
-ext fun sql_none();
 ext fun sql_width(h: int, id: int): int;
 ext fun sql_name(h: int, id: int, i: int): str;
 ext fun sql_col(h: int, id: int, name: str, i: int): int;
@@ -37,16 +36,16 @@ ext fun sql_num(h: int, id: int, i: int): num;
 ext fun sql_text(h: int, id: int, i: int): str;
 ext fun sql_bytes(h: int, id: int, i: int): []u8;
 
-pub con why = Io.why;
+ext fun o5_why(): str;
 
 // Opens a file, and makes it if there is none, unless it is `read_only`. A
 // statement waits up to so many seconds when others have locked the database.
-pub fun open(path: str, read_only: bool = fls, seconds: num = 5.0): ?Db {
+pub fun open(path: str, read_only: bool = fls, seconds: num = 5.0): !Db {
     let h = sql_open(path, read_only, seconds);
-    ret h == 0 ? nul : Db { h };
+    ret h == 0 ? bad("`{path}`: {o5_why()}") : Db { h };
 }
 // A database without a file, which is gone when it is closed.
-pub fun memory(): ?Db => open(":memory:");
+pub fun memory(): !Db => open(":memory:");
 
 // What the last `run` of this task did: how many rows it changed, and the number
 // of the last row that an INSERT added.
@@ -69,33 +68,32 @@ pub stu Db {
 
     // Runs a statement for what it does. Without values there can be several,
     // with a `;` after each.
-    run(sql, values = Nothing {}): bool {
+    run(sql, values = Nothing {}): !() {
         let id = ready(slf.h, sql, values, fls);
-        if id == 0 { ret fls; }
+        if id == 0 { ret bad(o5_why()); }
         let n = sql_run(slf.h, id);
         added = sql_leave(slf.h, added);
-        if n < 0 { ret fls; }
+        if n < 0 { ret bad(o5_why()); }
         changed = n;
-        ret tru;
     }
-    // All rows of a query, or nul when it fails. What a row is follows from the
-    // type that is wanted: a struct gets the columns with the names of its
-    // fields, a tuple all columns in their order, a map each by its name, and any
-    // other type the only column.
-    all[T](sql, values = Nothing {}): ?[]T {
+    // All rows of a query. What a row is follows from the type that is wanted: a
+    // struct gets the columns with the names of its fields, a tuple all columns in
+    // their order, a map each by its name, and any other type the only column.
+    all[T](sql, values = Nothing {}): ![]T {
         let rows: Rows[T] = slf.each(sql, values);
         let to: []T;
         lop rows.step() {
             let x: T = row(rows);
             if rows.fits() { to.push(x); }
         }
-        ret rows.bad == "" ? to : nul;
+        ret rows.bad == "" ? to : bad(rows.bad);
     }
-    // The first row, or nul when there is none, which is a reason for `why` too.
-    one[T](sql, values = Nothing {}): ?T {
+    // The first row. Fails when there is none, too.
+    one[T](sql, values = Nothing {}): !T {
         let rows: Rows[T] = slf.each(sql, values);
-        let x = rows.next();
-        if x == nul && rows.bad == "" { sql_none(); }
+        if !rows.step() { ret bad(rows.bad == "" ? "there is no such row" : rows.bad); }
+        let x: T = row(rows);
+        if !rows.fits() { ret bad(rows.bad); }
         rows.close();
         ret x;
     }
@@ -105,20 +103,17 @@ pub stu Db {
         if rows.id == 0 || !sql_rest(rows.h, rows.id) { rows.fail(); }
         ret rows;
     }
-    // Everything that `f` does with the database counts, or nothing of it. It
-    // gives `fls` or `nul` to take it all back; the same happens when the task
-    // fails. Gives what `f` does, or `fls` or `nul` when nothing has changed.
-    atomic[T](f: fun(): T): T {
-        let none: T;
-        if !sql_begin(slf.h) { ret none; }
+    // Everything that `f` does with the database counts, or, when `f` fails, nothing of
+    // it. The same when the task ends. Gives what `f` does.
+    atomic[T](f: fun(): !T): !T {
+        if !sql_begin(slf.h) { ret bad(o5_why()); }
         let x = f();
-        ret sql_end(slf.h, x.sql_well()) ? x : none;
+        if !sql_end(slf.h, x.ok()) && x.ok() { ret bad(o5_why()); }
+        ret x;
     }
     // Rows that are still being read end here. Closing it again does nothing.
-    close(): bool => sql_close(slf.h),
+    close(): !() { if !sql_close(slf.h) { ret bad(o5_why()); } }
 }
-fun bool.sql_well(): bool => slf;
-fun opt.sql_well(): bool => slf != nul;
 
 fun str.sql_ready(h: int, rows: bool): int => sql_use(h, slf, rows, fls);
 fun Trusted.sql_ready(h: int, rows: bool): int => sql_use(h, slf.text, rows, tru);
@@ -170,7 +165,7 @@ pub stu Rows[T] {
         if slf.id != 0 { sql_give_up(slf.h, slf.id); }
         slf.id = 0;
     }
-    fail() { slf.id = 0; slf.bad = why(); }
+    fail() { slf.id = 0; slf.bad = o5_why(); }
 }
 
 // ---- Values ----
@@ -181,6 +176,9 @@ fun Value.show(): str => jmp slf { .Null => "nul", .Int(v) => "{v}", .Num(v) => 
 
 // `sql_put` gives a value to a statement, `sql_fill` all that it gets.
 fun int.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, slf); }
+// SQLite has no room for the largest of these. They come back as they were, but
+// count as below 0 there.
+fun u64.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int.wrap(slf)); }
 fun num.sql_put(h: int, id: int, i: int) { sql_put_num(h, id, i, slf); }
 fun bool.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int(slf)); }
 fun str.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, slf); }
@@ -212,7 +210,12 @@ fun stu.sql_fill(h: int, id: int) {
 // `sql_cell` reads a column, `sql_row` a row. What does not fit is noted, and
 // `sql_rest` tells about it.
 fun cell[T](h: int, id: int, i: int): T => T.sql_cell(h, id, i);
-fun int.sql_cell(h: int, id: int, i: int): int => sql_int(h, id, i);
+fun int.sql_cell(h: int, id: int, i: int): slf => whole(h, id, i);
+fun whole[T](h: int, id: int, i: int): T => T.fit(sql_int(h, id, i)) ?? {
+    sql_wrong(h, id, i, "a whole number from {T.min} to {T.max}");
+    ret 0;
+};
+fun u64.sql_cell(h: int, id: int, i: int): u64 => u64.wrap(sql_int(h, id, i));
 fun num.sql_cell(h: int, id: int, i: int): num => sql_num(h, id, i);
 fun str.sql_cell(h: int, id: int, i: int): str => sql_text(h, id, i);
 fun list.sql_cell(h: int, id: int, i: int): slf => sql_bytes(h, id, i);
@@ -246,8 +249,8 @@ fun Value.sql_cell(h: int, id: int, i: int): Value => jmp sql_kind(h, id, i) {
 
 fun row[T](r: Rows[T]): T => T.sql_row(r);
 fun only[T](r): T { sql_need(r.h, r.id, 1); ret cell(r.h, r.id, 0); }
-fun int.sql_row(r): int => only(r);
-fun num.sql_row(r): num => only(r);
+fun int.sql_row(r): slf => only(r);
+fun num.sql_row(r): slf => only(r);
 fun bool.sql_row(r): bool => only(r);
 fun str.sql_row(r): str => only(r);
 fun list.sql_row(r): slf => only(r);

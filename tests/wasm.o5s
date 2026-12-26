@@ -30,22 +30,22 @@ con Files = `con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
 con Net = @("std.net");
-let dir = Fs.temp_dir("o5s") ?? panic(Fs.why());
+let dir = Fs.temp_dir("o5s")!;
 let a = "{dir}/a.txt";
-asr Fs.write(a, "one\ntwo\n") && Fs.append(a, "three");
+asr Fs.write(a, "one\ntwo\n").ok() && Fs.append(a, "three").ok();
 asr Fs.lines(a)!.len == 3 && Fs.size(a)! == 13;
-asr Fs.copy(a, "{dir}/b.txt") && Fs.rename("{dir}/b.txt", "{dir}/c.txt");
+asr Fs.copy(a, "{dir}/b.txt").ok() && Fs.rename("{dir}/b.txt", "{dir}/c.txt").ok();
 asr Fs.list(dir)!.sorted().same(["a.txt", "c.txt"]);
-asr Fs.read("{dir}/b.txt") == nul && Fs.why() == "No such file or directory";
-asr Fs.remove_all(dir) && !Fs.exists(dir);
+asr Fs.read("{dir}/b.txt").why().ends("/b.txt\x60: No such file or directory");
+asr Fs.remove_all(dir).ok() && !Fs.exists(dir);
 asr Os.name() == "wasi" && Os.cpu() == "wasm32" && Os.cores() == 1;
 Io.out("{Io.args()} {Io.env("GREETING")} {Io.line()} {Io.line()}");
 // None of this is there.
 let none = "Function not implemented";
-asr Io.run("true") != 0 && Io.why() == none;
-asr !Os.sh("true").ok() && Io.why() == none;
-asr Net.dial("localhost", 80) == nul && Io.why() == none;
-asr Net.listen("", 0) == nul && Io.why() == none;
+asr Io.run("true") != 0 && !Os.sh("true").ok();
+asr Os.start(["true"]).why() == "\x60true\x60: {none}";
+asr Net.dial("localhost", 80).why() == "\x60localhost:80\x60: {none}";
+asr Net.listen("", 0).why() == "\x60:0\x60: {none}";
 Io.err("done");
 Io.exit(3);
 `;
@@ -56,12 +56,12 @@ wat t;
 
 let o5s = Io.args().get(0) ?? "bin/o5s";
 if !Os.sh("zig version && node --version 2>&1").ok() { Io.out("skipped: this takes zig and node"); Io.exit(0); }
-let dir = Fs.temp_dir("o5s-wasm") ?? panic(Fs.why());
+let dir = Fs.temp_dir("o5s-wasm")!;
 // Programs make their own files in there.
 Os.set_env("TMPDIR", dir);
-Io.write("{dir}/run.mjs", Host.replace("@TMP", dir));
-Io.write("{dir}/cc", Cc.replace("@TMP", dir));
-Fs.chmod("{dir}/cc", "755");
+Io.write("{dir}/run.mjs", Host.replace("@TMP", dir))!;
+Io.write("{dir}/cc", Cc.replace("@TMP", dir))!;
+Fs.chmod("{dir}/cc", "755")!;
 let node = "node --no-warnings {dir}/run.mjs";
 sta failed = 0;
 fun must(ok: bool, what: str, got: str) {
@@ -82,15 +82,15 @@ lop |c| cases {
     let (want, rest) = c.split_once("\n")!;
     let file = "{dir}/{n}.o5s";
     n += 1;
-    Io.write(file, rest.split("\n=== ")[0]);
+    Io.write(file, rest.split("\n=== ")[0])!;
     let got = both("{o5s} run --native {file}");
     if !got.has("WebAssembly has no threads") { must(got.has(want) && got.ends("exit 1\n"), want, got); }
 }
 Os.set_env("CC", nul);
 
 let to_wasm = "{o5s} build --cc '{Zig}' -o";
-Io.write("{dir}/files.o5s", Files);
-Io.write("{dir}/task.o5s", Task);
+Io.write("{dir}/files.o5s", Files)!;
+Io.write("{dir}/task.o5s", Task)!;
 must(Os.sh("{to_wasm} {dir}/files.wasm {dir}/files.o5s 2>&1").ok(), "build --cc", "");
 let got = both("printf 'one\\ntwo' | GREETING=hi {node} {dir}/files.wasm a 'b c'");
 must(got == "[a, b c] hi one two\ndoneexit 3\n" || got == "[a, b c] hi one two\ndone\nexit 3\n", "files, arguments, input, exit code", got);
@@ -101,7 +101,7 @@ Io.out("the compiler");
 got = both("{o5s} build compiler/main.o5s --cc '{Zig} {Jumps}' -o {dir}/o5s.wasm");
 must(got.ends("exit 0\n"), "build", got);
 let wasm = "{node} {dir}/o5s.wasm";
-Io.write("{dir}/wrong.o5s", "let x: int = \"a\";\nlet y: str = 1;\n");
+Io.write("{dir}/wrong.o5s", "let x: int = \"a\";\nlet y: str = 1;\n")!;
 // How long it took goes to the error stream.
 lop |cmd| ["check --json {dir}/wrong.o5s", "check compiler/main.o5s", "fmt --check compiler std tests", "fmt - < {dir}/files.o5s", "build compiler/main.o5s --emit c -o {dir}/main.c 2> {dir}/log; cat {dir}/main.c"] {
     let (a, b) = (both("{o5s} {cmd}"), both("{wasm} {cmd}"));
@@ -109,5 +109,5 @@ lop |cmd| ["check --json {dir}/wrong.o5s", "check compiler/main.o5s", "fmt --che
 }
 
 Io.out(failed == 0 ? "all is well" : "{failed} failed");
-Fs.remove_all(dir);
+Fs.remove_all(dir) ?? {};
 Io.exit(failed == 0 ? 0 : 1);

@@ -1,6 +1,6 @@
 // XML as a small tree of elements and text:
 //
-//   let feed = Xml.parse(text) ?? panic(Xml.why());
+//   let feed = Xml.parse(text)!;
 //   lop |item| feed.all("channel/item") { Io.out(item.child("title")!.text()); }
 //
 // Comments and instructions like `<?php ?>` are not in it. A DOCTYPE is skipped:
@@ -76,12 +76,8 @@ fun in_name(c: int, first: bool): bool => Chr.is_letter(c) || c == '_' || c == '
 
 // ---- Reading ----
 
-asy sta reason = "";
-// What was wrong with the last text that gave nul.
-pub fun why(): str => reason;
-
-// The outermost element, or nul.
-pub fun parse(text: str): ?Tag => mem { let r = Scan { s: text }; r.all() };
+// The outermost element.
+pub fun parse(text: str): !Tag => mem { let r = Scan { s: text }; r.all() ?? bad(r.bad) };
 
 stu Scan {
     s: str,
@@ -95,8 +91,9 @@ stu Scan {
     more: []u8,
     // A document has few names that come again and again: one text for each.
     names: [256]str,
+    bad: str,
 
-    fail(what: str) { reason = "{Chr.place(slf.s, slf.at)}: {what}"; }
+    fail(what: str) { slf.bad = "{Chr.place(slf.s, slf.at)}: {what}"; }
     byte(i: int): int => i < slf.s.len ? slf.s[i] : 0,
     here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
     next_is(w: str): bool {

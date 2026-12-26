@@ -598,7 +598,6 @@ UNUSED static void sql_give_up(O5 *c, i64 h, i64 id) {
     if (d) sql_drop(c, d);
 }
 
-UNUSED static void sql_none(O5 *c) { sql_fail(c, "there is no such row"); }
 
 UNUSED static i64 sql_width(O5 *c, i64 h, i64 id) { SqlStmt *s = sql_at(c, h, id); return s ? sq.column_count(s->p) : 0; }
 UNUSED static void *sql_name(O5 *c, i64 h, i64 id, i64 i) {

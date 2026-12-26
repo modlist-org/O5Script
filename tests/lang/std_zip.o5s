@@ -27,21 +27,25 @@ tst "text comes back" {
         mem {
             let d = Zip.deflate(s);
             asr d.len <= s.len + s.len ~/ 1000 + 10;
-            asr Zip.inflate(d) == s && Zip.unzlib(Zip.zlib(s)) == s && Zip.gunzip(Zip.gzip(s)) == s;
+            asr Zip.inflate(d)! == s && Zip.unzlib(Zip.zlib(s))! == s && Zip.gunzip(Zip.gzip(s))! == s;
         }
     }
     asr Zip.deflate("\0".times(100000)).len < 200 && Zip.deflate("") == "\x03\0";
-    asr Zip.gunzip(Zip.gzip("one ") + Zip.gzip("") + Zip.gzip("two") + "\0\0\0") == "one two";
+    asr Zip.gunzip(Zip.gzip("one ") + Zip.gzip("") + Zip.gzip("two") + "\0\0\0")! == "one two";
+}
+tst "a file that the compiler packs" {
+    let packed = @gz("std_zip.o5s");
+    asr packed.len * 2 < @str("std_zip.o5s").len && Zip.gunzip(packed)! == @str("std_zip.o5s");
 }
 // The same 400 letters in the three ways that there are.
 con Dynamic = "eNoVj2sKQGEERLdiAbInRVGiPPZ/v/uLONPMcOPd+s7NCFztKCFA32mMx1UvpaqKKYEUhFo91CpL3uKkgGQkyxLoG0kRRmBIUu5NgwaNOhUHIJxGcRK5I7bHhpATOuqB3f0AttIrI7QCS+wccrEOhUOksKe599LBbCuDNyHVrO+h/aTC1ox79vOuKLvPXu+8fK85fZndWFzCJ3Jm1SFfdV9/BtWAWgqswRMmr0rJhU2ZKEhfioCGc5H64tN4MLSzvtDaWNTDiHjRplC51ULQNSvgNpqN8HJxYV4fJ5TLvpMlEYp9BqaRig==";
 tst "what others have packed" {
     let s = Zip.unzlib(un64(Dynamic))!;
     asr s.len == 400 && Hsh.crc32(s) == 232414689;
-    asr Zip.inflate("\x01\x03\0\xFC\xFFabc") == "abc" && Zip.unzlib(Enc.unhex("78da4b4c4a4e8421001de00499")!) == "abcabcabcabc";
+    asr Zip.inflate("\x01\x03\0\xFC\xFFabc")! == "abc" && Zip.unzlib(Enc.unhex("78da4b4c4a4e8421001de00499")!)! == "abcabcabcabc";
     // With a name, a comment and more in the head.
     let g = "1f8b081e0000000002ff020078786e616d652e747874006120636f6d6d656e7400927ccb48cdc9c957c84090008088f9e511000000";
-    asr Zip.gunzip(Enc.unhex(g)!) == "hello hello hello";
+    asr Zip.gunzip(Enc.unhex(g)!)! == "hello hello hello";
 }
 tst "damaged data" {
     let bad = [
@@ -50,18 +54,18 @@ tst "damaged data" {
         // A match that starts before the text does.
         ("\x4B\x04\x92\0", "the packed data is damaged"),
     ];
-    lop |(s, want)| bad { asr Zip.inflate(s) == nul && Zip.why() == want; }
-    asr Zip.gunzip("hello hello hello") == nul && Zip.why() == "this is no gzip data" && Zip.unzlib("hello") == nul;
+    lop |(s, want)| bad { asr Zip.inflate(s).why() == want; }
+    asr Zip.gunzip("hello hello hello").why() == "this is no gzip data" && !Zip.unzlib("hello").ok();
     let bomb = Zip.gzip("\0".times(1000000));
-    asr Zip.gunzip(bomb, 999999) == nul && Zip.why() == "this would be larger than 999999 bytes" && Zip.gunzip(bomb, 1000000)!.len == 1000000;
+    asr Zip.gunzip(bomb, 999999).why() == "this would be larger than 999999 bytes" && Zip.gunzip(bomb, 1000000)!.len == 1000000;
     // No byte that is missing or wrong goes by without notice, but for those of
     // the head that say nothing.
     let g = Zip.gzip("one two three one two three, " + noise(40));
     lop |i| g.len {
-        asr Zip.gunzip(g[..i]) == nul;
+        asr !Zip.gunzip(g[..i]).ok();
         let b = g.bytes();
         b[i] = b[i] ^ 16;
-        asr Zip.gunzip(str(b)) == nul || i >= 4 && i < 10;
+        asr !Zip.gunzip(str(b)).ok() || i >= 4 && i < 10;
     }
 }
 
@@ -70,22 +74,22 @@ con Gnu = "H4sIAAAAAAAC/+3YTQrCMBAF4Fl7ipwgTdpMsvUAvURAUbFW0AouvYQ7D+KZBO9g1FX9Q
 con Pax = "H4sIAAAAAAAC/+3ZT4rCMBQG8Kw9RU7Q5n9W7l16hUDLuKhVbIUuvYQ7DzJnGvAOZsaN1hmKMHkK+X6LtnQT6OPLe6Sh6IeepSUiZ8zPPRrfhdDx2WvjrLHX9847ybhgBPZdH3ZxSZanVd00G/5wnTHIQlWmX+M74t7av/MvHvKvtGLcIv8E9W9o6u/9E/X3TsT9XxVFGVL3p+zrvwzDog5VvevK8/H09Xn49y8+2f+Vva+/1FpoxgfkPzkl+Tb0q3l1U3w0/5zynyj0z+Q/bvb3+ZfSYP4nMSACWStu+3+bxlT+pR/Nf7H9G4X+T0EqcR0AWlIYMd4ERbGn+78d5197g/5Podm0Hwhjvrqwrtmrz/9/Of+JRwJcBoKfE5nnHwAAAAAAAPJwATPeJeUAKAAA";
 con Long = "UEsDBBQAAAAAAAAAIQCsKpPYAgAAAAIAAAABAAAAYWhpUEsBAhQDFAAAAAAAAAAhAKwqk9j//////////wEAHAAAAAAAAAAAAIAB/////2EBABgAAgAAAAAAAAACAAAAAAAAAAAAAAAAAAAAUEsGBiwAAAAAAAAALQAtAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAEsAAAAAAAAAIQAAAAAAAABQSwYHAAAAAGwAAAAAAAAAAQAAAFBLBQYAAAAA////////////////AAA=";
 tst "archives of others" {
-    let z = Zip.parse(un64(Packed)) ?? panic(Zip.why());
-    asr "{z.list}" == "[a.txt, d, d/l, d/한글.txt, run.sh]" && z.read("a.txt") == "hello hello hello hello\n" && z.read("d/한글.txt") == "x";
+    let z = Zip.parse(un64(Packed))!;
+    asr "{z.list}" == "[a.txt, d, d/l, d/한글.txt, run.sh]" && z.read("a.txt")! == "hello hello hello hello\n" && z.read("d/한글.txt")! == "x";
     asr z.get("run.sh")!.mode == "755" && z.get("a.txt")!.time == 1000000000 && z.get("d")!.kind == .Dir;
-    asr z.read("none") == nul && Zip.why() == "there is no `none` in this archive";
+    asr z.read("none").why() == "there is no `none` in this archive";
     let n = "n".times(110);
     lop |t| [Gnu, Pax] {
-        let a = Zip.parse(un64(t)) ?? panic(Zip.why());
-        asr "{a.list}" == "[a.txt, d, d/l, d/한글.txt, {n}, same]" && a.read(n) == "long\n" && a.read("same") == a.read("a.txt");
+        let a = Zip.parse(un64(t))!;
+        asr "{a.list}" == "[a.txt, d, d/l, d/한글.txt, {n}, same]" && a.read(n)! == "long\n" && a.read("same")! == a.read("a.txt")!;
         asr a.get("d/l")!.kind == .Link && a.get("d/l")!.link == "../a.txt" && a.get("a.txt")!.time == 1000000000;
     }
-    asr Zip.parse(un64(Long))!.read("a") == "hi";
+    asr Zip.parse(un64(Long))!.read("a")! == "hi";
     // Something in front, and a comment behind.
     let own = un64(Packed);
     own = "#!/bin/sh\n{own[..own.len - 2]}\x03\0PK!";
-    asr Zip.parse(own)!.read("d/한글.txt") == "x";
-    asr Zip.parse("hello") == nul && Zip.why() == "this is neither a zip nor a tar archive";
+    asr Zip.parse(own)!.read("d/한글.txt")! == "x";
+    asr Zip.parse("hello").why() == "this is neither a zip nor a tar archive";
 }
 tst "archives with damage" {
     let g = Rng.gen(9);
@@ -97,7 +101,7 @@ tst "archives with damage" {
                 let b = t.bytes();
                 lop g.between(1, 3) { b[g.between(0, size - 1)] = g.pick([0, 255, 127, g.between(0, 255)]); }
                 if g.chance(0.2) { b.cut(g.between(0, size)); }
-                if |a| Zip.parse(str(b), 100000) { lop |e| a.list { asr e.read(100000) != nul || Zip.why() != ""; } }
+                if |a| Zip.parse(str(b), 100000) { lop |e| a.list { let r = e.read(100000); asr r.ok() || r.why() != ""; } }
             }
         }
     }
@@ -112,65 +116,65 @@ tst "there and back again" {
     a.add("{"n".times(200)}", "4");
     a.list.push(Zip.Entry { name: "link", kind: .Link, link: "dir/{"x".times(120)}" });
     lop |s| [a.zip()!, a.tar()!, Zip.gzip(a.tar()!)] {
-        let b = Zip.parse(s) ?? panic(Zip.why());
+        let b = Zip.parse(s)!;
         asr b.list.len == 6;
         lop |e, i| a.list {
             let f = b.list[i];
-            asr f.name == e.name && f.kind == e.kind && f.link == e.link && f.time == int(e.time) && (e.kind != .File || f.mode == e.mode && f.read() == e.read());
+            asr f.name == e.name && f.kind == e.kind && f.link == e.link && f.time == int(e.time) && (e.kind != .File || f.mode == e.mode && f.read()! == e.read()!);
         }
         // Once more, now with what is packed already.
-        asr Zip.parse(b.zip()!)!.read("one.txt") == "one one one one one";
+        asr Zip.parse(b.zip()!)!.read("one.txt")! == "one one one one one";
     }
 }
 
-fun box(): str => Fs.temp_dir("o5s-zip") ?? panic(Fs.why());
+fun box(): str => Fs.temp_dir("o5s-zip")!;
 tst "directories" {
     let dir = box();
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     let from = "{dir}/from";
-    asr Fs.make_dir("{from}/sub/none") && Fs.write("{from}/a", "a") && Fs.write("{from}/sub/b", "b".times(5000));
-    let modes = Fs.chmod("{from}/a", "700") && Fs.info("{from}/a")!.mode == "700";
+    asr Fs.make_dir("{from}/sub/none").ok() && Fs.write("{from}/a", "a").ok() && Fs.write("{from}/sub/b", "b".times(5000)).ok();
+    let modes = Fs.chmod("{from}/a", "700").ok() && Fs.info("{from}/a")!.mode == "700";
     lop |end| ["zip", "tar", "tgz"] {
         // The second time the archive lies in the directory itself.
-        lop 2 { asr Zip.pack(from, "{from}/sub/x.{end}"), Zip.why(); }
+        lop 2 { Zip.pack(from, "{from}/sub/x.{end}")!; }
         let to = "{dir}/{end}/deep";
-        lop 2 { asr Zip.unpack("{from}/sub/x.{end}", to), Zip.why(); }
-        asr Fs.read("{to}/a") == "a" && Fs.size("{to}/sub/b") == 5000 && Fs.is_dir("{to}/sub/none") && !Fs.exists("{to}/sub/x.{end}");
+        lop 2 { Zip.unpack("{from}/sub/x.{end}", to)!; }
+        asr Fs.read("{to}/a")! == "a" && Fs.size("{to}/sub/b")! == 5000 && Fs.is_dir("{to}/sub/none") && !Fs.exists("{to}/sub/x.{end}");
         asr !modes || Fs.info("{to}/a")!.mode == "700";
-        asr Fs.remove("{from}/sub/x.{end}");
+        asr Fs.remove("{from}/sub/x.{end}").ok();
     }
-    asr !Zip.pack("{dir}/none", "{dir}/x.zip") && Zip.why().starts("`{dir}/none`: ") && !Fs.exists("{dir}/x.zip");
+    asr Zip.pack("{dir}/none", "{dir}/x.zip").why().starts("`{dir}/none`: ") && !Fs.exists("{dir}/x.zip");
 }
 tst "names and links that lead out" {
     let dir = box();
-    fin Fs.remove_all(dir);
+    fin Fs.remove_all(dir)!;
     lop |n| ["../x", "a/../../x", "/x", "C:/x", "..", "a\0b", "", "{"y/".times(3000)}x"] {
         let a = Zip.Archive { };
         a.add("good", "");
         a.list.push(Zip.Entry { name: n });
-        asr !a.unpack("{dir}/a") && Zip.why().has("is no name inside of a directory") && !Fs.exists("{dir}/a"), n;
+        asr a.unpack("{dir}/a").why().has("is no name inside of a directory") && !Fs.exists("{dir}/a"), n;
     }
     lop |(n, to)| [("l", "/etc"), ("l", ".."), ("d/l", "../../x"), ("l", "d/../../x"), ("l", "C:/x"), ("l", "")] {
         let a = Zip.Archive { [Zip.Entry { name: n, kind: .Link, link: to }] };
-        asr !a.unpack("{dir}/a") && Zip.why().has("could lead out") && !Fs.exists("{dir}/a"), to;
+        asr a.unpack("{dir}/a").why().has("could lead out") && !Fs.exists("{dir}/a"), to;
     }
     // Through a link that comes with it, and through one that was there.
     let a = Zip.Archive { [Zip.Entry { name: "l", kind: .Link, link: "d" }] };
     a.add("d/x", "in");
     a.add("l/x", "out");
-    asr !a.unpack("{dir}/a") && Zip.why() == "`l/x` goes through the link `l`";
+    asr a.unpack("{dir}/a").why() == "`l/x` goes through the link `l`";
     a.list.pop();
     // Not everybody on Windows may make links.
-    if !Fs.link("d", "{dir}/try") { ret; }
-    asr a.unpack("{dir}/a") && Fs.read("{dir}/a/l/x") == "in";
-    asr Fs.make_dir("{dir}/b") && Fs.link("..", "{dir}/b/d") && !a.unpack("{dir}/b") && Zip.why() == "`{dir}/b/d` is in the way, since it is no directory" && !Fs.exists("{dir}/x");
-    asr Fs.make_dir("{dir}/c/d") && Fs.write("{dir}/safe", "safe") && Fs.link("../../safe", "{dir}/c/d/x") && a.unpack("{dir}/c") && Fs.read("{dir}/safe") == "safe" && Fs.read("{dir}/c/d/x") == "in";
+    Fs.link("d", "{dir}/try") ?? ret;
+    asr a.unpack("{dir}/a").ok() && Fs.read("{dir}/a/l/x")! == "in";
+    asr Fs.make_dir("{dir}/b").ok() && Fs.link("..", "{dir}/b/d").ok() && a.unpack("{dir}/b").why() == "`{dir}/b/d` is in the way, since it is no directory" && !Fs.exists("{dir}/x");
+    asr Fs.make_dir("{dir}/c/d").ok() && Fs.write("{dir}/safe", "safe").ok() && Fs.link("../../safe", "{dir}/c/d/x").ok() && a.unpack("{dir}/c").ok() && Fs.read("{dir}/safe")! == "safe" && Fs.read("{dir}/c/d/x")! == "in";
 }
 tst "too much" {
     let a = Zip.Archive { };
     lop |i| 3 { a.add("f{i}", "\0".times(1000)); }
     let b = Zip.parse(a.zip()!, 2999)!;
-    asr b.read("f1")!.len == 1000 && !b.unpack("none") && Zip.why() == "this would be larger than 2999 bytes" && !Fs.exists("none");
+    asr b.read("f1")!.len == 1000 && b.unpack("none").why() == "this would be larger than 2999 bytes" && !Fs.exists("none");
     b.most = 999;
-    asr b.read("f1") == nul && Zip.why() == "`f1` is larger than 999 bytes";
+    asr b.read("f1").why() == "`f1` is larger than 999 bytes";
 }

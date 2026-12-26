@@ -1,0 +1,80 @@
+// Blinks a word in Morse code with the light of a small board:
+//
+//     o5s build blink.o5s --chip pico          then copy blink.uf2 onto the board
+//     o5s build blink.o5s --chip bluepill      then blink.hex, with a debugger
+//     o5s build blink.o5s --chip microbit
+//     o5s blink.o5s                            shows the light here
+con Io = @("std.io");
+con Mcu = @("std.mcu");
+
+con Word = "o5s";
+// The length of a dot in thousandths of a second; all others are made of it.
+con Dot = 120;
+
+con Codes = {
+    'a': ".-", 'b': "-...", 'c': "-.-.", 'd': "-..", 'e': ".", 'f': "..-.", 'g': "--.", 'h': "....", 'i': "..",
+    'j': ".---", 'k': "-.-", 'l': ".-..", 'm': "--", 'n': "-.", 'o': "---", 'p': ".--.", 'q': "--.-", 'r': ".-.",
+    's': "...", 't': "-", 'u': "..-", 'v': "...-", 'w': ".--", 'x': "-..-", 'y': "-.--", 'z': "--..", '0': "-----",
+    '1': ".----", '2': "..---", '3': "...--", '4': "....-", '5': ".....", '6': "-....", '7': "--...", '8': "---..",
+    '9': "----.",
+};
+
+// ---- The light of each board ----
+
+// The data sheet of a chip has these addresses. Only the lines for the chip that the
+// program is made for get into it.
+fun ready() {
+    if @chip == "rp2040" {
+        // Starts the pins, then gives number 25 to the program, as an output.
+        con Resets = Mcu.Reg { 0x4000_C000 };
+        Resets.clear(1 << 5 | 1 << 8);
+        Resets.next(2).wait(1 << 5 | 1 << 8);
+        Mcu.Reg { 0x4001_40CC }.put(5);
+        Mcu.Reg { 0xD000_0024 }.put(1 << 25);
+    } lf @chip == "stm32f103c8" {
+        Mcu.Reg { 0x4002_1018 }.set(1 << 4);
+        Mcu.Reg { 0x4001_1004 }.field(20, 4).put(0b0010);
+    } lf @chip == "nrf51822" {
+        // One light of the 25 is between pin 13 and pin 4.
+        Mcu.Reg { 0x5000_0518 }.put(1 << 13 | 1 << 4);
+        Mcu.Reg { 0x5000_050C }.put(1 << 4);
+    }
+}
+fun light(on: bool) {
+    if @chip == "rp2040" { Mcu.Reg { on ? 0xD000_0014 : 0xD000_0018 }.put(1 << 25); }
+    // This one shines while its pin is off.
+    lf @chip == "stm32f103c8" { Mcu.Reg { 0x4001_1010 }.put(on ? 1 << 29 : 1 << 13); }
+    lf @chip == "nrf51822" { Mcu.Reg { on ? 0x5000_0508 : 0x5000_050C }.put(1 << 13); }
+    lf @chip == "" { Io.put(on ? "\r●" : "\r○"); }
+}
+
+// ---- Morse ----
+
+// How long the light is on and off in turns, counted in dots.
+fun beats(word: str): []int {
+    let to: []int;
+    lop |c| word.lower().bytes() {
+        if c == ' ' && to.len > 0 { to[to.len - 1] = 7; }
+        lop |sign| (Codes.get(c) ?? "").bytes() { to.append([sign == '-' ? 3 : 1, 1]); }
+        if c != ' ' && to.len > 0 { to[to.len - 1] = 3; }
+    }
+    // The pause before it starts again.
+    if to.len > 0 { to[to.len - 1] = 7; }
+    ret to;
+}
+
+tst "beats" {
+    asr beats("e").same([1, 7]);
+    asr beats("an").same([1, 1, 3, 3, 3, 1, 1, 7]);
+    asr beats("e E").same([1, 7, 1, 7]);
+    asr beats("").len == 0 && beats("?").len == 0;
+}
+
+ready();
+let list = beats(Word);
+lop {
+    lop |n, i| list {
+        light(i % 2 == 0);
+        Mcu.wait(n * Dot);
+    }
+}

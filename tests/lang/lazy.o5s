@@ -1,0 +1,41 @@
+// `list.lazy()`: steps after each other without a list in between.
+stu At { x: int, name: str }
+sta calls = 0;
+fun seen(x: int): int { calls += 1; ret x; }
+
+tst "steps" {
+    let xs = [1, 2, 3, 4, 5, 6];
+    asr xs.lazy().map(fun(x) => x * 2).keep(fun(x) => x % 3 == 0).sum() == 18;
+    asr xs.lazy().keep(fun(x) => x > 2).map(fun(x) => "{x}!").list().same(["3!", "4!", "5!", "6!"]);
+    asr xs.lazy().skip(1).take(3).list().same([2, 3, 4]) && xs.lazy().take(3).skip(1).list().same([2, 3]);
+    asr xs.lazy().take(0).count() == 0 && xs.lazy().skip(9).count() == 0 && xs.lazy().take(-1).count() == 0;
+    asr xs.lazy().take(9).skip(-1).count() == 6;
+    asr xs.lazy().map(fun(x) => x * 0.5).sum() == 10.5 && "{[0].lazy().skip(1).map(fun(x) => x * 0.5).sum()}" == "0";
+    asr xs.lazy().map(fun(x) => "{x}").sum() == "123456";
+    asr xs.lazy().fold("", fun(s, x) => s + "{x}") == "123456";
+    let m = { 2: "two" };
+    asr xs.lazy().map(fun(x) => m.get(x)).list().len == 6 && xs.lazy().map(fun(x) => m.get(x)).any(fun(s) => s == "two");
+}
+tst "no more than needed" {
+    let xs = [1, 2, 3, 4, 5, 6];
+    calls = 0;
+    let steps = xs.lazy().map(seen);
+    asr calls == 0;
+    asr steps.any(fun(x) => x == 3) && calls == 3;
+    asr !steps.all(fun(x) => x < 2) && calls == 5;
+    asr steps.first() == 1 && calls == 6;
+    asr steps.take(2).count() == 2 && calls == 8;
+    asr steps.keep(fun(x) => x > 9).first() == nul && calls == 14;
+    asr steps.sum() == 21 && calls == 20;
+}
+tst "from other things" {
+    let few = [3]u8{ 1, 2, 3 };
+    asr few.lazy().map(fun(b) => int(b) * 100).sum() == 600;
+    asr "hey".bytes().lazy().keep(fun(b) => b != 'e').list().len == 2;
+    let ats = [At { 1, "a" }, At { 2, "b" }];
+    asr ats.lazy().keep(fun(a) => a.x > 1).first()!.name == "b";
+    let names: []str;
+    ats.lazy().map(fun(a) => a.name).each(fun(n) { names.push(n); });
+    asr names.join("") == "ab";
+    asr mem { ats.lazy().map(fun(a) => a.name + "!").list() }.join("") == "a!b!";
+}

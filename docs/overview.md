@@ -10,6 +10,9 @@
   compiles them while it runs and calls them for some 15 ns each. See
   [Embedding](embedding.md).
 
+- **Small boards**: the same language on a microcontroller with nothing below it, from
+  1 KB on. See [Chips](chips.md).
+
 It is made for programs that fit in one head. The [standard
 library](standard-library.md) has files, the network, data formats and more.
 [Packages](packages.md) are git repositories, and C code can be brought in where
@@ -50,12 +53,29 @@ source ─ lexer ─ parser ─ checker ─┬─ optimizer ─ x86-64 code in m
 - The **machine code generator** needs no other program. It puts small functions
   in place of their calls, keeps variables in registers and takes structs apart
   into their fields. Small programs are ready in about a millisecond.
-- The **C generator** leaves optimizing to GCC or Clang with `-O3`. The result is
-  a normal executable that depends on nothing but the C library. A small one has
-  some 10 KB, one with a web server 120 KB.
+- The **C generator** leaves optimizing to GCC or Clang with `-O2`, which makes
+  much smaller programs than `-O3` and none that are slower. The result is a
+  normal executable that depends on nothing but the C library. A small one has some
+  10 KB, one with a web server 85 KB.
 
 Both have to do the same, down to the text of a failure. `tests/fuzz.o5s` makes
 random programs and compares them.
+
+## What costs nothing
+
+These are only ways to write it. What they become is what one would write by hand:
+
+- Generic functions, and closures that are given to a parameter without a type.
+- `?int`, `?Point` and the like: a yes or no beside the value, and no object. The same
+  for `!T`, unless a list, a struct or a `sta` has one.
+- A struct around a single value, tuples, ranges, `lop |x, i|`.
+- `xs.lazy().map(f).keep(g).sum()`, which goes through `xs` once. Without `lazy()` each
+  step makes a list.
+- What no program uses: a function, a module or a check that cannot fail is not there.
+
+What does cost something: a value of an [`itf`](language-guide.md#interfaces) type finds
+its methods while running, and a `fun(int): int` that is kept somewhere is called through
+a pointer.
 
 ## Memory
 

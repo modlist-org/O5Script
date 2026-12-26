@@ -1,0 +1,342 @@
+// Chips without a system, for `o5s build --chip pico`: what there is to know about
+// them, the C compiler for each, how the linker lays a program out, and the files
+// that the tools of the makers want.
+con Io = @("std.io");
+con Os = @("std.os");
+con Check = @("check.o5s");
+
+pub stu Chip {
+    name: str,
+    // `m0` to `m33`, with `f` or `d` for those that calculate with `f32` or also with
+    // `num`; or `rv32imac` and the like.
+    cpu: str,
+    // Where a program is kept and where it works, and how much of both there is.
+    flash: int, flash_size: int, ram: int, ram_size: int,
+    // How many interrupts there are, and how often the processor ticks each second
+    // when it starts.
+    irqs: int, clock: int,
+    // `boot2`: starts with a small program of its own; `image`: with a note of what
+    // it is. `uf2=...`: takes that format, with this number. `nrf`: has the timers of
+    // Nordic. `mtime=...`: how fast the clock of a RISC-V is. `guard`: something is
+    // in front of the RAM too, so a full stack is only noticed with some help.
+    how: str,
+    // Registers to set first of all.
+    first: str,
+    out: str = "rtt", stack: int = 2048, handler: int = 256, fail: str = "halt",
+
+    riscv(): bool => slf.cpu.starts("rv"),
+    has(what: str): bool => slf.how.split("+").any(fun(x) => x == what || x.starts("{what}=")),
+}
+
+// Name, processor, flash, RAM, interrupts, clock, and what else there is.
+con Known = `
+pico rp2040          m0+   0x10000000 2M    0x20000000 264K 26  6500000   boot2+uf2=0xE48BFF56
+pico2 rp2350         m33f  0x10000000 4M    0x20000000 520K 52  11000000  image+uf2=0xE48BFF59
+microbit nrf51822    m0    0          256K  0x20000000 16K  32  16000000  nrf
+nrf52832             m4f   0          512K  0x20000000 64K  39  64000000  nrf
+microbit2 nrf52833   m4f   0          512K  0x20000000 128K 48  64000000  nrf
+nrf52840             m4f   0          1M    0x20000000 256K 48  64000000  nrf
+stm32f030f4          m0    0x08000000 16K   0x20000000 4K   32  8000000   -
+stm32f072rb          m0    0x08000000 128K  0x20000000 16K  32  8000000   -
+bluepill stm32f103c8 m3    0x08000000 64K   0x20000000 20K  43  8000000   -
+stm32f103rb          m3    0x08000000 128K  0x20000000 20K  43  8000000   -
+stm32f303re          m4f   0x08000000 512K  0x20000000 64K  85  8000000   -
+stm32f401cc          m4f   0x08000000 256K  0x20000000 64K  85  16000000  -
+stm32f401re          m4f   0x08000000 512K  0x20000000 96K  85  16000000  -
+blackpill stm32f411ce m4f  0x08000000 512K  0x20000000 128K 86  16000000  -
+stm32f405rg          m4f   0x08000000 1M    0x20000000 128K 82  16000000  -
+stm32f407vg          m4f   0x08000000 1M    0x20000000 128K 82  16000000  -
+stm32f429zi          m4f   0x08000000 2M    0x20000000 192K 91  16000000  -
+stm32f446re          m4f   0x08000000 512K  0x20000000 128K 97  16000000  -
+stm32f746zg          m7f   0x08000000 1M    0x20000000 320K 98  16000000  -
+stm32f767zi          m7d   0x08000000 2M    0x20000000 512K 110 16000000  -
+stm32h743zi          m7d   0x08000000 2M    0x24000000 512K 150 64000000  -
+stm32l053r8          m0+   0x08000000 64K   0x20000000 8K   32  2097000   -
+stm32l476rg          m4f   0x08000000 1M    0x20000000 96K  82  4000000   -
+stm32g031k8          m0+   0x08000000 64K   0x20000000 8K   32  16000000  -
+stm32g071rb          m0+   0x08000000 128K  0x20000000 36K  32  16000000  -
+stm32g431kb          m4f   0x08000000 128K  0x20000000 32K  102 16000000  -
+stm32g474re          m4f   0x08000000 512K  0x20000000 128K 102 16000000  -
+samd21g18            m0+   0          256K  0x20000000 32K  28  1000000   -
+samd51j19            m4f   0          512K  0x20000000 192K 137 48000000  -
+due sam3x8e          m3    0x00080000 512K  0x20070000 96K  45  4000000   first=0x400E1A54:0x8000+guard
+lm3s6965             m3    0          256K  0x20000000 64K  44  12000000  guard
+mps2-an385           m3    0          4M    0x20000000 4M   45  25000000  guard
+mps2-an386           m4f   0          4M    0x20000000 4M   45  25000000  guard
+mps2-an500           m7d   0          4M    0x20000000 4M   45  25000000  guard
+hifive1 fe310        rv32imac 0x20010000 4M 0x80000000 16K  53  16000000  mtime=32768
+qemu-e               rv32imac 0x20400000 4M 0x80000000 16K  53  16000000  mtime=10000000
+qemu-virt            rv32imac 0          0  0x80000000 16M  96  10000000  mtime=10000000
+`;
+
+fun rows(): [][]str => Known.lines().keep(fun(l) => l != "").map(fun(l) => l.words());
+// All of them for a person: names, processor, flash and RAM.
+pub fun table(): [][]str => rows().map(fun(r) {
+    let k = r.len - 8;
+    ret [r[..k].join(", "), r[k].starts("rv") ? r[k] : "cortex-{r[k]}", r[k + 2] == "0" ? "-" : r[k + 2], r[k + 4]];
+});
+fun hex(s: str): ?int => s.starts("0x") || s.starts("0X") ? s[2..].int(16) : s.int();
+// `64K` and the like.
+fun size(s: str): ?int {
+    let by = jmp s == "" ? ' ' : s[s.len - 1] { 'K' | 'k' => 1 << 10, 'M' | 'm' => 1 << 20, _ => 1 };
+    let n = hex(by == 1 ? s : s[..s.len - 1]) ?? ret nul;
+    ret n < 0 || n > 1 << 31 ? nul : n * by;
+}
+// `64M` for a speed is a round number.
+fun speed(s: str): ?int {
+    let by = jmp s == "" ? ' ' : s[s.len - 1] { 'K' | 'k' => 1000, 'M' | 'm' => 1000000, _ => 1 };
+    let n = (by == 1 ? s : s[..s.len - 1]).num() ?? ret nul;
+    ret n * by >= 1000 && n * by < 4e9 ? int(n * by) : nul;
+}
+
+con Cpus = ["m0", "m0+", "m3", "m4", "m4f", "m7", "m7f", "m7d", "m23", "m33", "m33f"];
+// Reads what `--chip` or `[chip]` asks for, as in `pico,stack=4K`. The other text is
+// what is wrong with it.
+pub fun find(spec: str): (?Chip, str) {
+    let parts = spec.split(",").map(fun(s) => s.trim()).keep(fun(s) => s != "");
+    if parts.len == 0 { ret (nul, "`--chip` needs the name of a chip"); }
+    let c = Chip { how: "-" };
+    let from = 0;
+    if !parts[0].has("=") {
+        let n = parts[0].lower();
+        let row: ?[]str;
+        // Two letters at the end of the name of a chip say how it is packed.
+        lop |r| rows() { if r[..r.len - 8].any(fun(x) => x == n || n.starts(x) && x.starts("stm32") && n.len < x.len + 3) { row = r; } }
+        if row == nul { ret (nul, "no chip `{parts[0]}` is known here"); }
+        let r = row!;
+        let k = r.len - 8;
+        c = Chip { r[k - 1], r[k], hex(r[k + 1])!, size(r[k + 2])!, hex(r[k + 3])!, size(r[k + 4])!, r[k + 5].int()!, r[k + 6].int()!, r[k + 7] };
+        from = 1;
+    }
+    lop |p| parts[from..] {
+        let (n, v) = p.split_once("=") ?? ret (nul, "`{p}` should be like `stack=4K`");
+        let bad = "`{v}` is nothing for `{n}`";
+        jmp n {
+            "cpu" => {
+                let cpu = v.lower().replace("cortex-", "").replace("plus", "+");
+                if !Cpus.has(cpu) && !(cpu.starts("rv32i") && cpu.len < 12) { ret (nul, "`{v}` is no processor; there are {Cpus.join(", ")}, and `rv32imac` and the like"); }
+                c.cpu = cpu;
+            }
+            "flash" | "ram" => {
+                let (much, at) = v.split_once("@") ?? (v, "");
+                let m = size(much) ?? ret (nul, "{bad}, which is like `64K@0x{n == "ram" ? "2" : "0"}0000000`");
+                let a = at == "" ? (n == "ram" ? c.ram : c.flash) : hex(at) ?? ret (nul, bad);
+                if n == "ram" { c.ram_size = m; c.ram = a; } el { c.flash_size = m; c.flash = a; }
+            }
+            "stack" => { c.stack = size(v) ?? ret (nul, bad); }
+            "handler" => { c.handler = (size(v) ?? ret (nul, bad)) + 7 & ~7; }
+            "irqs" => { c.irqs = v.int() ?? ret (nul, bad); if c.irqs < 1 || c.irqs > 480 { ret (nul, bad); } }
+            "clock" => { c.clock = speed(v) ?? ret (nul, "{bad}, which is like `16M`"); }
+            "out" => { if !["rtt", "semihosting", "none"].has(v) { ret (nul, "text can go to `out=rtt`, `out=semihosting` or `out=none`"); } c.out = v; }
+            "fail" => { if v != "halt" && v != "restart" { ret (nul, "after a failure there is `fail=halt` or `fail=restart`"); } c.fail = v; }
+            "mtime" => { c.how += "+mtime={speed(v) ?? ret (nul, bad)}"; }
+            _ => { ret (nul, "a chip has no `{n}`; there are cpu, flash, ram, stack, irqs, clock, out, fail, handler and mtime"); }
+        }
+    }
+    if c.name == "" { c.name = c.cpu; }
+    if c.cpu == "" || c.ram_size == 0 { ret (nul, "this needs at least `cpu=`, `flash=` and `ram=`"); }
+    if c.irqs == 0 { c.irqs = c.riscv() ? 64 : 32; }
+    if c.clock == 0 { c.clock = 16000000; }
+    c.stack = c.stack + 7 & ~7;
+    if c.stack + 512 > c.ram_size { ret (nul, "with a stack of {c.stack} bytes nothing is left of {c.ram_size} bytes of RAM; a smaller one is `stack=512`"); }
+    ret (c, "");
+}
+// What the compiler has to know of it; nul for a program that is for no chip.
+pub fun Chip.target(): Check.Target => Check.Target { "", slf.riscv() ? "riscv32" : "arm", slf.name };
+pub fun target(spec: str): ?Check.Target { let (c, _) = find(spec); ret c == nul ? nul : c!.target(); }
+fun Chip.of(what: str): str {
+    lop |x| slf.how.split("+") { if x.starts("{what}=") { ret x[what.len + 1..]; } }
+    ret "";
+}
+
+// ---- The C compiler ----
+
+con Gcc = ["arm-none-eabi-gcc"];
+con GccRv = ["riscv-none-elf-gcc", "riscv32-unknown-elf-gcc", "riscv64-unknown-elf-gcc", "riscv64-elf-gcc"];
+fun there(cc: str): bool => (Os.sh("{cc} --version{Os.name() == "windows" ? " 2>NUL" : " 2>/dev/null"}").code) == 0;
+// One for this chip that is installed.
+pub fun compiler(c: Chip): ?str {
+    lop |n| c.riscv() ? GccRv : Gcc { if there(n) { ret n; } }
+    if (Os.sh("zig version{Os.name() == "windows" ? " 2>NUL" : " 2>/dev/null"}").code) == 0 { ret "zig cc"; }
+    ret nul;
+}
+pub fun flags(c: Chip, cc: str): str {
+    let zig = cc.has("zig");
+    if c.riscv() {
+        if !zig { ret "-march={c.cpu}_zicsr -mabi={c.cpu.starts("rv32e") ? "ilp32e" : "ilp32"} -mcmodel=medany"; }
+        ret "-target riscv32-freestanding-none -mcpu=generic_rv32{c.cpu[5..].bytes().map(fun(x) => "+{x.char()}").join("")} -mcmodel=medany";
+    }
+    let base = c.cpu.trim_of("fd+");
+    let hard = c.cpu.ends("f") || c.cpu.ends("d");
+    if zig {
+        let less = !hard ? "" : c.cpu == "m7f" ? "-fp64" : "";
+        ret "-target thumb-freestanding-eabi{hard ? "hf" : ""} -mcpu=cortex_{base}{c.cpu.ends("+") ? "plus" : ""}{less}{!hard && ["m4", "m7", "m33"].has(base) ? "+soft_float" : ""}";
+    }
+    let fpu = c.cpu == "m4f" ? "fpv4-sp-d16" : c.cpu == "m7d" ? "fpv5-d16" : "fpv5-sp-d16";
+    ret "-mcpu=cortex-{base}{c.cpu.ends("+") ? "plus" : ""} -mthumb {hard ? "-mfpu={fpu} -mfloat-abi=hard" : "-mfloat-abi=soft"}";
+}
+// What chip.c has to know.
+pub fun defines(c: Chip): str {
+    let to = "#define O5_CHIP\n#define O5_IRQS {c.irqs}\n#define O5_CLOCK {c.clock}\n#define O5_HANDLER_ROOM {c.handler}\n#define O5_OUT {c.out == "rtt" ? 1 : c.out == "none" ? 0 : 2}\n";
+    if c.fail == "restart" { to += "#define O5_FAIL_RESTART\n"; }
+    if c.flash_size == 0 { to += "#define O5_IN_RAM\n"; }
+    if c.has("nrf") { to += "#define O5_NRF\n"; }
+    let first = c.of("first").split(";").keep(fun(x) => x != "").map(fun(x) => "\{{x.replace(":", ", ")}\}");
+    // The first 32 bytes of the stack are for nobody.
+    if c.has("guard") { first.append(["\{0xE000ED9C, 0x{c.ram | 0x10:x}\}", "\{0xE000EDA0, 0x10000009\}", "\{0xE000ED94, 5\}"]); }
+    if first.len > 0 { to += "#define O5_FIRST {first.join(", ")}\n"; }
+    if c.riscv() {
+        let hz = c.of("mtime");
+        to += "#define O5_MTIME 0x0200BFF8\n#define O5_MTIMECMP 0x02004000\n#define O5_MTIME_HZ {hz == "" ? "{c.clock}" : hz}\n#define O5_PLIC 0x0C000000\n";
+    }
+    ret to;
+}
+
+// ---- The layout ----
+
+// The stack comes first in memory: when it is full, the processor stops at what is
+// not there, instead of writing over something else.
+pub fun script(c: Chip): str {
+    let flash = c.flash_size == 0 ? "ram" : "flash";
+    let load = c.flash_size == 0 ? "" : " AT> flash";
+    let head = c.has("boot2") ? "KEEP(*(.o5_boot2))\n" : "";
+    let image = c.has("image") ? "KEEP(*(.o5_image))\n" : "";
+    ret "ENTRY({c.riscv() ? "o5_start_up" : "o5_begin"})
+MEMORY \{
+{c.flash_size == 0 ? "" : "flash (rx) : ORIGIN = 0x{c.flash:x}, LENGTH = {c.flash_size}\n"}ram (rwx) : ORIGIN = 0x{c.ram:x}, LENGTH = {c.ram_size}
+\}
+SECTIONS \{
+.text : \{ {head}KEEP(*(.o5_vectors)) {image}*(.text .text.*) *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(4); \} > {flash}
+.stack (NOLOAD) : \{ o5_stack_end = .; . += {c.stack}; . = ALIGN(8); o5_stack = .; \} > ram
+.data : \{ o5_data = .; *(.data .data.*) __global_pointer$ = . + 0x400; *(.sdata .sdata.*) . = ALIGN(4); o5_data_end = .; \} > ram{load}
+o5_data_from = LOADADDR(.data);
+.bss (NOLOAD) : \{ o5_bss = .; *(.sbss .sbss.*) *(.bss .bss.* COMMON) . = ALIGN(8); o5_bss_end = .; \} > ram
+o5_heap = o5_bss_end;
+o5_heap_end = ORIGIN(ram) + LENGTH(ram);
+/DISCARD/ : \{ *(.ARM.exidx* .ARM.extab* .comment .note* .eh_frame* .ARM.attributes .riscv.attributes) \}
+\}
+";
+}
+
+// ---- What the first bytes have to be ----
+
+// The program of 256 bytes that a RP2040 runs first: it makes the flash readable as
+// memory, with the command that every flash knows, and starts what is behind it.
+con Boot2 = `.section .o5_boot2, "ax"
+.syntax unified
+.cpu cortex-m0plus
+.thumb
+ldr r3, =0x18000000
+movs r1, #0
+str r1, [r3, #8]
+movs r1, #4
+str r1, [r3, #0x14]
+ldr r1, =0x001F0300
+str r1, [r3]
+ldr r1, =0x03000218
+ldr r0, =0x180000F4
+str r1, [r0]
+movs r1, #0
+str r1, [r3, #4]
+movs r1, #1
+str r1, [r3, #8]
+ldr r0, =0x10000100
+ldr r1, =0xE000ED08
+str r0, [r1]
+ldmia r0, {r0, r1}
+msr msp, r0
+bx r1
+.pool
+.balign 256, 0
+.text
+`;
+// The same for a RP2350, which only looks for a note that this is a program.
+con Note = `__attribute__((section(".o5_image"), used)) static const uint32_t o5_image[] = {0xFFFFDED3, 0x10210142, 0x000001FF, 0, 0xAB123579};
+`;
+fun quoted(s: str): str => s.lines().map(fun(l) => "\"{l.replace("\"", "\\\"")}\\n\"\n").join("");
+pub fun extra(c: Chip): str => (c.has("boot2") ? "__asm__({quoted(Boot2)});\n" : "") + (c.has("image") ? Note : "");
+
+// CRC-32 with the highest bit first, as the RP2040 checks it.
+fun crc(b: []u8): int {
+    let x = 0xFFFFFFFF;
+    lop |v| b {
+        x ^= v << 24;
+        lop 0..8 { x = (x & 0x80000000 != 0 ? x << 1 ^ 0x04C11DB7 : x << 1) & 0xFFFFFFFF; }
+    }
+    ret x;
+}
+
+// ---- Files for the tools ----
+
+// What of an ELF file goes into the chip: where, and the bytes there. Also how much
+// memory it takes.
+// `elf` is the file itself, when something in it had to be put right.
+pub stu Image { at: int, b: []u8, flash: int, ram: int, elf: ?[]u8 }
+fun le(b: []u8, at: int, n: int): int {
+    let v = 0;
+    lop |i| 0..n { v |= b[at + i] << i * 8; }
+    ret v;
+}
+pub fun read(path: str, c: Chip): ?Image {
+    let b = (Io.read(path) ?? ret nul).bytes();
+    if b.len < 52 || b[4] != 1 { ret nul; }
+    let im = Image { at: -1 };
+    let end = 0;
+    let parts: [](int, int, int);
+    lop |i| 0..le(b, 44, 2) {
+        let p = le(b, 28, 4) + i * le(b, 42, 2);
+        if le(b, p, 4) != 1 { skp; }
+        let (from, to, n, all) = (le(b, p + 4, 4), le(b, p + 12, 4), le(b, p + 16, 4), le(b, p + 20, 4));
+        let at = le(b, p + 8, 4);
+        if at >= c.ram && at < c.ram + c.ram_size && c.flash_size > 0 { im.ram = im.ram.max(at + all - c.ram); }
+        if n == 0 { skp; }
+        parts.push((to, from, n));
+        if im.at < 0 || to < im.at { im.at = to; }
+        end = end.max(to + n);
+    }
+    if im.at < 0 { ret nul; }
+    im.b.resize(end - im.at, 0xFF);
+    lop |(to, from, n)| parts { lop |i| 0..n { im.b[to - im.at + i] = b[from + i]; } }
+    if c.has("boot2") && im.b.len > 256 {
+        let sum = crc(im.b[..252]);
+        lop |i| 0..4 { im.b[252 + i] = sum >> i * 8 & 0xFF; }
+        // Some tools take the ELF file.
+        lop |(to, from, n)| parts { if to == im.at && n >= 256 { lop |i| 252..256 { b[from + i] = im.b[i]; } im.elf = b; } }
+    }
+    im.flash = im.b.len;
+    ret im;
+}
+// Intel's format, which every tool takes.
+pub fun hex_file(im: Image): str {
+    let to: []str;
+    let high = -1;
+    let line = fun(kind: int, at: int, b: []u8): str {
+        let sum = b.len + (at >> 8 & 0xFF) + (at & 0xFF) + kind;
+        let s = ":{b.len:02x}{at & 0xFFFF:04x}{kind:02x}";
+        lop |x| b { s += "{x:02x}"; sum += x; }
+        ret "{s}{-sum & 0xFF:02x}".upper();
+    };
+    let i = 0;
+    lop i < im.b.len {
+        let at = im.at + i;
+        if at >> 16 != high { high = at >> 16; to.push(line(4, 0, [high >> 8 & 0xFF, high & 0xFF])); }
+        let n = (im.b.len - i).min(16);
+        to.push(line(0, at, im.b[i..i + n]));
+        i += n;
+    }
+    to.push(line(1, 0, []));
+    ret to.join("\n") + "\n";
+}
+// The one of boards that look like a disk: 256 bytes in each block of 512.
+pub fun uf2_file(im: Image, family: int): []u8 {
+    let to: []u8;
+    let word = fun(v: int) { lop |i| 0..4 { to.push(v >> i * 8 & 0xFF); } };
+    let n = (im.b.len + 255) ~/ 256;
+    lop |i| 0..n {
+        lop |v| [0x0A324655, 0x9E5D5157, 0x2000, im.at + i * 256, 256, i, n, family] { word(v); }
+        lop |k| 0..476 { let at = i * 256 + k; to.push(k < 256 && at < im.b.len ? im.b[at] : 0); }
+        word(0x0AB16F30);
+    }
+    ret to;
+}
+pub fun family(c: Chip): ?int => hex(c.of("uf2"));

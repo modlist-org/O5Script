@@ -6,6 +6,7 @@
 [Scripts in a C program](#scripts-in-a-c-program) ·
 [What a script may do](#what-a-script-may-do) ·
 [C code in a program](#c-code-in-a-program) ·
+[C libraries and assembly](#c-libraries-and-assembly) ·
 [A library in O5Script](#a-library-in-o5script)
 
 ## A script for a host
@@ -179,6 +180,49 @@ is `static` there needs a lock.
 
 Programs with C files go through the C compiler, also with `o5s run`. An O5Script
 file that needs C code brings it along, so whoever imports it notices nothing.
+
+## C libraries and assembly
+
+A function of a C library can be declared with its library in front of `fun`:
+
+```text
+ext "c" fun strlen(s: str): int;     // libc, linked anyway
+ext "m" fun cos(x: num): num;        // libm, linked as -lm
+ext "GL" fun glClear(mask: int);     // libGL, linked as -lGL
+```
+
+The library name is what goes behind `-l` for the C compiler; a name with `.so`
+or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `int` is a 64-bit C integer,
+`num` is a `double`, `bool` is a 64-bit 0 or 1, and `str` is passed as a
+NUL-terminated `char *` (the bytes behind the text). A `str` that comes back
+from C is copied into a new O5Script text, and a null pointer becomes `""`.
+Other types are refused. Calls are made by the C compiler, so a program with
+one always takes the `--native` way.
+
+`asm fun name(params): type => "text";` defines a function written in
+assembly. It follows the same C calling convention as a C library function
+and can be called from O5Script like any other function:
+
+```text
+asm fun sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+
+let s = "hello\n";
+let n = sys_write(1, s, s.len);
+```
+
+The text is Intel syntax (`.intel_syntax noprefix`) and is assembled by the C
+compiler. On System V x86-64 (Linux, macOS) the first integer arguments are in
+`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`, the first floating-point arguments in
+`xmm0`-`xmm7`, and the result is in `rax` or `xmm0`; Windows x64 uses its own
+integer registers. A `str` arrives as a pointer to its bytes, so the length is
+not next to it; pass `s.len` as another argument when the assembly needs the
+length. `o5s build --bare` (Linux x86-64) links no C library at all and is the
+usual way to make a small program with system calls written as `asm fun`.
+
+On a [chip](chips.md) the text is what its assembler takes, in the unified syntax for
+ARM. There an `int` takes two registers and a `u32` one: `asm fun f(a: int, b: u32)`
+gets `a` in `r0` and `r1`, and `b` in `r2`. Addresses have 32 bits, but each word of an
+object still has 64, so a C file declares references in a struct as `O5_WORD void *name;`.
 
 ## A library in O5Script
 

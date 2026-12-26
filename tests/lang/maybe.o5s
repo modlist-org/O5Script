@@ -1,0 +1,143 @@
+// `?T` of plain values, in all the places where one can be: compiled C keeps them in
+// two words where they are, while `o5s run` has an object for each.
+con Tsk = @("std.tsk");
+
+enm Color { Red, Green }
+stu At { x: int, y: num }
+stu Big { a: num, b: num, c: num, d: num, e: num, f: num, g: num, h: num }
+stu Box { n: ?int, at: ?At, c: ?Color, name: ?str }
+enm Msg { Set(n: ?int, why: str), Off(b: ?bool) }
+itf Finds { find(n: int): ?int }
+stu Even { by: int }
+fun Even.find(n: int): ?int => n % 2 == 0 ? n * slf.by : nul;
+
+fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fun early(n: int) { if n < 0 { ret nul; } if n == 0 { ret 7; } ret n * 2; }
+fun at(n: int): ?At => n > 0 ? At { n, n * 0.5 } : nul;
+fun big(n: int): ?Big => n > 0 ? Big { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, n * 1.0 } : nul;
+fun same[T](x: ?T): ?T => x;
+fun both(a: int, b: int): ?int => try half(a) + try half(b);
+sta last: ?int;
+sta seen: ?num = 2.5;
+
+tst "results" {
+    asr half(4) == 2 && half(3) == nul && (half(3) ?? -1) == -1 && half(half(8)!) == 2;
+    asr early(-1) == nul && early(0) == 7 && early(3) == 6;
+    asr both(4, 6) == 5 && both(4, 5) == nul;
+    asr at(2)!.y == 1.0 && at(0) == nul && at(0)?.x == nul && at(3)?.x == 3;
+    asr big(3)!.h == 3.0 && big(0) == nul;
+    asr same(half(6)) == 3 && same(at(1))!.x == 1 && same[bool](fls) == fls && same[bool](nul) == nul;
+    let t = 0;
+    lop |i| 10 { if |h| half(i) { t += h; } el { t += 100; } }
+    asr t == 510;
+    asr "{half(4)} {half(5)} {at(1)} {same(Color.Green)}" == "2 nul At \{ x: 1, y: 0.5 } Green";
+}
+tst "places" {
+    let b = Box { n: 3 };
+    asr b.n == 3 && b.at == nul && b.c == nul;
+    b.at = At { 1, 2.0 };
+    b.c = Color.Green;
+    b.n = nul;
+    asr b.at!.y == 2.0 && b.c == Color.Green && b.n == nul && b.name == nul;
+    let list: []?int = [1, nul, 3];
+    list.push(half(8));
+    list.push(half(9));
+    list[0] = nul;
+    asr list.len == 5 && "{list}" == "[nul, nul, 3, 4, nul]" && list.map(fun(x) => x ?? 0).sum() == 7;
+    let few = [2]?num{ 1.5, nul };
+    few[1] = few[0]! * 2;
+    asr few[0] == 1.5 && few[1] == 3.0;
+    let m: {str: ?int} = { "a": 1, "b": nul };
+    m["c"] = half(4);
+    asr m["a"] == 1 && m["b"] == nul && m["c"] == 2 && m.has("b") && m.get("no") == nul;
+    let plain = { "a": 1 };
+    let nums = { 1: 0.5 };
+    let ats = { 1: At { 4, 1.0 } };
+    asr plain.get("a") == 1 && plain.get("b") == nul && nums.get(1) == 0.5 && nums.get(2) == nul && ats.get(1)!.x == 4 && ats.get(0) == nul;
+    asr jmp Msg.Set(half(2), "x") { .Set(|n|, why) => n, .Set => -1, .Off => -2 } == 1;
+    asr jmp Msg.Off(fls) { .Off(|b|) => b ? 1 : 2, _ => 3 } == 2;
+    let (p, q) = (half(2), half(3));
+    asr p == 1 && q == nul;
+    asr "3.5".num() == 3.5 && "x".num() == nul && "12".int() == 12 && "1x".int() == nul;
+}
+tst "what stays" {
+    asr last == nul && seen == 2.5;
+    last = half(10);
+    asr last == 5;
+    last = nul;
+    asr last == nul;
+    let n: ?int = 1;
+    n = (n ?? 0) + 4;
+    asr n == 5 && [1, 2].map(fun(x) => x + (n ?? 0)).same([6, 7]);
+    let keep = half(20);
+    let get = fun() => keep;
+    asr get() == 10;
+    let f: fun(int): ?int = half;
+    asr f(6) == 3 && f(5) == nul;
+    let who: Finds = Even { 3 };
+    asr who.find(2) == 6 && who.find(1) == nul;
+    let r = mem { let l = [1, 2, 3]; l.find(2) };
+    asr r == 1;
+    let s: ?int;
+    mem { s = [4, 5].len; }
+    asr s == 2;
+}
+tst "tasks" {
+    let c = Tsk.chan[?int](4);
+    c.send(3);
+    c.close();
+    asr c.next() == 3 && c.next() == nul;
+    let ats = Tsk.chan[At](4);
+    ats.send(At { 1, 2.0 });
+    ats.close();
+    asr ats.next()!.y == 2.0 && ats.next() == nul;
+    let t = asy half(12);
+    asr wat t == 6;
+}
+// `!T` has a reference in it: it has to get out of a `mem` with what it refers to.
+fun word(n: int): !str => n > 0 ? "x".times(n) : bad("no {n}");
+fun inner(n: int): !str {
+    mem {
+        let s = "a".times(n);
+        if n > 3 { ret bad("too {s}"); }
+        ret s + "!";
+    }
+}
+fun through(n: int): ![]int {
+    let s = try inner(n);
+    let to = [s.len];
+    mem { to.push((try word(n - 1)).len); }
+    ret to;
+}
+fun pair(n: int): !At { if n < 0 { ret bad("below"); } ret At { n, 1.5 }; }
+fun check(n: int): !() { if n > 1 { ret bad("above {n}"); } }
+fun either(n: int): !?int { if n < 0 { ret bad("neg"); } ret half(n); }
+fun sure(n: int): !bool => n == 0 ? bad("{n}?") : n == 1;
+fun one[T](x: !T, y: T): T => x ?? y;
+tst "results and mem" {
+    asr inner(2)! == "aa!" && inner(5).why() == "too aaaaa";
+    asr through(3)!.same([4, 2]) && through(1).why() == "no 0" && through(4).why() == "too aaaa";
+    let a = mem { word(3) };
+    let b = mem { word(0) };
+    asr a! == "xxx" && b.why() == "no 0" && !b.ok();
+    let keep = word(1);
+    lop |i| 5 {
+        mem {
+            let more = word(i);
+            if i == 3 { keep = more; skp; }
+            if i == 0 { keep = more; }
+        }
+        "y".times(100 + i);
+    }
+    asr keep! == "xxx";
+    asr pair(2)!.y == 1.5 && pair(-1).why() == "below" && pair(4)?.x == 4;
+    asr check(1).ok() && check(2).why() == "above 2";
+    asr either(4)! == 2 && either(3)! == nul && either(-1).why() == "neg";
+    asr one(word(2), "z") == "xx" && one(word(0), "z") == "z" && one(pair(1), At { 7, 7.0 }).x == 1;
+    let say = jmp inner(9) { .Ok(s) => s, .Bad(why) => why.upper() };
+    asr say == "TOO AAAAAAAAA";
+    // With a list of them these are objects again.
+    let list = [sure(1), sure(0)];
+    list.push(sure(2));
+    asr list[0]! && list[1].why() == "0?" && !list[2]! && sure(1)! && sure(0).why() == "0?";
+}

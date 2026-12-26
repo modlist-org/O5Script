@@ -117,8 +117,11 @@ pub stu Image {
 }
 
 fun global(o: Opd): bool => jmp o { .D => tru, .M(b, d) => b == Ctx, _ => fls };
-fun is_num(t: Type): bool => t == Hir.Num;
-fun is_byte(t: Type): bool => t == Hir.U8 || t == Hir.Bool;
+// Kept in an xmm register. An `f32` is the lower half of a word there, whatever
+// the upper half is.
+fun is_num(t: Type): bool => Hir.real(t);
+// The prefix of an instruction for such a number.
+fun prefix(t: Type): int => t == Hir.F32 ? 0xF3 : 0xF2;
 fun elem(t: Type): Type => jmp t.k {
     .List(e) => e,
     .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
@@ -126,8 +129,15 @@ fun elem(t: Type): Type => jmp t.k {
     .Opt(e) => e,
     _ => Hir.Int,
 };
-// 0: eight bytes, 1: a reference, 2: one byte.
-fun class(t: Type): int => is_byte(t) ? 2 : Hir.is_ref(t) ? 1 : 0;
+// The kind of an element, see `j_sizes` in jit.c.
+fun class(t: Type): int => jmp t.k {
+    .Bool => 2,
+    .Small(bits, neg) => (neg ? 5 : 2) + (bits == 8 ? 0 : bits == 16 ? 1 : 2),
+    .F32 => 8,
+    _ => Hir.is_ref(t) ? 1 : 0,
+};
+// The same number for a type in a message.
+fun kind_of(t: Type): int => t == Hir.U64 ? 9 : class(t);
 fun map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
 // `x / d` is the upper half of `x * mul`, shifted by `by` (Hacker's Delight,
 // chapter 10). All in unsigned arithmetic.
@@ -171,14 +181,16 @@ fun cheap(h: HE): bool => jmp h.k {
         .Star | .Slash => is_num(h.ty),
         _ => fls,
     },
-    .Call(f, args) => !f.ext_ || math_of(f) >= 0 && f.n != "o5_fabs",
+    .Call(f, args) => !f.ext_ || math_of(f) >= 0 && math_of(f) != 101,
     _ => fls,
 };
 fun in_pool(r: int): bool => Pool >> r & 1 == 1;
 
-// Math that is one instruction: rounding modes for roundsd, or sqrtsd.
+// Math that is one instruction: rounding modes for roundsd, or sqrtsd; those with
+// an `f` at the end are for `f32`.
 pub fun math_op(n: str): int => jmp n {
-    "o5_floor" => 9, "o5_ceil" => 10, "o5_trunc" => 11, "o5_sqrt" => 100, "o5_fabs" => 101, _ => -1,
+    "o5_floor" | "o5_floorf" => 9, "o5_ceil" | "o5_ceilf" => 10, "o5_trunc" | "o5_truncf" => 11,
+    "o5_sqrt" | "o5_sqrtf" => 100, "o5_fabs" | "o5_fabsf" => 101, _ => -1,
 };
 // A host may use any name.
 fun math_of(f: Fn): int => f.host ? -1 : math_op(f.n);
@@ -191,7 +203,8 @@ fun calls(h: HE): bool {
             .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Trap | .Op => tru,
             // Leaving a `mem` block calls the runtime.
             .Out | .Skp | .Ret => tru,
-            .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && l.ty == Hir.Num,
+            .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && is_num(l.ty),
+            .ToInt(e) => h.ty == Hir.U64 && is_num(e.ty),
             _ => fls,
         };
         if !any { lop |k| Hir.kids(h) { if calls(k) { any = tru; out; } } }
@@ -477,8 +490,8 @@ stu Jit {
         lop |i| 8 { slf.im.data.push(v >> i * 8); }
         ret at;
     }
-    num_at(v: num): int {
-        let bits = o5_num_bits(v);
+    num_at(v: num): int => slf.bits_at(o5_num_bits(v));
+    bits_at(bits: int): int {
         ret slf.nums.get(bits) ?? { let at = slf.word(bits); slf.nums[bits] = at; at };
     }
     // The offset of a text object.
@@ -618,7 +631,7 @@ stu Jit {
     call(h: HE, f: Fn, hs: []HE, goal: int): Opd {
         if f.ext_ {
             let m = math_of(f);
-            if m >= 0 { let o = slf.ex(hs[0]); slf.goal = goal; ret slf.math(m, o); }
+            if m >= 0 { let o = slf.ex(hs[0]); slf.goal = goal; ret slf.math(m, o, h.ty); }
             if f.n == Hir.Hit {
                 let n = jmp hs[0].k { .Int(v) => v, _ => 0 };
                 // mov byte [at], 1
@@ -681,10 +694,11 @@ stu Jit {
     }
     // The frame ends with space for the arguments of every call.
     room(n: int) { if n > slf.done { slf.done = n; } }
-    math(m: int, o: Opd): Opd {
+    math(m: int, o: Opd, t: Type): Opd {
+        let half = t == Hir.F32;
         if m == 101 {
             let x = slf.wxreg(o);
-            slf.mov(Rax, Opd.I(0x7FFFFFFFFFFFFFFF));
+            slf.mov(Rax, Opd.I(half ? 0x7FFFFFFF : 0x7FFFFFFFFFFFFFFF));
             slf.movx(1, Opd.R(Rax));
             slf.op(0x66, 0, 1, 0x54, x, Opd.X(1), 0);
             ret Opd.X(x);
@@ -694,8 +708,8 @@ stu Jit {
         let s = slf.xreg(o);
         slf.free(Opd.X(s));
         let x = slf.spotx();
-        if m == 100 { slf.op(0xF2, 0, 1, 0x51, x, Opd.X(s), 0); }
-        el { slf.op(0x66, 0, 2, 0x0B, x, Opd.X(s), 1); slf.b(m); }
+        if m == 100 { slf.op(prefix(t), 0, 1, 0x51, x, Opd.X(s), 0); }
+        el { slf.op(0x66, 0, 2, half ? 0x0A : 0x0B, x, Opd.X(s), 1); slf.b(m); }
         ret Opd.X(x);
     }
 
@@ -711,7 +725,7 @@ stu Jit {
         let file = Hir.file_of(h.pos);
         // For the call that this is about to be used in.
         slf.now = h.pos;
-        ret file >= slf.p.srcs.len ? 0 : file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF);
+        ret file >= slf.p.srcs.len ? 0 : Hir.short(slf.p, file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF));
     }
     push(o: Opd) {
         jmp o {
@@ -824,15 +838,31 @@ stu Jit {
 
     // The bits of a value in memory; loads are left to whoever uses it.
     at_mem(t: Type, m: Opd): Opd {
-        if !is_byte(t) { ret m; }
+        if Hir.width(t) == 8 { ret m; }
         slf.free(m);
+        if t == Hir.F32 {
+            let x = slf.takex();
+            slf.op(0xF3, 0, 1, 0x10, x, m, 0);
+            ret Opd.X(x);
+        }
         let r = slf.take();
-        slf.op(0, 0, 1, 0xB6, r, m, 0);
+        slf.widen(r, m, t);
         ret Opd.R(r);
+    }
+    // The whole word for the lowest bits of `o`, a register or memory.
+    widen(r: int, o: Opd, t: Type) {
+        jmp t.k {
+            .Small(bits, neg) => {
+                // movzx and movsx, and those for 32 bits.
+                if bits == 32 { slf.op(0, int(neg), 0, neg ? 0x63 : 0x8B, r, o, 0); ret; }
+                slf.op(0, int(neg), 1, (neg ? 0xBE : 0xB6) + (bits == 16 ? 1 : 0), r, o, 0);
+            }
+            _ => slf.op(0, 0, 1, 0xB6, r, o, 0),
+        }
     }
     // The element `i` of a list or text whose elements start at `d`.
     cell(base: int, i: Opd, t: Type, d: int): Opd {
-        let size = is_byte(t) ? 1 : 8;
+        let size = Hir.width(t);
         jmp i {
             .I(v) => { if v < 1 << 24 { ret Opd.M(base, v * size + d); } }
             _ => {}
@@ -870,7 +900,7 @@ stu Jit {
         slf.goal = -1;
         jmp h.k {
             .Int(v) => { ret Opd.I(v); }
-            .Num(v) => { ret Opd.D(slf.num_at(v)); }
+            .Num(v) => { ret Opd.D(t == Hir.F32 ? slf.bits_at(Hir.f32_bits(v)) : slf.num_at(v)); }
             .Bool(v) => { ret Opd.I(v ? 1 : 0); }
             .Nul => { ret Opd.I(0); }
             .Str(v) => { let r = slf.take(); slf.mov(r, Opd.LD(slf.lit(v))); ret Opd.R(r); }
@@ -899,7 +929,7 @@ stu Jit {
             .Neg(e) => {
                 if is_num(t) {
                     let x = slf.wxreg(slf.ex(e));
-                    slf.mov(Rax, Opd.I(1 << 63));
+                    slf.mov(Rax, Opd.I(t == Hir.F32 ? 1 << 31 : 1 << 63));
                     slf.movx(1, Opd.R(Rax));
                     slf.op(0x66, 0, 1, 0x57, x, Opd.X(1), 0);
                     ret Opd.X(x);
@@ -912,6 +942,35 @@ stu Jit {
             .BitNot(e) => { let r = slf.wreg(slf.ex(e)); slf.op(0, 1, 0, 0xF7, 2, Opd.R(r), 0); ret Opd.R(r); }
             .ToNum(e) => {
                 let o = slf.ex(e);
+                if e.ty == Hir.F32 {
+                    slf.goal = goal;
+                    let x = slf.dstx(o, Opd.I(0));
+                    slf.op(0xF3, 0, 1, 0x5A, x, Opd.X(x), 0);
+                    ret Opd.X(x);
+                }
+                if e.ty == Hir.U64 {
+                    let r = slf.wreg(o);
+                    slf.goal = goal;
+                    let x = slf.spotx();
+                    let big = slf.label();
+                    let end = slf.label();
+                    slf.op(0, 0, 1, 0x57, x, Opd.X(x), 0);
+                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    slf.jcc(Cc.S, big);
+                    slf.op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
+                    slf.jump(end);
+                    // Half of it, with a last bit that keeps the rounding right.
+                    slf.here(big);
+                    slf.mov(Rax, Opd.R(r));
+                    slf.shift(5, r, 1);
+                    slf.alu(Alu.And, Rax, Opd.I(1));
+                    slf.alu(Alu.Or, r, Opd.R(Rax));
+                    slf.op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
+                    slf.op(0xF2, 0, 1, 0x58, x, Opd.X(x), 0);
+                    slf.here(end);
+                    slf.give(r);
+                    ret Opd.X(x);
+                }
                 jmp o { .I(v) => { ret Opd.D(slf.num_at(num(v))); } _ => {} }
                 slf.free(o);
                 slf.goal = goal;
@@ -920,9 +979,39 @@ stu Jit {
                 slf.op(0xF2, 1, 1, 0x2A, x, o, 0);
                 ret Opd.X(x);
             }
+            .ToF32(e) => {
+                let o = slf.ex(e);
+                slf.goal = goal;
+                let x = slf.dstx(o, Opd.I(0));
+                slf.op(0xF2, 0, 1, 0x5A, x, Opd.X(x), 0);
+                ret Opd.X(x);
+            }
+            .Fit(e, lo, hi, ty) => {
+                let o = slf.ex(e);
+                jmp o { .I(v) => { if v >= lo && v <= hi { ret o; } } _ => {} }
+                slf.goal = goal;
+                let r = slf.dst(o, Opd.I(0));
+                let cc = Cc.Ne;
+                if hi == Hir.hi(Hir.Int) {
+                    // Only the sign can be wrong.
+                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    cc = Cc.S;
+                } lf lo == 0 && fits32(hi) {
+                    slf.alu(Alu.Cmp, r, Opd.I(hi));
+                    cc = Cc.A;
+                } el {
+                    // The same as what its lowest bits stand for.
+                    slf.widen(Rax, Opd.R(r), lo == 0 ? Hir.U32 : ty);
+                    slf.alu(Alu.Cmp, Rax, Opd.R(r));
+                    if lo == 0 && Hir.small(ty) && ty != Hir.U32 { panic("jit: fit"); }
+                }
+                slf.jcc(cc, slf.trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty == Hir.U64 ? 16 : 0))));
+                ret Opd.R(r);
+            }
             .ToInt(e) => {
                 let o = slf.ex(e);
-                if e.ty != Hir.Num { ret o; }
+                if !is_num(e.ty) { ret o; }
+                if t == Hir.U64 { ret slf.rtv("j_n2u", [Opd.I(slf.pos(h)), o], t); }
                 let x = slf.xreg(o);
                 slf.goal = goal;
                 let r = slf.spot();
@@ -943,7 +1032,7 @@ stu Jit {
                 let e = class(elem(o.ty));
                 jmp o.ty.k {
                     .Str => { ret slf.rtv("o5_str_slice", [at, a[0], a[1], a[2]], t); }
-                    .Array(n, x) => { ret slf.rtv("j_array_slice", [at, a[0], Opd.I(n << 2 | e), a[1], a[2]], t); }
+                    .Array(n, x) => { ret slf.rtv("j_array_slice", [at, a[0], Opd.I(n << 4 | e), a[1], a[2]], t); }
                     _ => { ret slf.rtv("j_slice", [at, a[0], Opd.I(e), a[1], a[2]], t); }
                 }
             }
@@ -1006,7 +1095,7 @@ stu Jit {
                 let d = slf.ireg(all);
                 slf.slots.remove(slf.slots.len - 1);
                 slf.mov(Rcx, left);
-                slf.put_cell(Opd.MX(d, Rcx, is_byte(et) ? 1 : 8, is_byte(et) ? -1 : -8), x, et);
+                slf.put_cell(Opd.MX(d, Rcx, Hir.width(et), -Hir.width(et)), x, et);
                 if Hir.is_ref(et) { slf.note(Opd.MX(d, Rcx, 8, -8)); }
                 slf.free(x);
                 slf.give(d);
@@ -1046,14 +1135,14 @@ stu Jit {
                 ret Hir.is_ref(t) ? Opd.R(r) : Opd.M(r, 0);
             }
             .Call(f, list) => { ret slf.call(h, f, list, goal); }
-            .CallRef(f, list) => {
+            .CallRef(f, list, at) => {
                 let all = [f];
                 all.append(list);
                 let a = slf.args(all);
                 let me = slf.ireg(a[0]);
                 a[0] = Opd.R(me);
                 let to = slf.take();
-                slf.mov(to, Opd.M(me, 0));
+                slf.mov(to, Opd.M(me, 8 * at));
                 ret slf.jit_call(h, a, -1, slf.spill(Opd.R(to)));
             }
             .Op(op, list) => { ret slf.rt_op(h, op, list); }
@@ -1124,11 +1213,20 @@ stu Jit {
         ret a;
     }
     put_cell(to: Opd, o: Opd, t: Type) {
-        if is_byte(t) { slf.mov(Rax, o); slf.op(0, 0, 0, 0x88, Rax, to, 0); } el { slf.put(to, o); }
+        if Hir.width(t) == 8 { slf.put(to, o); ret; }
+        jmp o { .X(x) => slf.put_low(to, o, t), _ => { slf.mov(Rax, o); slf.put_low(to, Opd.R(Rax), Hir.width(t) == 4 ? Hir.U32 : t); } }
+    }
+    // The lowest bits of a register.
+    put_low(to: Opd, o: Opd, t: Type) {
+        jmp o {
+            .X(x) => slf.op(0xF3, 0, 1, 0x11, x, to, 0),
+            .R(r) => { let n = Hir.width(t); slf.op(n == 2 ? 0x66 : 0, 0, 0, n == 1 ? 0x88 : 0x89, r, to, 0); }
+            _ => panic("jit: put_low"),
+        }
     }
     // Elements of a new list: nothing older points to it yet.
     fill_in(d: int, a: []Opd, t: Type) {
-        lop |o, i| a { slf.put_cell(Opd.M(d, i * (is_byte(t) ? 1 : 8)), o, t); slf.free(o); }
+        lop |o, i| a { slf.put_cell(Opd.M(d, i * Hir.width(t)), o, t); slf.free(o); }
     }
     // Where branches leave their value.
     target(t: Type, call: bool): Opd => call || slf.low() ? Opd.S(slf.slot()) : is_num(t) ? Opd.X(slf.takex()) : Opd.R(slf.take());
@@ -1160,17 +1258,61 @@ stu Jit {
 
     bin(h: HE, op: Tok, a: Opd, b: Opd): Opd {
         if is_num(h.ty) {
-            if op == Tok.Percent { ret slf.rtv("j_fmod", [a, b], h.ty); }
+            if op == Tok.Percent { ret slf.rtv(h.ty == Hir.F32 ? "j_fmodf" : "j_fmod", [a, b], h.ty); }
             let x = slf.dstx(a, b);
             let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
-            slf.op(0xF2, 0, 1, code, x, b, 0);
+            slf.op(prefix(h.ty), 0, 1, code, x, b, 0);
             slf.free(b);
             ret Opd.X(x);
         }
         ret slf.int_op(h, op, a, b);
     }
+    // What says that a sum or a difference went too far.
+    over(t: Type): Cc => t == Hir.U64 ? Cc.B : Cc.O;
     int_op(h: HE, op: Tok, a: Opd, b: Opd): Opd {
         let none = Opd.I(0);
+        // Whole numbers of all types are the same here, but for these of a `u64`.
+        if h.ty == Hir.U64 {
+            let known = jmp b { .I(v) => v, _ => 0 };
+            let bits = 0;
+            if known > 0 && known & known - 1 == 0 { lop 1 << bits != known { bits += 1; } }
+            let rem = op == Tok.Percent;
+            jmp op {
+                .Star => {
+                    slf.mov(Rax, a);
+                    slf.mov(Rdx, b);
+                    slf.free(a);
+                    slf.free(b);
+                    slf.op(0, 1, 0, 0xF7, 4, Opd.R(Rdx), 0);
+                    slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none));
+                    let r = slf.spot();
+                    slf.mov(r, Opd.R(Rax));
+                    ret Opd.R(r);
+                }
+                .IDiv | .Percent => {
+                    if known == 1 << bits {
+                        let r = slf.dst(a, none);
+                        if !rem { if bits > 0 { slf.shift(5, r, bits); } } el { slf.alu(Alu.And, r, Opd.I(known - 1)); }
+                        ret Opd.R(r);
+                    }
+                    slf.mov(Rax, a);
+                    slf.mov(Rcx, b);
+                    slf.free(a);
+                    slf.free(b);
+                    if known == 0 {
+                        slf.op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
+                        slf.jcc(Cc.E, slf.trap("o5_div0", h, none, none));
+                    }
+                    slf.mov(Rdx, none);
+                    slf.op(0, 1, 0, 0xF7, 6, Opd.R(Rcx), 0);
+                    let r = slf.spot();
+                    slf.mov(r, Opd.R(rem ? Rdx : Rax));
+                    ret Opd.R(r);
+                }
+                _ => {}
+            }
+        }
+        let zeros = h.ty == Hir.U64 || op == Tok.Shl;
         jmp op {
             .Star | .StarW => {
                 let r = slf.dst(a, b);
@@ -1214,11 +1356,11 @@ stu Jit {
                 ret Opd.R(r);
             }
             .Shl | .Shr => {
-                let kind = op == Tok.Shl ? 4 : 7;
+                let kind = op == Tok.Shl ? 4 : zeros ? 5 : 7;
                 jmp b {
                     .I(v) => {
                         let r = slf.dst(a, none);
-                        if v < 0 || v > 63 { if op == Tok.Shl { slf.mov(r, none); } el { slf.shift(7, r, 63); } }
+                        if v < 0 || v > 63 { if zeros { slf.mov(r, none); } el { slf.shift(7, r, 63); } }
                         el { slf.shift(kind, r, v); }
                         ret Opd.R(r);
                     }
@@ -1230,7 +1372,7 @@ stu Jit {
                 let ok = slf.label();
                 slf.alu(Alu.Cmp, Rcx, Opd.I(63));
                 slf.jcc(Cc.Be, ok);
-                if op == Tok.Shl { slf.mov(r, none); } el { slf.mov(Rcx, Opd.I(63)); }
+                if zeros { slf.mov(r, none); } el { slf.mov(Rcx, Opd.I(63)); }
                 slf.here(ok);
                 slf.op(0, 1, 0, 0xD3, kind, Opd.R(r), 0);
                 ret Opd.R(r);
@@ -1240,7 +1382,7 @@ stu Jit {
         let r = slf.dst(a, b);
         slf.alu(alu_of(op), r, b);
         slf.free(b);
-        if op == Tok.Plus || op == Tok.Minus { slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
+        if op == Tok.Plus || op == Tok.Minus { slf.jcc(slf.over(h.ty), slf.trap("o5_ovf", h, none, none)); }
         ret Opd.R(r);
     }
 
@@ -1328,7 +1470,7 @@ stu Jit {
             // Comparing the other way round makes NaN come out as false.
             let swap = op == Tok.Lt || op == Tok.Le;
             let x = slf.xreg(a[swap ? 1 : 0]);
-            slf.op(0x66, 0, 1, 0x2E, x, a[swap ? 0 : 1], 0);
+            slf.op(l.ty == Hir.F32 ? 0 : 0x66, 0, 1, 0x2E, x, a[swap ? 0 : 1], 0);
             slf.free(a[swap ? 0 : 1]);
             slf.free(Opd.X(x));
             if op == Tok.EqEq || op == Tok.BangEq {
@@ -1358,6 +1500,7 @@ stu Jit {
         slf.give(x);
         slf.free(a[1]);
         let cc = int_cc(op);
+        if l.ty == Hir.U64 { cc = jmp op { .Lt => Cc.B, .Le => Cc.Be, .Gt => Cc.A, .Ge => Cc.Ae, _ => cc }; }
         slf.jcc(sense ? cc : cc.flip(), to);
     }
 
@@ -1378,12 +1521,13 @@ stu Jit {
             jmp t.k {
                 .Str => slf.rt("j_fs", [a[i]]),
                 .Num => { if spec.prec >= 0 { slf.rt("j_fixed", [a[i], Opd.I(spec.prec)]); } el { slf.rt("j_fn", [a[i]]); } }
+                .F32 => { if spec.prec >= 0 { slf.rt("j_fixed_f", [a[i], Opd.I(spec.prec)]); } el { slf.rt("j_ff", [a[i]]); } }
                 .Bool => slf.rt("j_fb", [a[i]]),
                 .Enm => slf.rt("j_fe", [Opd.LD(slf.table(t)), a[i]]),
                 _ => {
-                    if spec.prec >= 0 { slf.rt("j_fixed_int", [a[i], Opd.I(spec.prec)]); }
-                    lf spec.hex { slf.rt("j_hex", [a[i]]); }
-                    el { slf.rt("j_fi", [a[i]]); }
+                    if spec.prec >= 0 { slf.rt(t == Hir.U64 ? "j_fixed_u" : "j_fixed_int", [a[i], Opd.I(spec.prec)]); }
+                    lf spec.bits > 0 { slf.rt("j_hex", [a[i], Opd.I(spec.bits)]); }
+                    el { slf.rt(t == Hir.U64 ? "j_fu" : "j_fi", [a[i]]); }
                 }
             }
             if spec.width > 0 { slf.rt("j_pad", [Opd.I(spec.width), Opd.I(int(spec.left)), Opd.I(int(spec.zero))]); }
@@ -1429,17 +1573,15 @@ stu Jit {
     push_op(a: []Opd, e: Type) {
         let l = slf.ireg(a[0]);
         // An address or a memory operand would need rax, which is taken.
-        let v = is_num(e) ? Opd.X(slf.xreg(a[1])) : jmp a[1] { .I(v) => fits32(v) && !is_byte(e) ? a[1] : Opd.R(slf.ireg(a[1])), _ => Opd.R(slf.ireg(a[1])) };
+        let v = is_num(e) ? Opd.X(slf.xreg(a[1])) : jmp a[1] { .I(v) => fits32(v) && Hir.width(e) == 8 ? a[1] : Opd.R(slf.ireg(a[1])), _ => Opd.R(slf.ireg(a[1])) };
         let slow = slf.label();
         let end = slf.label();
         slf.mov(Rcx, Opd.M(l, 8));
         slf.alu(Alu.Cmp, Rcx, Opd.M(l, 16));
         slf.jcc(Cc.Ge, slow);
         slf.mov(Rdx, Opd.M(l, 0));
-        if is_byte(e) {
-            let r = jmp v { .R(r) => r, _ => 0 };
-            slf.op(0, 0, 0, 0x88, r, Opd.MX(Rdx, Rcx, 1, 0), 0);
-        } el {
+        if Hir.width(e) < 8 { slf.put_low(Opd.MX(Rdx, Rcx, Hir.width(e), 0), v, e); }
+        el {
             slf.put(Opd.MX(Rdx, Rcx, 8, 0), v);
             if Hir.is_ref(e) { slf.note(Opd.MX(Rdx, Rcx, 8, 0)); }
         }
@@ -1473,7 +1615,7 @@ stu Jit {
                         if op == Tok.Percent { ret fls; }
                         let o = slf.ex(r);
                         let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
-                        slf.op(0xF2, 0, 1, code, x, o, 0);
+                        slf.op(prefix(v.ty), 0, 1, code, x, o, 0);
                         slf.free(o);
                         ret tru;
                     }
@@ -1482,7 +1624,7 @@ stu Jit {
                         let o = slf.ex(r);
                         slf.alu(alu_of(op), x, o);
                         slf.free(o);
-                        if op == Tok.Plus || op == Tok.Minus { slf.jcc(Cc.O, slf.trap("o5_ovf", e, Opd.I(0), Opd.I(0))); }
+                        if op == Tok.Plus || op == Tok.Minus { slf.jcc(slf.over(e.ty), slf.trap("o5_ovf", e, Opd.I(0), Opd.I(0))); }
                         ret tru;
                     }
                     _ => { ret fls; }
@@ -1744,7 +1886,8 @@ stu Jit {
     // The node itself makes a call, not only something below it.
     calls_itself(h: HE): bool => jmp h.k {
         .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Op => tru,
-        .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && l.ty == Hir.Num,
+        .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && is_num(l.ty),
+        .ToInt(e) => h.ty == Hir.U64 && is_num(e.ty),
         _ => fls,
     };
     // The most used variables get registers; two may share one when they are

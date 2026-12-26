@@ -6,6 +6,7 @@ tests with `o5s test examples/life.o5s`.
 
 | | | Start it with |
 | :--- | :--- | :--- |
+| [blink](blink.o5s) | Morse code with the light of a small board, or here | `o5s build blink.o5s --chip pico` |
 | [calc](calc.o5s) | A calculator with variables: tokens, a parser, a tree | `o5s calc.o5s "2 ^ 10 / 3"` |
 | [chat](chat.o5s) | A chat with a server and clients, one task for each guest | `o5s chat.o5s serve`, then `o5s chat.o5s Ada` |
 | [chip8](chip8.o5s) | A small computer from 1977 that runs old games | `o5s chip8.o5s` |

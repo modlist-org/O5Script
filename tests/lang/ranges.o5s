@@ -1,0 +1,113 @@
+// What range.o5s works out must never leave out a check that is needed, or cut a
+// number down that is larger. Most of these stand at an edge.
+con Most = 9223372036854775807;
+con Least = -Most - 1;
+
+fun up_to(n: int): int { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
+fun down_to(n: int): int { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
+fun half(a: int, b: int): int => a + (b - a) ~/ 2;
+fun fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
+fun last(n: int): int { let x = n; lop x >= 10 { x = x ~/ 10; } ret x; }
+fun signs(a: int, b: int): str => "{a ~/ b} {a % b} {a & b} {a | b} {a ^ b} {~a}";
+fun cut(v: int): (u8, i8, u16, i16, u32, i32) => (u8.wrap(v), i8.wrap(v), u16.wrap(v), i16.wrap(v), u32.wrap(v), i32.wrap(v));
+
+tst "loops at the ends" {
+    asr up_to(5) == 5 && down_to(5) == 5;
+    let seen: []int;
+    lop |i| Most - 2..Most { seen.push(i); }
+    lop |i| Most - 2..=Most - 1 { seen.push(i); }
+    asr seen.same([Most - 2, Most - 1, Most - 2, Most - 1]);
+    let n = 0;
+    lop |i| 0..1 << 40 by 1 << 38 { n += i >> 38; }
+    asr n == 6;
+}
+tst "both signs" {
+    asr signs(-7, 2) == "-3 -1 0 -5 -5 6";
+    asr signs(7, -2) == "-3 1 6 -1 -7 -8";
+    asr signs(Least, 2) == "-4611686018427387904 0 0 -9223372036854775806 -9223372036854775806 9223372036854775807";
+    asr half(-10, 4) == -3 && half(Most - 2, Most) == Most - 1;
+    asr last(Most) == 9 && last(-5) == -5;
+    asr fact(20) == 2432902008176640000;
+}
+tst "wrapping" {
+    asr cut(-1) == (255, -1, 65535, -1, 4294967295, -1);
+    asr cut(1 << 31) == (0, 0, 0, 0, 2147483648, i32.min);
+    asr cut(0x1234_5678_9ABC_DEF0) == (0xF0, -16, 0xDEF0, -8464, 0x9ABCDEF0, -1698898192);
+    let h: u32 = 2166136261;
+    lop |c| "ranges".bytes() { h = (h ^ c) *% 16777619; }
+    asr h == 2305286515;
+    let a: i32 = i32.min;
+    asr a +% a == 0 && a -% 1 == i32.max && int(a) - 1 == -2147483649;
+}
+
+// A `u64` from 1 << 63 on.
+fun large(a: u64, b: u64): str => "{a < b} {a ~/ b} {a % b} {a >> 1} {a > 5} {num(a) > 1e18}";
+tst "u64" {
+    let top = u64.max;
+    asr large(top, 3) == "fls 6148914691236517205 0 9223372036854775807 tru tru";
+    asr large(top - 1, top) == "tru 0 18446744073709551614 9223372036854775807 tru tru";
+    asr large(5, 7) == "tru 0 5 2 fls fls";
+    let x: u64 = 1 << 62;
+    asr x + x == 1u64 << 63 && x * 3 > x + x && (x + x) >> 62 == 2;
+    asr u64.fit(-1) == nul && int.fit(top) == nul && int.fit(top >> 1)! == Most;
+    let k = top;
+    let n = 0;
+    lop k > 0 { k >>= 7; n += 1; }
+    asr n == 10;
+}
+
+// Fields and globals that other functions change.
+stu Box { n: int, small: int, more: ?Box }
+fun Box.grow(by: int) { slf.n += by; slf.small = slf.small % 10; }
+sta total = 0;
+sta calls = 0;
+fun note(v: int) { total += v; calls += 1; }
+enm Shape { Dot, Line(from: int, to: int), Far(at: int) }
+fun Shape.size(): int => jmp slf { .Dot => 0, .Line(a, b) => b - a, .Far(x) => x };
+tst "what several places write" {
+    let b = Box { 1, 25, nul };
+    let same = b;
+    lop 60 { same.grow(b.n); }
+    asr b.n == 1 << 60 && b.small == 5;
+    b.more = Box { Least, -1, nul };
+    asr b.more!.n + Most == -1 && b.more!.small == -1;
+    note(Most);
+    note(-1);
+    note(Least + 2);
+    asr total == 0 && calls == 3;
+    asr [Shape.Dot, Shape.Line(-5, 1 << 33), Shape.Far(-1)].map(fun(s) => s.size()).same([0, (1 << 33) + 5, -1]);
+}
+
+// A function that is a value gets anything.
+fun twice(f: fun(int): int, v: int): int => f(f(v));
+fun plus(v: int): int => v + 1;
+tst "through a value" {
+    asr plus(1) == 2;
+    asr twice(plus, Most - 2) == Most && twice(fun(x) => x * 3, 1 << 40) == 9 << 40;
+    let by = 1 << 35;
+    asr [1, 2].map(fun(x) => x * by).same([1 << 35, 1 << 36]);
+}
+
+fun pick(k: int, v: int): int {
+    let r = jmp k { 0 => v, 1 | 2 => -v, 3..=9 => v * 2, _ => k };
+    ret k < 0 ? r + 1 : r;
+}
+fun until(list: []int, x: int): int {
+    let i = 0;
+    let at = -1;
+    lop {
+        if i == list.len { out; }
+        if list[i] < 0 { i += 1; skp; }
+        if list[i] == x { at = i; out; }
+        i += 1;
+    }
+    ret at;
+}
+tst "ways that meet" {
+    asr pick(0, 1 << 40) == 1 << 40 && pick(2, 7) == -7 && pick(9, 7) == 14 && pick(-3, 0) == -2 && pick(1 << 50, 0) == 1 << 50;
+    asr until([5, -1, 7], 7) == 2 && until([5, -1], 9) == -1 && until([], 0) == -1;
+    let a = [1, 2, 3];
+    let i = 0;
+    if i < 3 && a[i] == 1 { i = 2; }
+    asr a[i] == 3 && (i > 5 || a[i - 1] == 2);
+}

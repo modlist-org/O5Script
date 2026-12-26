@@ -279,7 +279,8 @@ struct Thing {
     u64 *globals;
     const i64 *set;
     char *msg;
-    i64 pos, trace_n;
+    uint32_t pos;
+    i64 trace_n;
     u64 *trace;
     i64 when, timer;
     u64 timer_ticket;
@@ -1035,6 +1036,7 @@ static Region *tsk_region(Worker *w) {
     c->lim = tsk_first_end(r);
     c->types = root->types;
     c->files = root->files;
+    c->lines = root->lines;
     c->argc = root->argc;
     c->argv = root->argv;
     c->root = root;
@@ -1624,7 +1626,7 @@ static Thing *tsk_next_thing(Thing *me, int kind, unsigned *gen) {
     tsk_unlock(&me->mine);
     return t;
 }
-static void tsk_fail_with(Thing *me, char *msg, i64 pos, u64 *trace, i64 n) {
+static void tsk_fail_with(Thing *me, char *msg, uint32_t pos, u64 *trace, i64 n) {
     free(me->msg);
     free(me->trace);
     me->msg = msg;
@@ -1836,10 +1838,11 @@ UNUSED static void tsk_give(O5 *c, void *x) { c->result = x; }
 static void tsk_fail_like(O5 *c, Thing *t) {
     // What has no place, as a task that was stopped, gets that of the wait for it.
     int bare = c->at && c->files && !strncmp(t->msg, "runtime error: ", 15);
-    const char *file = bare ? c->files[c->at >> 32] : "";
+    int line, at = o5_file(c->lines, c->at, &line);
+    const char *file = bare ? c->files[at] : "";
     u64 n = strlen(t->msg) + strlen(file) + 32;
     if (n > c->msg_cap) { c->msg_cap = n + 4096; c->msg = o5_space(c->msg, c->msg_cap); }
-    if (bare) snprintf(c->msg, c->msg_cap, "%s:%d:%d: %s", file, (int)(c->at >> 10 & 0x3FFFFF), (int)(c->at & 1023), t->msg);
+    if (bare) snprintf(c->msg, c->msg_cap, "%s:%d:%d: %s", file, line, (int)(c->at & 1023), t->msg);
     else strcpy(c->msg, t->msg);
     c->pos = t->pos;
     if (tsk_host.before) { tsk_host.before(c, t->trace, t->trace_n); t->trace = 0; }

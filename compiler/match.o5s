@@ -1,0 +1,155 @@
+// Whether the arms of a `jmp` cover everything, when their patterns have others inside:
+// finds a value that a pattern takes and none of those before it. That is tried for
+// each way to make a value of the type, one part after the other.
+con Hir = @("hir.o5s");
+con Type = Hir.Type;
+
+// A pattern, as far as it says which values it takes.
+pub enm Pt {
+    // Everything: `_`, or this name.
+    All(name: str),
+    // Integers, `bool` and plain enums as numbers, with both ends.
+    Span(lo: int, hi: int),
+    // Of texts and fractions it is only known when two are written the same.
+    One(what: str),
+    Nul, Some(p: Pt),
+    Variant(v: int, ps: []Pt),
+    Parts(ps: []Pt),
+    // `[a, .., z]`: `tail` of them come after the dots, -1 without any.
+    List(ps: []Pt, tail: int),
+}
+// One way to make a value: what a pattern has to be for it, and the types of the parts.
+// A list has as many as it says there, or more for the longest one.
+stu Way { p: Pt, tys: []Type }
+
+fun span(p: Pt): ?Hir.Span => jmp p { .Span(lo, hi) => Hir.Span { lo, hi }, _ => nul };
+// Numbers in pieces, each of which a pattern takes as a whole or not at all.
+fun pieces(col: []Pt, lo: int, hi: int): []Way {
+    let from = [lo];
+    lop |p| col { if |s| span(p) { from.push(s.lo); if s.hi < hi { from.push(s.hi + 1); } } }
+    from.sort();
+    from = from.uniq();
+    let to: []Way;
+    lop |x, i| from { to.push(Way { Pt.Span(x, i + 1 < from.len ? from[i + 1] - 1 : hi), [] }); }
+    ret to;
+}
+fun lists(col: []Pt, e: Type): []Way {
+    let most = 0;
+    lop |p| col { most = most.max(jmp p { .List(ps) => ps.len, _ => 0 }); }
+    ret [0..most + 2].map(fun(n) => Way { Pt.List([], n), [0..n].map(fun(_) => e) });
+}
+fun words(col: []Pt): []Way {
+    let to: []Way;
+    lop |p| col {
+        let s = jmp p { .One(s) => s, _ => skp };
+        if !to.any(fun(w) => jmp w.p { .One(x) => x == s, _ => fls }) { to.push(Way { p, [] }); }
+    }
+    to.push(Way { Pt.One(""), [] });
+    ret to;
+}
+fun variants(d: Hir.EnmT): []Way {
+    let to: []Way;
+    lop |v, i| d.vars { to.push(d.sum ? Way { Pt.Variant(i, []), v.fields.map(fun(f) => f.ty) } : Way { Pt.Span(v.val, v.val), [] }); }
+    ret to;
+}
+fun ways(col: []Pt, ty: Type): []Way => jmp ty.k {
+    .Opt(x) => [Way { Pt.Nul, [] }, Way { Pt.Some(Pt.All("")), [x] }],
+    .Enm(d) => variants(d),
+    .Stu(s) => [Way { Pt.Parts([]), s.fields.map(fun(f) => f.ty) }],
+    .Bool => [Way { Pt.Span(0, 0), [] }, Way { Pt.Span(1, 1), [] }],
+    .Int | .Small => pieces(col, Hir.lo(ty), Hir.hi(ty)),
+    // Those have the top bit turned around, for the order.
+    .U64 => pieces(col, 1 << 63, ~(1 << 63)),
+    .List(e) => lists(col, e),
+    _ => words(col),
+};
+// What is left to look at in `p` for a value made this way; nul when it takes none.
+fun take(p: Pt, w: Way): ?[]Pt => jmp p {
+    .All => w.tys.map(fun(_) => Pt.All("")),
+    .Span(lo, hi) => jmp w.p { .Span(a, b) => a >= lo && b <= hi ? [] : nul, _ => nul },
+    .One(s) => jmp w.p { .One(x) => s == x ? [] : nul, _ => nul },
+    .Nul => jmp w.p { .Nul => [], _ => nul },
+    .Some(x) => jmp w.p { .Some => [x], _ => nul },
+    .Variant(v, ps) => jmp w.p { .Variant(x) => v == x ? ps[0..] : nul, _ => nul },
+    .Parts(ps) => ps[0..],
+    .List(ps, tail) => {
+        let more = w.tys.len - ps.len;
+        if more < 0 || more > 0 && tail < 0 { nul } el {
+            let to = ps[..ps.len - tail.max(0)];
+            lop more { to.push(Pt.All("")); }
+            to.append(ps[ps.len - tail.max(0)..]);
+            to
+        }
+    }
+};
+fun show(w: Way, parts: []str, ty: Type, last: bool): str => jmp w.p {
+    .All => "_",
+    .Span(lo, hi) => jmp ty.k {
+        .Enm(d) => ".{d.vars.keep(fun(v) => v.val == lo)[0].n}",
+        .Bool => lo == 0 ? "fls" : "tru",
+        .U64 => lo == hi && lo < 0 ? "{lo ^ 1 << 63}" : "_",
+        _ => lo == Hir.lo(ty) && hi > lo ? (hi == Hir.hi(ty) ? "_" : "{hi}") : "{lo}",
+    },
+    .One(s) => s == "" ? "_" : s,
+    .Nul => "nul",
+    .Some => parts[0] == "_" ? "|x|" : parts[0],
+    .Variant(v) => ".{jmp ty.k { .Enm(d) => d.vars[v].n, _ => "" }}{parts.len == 0 ? "" : "({parts.join(", ")})"}",
+    .Parts => "({parts.join(", ")})",
+    .List => "[{parts.join(", ")}{!last ? "" : parts.len == 0 ? ".." : ", .."}]",
+};
+
+// A value for which `q` fits and no row does, written as patterns; nul if there is
+// none. All have one pattern for each of `tys`.
+pub fun gap(rows: [][]Pt, q: []Pt, tys: []Type): ?[]str {
+    if tys.len == 0 { ret rows.len == 0 ? [] : nul; }
+    let col = rows.map(fun(r) => r[0]);
+    col.push(q[0]);
+    // Where nobody looks at anything there is only one way. A type can have itself
+    // inside, so this is also what ends the search.
+    if col.all(fun(p) => jmp p { .All => tru, _ => fls }) {
+        let to = ["_"];
+        to.append(gap(rows.map(fun(r) => r[1..]), q[1..], tys[1..]) ?? ret nul);
+        ret to;
+    }
+    let all = ways(col, tys[0]);
+    lop |w, i| all {
+        let next = take(q[0], w) ?? skp;
+        next.append(q[1..]);
+        let left: [][]Pt;
+        lop |r| rows {
+            let x = take(r[0], w) ?? skp;
+            x.append(r[1..]);
+            left.push(x);
+        }
+        let types = w.tys[0..];
+        types.append(tys[1..]);
+        let found = gap(left, next, types) ?? skp;
+        let n = w.tys.len;
+        let to = [show(w, found[..n], tys[0], i == all.len - 1)];
+        to.append(found[n..]);
+        ret to;
+    }
+    ret nul;
+}
+// The same pattern with `nul` in place of the name `k`.
+pub fun with_nul(p: Pt, k: str): Pt {
+    let all = fun(ps: []Pt): []Pt { let to: []Pt; lop |x| ps { to.push(with_nul(x, k)); } ret to; };
+    ret jmp p {
+        .All(name) => name == k ? Pt.Nul : p,
+        .Some(x) => Pt.Some(with_nul(x, k)),
+        .Variant(v, ps) => Pt.Variant(v, all(ps)),
+        .Parts(ps) => Pt.Parts(all(ps)),
+        .List(ps, tail) => Pt.List(all(ps), tail),
+        _ => p,
+    };
+}
+// All rows for several patterns side by side, each of which may be one of many.
+pub fun cross(all: [][]Pt): [][]Pt {
+    let rows: [][]Pt = [[]];
+    lop |some| all {
+        let next: [][]Pt;
+        lop |r| rows { lop |p| some { let x = r[0..]; x.push(p); next.push(x); } }
+        rows = next;
+    }
+    ret rows;
+}
