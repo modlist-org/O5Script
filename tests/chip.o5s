@@ -156,6 +156,94 @@ fun must(ok: bool, what: str, got: str) {
 fun sh(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
 fun can(cmd: str): bool => Os.sh("{cmd} --version 2>&1").ok();
 
+// ---- A part of a firmware ----
+// The firmware here is a program for this machine, and for QEMU one with the C library
+// of `arm-none-eabi-gcc`.
+Io.write("{dir}/app.o5s", `con Io = @("std.io");
+con Mcu = @("std.mcu");
+sta seen: []str;
+sta total = 0;
+pub fun tick(n: int, fine: bool): int {
+    total += fine ? n : -n;
+    let junk = "tick {n} {total}".split(" ").map(fun(s) => s + "!");
+    if n % 1000 == 0 { seen.push(junk.join("-")); }
+    ret total;
+}
+pub fun name(who: str, x: f32): str => "hello {who} {x * 1.5:.2} {seen.len}";
+pub fun last(): str => seen.last();
+pub fun at(i: u8): u16 { ret seen[i].len; }
+pub fun list(l: []int) { total += l.len; }
+pub fun rest(int: int) { let from = Mcu.us(); Mcu.wait(int); asr Mcu.us() - from >= int * 1000; }
+pub fun safe() { Mcu.alone(fun() { total += 1; }); }
+Io.out("ready {@chip}");
+`)!;
+Io.write("{dir}/main.c", `#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "app.h"
+#ifdef __arm__
+extern void _start(void);
+static void reset(void) { *(volatile unsigned *)0xE000ED88 |= 0xF << 20; __asm__ volatile("dsb; isb"); _start(); }
+__attribute__((section(".vectors"), used)) static void *const vectors[] = {(void *)0x20040000, (void *)reset};
+#endif
+static uint64_t now;
+void o5_embed_write(int fd, const void *text, size_t n) { (void)fd; fwrite(text, 1, n, stdout); }
+void o5_embed_exit(int code) { printf("end %d\n", code); exit(0); }
+uint64_t o5_embed_us(void) { return now; }
+void o5_embed_wait(uint64_t us) { now += us; printf("waits %u\n", (unsigned)us); }
+uint32_t o5_embed_quiet(void) { puts("quiet"); return 7; }
+void o5_embed_unquiet(uint32_t was) { printf("as before %u\n", (unsigned)was); }
+int main(int argc, char **argv) {
+    int64_t t = 0;
+    (void)argv;
+    if (argc > 1) app_tick(1, 1);
+    app_start();
+    app_start();
+    for (int i = 1; i <= 20000; i++) t = app_tick(i, i % 3 != 0);
+    // Its own functions, not those of the program.
+    printf("%d %.3f\n", (int)t, sin(1.0));
+    printf("%s\n", app_name("you", 1.5f));
+    printf("%s %u\n", app_last(), app_at(2));
+    app_rest(5);
+    app_safe();
+    app_at(200);
+    return 0;
+}
+`)!;
+con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-66683334! 20\nwaits 5000\nquiet\nas before 7\n@/app.o5s:13:34: runtime error: index 200 is out of range for length 20\nend 1\nexit 0\n";
+{
+    let made = sh("{o5s} build {dir}/app.o5s --chip esp32,heap=4K --lib");
+    must(made.has("app.c") && made.has("a heap of 4 KB"), "a part of a firmware", made);
+    let head = Io.read("{dir}/app.h") ?? "";
+    let wants = ["void app_start(void);", "int64_t app_tick(int64_t n, int fine);", "const char *app_name(const char *who, float x);", "uint16_t app_at(uint8_t i);", "// `list` takes or gives", "void app_rest(int64_t p1);", "void o5_embed_wait(", "uint32_t o5_embed_quiet("];
+    must(wants.all(fun(w) => head.has(w)), "its header", head);
+    let cc = Os.env("CC") ?? "cc";
+    // Firmwares are often built so that a warning is a mistake.
+    let strict = "-O2 -Wall -Wextra -Werror -o {dir}/app {dir}/main.c {dir}/app.c -lm";
+    if can(cc) {
+        let got = sh("{cc} {strict} && {dir}/app").replace(dir, "@");
+        must(got == Told, "called from C", got);
+        must(sh("{dir}/app 1").has("`app_start` has to be called first"), "it has to be started", sh("{dir}/app 1"));
+    }
+    let arm = "arm-none-eabi-gcc";
+    if can(arm) && can("qemu-system-arm") && sh("{arm} --print-file-name=rdimon.specs").has("/") {
+        lop |(cpu, qemu)| [("-mcpu=cortex-m3", "mps2-an385"), ("-mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard", "mps2-an386")] {
+            let got = sh("{arm} {cpu} -mthumb --specs=rdimon.specs -Wl,-n -Wl,--no-warn-rwx-segments -Wl,--section-start=.vectors=0 -Wl,--section-start=.init=0x400 -Wl,-Tdata=0x20000000 {strict} && timeout 60 qemu-system-arm -M {qemu} -kernel {dir}/app -nographic -monitor none -serial none -semihosting-config enable=on,target=native < /dev/null").replace(dir, "@");
+            must(got == Told, "called from C in {qemu}", got);
+        }
+    }
+    Io.write("{dir}/keys.o5s", "con Mcu = @(\"std.mcu\"); Mcu.on(3, fun() \{ \});")!;
+    lop |(cmd, want)| [
+        ("keys.o5s --chip esp32 --lib", "the interrupts belong to the firmware"),
+        ("app.o5s --chip pico,heap=4K", "`heap=` goes with `--lib`"),
+        ("app.o5s --chip esp32,heap=100 --lib", "with 104 bytes nothing can be done"),
+        ("app.o5s --chip esp32 --lib -o {dir}/app.a", "ends in `.c`"),
+        ("app.o5s --chip esp32 --lib -o {dir}/2.c", "a C function cannot begin with `2`"),
+        ("app.o5s --chip esp32", "no chip `esp32` is known here"),
+    ] { let got = sh("{o5s} build {dir}/{cmd}"); must(got.has(want), cmd.replace(dir, "@"), got); }
+}
+
 let ccs = ["arm-none-eabi-gcc", "zig cc"].keep(can);
 if ccs.len == 0 { Io.out("skipped: this takes `arm-none-eabi-gcc` or `zig`"); Fs.remove_all(dir) ?? {}; Io.exit(0); }
 
@@ -230,7 +318,6 @@ lop |(cmd, want)| [
     ("--chip pico,stack=300K", "with a stack of 307200 bytes nothing is left of 270336 bytes of RAM"),
     ("--chip cpu=m4f", "this needs at least `cpu=`, `flash=` and `ram=`"),
     ("--chip pico,colour=red", "a chip has no `colour`"),
-    ("--chip pico --lib", "a chip has no libraries"),
 ] {
     let got = sh("{o5s} build {dir}/blink.o5s {cmd}");
     must(got.has(want), cmd, got);

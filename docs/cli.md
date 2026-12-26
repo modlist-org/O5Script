@@ -84,7 +84,7 @@ belongs to the program is refused.
 | :--- | :--- |
 | `-o`, `--output <path>` | Where to put it |
 | `--emit c` | Stops at the C code |
-| `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script) |
+| `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
 | `--bare` | Linux x86-64 only: a static program with no C library, system calls only |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |

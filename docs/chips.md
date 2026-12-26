@@ -53,6 +53,7 @@ o5s build blink.o5s --chip pico,stack=4K,out=semihosting
 | `out` | Where text goes: `rtt`, `semihosting` or `none`, see [Text](#text) |
 | `fail` | What comes after a failure: `halt` or `restart` |
 | `handler` | How much memory an interrupt handler may use, 256 bytes unless you say otherwise |
+| `heap` | Only with `--lib`, see [In a firmware that is there already](#in-a-firmware-that-is-there-already) |
 
 In a directory with a program, `o5s.ini` says it once and for all. `o5s build` then
 builds for the chip, and `o5s build --chip none` for this machine:
@@ -204,6 +205,69 @@ that a list does not have, a `nul`. The message goes out, what `Mcu.on_fail` got
 and then the chip stands still, or starts again with `fail=restart`. A wrong address,
 or a peripheral that has not been switched on, ends the same way.
 
+## In a firmware that is there already
+
+ESP-IDF, Arduino, Zephyr and the kits of the makers start the chip themselves, and
+have drivers and a C library. For those, `--lib` turns a program into C code that they
+build along with their own, with any compiler and for any chip of 32 bits:
+
+```text
+// rules.o5s
+sta seen = 0;
+pub fun decide(heat: f32, door: bool): int {
+    seen += 1;
+    ret door ? 0 : heat < 18.5 ? 100 : heat < 21 ? 40 : 0;
+}
+pub fun report(name: str): str => "{name}: {seen} times";
+```
+
+```sh
+o5s build rules.o5s --chip esp32,heap=32K --lib
+```
+
+This makes `rules.c` and `rules.h`. Every `pub fun` is a C function there, with the name
+of the file in front. The name of the chip can be any; it is what `@chip` says.
+
+```c
+#include "rules.h"
+
+void o5_embed_write(int fd, const void *text, size_t n) { fwrite(text, 1, n, stdout); }
+void o5_embed_exit(int code) { esp_restart(); }
+
+void app_main(void) {
+    rules_start(); // Runs what stands outside of all functions. Once, before the others.
+    for (;;) {
+        set_heater(rules_decide(read_heat(), door_is_open()));
+        puts(rules_report("kitchen"));
+        vTaskDelay(100);
+    }
+}
+```
+
+The firmware provides what the program needs from it. The header names those that this
+program does need:
+
+| | |
+| :--- | :--- |
+| `o5_embed_write(fd, text, n)` | Takes text: 1 for that of the program, 2 for why it failed, piece by piece |
+| `o5_embed_exit(code)` | The program has ended, with 1 after a failure. It must not return: start the chip again, or end the task |
+| `o5_embed_us()` | The time in millionths of a second, for `Mcu.ms` and `Mcu.us` |
+| `o5_embed_wait(us)` | Rests for so long, for `Mcu.wait` and `Mcu.sleep` |
+| `o5_embed_quiet()` `o5_embed_unquiet(was)` | Turns interrupts off and gives how it was, and puts that back, for `Mcu.alone` |
+
+- Numbers, `bool` and `str` go in and out. A function with anything else is left out,
+  and the header says so.
+- `heap` is all the memory that the program ever takes for objects, 16 KB unless you say
+  otherwise. It is a part of the firmware's variables, so nothing is asked for while it
+  runs.
+- What a call has made is gone when the next one begins, unless a `sta` or a `con` holds
+  it. So the program can run for years, and a text that it returns is good until the next
+  call.
+- One call at a time: not from two tasks at once, and not from an interrupt handler.
+- The stack is that of the caller, and nothing says when it is full. Give the task a few
+  KB, and do not go deep.
+- `Mcu.on` is not there, as the interrupts belong to the firmware. Registers are.
+
 ## What there is
 
 The whole language but for tasks, and the modules that only compute: `std.mat`
@@ -224,9 +288,10 @@ asm fun reverse(x: u32): u32 => "rev r0, r0\nbx lr";
 
 `bin/o5s run tests/chip.o5s bin/o5s` builds programs for five chips and runs them in
 QEMU: a Cortex-M0, M3, M4 with `f32`, M7 with `num` and a RISC-V. What they print has to
-be the same as on a computer, failures too. What QEMU does not have is not tested:
-the start of a RP2040 and RP2350, the clock of the nRF52, and most chips in the
-list, whose numbers come from their data sheets.
+be the same as on a computer, failures too. A program inside of a firmware is called from
+C on a computer, and on a Cortex-M3 and M4 there. What QEMU does not have is not tested:
+the start of a RP2040 and RP2350, the clock of the nRF52, most chips in the list, whose
+numbers come from their data sheets, and the processors of the ESP32.
 
 A program starts at the speed that the chip has by itself, which can be slow: a
 RP2040 has some 6 MHz until the program starts its crystal. The time in `Mcu.ms` is as

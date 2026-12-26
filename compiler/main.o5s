@@ -6,6 +6,7 @@ con Tim = @("std.tim");
 con Txt = @("std.txt");
 con Mat = @("std.mat");
 con Pth = @("std.pth");
+con Chr = @("std.chr");
 con Lex = @("lex.o5s");
 con Check = @("check.o5s");
 con Cgen = @("cgen.o5s");
@@ -79,12 +80,12 @@ con Commands = [
     Cmd { "build", "[file]", "Make an executable, in `bin/` without a file", [
         Flag { "-o, --output <path>", "where to put it" },
         Flag { "    --emit c", "stop at the C code" },
-        Flag { "    --lib", "a shared library; a C file named with `ext` is its interface" },
+        Flag { "    --lib", "a shared library; with `--chip` C code for a firmware that is there already" },
         Flag { "    --bare", "Linux x86-64 only: no C library, system calls only" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
         Flag { "    --debug", "no optimization, with symbols for a debugger" },
-    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build blink.o5s --chip pico"], "Ship it", "b" },
+    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build blink.o5s --chip pico", "o5s build rules.o5s --chip esp32,heap=32K --lib"], "Ship it", "b" },
     Cmd { "chips", "", "Show the chips that `o5s build --chip` knows", [], ["o5s chips"], "Ship it" },
     Cmd { "add", "<url>[@version]", "Bring in a package from a git repository", [], ["o5s add https://github.com/ada/vec", "o5s add https://github.com/ada/vec@1.2.0", "o5s add ../vec"], "Packages" },
     Cmd { "remove", "<name>", "Take a package out", [], ["o5s remove vec"], "Packages" },
@@ -371,6 +372,20 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     if c.flash_size > 0 { Ui.note("flash {used(im.flash, c.flash_size)}"); }
     Ui.note("RAM   {used(im.ram, c.ram_size)}, with a stack of {size(c.stack)}; the rest is for objects");
 }
+// A program as a part of a firmware that is there already: a C file for whatever builds
+// that, and its header.
+fun firmware(p: Hir.Program, c: Chip.Chip, file: str, to: str, t: num) {
+    if Pth.ext(to) != ".c" { die("`{to}` could be anything", "with `--chip` and `--lib` a name for `-o` ends in `.c`"); }
+    let firm = Pth.stem(to).bytes().map(fun(b) => Chr.is_word(b) && b < 128 ? b.char() : "_").join("");
+    if firm == "" || Chr.is_digit(firm[0]) { die("a C function cannot begin with `{Pth.stem(to)}`", "`-o` with another name says what they are called"); }
+    let head = "{to[..to.len - 2]}.h";
+    let code = Cgen.emit(p, Lib.text(Lib.Rt), tru, tru, Chip.firm(c, firm), firm);
+    Ui.done("Checked", file, "", Io.clock() - t);
+    save(to, code);
+    save(target(head), Cgen.header(p, firm, Pth.name(file)));
+    Ui.done("Wrote", "{Ui.bold(to)} and {Ui.bold(head)}", "", Io.clock() - t);
+    Ui.note("a heap of {c.heap % 1024 == 0 ? "{c.heap ~/ 1024} KB" : "{c.heap} bytes"}; `heap=` after the name of the chip changes that");
+}
 // Libraries that C ABI functions were declared from: `ext "m" fun cos(...)`.
 fun c_libs(p: Hir.Program): str {
     let list = p.fns.map(fun(f) => f.cabi).keep(fun(n) => n != "" && n != "c").uniq();
@@ -521,7 +536,7 @@ fun build(o: Opts) {
     let chip: ?Chip.Chip;
     let spec = o.chip != "" ? o.chip : o.bare || o.lib ? "" : Pkg.chip(file);
     if spec != "" && spec != "none" {
-        let (found, bad) = Chip.find(spec);
+        let (found, bad) = Chip.find(spec, o.lib);
         if bad != "" && o.chip == "" { die("`[chip]` in `o5s.ini`: {bad}", "`o5s chips` lists them; `--chip none` builds for this machine"); }
         if bad != "" { die(bad, bad.starts("no chip") ? "`o5s chips` lists them; others are like `--chip cpu=m4f,flash=256K@0x08000000,ram=64K@0x20000000`" : ""); }
         chip = found;
@@ -532,7 +547,7 @@ fun build(o: Opts) {
     if whole && o.output == "" { Fs.make_dir("{dir}bin") ?? |why| die("cannot make the directory {why}", ""); }
     if o.lib && p.tasks { die("a library cannot have tasks or channels", "they belong to a program; its tasks may call a library"); }
     if chip != nul {
-        if o.lib { die("a chip has no libraries", ""); }
+        if o.lib && p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { die("the interrupts belong to the firmware", "`Mcu.on` is for a program that has a chip to itself"); }
         if p.tasks { die("a chip has no tasks", "`std.mcu` has interrupts, and `asy`, `wat` and `std.tsk` need a system"); }
         lop |f| p.fns {
             let own = f.cabi == "" || f.cabi == "c" && p.cs.len > 0 || f.cabi.ends(".a") || f.cabi.ends(".o");
@@ -549,6 +564,7 @@ fun build(o: Opts) {
         }
         if p.tests.len > 0 { die("`--bare` has no tests", ""); }
     }
+    if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t); ret; }
     let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!)) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
     if o.emit == "c" {

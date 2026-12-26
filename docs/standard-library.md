@@ -337,8 +337,10 @@ The machine, this process and others. It has `args`, `env`, `exit` and
 
 ```o5s
 con Os = @("std.os");
-let r = Os.sh("echo {Os.quote("it's $HOME")}");
-Io.put("{r.code} {r.out}"); // => 0 it's $HOME
+let r = Os.sh("echo hello");
+Io.put("{r.code} {r.out}"); // => 0 hello
+// What comes from elsewhere goes in as one word:
+//     Os.sh("git commit -m {Os.quote(message)}")
 ```
 
 ## std.tim

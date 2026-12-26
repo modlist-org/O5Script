@@ -175,10 +175,10 @@ typedef struct { o5s_program *p; const char *text, *name; i64 len; int ok; } HJo
 // adds up, and one that was too much for it does no harm to the next.
 static void h_compile(HJob *job) {
     O5 *c = C;
-    jmp_buf trap;
+    O5Jump trap;
     if (!c->base && !o5_heap_open(c, H_OWN_HEAP)) return;
     c->trap = &trap;
-    if (!setjmp(trap)) {
+    if (!o5_here(trap)) {
         o5_lib();
         o5x_compile((i64)job->p, o5_str(c, job->name, strlen(job->name)), o5_str(c, job->text, job->len));
     } else {
@@ -398,14 +398,14 @@ H_API o5s_status o5s_call(o5s_program *p, int fun, const o5s_value *args, int co
     if (p->broken) h_restart(p, data);
     volatile o5s_status status = O5S_FAILED;
     volatile u64 peak = 0;
-    jmp_buf trap;
+    O5Jump trap;
     p->busy = 1;
     c->trap = &trap;
     c->fuel = p->steps;
     j->trace_n = 0;
     // Everything from here on is gone after the run, unless a global has it.
     o5_mem_begin(c);
-    if (setjmp(trap)) h_failed(p);
+    if (o5_here(trap)) h_failed(p);
     else if (h_run(p, f, data, args, result)) {
         peak = c->top;
         // Most calls leave nothing in the globals.
@@ -433,7 +433,7 @@ H_API o5s_status o5s_call(o5s_program *p, int fun, const o5s_value *args, int co
         // that stays until the next time everything is moved together.
         peak = c->top;
         c->reg_n = c->log_n = c->mark = 0;
-        if (c->moving || setjmp(trap)) p->broken = 1;
+        if (c->moving || o5_here(trap)) p->broken = 1;
         else if (!p->broken && c->top - c->base > p->compact_at) peak = h_compact(p, data);
         c->moving = 0;
     }

@@ -7,10 +7,16 @@ UNUSED INL uw mcu_get32(O5 *c, uw at) { (void)c; return *(volatile uint32_t *)at
 UNUSED INL void mcu_put8(O5 *c, uw at, i64 v) { (void)c; *(volatile uint8_t *)at = (uint8_t)v; }
 UNUSED INL void mcu_put16(O5 *c, uw at, i64 v) { (void)c; *(volatile uint16_t *)at = (uint16_t)v; }
 UNUSED INL void mcu_put32(O5 *c, uw at, i64 v) { (void)c; *(volatile uint32_t *)at = (uint32_t)v; }
+#if !defined O5_FIRM || defined O5_HAS_mcu_doze
 UNUSED INL void mcu_doze(O5 *c) { (void)c; o5_doze(); }
+#endif
+#if !defined O5_FIRM || defined O5_HAS_mcu_quiet
 UNUSED INL uw mcu_quiet(O5 *c) { (void)c; return o5_quiet(); }
-UNUSED INL void mcu_unquiet(O5 *c, uw was) { (void)c; o5_unquiet(was); }
+UNUSED INL void mcu_unquiet(O5 *c, uw was) { (void)c; o5_unquiet((uint32_t)was); }
+#endif
+#if !defined O5_FIRM || defined O5_HAS_mcu_restart
 UNUSED __attribute__((noreturn)) static void mcu_restart(O5 *c) { (void)c; o5_restart(); }
+#endif
 
 #ifdef O5_TIME
 UNUSED static i64 mcu_us(O5 *c) { (void)c; return o5_micros(); }
@@ -19,14 +25,21 @@ UNUSED static void mcu_wait(O5 *c, i64 us) {
     if (c->busy) o5_trap(c, 0, "an interrupt handler cannot wait: the time stands still in it");
 #endif
     (void)c;
+#ifdef O5_FIRM
+    if (us > 0) o5_embed_wait(us);
+#else
     // The smallest waits are over before the next tick wakes anybody.
     for (u64 end = o5_micros() + us, now; (now = o5_micros()) < end;) if (end - now > 1000) { o5_wake_at(end); o5_doze(); }
+#endif
 }
 // The program has made the processor run at another speed.
 UNUSED static void mcu_clock(O5 *c, i64 hz) {
     (void)c;
+    (void)hz;
+#ifndef O5_FIRM
     o5_hz = (uint32_t)hz;
-#if !defined __riscv && !defined O5_NRF
+#endif
+#if !defined __riscv && !defined O5_NRF && !defined O5_FIRM
     if (O5_AT(0xE000E010) & 1) o5_time_start();
 #endif
 }

@@ -1252,7 +1252,9 @@ stu Gen {
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""): str {
+// `firm`: what the functions for a firmware begin with, or nothing.
+pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = ""): str {
+    if firm != "" { p.uses_mem = tru; }
     Flat.run(p);
     let rare = Hir.rare(p);
     if chip != "" { Reach.rounds(p); }
@@ -1316,7 +1318,8 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         g.w("\}\n");
     }
     g.w("\}\n");
-    if lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
+    if firm != "" { g.w("static void o5_lib(void) \{\no5_init();\nf{p.main.id}();\n\}\n{doors(p, firm)}"); }
+    lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
     lf g.tasks { g.w("int main(int argc, char **argv) \{\nO5 *c = &o5_all.c;\ntsk_host.globals = sizeof(O5Sta);\ntsk_host.first = c;\no5_start_in(c, argc, argv, o5_types, o5_files);\nc->lines = o5_lines;\no5_init(c);\n"); }
     el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv{bare ? "" : ", o5_types, o5_files"});\n{bare ? "" : "C->lines = o5_lines;\n"}o5_init();\n"); }
     if !lib && p.tests.len > 0 {
@@ -1336,7 +1339,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if bare { all.append("#define O5_BARE\n"); }
     if chip != "" { lop |n| has { all.append("#define O5_HAS_{n}\n"); } all.append(chip); }
     if bare { all.append(Lib.text(Lib.Bare)); }
-    if chip != "" { all.append(Lib.text(Lib.Chip)); }
+    if chip != "" { all.append(Lib.text(firm != "" ? Lib.Firm : Lib.Chip)); }
     all.append(rt);
     if chip != "" { all.append(Lib.text(Lib.Mcu)); }
     if g.tasks { all.append(Lib.text(Lib.Tsk)); }
@@ -1363,4 +1366,99 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     all.append(g.o);
     all.append(asms);
     ret str(all);
+}
+
+// ---- For a firmware ----
+
+// What a type is in C there; nul for one that C does not have.
+fun outside(t: Type): ?str => jmp t.k {
+    .Int => "int64_t",
+    .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t",
+    .U64 => "uint64_t",
+    .Num => "double",
+    .F32 => "float",
+    .Bool => "int",
+    .Str => "const char *",
+    .Void => "void",
+    _ => nul,
+};
+// How C sees `f`, or nul if it cannot call that.
+fun door(f: Fn, firm: str): ?str {
+    let ps: []str;
+    lop |v, i| f.ps { let t = outside(v.ty) ?? ret nul; ps.push("{t}{t.ends("*") ? "" : " "}{named(v.n, i)}"); }
+    let r = outside(f.ret_) ?? ret nul;
+    ret "{r}{r.ends("*") ? "" : " "}{firm}_{f.n}({ps.len == 0 ? "void" : ps.join(", ")})";
+}
+// A name that means nothing else in C.
+fun named(n: str, i: int): str => n.bytes().all(fun(c) => c < 128) && n != "" && n[0] != '_' && !Words.has(n) ? n : "p{i + 1}";
+con Words = ["auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void", "volatile", "while", "class", "new", "delete", "this", "private", "public", "protected", "template", "operator", "namespace", "try", "catch", "throw", "using", "virtual", "friend"];
+// The functions that a firmware calls. What one has made is gone when the next one
+// begins, unless a global has it: so a text that it gives stays until then.
+fun doors(p: Hir.Program, firm: str): str {
+    let to = "
+static int o5_open;
+static void o5_come_in(void) \{
+if (o5_open == 0) o5_trap(C, 0, \"`{firm}_start` has to be called first\");
+if (o5_open == 2) o5_trap(C, 0, \"the program was called while it runs, or after a failure\");
+o5_open = 2;
+o5_mem_end(C, 0, 0);
+o5_mem_begin(C);
+\}
+void {firm}_start(void) \{
+if (o5_open) return;
+o5_open = 2;
+o5_start(0, 0);
+o5_mem_begin(C);
+o5_lib();
+o5_open = 1;
+\}
+";
+    lop |f| p.exports {
+        let head = door(f, firm) ?? skp;
+        let args: []str;
+        lop |v, i| f.ps { let n = named(v.n, i); args.push(v.ty == Hir.Str ? "o5_str(C, {n}, strlen({n}))" : v.ty == Hir.Bool ? "{n} != 0" : n); }
+        let call = "f{f.id}({args.join(", ")})";
+        let r = f.ret_;
+        to += "{head} \{\no5_come_in();\n";
+        if r == Hir.Void { to += "{call};\no5_open = 1;\n\}\n"; skp; }
+        to += "{outside(r)!} o5_r = {r == Hir.Str ? "(const char *)((O5Str *){call})->b" : call};\no5_open = 1;\nreturn o5_r;\n\}\n";
+    }
+    ret to;
+}
+// The header for them, and for what the firmware has to have.
+pub fun header(p: Hir.Program, firm: str, file: str): str {
+    let has = fun(n: str): bool => p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && f.n == n);
+    let up = firm.upper();
+    let to = "// Made by `o5s build --lib --chip` from {file}.
+#ifndef {up}_H
+#define {up}_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern \"C\" \{
+#endif
+
+// ---- The program ----
+
+// Runs what stands outside of all functions, once. It comes before all others.
+void {firm}_start(void);
+";
+    lop |f| p.exports { to += if |d| door(f, firm) { "{d};\n" } el { "// `{f.n}` takes or gives something that C does not have.\n" }; }
+    to += "
+// ---- What the firmware has to have ----
+
+// Text of the program (1), and why it failed (2).
+void o5_embed_write(int fd, const void *text, size_t n);
+// The end of the program, 1 after a failure. It should not come back.
+void o5_embed_exit(int code);
+";
+    if ["mcu_us", "o5_clock"].any(has) { to += "// Millionths of a second since any moment.\nuint64_t o5_embed_us(void);\n"; }
+    if ["mcu_wait", "mcu_doze"].any(has) { to += "// Rests for so long.\nvoid o5_embed_wait(uint64_t us);\n"; }
+    if has("mcu_quiet") { to += "// Lets nothing else run, and gives how it was before; then as it was.\nuint32_t o5_embed_quiet(void);\nvoid o5_embed_unquiet(uint32_t was);\n"; }
+    ret to + "
+#ifdef __cplusplus
+\}
+#endif
+#endif
+";
 }

@@ -844,7 +844,7 @@ typedef SOCKET Sock;
 #define NET_FAULT() sys_fault(c, WSAGetLastError())
 #define NET_LATER (WSAGetLastError() == WSAEWOULDBLOCK)
 #define NET_LATE() sys_fault(c, WSAETIMEDOUT)
-#define NET_TAKEN (WSAGetLastError() == WSAEADDRINUSE)
+#define NET_TAKEN (WSAGetLastError() == WSAEADDRINUSE || WSAGetLastError() == WSAEACCES)
 #define poll WSAPoll
 #define MSG_NOSIGNAL 0
 static void net_on(void) { static int done; WSADATA d; if (!done++) WSAStartup(0x202, &d); }
@@ -1060,6 +1060,8 @@ UNUSED static i64 net_open(O5 *c, void *host, i64 port, i64 type) {
 #else
         // Or a packet that found nobody would let the next `recvfrom` fail.
         DWORD n;
+        // Otherwise others could take over a part of what is ours.
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&one, sizeof one);
         one = 0;
         if (type) WSAIoctl(s, SIO_UDP_CONNRESET, &one, sizeof one, 0, 0, &n, 0, 0);
 #endif

@@ -12,6 +12,12 @@
 #include <pthread.h>
 #include <time.h>
 #endif
+#if defined __linux__ && defined __x86_64__
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define SHADOW
+#endif
 
 static int bad, all;
 #define CHECK(x) (all++, (x) ? 0 : (bad++, printf("abi.c:%d: %s\n", __LINE__, #x)))
@@ -382,6 +388,41 @@ static void stacks(void) {
     pthread_join(t, 0);
     CHECK(!failed);
 }
+#ifdef SHADOW
+// The processor keeps a second stack with only the places to return to, and ends the
+// program when they differ. .NET on Windows asks for that. A failure leaves many calls
+// at once, so it has to put both back.
+static void *guarded(void *none) {
+    o5s_program *p = make("ext I: int; fun down(n: int): int => n == 0 ? [1, 2][I] : down(n - 1) + 1; pub fun F(n: int): int => down(n);");
+    o5s_value *in = o5s_input_values(p), n = {0}, v;
+    int fine = 1;
+    for (n.i = 1; n.i < 3000; n.i = n.i * 3 + 1) {
+        in[0].i = 5;
+        fine &= o5s_call(p, 1, &n, 1, &v) == O5S_FAILED;
+        in[0].i = 1;
+        fine &= o5s_call(p, 1, &n, 1, &v) == O5S_OK && v.i == n.i + 2;
+    }
+    o5s_free(p);
+    _exit(fine ? 0 : 1);
+    return none;
+}
+static void shadow(void) {
+    int status = 0;
+    pid_t child = fork();
+    if (!child) {
+        // Threads have one from now on. This one could not return any more.
+        long r = SYS_arch_prctl;
+        __asm__ volatile("syscall" : "+a"(r) : "D"(0x5001L), "S"(1L) : "rcx", "r11", "memory");
+        // Not every processor and system can do that.
+        if (r) _exit(0);
+        pthread_t t;
+        pthread_create(&t, 0, guarded, 0);
+        pthread_join(t, 0);
+        _exit(2);
+    }
+    CHECK(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+}
+#endif
 static long resident(void) {
     long all, here = 0;
     FILE *f = fopen("/proc/self/statm", "r");
@@ -455,6 +496,9 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     stacks();
     leaks();
+#endif
+#ifdef SHADOW
+    shadow();
 #endif
     if (argc > 1 && !strcmp(argv[1], "speed")) speed();
     printf("%d of %d checks passed\n", all - bad, all);

@@ -23,6 +23,9 @@ pub stu Chip {
     // Registers to set first of all.
     first: str,
     out: str = "rtt", stack: int = 2048, handler: int = 256, fail: str = "halt",
+    // Only of a firmware that is there already, and that knows all the rest: what the
+    // program may have for its objects.
+    heap: int = 16384,
 
     riscv(): bool => slf.cpu.starts("rv"),
     has(what: str): bool => slf.how.split("+").any(fun(x) => x == what || x.starts("{what}=")),
@@ -91,8 +94,8 @@ fun speed(s: str): ?int {
 
 con Cpus = ["m0", "m0+", "m3", "m4", "m4f", "m7", "m7f", "m7d", "m23", "m33", "m33f"];
 // Reads what `--chip` or `[chip]` asks for, as in `pico,stack=4K`. The other text is
-// what is wrong with it.
-pub fun find(spec: str): (?Chip, str) {
+// what is wrong with it. `firm`: for a part of a firmware, which can be for any chip.
+pub fun find(spec: str, firm: bool = fls): (?Chip, str) {
     let parts = spec.split(",").map(fun(s) => s.trim()).keep(fun(s) => s != "");
     if parts.len == 0 { ret (nul, "`--chip` needs the name of a chip"); }
     let c = Chip { how: "-" };
@@ -102,8 +105,8 @@ pub fun find(spec: str): (?Chip, str) {
         let row: ?[]str;
         // Two letters at the end of the name of a chip say how it is packed.
         lop |r| rows() { if r[..r.len - 8].any(fun(x) => x == n || n.starts(x) && x.starts("stm32") && n.len < x.len + 3) { row = r; } }
-        if row == nul { ret (nul, "no chip `{parts[0]}` is known here"); }
-        let r = row!;
+        if row == nul && !firm { ret (nul, "no chip `{parts[0]}` is known here"); }
+        let r = row ?? [n, "", "0", "0", "0", "0", "0", "0", "-"];
         let k = r.len - 8;
         c = Chip { r[k - 1], r[k], hex(r[k + 1])!, size(r[k + 2])!, hex(r[k + 3])!, size(r[k + 4])!, r[k + 5].int()!, r[k + 6].int()!, r[k + 7] };
         from = 1;
@@ -114,7 +117,7 @@ pub fun find(spec: str): (?Chip, str) {
         jmp n {
             "cpu" => {
                 let cpu = v.lower().replace("cortex-", "").replace("plus", "+");
-                if !Cpus.has(cpu) && !(cpu.starts("rv32i") && cpu.len < 12) { ret (nul, "`{v}` is no processor; there are {Cpus.join(", ")}, and `rv32imac` and the like"); }
+                if !firm && !Cpus.has(cpu) && !(cpu.starts("rv32i") && cpu.len < 12) { ret (nul, "`{v}` is no processor; there are {Cpus.join(", ")}, and `rv32imac` and the like"); }
                 c.cpu = cpu;
             }
             "flash" | "ram" => {
@@ -126,6 +129,7 @@ pub fun find(spec: str): (?Chip, str) {
             "stack" => { c.stack = size(v) ?? ret (nul, bad); }
             "handler" => { c.handler = (size(v) ?? ret (nul, bad)) + 7 & ~7; }
             "irqs" => { c.irqs = v.int() ?? ret (nul, bad); if c.irqs < 1 || c.irqs > 480 { ret (nul, bad); } }
+            "heap" => { c.heap = (size(v) ?? ret (nul, bad)) + 7 & ~7; if !firm { ret (nul, "all memory that is left is for objects; `heap=` goes with `--lib`"); } }
             "clock" => { c.clock = speed(v) ?? ret (nul, "{bad}, which is like `16M`"); }
             "out" => { if !["rtt", "semihosting", "none"].has(v) { ret (nul, "text can go to `out=rtt`, `out=semihosting` or `out=none`"); } c.out = v; }
             "fail" => { if v != "halt" && v != "restart" { ret (nul, "after a failure there is `fail=halt` or `fail=restart`"); } c.fail = v; }
@@ -134,6 +138,7 @@ pub fun find(spec: str): (?Chip, str) {
         }
     }
     if c.name == "" { c.name = c.cpu; }
+    if firm { ret (c, c.heap < 256 ? "with {c.heap} bytes nothing can be done; a small heap is `heap=2K`" : ""); }
     if c.cpu == "" || c.ram_size == 0 { ret (nul, "this needs at least `cpu=`, `flash=` and `ram=`"); }
     if c.irqs == 0 { c.irqs = c.riscv() ? 64 : 32; }
     if c.clock == 0 { c.clock = 16000000; }
@@ -142,7 +147,7 @@ pub fun find(spec: str): (?Chip, str) {
     ret (c, "");
 }
 // What the compiler has to know of it; nul for a program that is for no chip.
-pub fun Chip.target(): Check.Target => Check.Target { "", slf.riscv() ? "riscv32" : "arm", slf.name };
+pub fun Chip.target(): Check.Target => Check.Target { "", slf.riscv() ? "riscv32" : Cpus.has(slf.cpu) ? "arm" : slf.cpu, slf.name };
 pub fun target(spec: str): ?Check.Target { let (c, _) = find(spec); ret c == nul ? nul : c!.target(); }
 fun Chip.of(what: str): str {
     lop |x| slf.how.split("+") { if x.starts("{what}=") { ret x[what.len + 1..]; } }
@@ -191,6 +196,10 @@ pub fun defines(c: Chip): str {
     }
     ret to;
 }
+
+// What firm.c has to know. A firmware may have several programs in it, so what is seen
+// outside of the file has the name of this one.
+pub fun firm(c: Chip, name: str): str => "#define O5_CHIP\n#define O5_FIRM\n#define O5_HEAP {c.heap}\n{["types", "files", "lines"].map(fun(n) => "#define o5_{n} {name}_o5_{n}\n").join("")}";
 
 // ---- The layout ----
 

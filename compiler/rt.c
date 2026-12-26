@@ -37,13 +37,6 @@
 #include <unistd.h>
 #endif
 #ifndef __wasi__
-#include <setjmp.h>
-#if defined _WIN32 && defined __x86_64__
-// With a frame there, `longjmp` would ask every function on the way whether it has
-// something to tidy up, and those of the JIT are not known to the system.
-#undef setjmp
-#define setjmp(b) _setjmp(b, 0)
-#endif
 #include <signal.h>
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -62,14 +55,10 @@
 #define WEXITSTATUS(r) 0
 #define WTERMSIG(r) 0
 #ifdef __wasm_exception_handling__
-#include <setjmp.h>
 // What a jump throws. The library of zig counts on somebody else to have it.
 __asm__(".globl __c_longjmp\n.tagtype __c_longjmp i32\n__c_longjmp:\n");
 #else
 // Then a failure ends the program, also in a test.
-typedef int jmp_buf[1];
-#define setjmp(b) 0
-#define longjmp(b, x) abort()
 #define O5_NO_JUMPS
 #endif
 #endif
@@ -81,7 +70,13 @@ typedef uint8_t u8;
 // What a whole number of at most 32 bits is kept in: `iw` for those that can be
 // negative, `uw` for the others. Large processors are fastest with whole words.
 // `up` is for addresses and sizes in memory.
-#if UINTPTR_MAX > 0xFFFFFFFFu || defined __wasm__ || defined __i386__
+// A part of a firmware is the same everywhere, so that it can be tried on a computer.
+#if UINTPTR_MAX > 0xFFFFFFFFu && defined O5_FIRM
+typedef int32_t iw;
+typedef uint32_t uw;
+typedef u64 up;
+#define O5_SMALL 1
+#elif !defined O5_FIRM && (UINTPTR_MAX > 0xFFFFFFFFu || defined __wasm__ || defined __i386__)
 typedef i64 iw;
 typedef i64 uw;
 typedef u64 up;
@@ -127,6 +122,46 @@ typedef struct O5 {
 #endif
 } O5;
 #else
+// ---- The way back after a failure ----
+// `o5_here` gives 0, and 1 when `o5_back` has jumped there.
+#ifdef O5_NO_JUMPS
+typedef int O5Jump[1];
+#define o5_here(b) 0
+#elif defined _WIN32 && defined __x86_64__
+// Not those of the C library: in a process that guards its jumps, as all of .NET are,
+// they end it when code is skipped that the system does not know, like that of the JIT.
+// This keeps what a function has to leave as it was, and where the shadow stack is: a
+// second one with only the places to return to, for processors that compare them.
+typedef u64 O5Jump[32];
+__attribute__((naked, noinline, returns_twice, unused)) static int o5_here(u64 *b) {
+    __asm__("movq (%rsp), %rdx; movq %rdx, (%rcx); leaq 8(%rsp), %rdx; movq %rdx, 8(%rcx)\n"
+            "movq %rbx, 16(%rcx); movq %rbp, 24(%rcx); movq %rsi, 32(%rcx); movq %rdi, 40(%rcx)\n"
+            "movq %r12, 48(%rcx); movq %r13, 56(%rcx); movq %r14, 64(%rcx); movq %r15, 72(%rcx)\n"
+            "movups %xmm6, 96(%rcx); movups %xmm7, 112(%rcx); movups %xmm8, 128(%rcx); movups %xmm9, 144(%rcx); movups %xmm10, 160(%rcx)\n"
+            "movups %xmm11, 176(%rcx); movups %xmm12, 192(%rcx); movups %xmm13, 208(%rcx); movups %xmm14, 224(%rcx); movups %xmm15, 240(%rcx)\n"
+            // rdsspq %rdx, which older processors take for nothing.
+            "xorl %edx, %edx; .byte 0xF3, 0x48, 0x0F, 0x1E, 0xCA; movq %rdx, 80(%rcx)\n"
+            "xorl %eax, %eax; ret\n");
+}
+__attribute__((naked, noinline, noreturn, unused)) static void o5_back(u64 *b) {
+    __asm__("xorl %eax, %eax; .byte 0xF3, 0x48, 0x0F, 0x1E, 0xC8; testq %rax, %rax; jz 2f\n"
+            // How many places are left out, with that of `o5_here`.
+            "movq 80(%rcx), %rdx; subq %rax, %rdx; shrq $3, %rdx; incq %rdx\n"
+            // incsspq %rax: at most 255 at once.
+            "1: movl $255, %eax; cmpq %rax, %rdx; cmovbq %rdx, %rax; .byte 0xF3, 0x48, 0x0F, 0xAE, 0xE8; subq %rax, %rdx; jnz 1b\n"
+            "2: movups 96(%rcx), %xmm6; movups 112(%rcx), %xmm7; movups 128(%rcx), %xmm8; movups 144(%rcx), %xmm9; movups 160(%rcx), %xmm10\n"
+            "movups 176(%rcx), %xmm11; movups 192(%rcx), %xmm12; movups 208(%rcx), %xmm13; movups 224(%rcx), %xmm14; movups 240(%rcx), %xmm15\n"
+            "movq 16(%rcx), %rbx; movq 24(%rcx), %rbp; movq 32(%rcx), %rsi; movq 40(%rcx), %rdi\n"
+            "movq 48(%rcx), %r12; movq 56(%rcx), %r13; movq 64(%rcx), %r14; movq 72(%rcx), %r15\n"
+            "movq 8(%rcx), %rsp; movl $1, %eax; jmpq *(%rcx)\n");
+}
+#else
+#include <setjmp.h>
+typedef jmp_buf O5Jump;
+#define o5_here(b) setjmp(b)
+#define o5_back(b) longjmp(b, 1)
+#endif
+
 #define TYPES(c) (c)->types
 typedef struct O5 {
     // JIT code reads the fields up to `at` by offset.
@@ -149,7 +184,7 @@ typedef struct O5 {
     // `pos` is line << 10 | column, or 0. Lines count on from one file to the next:
     // `lines` says how many there are before each.
     // Where a failing run continues; null means report and exit.
-    jmp_buf *trap;
+    O5Jump *trap;
     void (*unwind)(struct O5 *);
     char *msg;
     u64 msg_cap;
@@ -352,7 +387,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
     if (o5_put_back && (!c->root || c->root == c)) { o5_flush(c); o5_put_back(); }
     if (c->unwind) c->unwind(c);
 #ifndef O5_NO_JUMPS
-    if (c->trap) longjmp(*c->trap, 1);
+    if (c->trap) o5_back(*c->trap);
 #endif
     o5_flush(c);
     o5_say(stderr, "%s\n", c->msg);
@@ -2203,7 +2238,7 @@ UNUSED static int o5_test(O5 *c, const O5Test *t, int n) {
     int brief = c->argc > 1 && strchr(c->argv[1], 'q');
     const char *only = c->argc > 2 ? c->argv[2] : "", *to = c->argc > 3 ? c->argv[3] : 0;
     c->argc = 1;
-    jmp_buf here;
+    O5Jump here;
     O5_TEST_BEGIN(c);
     for (int i = 0; i < n; i++) {
         volatile int at = i;
@@ -2211,7 +2246,7 @@ UNUSED static int o5_test(O5 *c, const O5Test *t, int n) {
         c->trap = &here;
         int bad = 1;
         volatile double from = o5_clock(c);
-        if (!setjmp(here)) { t[i].run(O5_TEST_ARG); bad = O5_TEST_END(c, 1); }
+        if (!o5_here(here)) { t[i].run(O5_TEST_ARG); bad = O5_TEST_END(c, 1); }
         else {
             i = at;
             (void)O5_TEST_END(c, 0);

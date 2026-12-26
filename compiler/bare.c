@@ -31,6 +31,86 @@ typedef size_t __attribute__((may_alias)) O5Wide;
 #endif
 #define O5_WIDE sizeof(O5Wide)
 
+#ifdef O5_FIRM
+// A firmware has a C library of its own: nobody there sees these. And it may be built
+// so that a warning is a mistake.
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-label"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#pragma GCC diagnostic ignored "-Wunused-const-variable"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wunused-value"
+#pragma GCC diagnostic ignored "-Wattributes"
+#pragma GCC diagnostic ignored "-Wparentheses"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wformat"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wint-to-pointer-cast"
+#pragma GCC diagnostic ignored "-Wpointer-to-int-cast"
+#ifdef __clang__
+#pragma GCC diagnostic ignored "-Wunknown-warning-option"
+#pragma STDC FP_CONTRACT OFF
+#else
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC optimize("fp-contract=off")
+#endif
+static void *memcpy(void *restrict to, const void *restrict from, size_t n);
+static void *memmove(void *to, const void *from, size_t n);
+static void *memset(void *to, int c, size_t n);
+static int memcmp(const void *a, const void *b, size_t n);
+static void *memchr(const void *s, int c, size_t n);
+static size_t strlen(const char *s);
+static double fabs(double x);
+static float fabsf(float x);
+static double trunc(double x);
+static double floor(double x);
+static double ceil(double x);
+static double round(double x);
+static float truncf(float x);
+static float floorf(float x);
+static float ceilf(float x);
+static float roundf(float x);
+static double fmod(double a, double b);
+static float fmodf(float a, float b);
+static double sqrt(double x);
+static float sqrtf(float x);
+static double log(double x);
+static double log2(double x);
+static double log10(double x);
+static double exp(double x);
+static double pow(double x, double y);
+static double cbrt(double x);
+static double sinh(double x);
+static double cosh(double x);
+static double tanh(double x);
+static double hypot(double x, double y);
+static double sin(double x);
+static double cos(double x);
+static double tan(double x);
+static double atan(double x);
+static double atan2(double y, double x);
+static double asin(double x);
+static double acos(double x);
+static float sinf(float x);
+static float cosf(float x);
+static float tanf(float x);
+static float atanf(float x);
+static float atan2f(float y, float x);
+static float asinf(float x);
+static float acosf(float x);
+static float expf(float x);
+static float logf(float x);
+static float log2f(float x);
+static float log10f(float x);
+static float powf(float x, float y);
+static float hypotf(float x, float y);
+static float cbrtf(float x);
+static float sinhf(float x);
+static float coshf(float x);
+static float tanhf(float x);
+#endif
+
 O5_LOOPS void *memcpy(void *restrict to, const void *restrict from, size_t n) {
     u8 *d = to;
     const u8 *s = from;

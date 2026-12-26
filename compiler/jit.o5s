@@ -2016,6 +2016,9 @@ stu Jit {
     }
     patch(at: int, v: int) { lop |k| 4 { slf.c[at + k] = v >> k * 8 & 255; } }
 
+    // `rdsspq rax`, which processors without a shadow stack take for nothing.
+    shadow() { lop |b| [0xF3, 0x48, 0x0F, 0x1E, 0xC8] { slf.b(b); } }
+
     // C calls this as f(context, code, words, count). It returns 0 when the
     // code came to its end and 1 when the runtime gave up on it.
     entry() {
@@ -2027,8 +2030,12 @@ stu Jit {
         }
         slf.mov(Ctx, Opd.R(slf.abi(0)));
         slf.push(Opd.M(Ctx, CSp));
-        // The stack is a multiple of 16 again on Windows only after 8 more.
-        if slf.win { slf.push(Opd.R(Rax)); }
+        // Where the shadow stack is, or 0 without one: only the way back after a
+        // failure needs that. On Windows the stack is a multiple of 16 now.
+        slf.mov(Rax, Opd.I(0));
+        slf.shadow();
+        slf.push(Opd.R(Rax));
+        if !slf.win { slf.push(Opd.R(Rax)); }
         slf.store(Opd.M(Ctx, CSp), Rsp);
         slf.mov(Rax, Opd.R(slf.abi(1)));
         slf.mov(10, Opd.R(slf.abi(2)));
@@ -2055,7 +2062,7 @@ stu Jit {
         let leave = slf.label();
         slf.here(leave);
         slf.mov(Rsp, Opd.M(Ctx, CSp));
-        if slf.win { slf.pop(Rcx); }
+        slf.alu(Alu.Add, Rsp, Opd.I(slf.win ? 8 : 16));
         slf.pop(Rcx);
         slf.store(Opd.M(Ctx, CSp), Rcx);
         if slf.win {
@@ -2068,6 +2075,25 @@ stu Jit {
         // The runtime calls this instead of returning after a failure.
         slf.im.unwind = slf.c.len;
         slf.mov(Ctx, Opd.R(slf.abi(0)));
+        let plain = slf.label();
+        slf.mov(Rax, Opd.I(0));
+        slf.shadow();
+        slf.op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
+        slf.jcc(Cc.E, plain);
+        // All calls since then are over there too: `incsspq rax` says so for up to 255.
+        slf.mov(Rcx, Opd.M(Ctx, CSp));
+        slf.mov(Rcx, Opd.M(Rcx, 0));
+        slf.alu(Alu.Sub, Rcx, Opd.R(Rax));
+        slf.shift(5, Rcx, 3);
+        let some = slf.label();
+        slf.here(some);
+        slf.mov(Rax, Opd.I(255));
+        slf.alu(Alu.Cmp, Rcx, Opd.R(Rax));
+        slf.op(0, 1, 1, 0x42, Rax, Opd.R(Rcx), 0);
+        lop |b| [0xF3, 0x48, 0x0F, 0xAE, 0xE8] { slf.b(b); }
+        slf.alu(Alu.Sub, Rcx, Opd.R(Rax));
+        slf.jcc(Cc.Ne, some);
+        slf.here(plain);
         slf.mov(Rax, Opd.I(1));
         slf.jump(leave);
 
