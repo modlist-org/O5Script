@@ -53,7 +53,8 @@ INL void tsk_pause(void) {
 #if defined __x86_64__ || defined __i386__
     __builtin_ia32_pause();
 #elif defined __aarch64__
-    __asm__ volatile("yield");
+    // `yield` takes no time at all on most of them.
+    __asm__ volatile("isb");
 #endif
 }
 static void tsk_give_way(void) {
@@ -159,8 +160,7 @@ static int tsk_thread(void (*f)(void *), void *x) {
 
 // `d` holds copies of all objects that belong to the value, one behind the
 // other as in a heap. References between them count from the start of `d` and
-// have this bit set, which no address has.
-#define INSIDE (1ull << 62)
+// have the bit `O5_INSIDE` set.
 // `n` for a value that is one word in an object of its own.
 #define ONE_WORD (~0ull)
 typedef struct { u64 root, n; u8 *d; } Blob;
@@ -171,7 +171,7 @@ static u64 tsk_pack_one(Pack *p, u64 x) {
     if (x - p->c->base >= p->c->end - p->c->base) return x;
     u64 h = HDR(x);
     if (h & FORWARDED) return h & ~FORWARDED;
-    u64 size = HDR_SIZE(h) + 8, to = INSIDE | (p->n + 8);
+    u64 size = HDR_SIZE(h) + 8, to = O5_INSIDE | (p->n + 8);
     if (p->n + size > p->cap) {
         p->cap = (p->n + size) * 2 < 256 ? 256 : (p->n + size) * (size > 65536 ? 1 : 2);
         p->d = o5_space(p->d, p->cap);
@@ -214,21 +214,6 @@ static Blob tsk_pack(O5 *c, u64 *roots, i64 n) {
     if (p.seen != p.few) free(p.seen);
     return (Blob){n ? roots[0] : 0, p.n, p.d};
 }
-// Turns the references inside of `n` bytes at `d` into addresses, as if they
-// were at `at`.
-static void tsk_settle(const O5Type *types, u8 *d, u64 n, u64 at) {
-    for (u64 i = 0; i < n;) {
-        u64 h = *(u64 *)(d + i), words = HDR_SIZE(h) / 8, *w = (u64 *)(d + i + 8);
-        O5Type t = types[HDR_TYPE(h)];
-        if (t.refs)
-            for (u64 j = 0; j < words; j += t.stride)
-                for (u64 bits = t.refs; bits; bits &= bits - 1) {
-                    u64 k = j + __builtin_ctzll(bits);
-                    if (k < words && w[k] & INSIDE) w[k] = w[k] - INSIDE + at;
-                }
-        i += words * 8 + 8;
-    }
-}
 // Puts the objects of a blob on the heap; gives their address.
 static u64 tsk_unpack_all(O5 *c, const Blob *b) {
     u64 at = c->top;
@@ -236,13 +221,12 @@ static u64 tsk_unpack_all(O5 *c, const Blob *b) {
     if (UNLIKELY(b->n > c->lim - at)) o5_more(c, b->n);
     c->top = at + b->n;
     memcpy((void *)at, b->d, b->n);
-    tsk_settle(c->types, (u8 *)at, b->n, at);
+    o5_settle(c->types, (u8 *)at, b->n, at);
     return at;
 }
-INL u64 tsk_place(u64 root, u64 at) { return root & INSIDE ? root - INSIDE + at : root; }
 static void *tsk_unpack(O5 *c, const Blob *b) {
     if (b->n == ONE_WORD) return o5_box(c, b->root);
-    return (void *)tsk_place(b->root, tsk_unpack_all(c, b));
+    return (void *)o5_inside(b->root, tsk_unpack_all(c, b));
 }
 
 // ---- Things ----
@@ -499,7 +483,7 @@ static void tsk_stuck(void) {
 
 // ---- Timers ----
 
-static void tsk_timer_put(i64 i, Thing *t) { tsk.timer[i] = t; t->timer = i + 1; }
+static void tsk_timer_put(i64 i, Thing *t) { tsk.timer[i] = t; PUT(&t->timer, i + 1); }
 static void tsk_timer_fix(i64 i) {
     Thing *t = tsk.timer[i];
     for (; i && tsk.timer[(i - 1) / 2]->when > t->when; i = (i - 1) / 2) tsk_timer_put(i, tsk.timer[(i - 1) / 2]);
@@ -515,7 +499,7 @@ static void tsk_timer_fix(i64 i) {
 }
 static void tsk_timer_out(Thing *t) {
     i64 i = t->timer - 1;
-    t->timer = 0;
+    PUT(&t->timer, 0);
     Thing *last = tsk.timer[--tsk.timer_n];
     if (last != t) { tsk_timer_put(i, last); tsk_timer_fix(i); }
     else if (!tsk.timer_n) PUT(&tsk.soonest, FOREVER);
@@ -540,7 +524,8 @@ static void tsk_timer_on(Thing *me, u64 ticket, i64 when) {
     if (when < GET(&tsk.poll_until)) tsk_kick();
 }
 static void tsk_timer_off(Thing *me) {
-    if (!me->timer) return;
+    // Others may just move it, but only one that is due becomes 0 without `me`.
+    if (!GET(&me->timer)) return;
     tsk_lock(&tsk.timers);
     if (me->timer) tsk_timer_out(me);
     tsk_unlock(&tsk.timers);
@@ -716,6 +701,14 @@ static void tsk_kick(void) {
 }
 static int tsk_io_on(i64 fd, int w, Wait *x) {
     tsk_lock(&tsk_io.lock);
+    // Closed since the last look at it: nobody would say so any more.
+#ifdef _WIN32
+    int type, size = sizeof type;
+    int gone = getsockopt((SOCKET)fd, SOL_SOCKET, SO_TYPE, (char *)&type, &size);
+#else
+    int gone = fcntl((int)fd, F_GETFD) < 0;
+#endif
+    if (gone) { tsk_unlock(&tsk_io.lock); return 0; }
     if (tsk_io.n == tsk_io.cap) {
         tsk_io.cap = tsk_io.cap ? tsk_io.cap * 2 : 64;
         tsk_io.v = o5_space(tsk_io.v, tsk_io.cap * sizeof *tsk_io.v);
@@ -808,8 +801,13 @@ struct Region { Region *next; u8 *mem; u64 size, room; void *sp; O5 *c; Thing *t
 #endif
 // Leaves one stack for another: the registers that a function has to keep go
 // on the old one, and those of the new one come from there.
-void o5_swap(void **from, void *to) __asm__("o5_swap");
-void o5_first(void) __asm__("o5_first");
+//
+// Hidden, or C takes the address of `o5_first` from a table that the linker fills
+// in. GNU ld for ARM puts that of the first function here into it, as it does for
+// any local name, and then every task swaps with itself for ever.
+#define HIDDEN __attribute__((visibility("hidden")))
+HIDDEN void o5_swap(void **from, void *to) __asm__("o5_swap");
+HIDDEN void o5_first(void) __asm__("o5_first");
 #ifdef __x86_64__
 __asm__(".text\n.p2align 4\n" ASM_FUN("o5_swap")
     "pushq %rbp\npushq %rbx\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
@@ -972,6 +970,12 @@ static Region *tsk_region_new(void) {
     madvise(mem, size, MADV_NOHUGEPAGE);
 #endif
     Region *r = (Region *)(mem + GUARD + STACK);
+#ifdef MADV_DONTDUMP
+    // The heap is as large as all memory and nearly empty. Should the program die
+    // of a signal, the system would write out all of it, for each task.
+    u64 to = n < 16384 ? ((u64)r + head + FIRST_ROOM + 65535) & ~65535ull : (u64)mem;
+    madvise((void *)to, (u64)mem + size - to, MADV_DONTDUMP);
+#endif
 #endif
     *r = (Region){.mem = mem, .size = size};
     r->c = (O5 *)(((u64)r + sizeof *r + 15) & ~15ull);
@@ -1715,13 +1719,13 @@ INL u64 tsk_mix(u64 x) {
 }
 static void tsk_load(O5 *c, Thing *me, u64 *f) {
     u64 at = me->b.n == ONE_WORD ? 0 : tsk_unpack_all(c, &me->b);
-    *f = tsk_place(me->b.root, at);
+    *f = o5_inside(me->b.root, at);
     const i64 *s = me->set;
     u64 *from = me->globals;
     for (i64 i = 0; s && i < s[0]; i++) {
         u64 *to = (u64 *)(GLOBALS(c) + (s[i + 1] >> 16));
         i64 words = s[i + 1] >> 2 & 0x3FFF;
-        for (i64 k = 0; k < words; k++) to[k] = s[i + 1] & 3 ? tsk_place(from[k], at) : from[k];
+        for (i64 k = 0; k < words; k++) to[k] = s[i + 1] & 3 ? o5_inside(from[k], at) : from[k];
         if ((s[i + 1] & 3) == 3 && to[0]) { u64 *state = (u64 *)to[0]; *state = tsk_mix(*state ^ me->lane) | 1; }
         from += words;
     }
@@ -1806,7 +1810,7 @@ UNUSED static i64 tsk_go(O5 *c, void *f, const i64 *set, i64 keep) {
     t->b = tsk_pack(c, r, m);
     if (t->b.n == ONE_WORD) {
         // A function without anything of its own looks like a number.
-        t->b = (Blob){INSIDE | 8, 16, o5_space(0, 16)};
+        t->b = (Blob){O5_INSIDE | 8, 16, o5_space(0, 16)};
         ((u64 *)t->b.d)[0] = MKHDR(T_RAW, 8);
         ((u64 *)t->b.d)[1] = *(u64 *)f;
     }
@@ -2236,7 +2240,7 @@ static void *tsk_freeze(O5 *c, void *x, int guard) {
     if (!at) { free(b.d); o5_trapf(c, 0, "out of memory"); }
     memcpy(at, b.d, b.n);
     free(b.d);
-    tsk_settle(c->types, at, b.n, (u64)at);
+    o5_settle(c->types, at, b.n, (u64)at);
     // Looking something up in a map must not write to it.
     for (u64 i = 0; i < b.n; i += HDR_SIZE(*(u64 *)(at + i)) + 8) if (HDR_TYPE(*(u64 *)(at + i)) == T_MAP) ((O5Map *)(at + i + 8))->kind |= KEEP_STILL;
     o5_frozen_add((u64)at, b.n);
@@ -2248,7 +2252,7 @@ static void *tsk_freeze(O5 *c, void *x, int guard) {
         mprotect(at, b.n, PROT_READ);
 #endif
     }
-    return (void *)tsk_place(b.root, (u64)at);
+    return (void *)o5_inside(b.root, (u64)at);
 }
 UNUSED static void *tsk_share(O5 *c, void *x) { tsk_me(c); return tsk_freeze(c, x, 1); }
 UNUSED static i64 tsk_threads(O5 *c) { (void)c; return tsk.base ? tsk.base : tsk_cores(); }

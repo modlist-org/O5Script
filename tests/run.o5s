@@ -181,11 +181,15 @@ fun for_shell(cmd: str): str {
     if Os.name() != "windows" { ret cmd; }
     ret cmd.replace("/", `\`).replace("; ", " & ").replace("cd ", "cd /d ").replace("mkdir -p", "mkdir").replace("cat ", "type ");
 }
+// Without a JIT a program goes through the C compiler, and a failure is one line.
+sta jit = fls;
 fun frames(o5s: str, dir: str): str {
     Io.write("{dir}/shapes.o5s", Wrong);
     Io.write("{dir}/crash.o5s", Crash);
     let bad = "";
-    lop |t| [("check shapes.o5s", Frame), ("run crash.o5s", Calls)] {
+    let all = [("check shapes.o5s", Frame)];
+    if jit { all.push(("run crash.o5s", Calls)); }
+    lop |t| all {
         let (cmd, want) = t;
         let got = Ter.plain(Os.sh(for_shell("cd {dir} && {o5s} --color always {cmd} 2>&1")).out);
         if got != want { bad += "FAIL the frame of `{cmd}` differs
@@ -276,15 +280,15 @@ fun mishaps(o5s: str, dir: str): str {
         ("o5s build twice.o5s; ./twice; cat twice.c; o5s build twice.o5s --emit c; o5s build twice.o5s -o ./twice.o5s; o5s twice.o5s", "42\n{files["twice.c"]}"),
         ("o5s build twice.o5s --emit c; echo $?", "belongs to the program itself; name another place with `-o`\n2\n"),
         ("o5s --color always check wide.o5s", Marked),
-        ("o5s --color always run silent.o5s", "crash"),
-        ("o5s --color always run values.o5s", "╰─ x (y == z is false"),
+        ("o5s --color always run silent.o5s", jit ? "crash" : "silent.o5s:1:1: runtime error: "),
+        ("o5s --color always run values.o5s", jit ? "╰─ x (y == z is false" : "assertion failed: a == b (x (y == z is false)"),
         ("o5s check lines.o5s", "error: there is no package `a\\nb`;"),
         ("o5s fmt --check none.o5s; echo $?", "0\n"),
         ("cat part.o5s | o5s /dev/stdin; echo 'con Io = @(\"std.io\"); Io.out(5);' | o5s /dev/stdin", "5\n"),
         ("NO_COLOR=1 CLICOLOR_FORCE=1 o5s check lines.o5s", "lines.o5s:1:9: error: "),
         ("o5s help --color never repl", "Try things out"),
         // Tests that end the program, and none at all.
-        ("o5s test leaves.o5s; echo $?", "the test `leaves` ended the program, so nothing after it ran\n1\n"),
+        ("o5s test leaves.o5s; echo $?", jit ? "the test `leaves` ended the program, so nothing after it ran\n1\n" : "all of them count as failed"),
         ("o5s test --native leaves.o5s; echo $?", "0 passed, 2 failed"),
         ("o5s test leaves.o5s -f other; echo $?", "no test has `other` in its name; there are 2 others\n2\n"),
         ("o5s test nowhere.o5s; echo $?", "cannot read `nowhere.o5s`\n2\n"),
@@ -555,8 +559,11 @@ Os.set_env("O5S", path);
 let dir = Fs.temp_dir("o5s-tests") ?? panic(Fs.why());
 fin Fs.remove_all(dir);
 
-let work = [asy formats(o5s, dir), asy examples(o5s), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir), asy lines(o5s, dir)];
-if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir), asy profiles(o5s, dir), asy covers(o5s, dir)]); }
+jit = Os.sh("{o5s} doctor").out.has("makes machine code itself");
+let work = [asy formats(o5s, dir), asy examples(o5s), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
+if jit { work.push(asy lines(o5s, dir)); }
+if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir)]); }
+if jit && Os.name() != "windows" { work.append([asy profiles(o5s, dir), asy covers(o5s, dir)]); }
 lop |c, i| cases("tests/errors.txt") { work.push(asy judge(o5s, "{dir}/{i}.o5s", c)); }
 lop |c, i| huge() { work.push(asy judge(o5s, "{dir}/huge{i}.o5s", c)); }
 let bad = (wat work).keep(fun(s) => s != "");

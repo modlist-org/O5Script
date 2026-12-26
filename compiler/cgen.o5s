@@ -11,6 +11,9 @@ con Fn = Hir.Fn;
 // Statements, and the expression that is left after them.
 stu Piece { code: []u8, x: str }
 stu LoopG { id: int, mems: int }
+// The words of a large constant, and what goes in there when the program runs:
+// each has the C type and the place in bytes.
+stu Table { cells: []str, holes: []HE, places: []str }
 
 fun elem(t: Type): Type => jmp t.k {
     .List(e) => e,
@@ -44,6 +47,7 @@ fun c_num(v: num): str {
     lop |c| s { if c == '.' || c == 'e' { whole = fls; } }
     ret whole ? (v < 0.0 ? "({s}.0)" : "{s}.0") : v < 0.0 ? "({s})" : s;
 }
+ext fun o5_num_bits(x: num): int;
 fun c_int(v: int): str {
     if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
     ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
@@ -236,20 +240,29 @@ stu Gen {
     // Operands from left to right. One that a later one could disturb is
     // put in a variable first.
     args(hs: []HE): []str {
+        // The last ones that change something, differ from look to look, and fail.
+        let fx = -1;
+        let loose = -1;
+        let fails = -1;
+        lop |h, i| hs {
+            if Hir.fixed(h) { skp; }
+            loose = i;
+            if Hir.fx(h) { fx = i; }
+            if Hir.fails(h) { fails = i; }
+        }
         let list: []str;
         lop |h, i| hs {
             let x = slf.ex(h);
-            if !Hir.fixed(h) {
-                let hazard = fls;
-                // C evaluates them in any order, so of two that can fail it might
-                // tell about the second one.
-                lop |j| i + 1..hs.len { if Hir.fx(hs[j]) || Hir.fx(h) && !Hir.fixed(hs[j]) || Hir.fails(h) && Hir.fails(hs[j]) { hazard = tru; } }
-                if hazard { x = slf.temp(h.ty, x); }
-            }
+            // C evaluates them in any order, so of two that can fail it might
+            // tell about the second one.
+            if !Hir.fixed(h) && (fx > i || loose > i && Hir.fx(h) || fails > i && Hir.fails(h)) { x = slf.temp(h.ty, x); }
             list.push(x);
         }
         ret list;
     }
+    // The same for the elements of a list; none when there are many. Each of those
+    // is stored before the next one runs, or the C compiler has to keep them all.
+    few(hs: []HE): []str => hs.len < 32 ? slf.args(hs) : [];
     piece(h: HE): Piece {
         let saved = slf.o;
         slf.o = [];
@@ -257,6 +270,168 @@ stu Gen {
         let r = Piece { slf.o, x };
         slf.o = saved;
         ret r;
+    }
+
+    // ---- Large constants ----
+
+    // C compilers take far more than twice the time for twice as many stores in
+    // a row. So what is known of a large value goes into a table, laid out as on
+    // the heap, and the runtime copies that: see `o5_table`.
+
+    // How many values `h` is made of, and how many of them are not known yet.
+    count(h: HE): (int, int) {
+        let below = jmp h.k {
+            .Int | .Num | .Bool | .Str | .Nul | .Empty => { ret (1, 0); }
+            .New(vals) => vals,
+            .NewVariant(v, vals) => vals,
+            .List(items) => items,
+            .Array(items) => items,
+            .Some(e) => [e],
+            _ => { ret (1, 1); }
+        };
+        let all = 1;
+        let holes = 0;
+        lop |k| below {
+            let (a, b) = slf.count(k);
+            all += a;
+            holes += b;
+        }
+        ret (all, holes);
+    }
+    // Room for one more object; gives the place of its first word.
+    object(k: Table, type: str, words: int): int {
+        k.cells.push("MKHDR({type}, {words * 8})");
+        let at = k.cells.len;
+        lop |i| words { k.cells.push("0"); }
+        ret at;
+    }
+    inside(at: int): str => "O5_INSIDE | {at * 8}";
+    hole(k: Table, c: str, at: int, h: HE) {
+        k.holes.push(h);
+        k.places.push("*({c} *)((u8 *)@ + {at - 16})");
+    }
+    // Puts `h` in the words from `at` on, and what it refers to behind all others.
+    lay(k: Table, at: int, h: HE) {
+        let t = h.ty;
+        jmp h.k {
+            .Int(v) => { k.cells[at] = c_int(v); }
+            .Num(v) => { k.cells[at] = c_int(o5_num_bits(v)); }
+            .Bool(v) => { k.cells[at] = v ? "1" : "0"; }
+            .Str(v) => { k.cells[at] = "\{.p = {slf.lit(v)}\}"; }
+            .Nul => {}
+            .Empty => {
+                let to = jmp t.k {
+                    .Map(x, v) => {
+                        // As `o5_map` makes it.
+                        let to = slf.object(k, "T_MAP", 8);
+                        k.cells[to + 4] = "-1";
+                        k.cells[to + 5] = "{slf.map_kind(x, v)}";
+                        to
+                    }
+                    _ => slf.object(k, "T_LIST", 3),
+                };
+                k.cells[at] = slf.inside(to);
+            }
+            .New(vals) => {
+                let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
+                let to = at;
+                if Hir.val_words(t) == 0 {
+                    to = slf.object(k, slf.obj(fs, 0), slf.words(fs).max(1));
+                    k.cells[at] = slf.inside(to);
+                }
+                slf.lay_all(k, to, vals);
+            }
+            .NewVariant(v, vals) => {
+                if vals.len == 0 { k.cells[at] = "\{.p = {slf.single(t, v)}\}"; ret; }
+                let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
+                let to = slf.object(k, slf.obj(fs, 1), slf.words(fs) + 1);
+                k.cells[at] = slf.inside(to);
+                k.cells[to] = "{v}";
+                slf.lay_all(k, to + 1, vals);
+            }
+            .List(items) => {
+                let to = slf.object(k, "T_LIST", 3);
+                k.cells[at] = slf.inside(to);
+                k.cells[to] = slf.inside(slf.lay_items(k, elem(t), items));
+                k.cells[to + 1] = "{items.len}";
+                k.cells[to + 2] = "{items.len}";
+            }
+            .Array(items) => { k.cells[at] = slf.inside(slf.lay_items(k, elem(t), items)); }
+            .Some(e) => {
+                let known = jmp e.k { .Int | .Num | .Bool => tru, .New => Hir.val_words(e.ty) > 0, _ => fls };
+                if slf.ref(e.ty) { slf.lay(k, at, e); } lf known { slf.lay_word(k, at, e, tru); } el { slf.hole(k, "void *", at * 8, h); }
+            }
+            _ => { slf.hole(k, slf.ctype(t), at * 8, h); }
+        }
+    }
+    words(fs: []Hir.FieldT): int {
+        let n = 0;
+        lop |f| fs { n += Hir.val_words(f.ty).max(1); }
+        ret n;
+    }
+    lay_all(k: Table, at: int, vals: []HE) {
+        let to = at;
+        lop |x| vals {
+            slf.lay(k, to, x);
+            to += Hir.val_words(x.ty).max(1);
+        }
+    }
+    // One word, with an object of its own for what takes more, or for any value.
+    lay_word(k: Table, at: int, h: HE, box: bool) {
+        let n = Hir.val_words(h.ty);
+        if n == 0 && !box { slf.lay(k, at, h); ret; }
+        let to = slf.object(k, "T_RAW", n.max(1));
+        k.cells[at] = slf.inside(to);
+        slf.lay(k, to, h);
+    }
+    lay_items(k: Table, e: Type, items: []HE): int {
+        let size = slf.esize(e);
+        let to = slf.object(k, slf.eclass(e), ((items.len * size + 7) ~/ 8).max(1));
+        if size > 1 {
+            lop |x, i| items { slf.lay(k, to + i * size ~/ 8, x); }
+            ret to;
+        }
+        let word = 0;
+        lop |x, i| items {
+            let v = jmp x.k { .Int(v) => v & 255, .Bool(v) => int(v), _ => { slf.hole(k, "u8", to * 8 + i, x); 0 } };
+            word |= v << i % 8 * 8;
+            if i % 8 == 7 || i == items.len - 1 { k.cells[to + i ~/ 8] = c_int(word); word = 0; }
+        }
+        ret to;
+    }
+    // `h` by way of a table, if that is worth it.
+    table(h: HE): ?str {
+        let (all, holes) = slf.count(h);
+        if all < 32 || holes * 2 > all { ret nul; }
+        let k = Table { ["0"], [], [] };
+        slf.lay(k, 0, h);
+        let n = slf.temp(h.ty, "o5_table(C, {slf.cells(k)}, {k.cells.len * 8})");
+        lop |x, i| k.holes { let v = slf.ex(x); slf.w("{k.places[i].replace("@", n)} = {v};\n"); }
+        ret n;
+    }
+    cells(k: Table): str {
+        slf.ids += 1;
+        let n = "k{slf.ids}";
+        slf.head.append("static const O5Cell {n}[] = \{");
+        slf.head.append(k.cells.join(", "));
+        slf.head.append("\};\n");
+        ret n;
+    }
+    // The same for a map: pairs of keys and values, then what they refer to.
+    table_map(keys: []HE, vals: []HE): ?str {
+        if keys.len < 16 { ret nul; }
+        lop |x| vals {
+            let (_, holes) = slf.count(x);
+            if holes > 0 { ret nul; }
+        }
+        if !keys.all(fun(x) => jmp x.k { .Int | .Num | .Bool | .Str => tru, _ => fls }) { ret nul; }
+        let k = Table { [], [], [] };
+        lop |i| keys.len * 2 { k.cells.push("0"); }
+        lop |x, i| keys {
+            slf.lay_word(k, i * 2, x, fls);
+            slf.lay_word(k, i * 2 + 1, vals[i], fls);
+        }
+        ret "o5_table_map(C, {slf.map_kind(keys[0].ty, vals[0].ty)}, {slf.cells(k)}, {keys.len}, {k.cells.len * 8})";
     }
 
     // ---- Expressions ----
@@ -325,9 +500,10 @@ stu Gen {
             }
             .Check(i, n) => { ret "o5_check({slf.at(h)}{slf.ex(i)}, {n})"; }
             .New(vals) => {
-                let a = slf.args(vals);
                 let s = slf.stu_name(t);
-                if Hir.val_words(t) > 0 { ret "(({s})\{{a.join(", ")}\})"; }
+                if Hir.val_words(t) > 0 { ret "(({s})\{{slf.args(vals).join(", ")}\})"; }
+                if |x| slf.table(h) { ret x; }
+                let a = slf.args(vals);
                 let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
                 let n = slf.tmp();
                 slf.w("void *{n} = o5_alloc(C, {slf.obj(fs, 0)}, sizeof({s}));\n");
@@ -336,6 +512,7 @@ stu Gen {
             }
             .NewVariant(v, vals) => {
                 if vals.len == 0 { ret slf.single(t, v); }
+                if |x| slf.table(h) { ret x; }
                 let a = slf.args(vals);
                 let s = slf.variant_name(t, v);
                 let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
@@ -345,17 +522,19 @@ stu Gen {
                 ret n;
             }
             .List(items) => {
-                let a = slf.args(items);
+                if |x| slf.table(h) { ret x; }
+                let a = slf.few(items);
                 let e = elem(t);
-                let n = slf.temp(t, "o5_list(C, {slf.eclass(e)}, {slf.esize(e)}, {a.len}, {a.len})");
-                lop |x, i| a { slf.w("(({slf.ectype(e)} *)((O5List *){n})->d)[{i}].v = {x};\n"); }
+                let n = slf.temp(t, "o5_list(C, {slf.eclass(e)}, {slf.esize(e)}, {items.len}, {items.len})");
+                lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *)((O5List *){n})->d)[{i}].v = {v};\n"); }
                 ret n;
             }
             .Array(items) => {
-                let a = slf.args(items);
+                if |x| slf.table(h) { ret x; }
+                let a = slf.few(items);
                 let e = elem(t);
-                let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {a.len * slf.esize(e)})");
-                lop |x, i| a { slf.w("(({slf.ectype(e)} *){n})[{i}].v = {x};\n"); }
+                let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {items.len * slf.esize(e)})");
+                lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *){n})[{i}].v = {v};\n"); }
                 ret n;
             }
             .Fill(count, e) => {
@@ -371,6 +550,7 @@ stu Gen {
             .Map(keys, vals) => {
                 let kt = keys[0].ty;
                 let vt = vals[0].ty;
+                if |x| slf.table_map(keys, vals) { ret slf.temp(t, x); }
                 let all: []HE;
                 lop |k, i| keys { all.push(k); all.push(vals[i]); }
                 let a = slf.args(all);
@@ -727,7 +907,7 @@ stu Gen {
 con Sys = @str("sys.c");
 con Sql = @str("sql.c");
 con Tsk = @str("tsk.c");
-con Con = @str("con.c");
+con Con = @str("conn.c");
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`.

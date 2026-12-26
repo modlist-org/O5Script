@@ -5,13 +5,15 @@ con Fs = @("std.fs");
 con Os = @("std.os");
 con Tim = @("std.tim");
 
-sta dir = Fs.temp_dir("o5s-pkg") ?? panic(Fs.why());
+// By its real name: on macOS a link leads there.
+sta dir = Fs.full(Fs.temp_dir("o5s-pkg") ?? panic(Fs.why()))!;
 sta failed = 0;
 
 // Runs shell commands in the directory `at`. All of `want` has to be in what
 // they print, and what starts with a `!` must not be.
 fun try_(at: str, cmd: str, want: []str) {
-    let got = Os.sh("exec 2>&1; cd {dir}/{at} || exit 1; {cmd}").out;
+    // macOS has no `timeout`.
+    let got = Os.sh("exec 2>&1; command -v timeout > /dev/null || timeout() \{ shift; \"$@\"; \}; cd {dir}/{at} || exit 1; {cmd}").out;
     lop |w| want {
         if w.starts("!") ? !got.has(w[1..]) : got.has(w) { skp; }
         failed += 1;
@@ -186,7 +188,7 @@ program("link", ["one"]);
 try_("link", "mkdir ../mine ../mine/one; touch ../mine/one/keep; ln -s ../mine .o5s; $O5S add {git}/one; ls ../mine/one", ["cannot use `.o5s`", "keep"]);
 try_("link", "rm .o5s; mkdir .o5s; ln -s ../../mine/one .o5s/one; $O5S add {git}/one@1.0.0; {run}; ls ../mine/one", ["one1", "keep"]);
 // A lock that nobody could have made, or with the marks of a merge.
-try_("link", "sed -i 's/ [0-9a-f]*$/ {"0".times(40)}/' o5s.lock; {run}; $O5S fetch; {run}", ["is not here", "no longer has the commit 000000000000 of `one`", "`o5s update one`"]);
+try_("link", "sed 's/ [0-9a-f]*$/ {"0".times(40)}/' o5s.lock > new; mv new o5s.lock; {run}; $O5S fetch; {run}", ["is not here", "no longer has the commit 000000000000 of `one`", "`o5s update one`"]);
 try_("link", "echo '<<<<<<< HEAD' >> o5s.lock; {run}; $O5S fetch; rm o5s.lock; $O5S fetch; {run}", ["`o5s.lock` names a package `<<<<<<< HEAD`", "put `o5s.lock` right, or remove it", "one1"]);
 // A tag that moves changes nothing for those who have the lock.
 program("moved", ["raw"]);

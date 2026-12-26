@@ -8,6 +8,9 @@ con Io = @("std.io");
 let args = Io.args();
 let o5s = args.len > 0 ? args[0] : "bin/o5s";
 let tmp = "o5s-docs.tmp";
+// Without a JIT a failure inside of the library names only the place in there.
+Io.run("{o5s} doctor > {tmp}.out");
+let jit = Io.read("{tmp}.out")!.has("makes machine code itself");
 let ran = 0;
 let bad = 0;
 let files = ["README.md", "SPEC.md"];
@@ -44,7 +47,7 @@ lop |file| files {
         let got = Io.read("{tmp}.out")!.lines();
         let err = Io.read("{tmp}.err")!;
         ran += 1;
-        let ok = fail_ == "" ? status == 0 && got.same(want) : status != 0 && err.has(".o5s:{at}:") && err.has(fail_);
+        let ok = fail_ == "" ? status == 0 && got.same(want) : status != 0 && (err.has(".o5s:{at}:") || !jit && err.starts("std.")) && err.has(fail_);
         if ok { skp; }
         bad += 1;
         Io.out("{file}:{start}: expected {fail_ == "" ? want.join("\n") : fail_}\ngot {got.join("\n")}\n{err}");

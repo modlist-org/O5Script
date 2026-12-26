@@ -84,6 +84,12 @@ tst "other programs" {
     lop |s| ["a b", "it's", "$HOME `x` \"q\" \\", "", `a\`, `a\"b`, "%PATH%", `%a%" & echo no`, "a&b|c<d>e^f", "!x!", "한글"] {
         asr Os.sh("{Os.quote(Io.env("O5S") ?? "bin/o5s")} run {Os.quote(echo)} {Os.quote(s)} end").out == s + ",end", s;
     }
+    // They do not get what this one has open, or Windows would keep the file.
+    let f = Fs.create(echo + ".txt")!;
+    Fs.write(echo, "con Tim = @(\"std.tim\"); Tim.sleep(30);");
+    let sleeps = Os.start([Io.env("O5S") ?? "bin/o5s", "run", echo])!;
+    asr f.close() && Fs.remove(echo + ".txt") && sleeps.running() && sleeps.kill();
+    sleeps.wait();
     Fs.remove_all(Pth.dir(echo));
     if Os.name() == "windows" { ret; }
     asr Os.quote("a/b-c_d=1") == "a/b-c_d=1" && Os.run("kill -9 $$") == 137;
@@ -94,7 +100,6 @@ tst "other programs" {
     asr Os.sh("kill -9 $$").code == 137 && Os.run("kill -9 $$") == 137;
     asr Os.sh("true\0x").code == 127 && Os.run("true\0x") == 127 && Os.start(["true", "a\0b"]) == nul && !Os.set_env("O5S_TEST", "a\0b");
     asr Net.lookup("\0x").len == 0;
-    // They do not get what this one has open.
     if Os.name() != "linux" { ret; }
     let before = Os.sh("ls /proc/self/fd").out;
     let f = Fs.open("tests/errors.txt")!;
@@ -174,7 +179,9 @@ tst "connections" {
     asr s.accept() == nul && Net.dial("localhost", s.port) == nul && Net.why() != "";
     // The other address of "localhost" is no way around a port that is taken.
     let all = Net.listen("", 0)!;
-    asr Net.listen("", all.port) == nul && Net.listen("localhost", all.port) == nul;
+    asr Net.listen("", all.port) == nul;
+    // On macOS one address may still be had when everyone has the port.
+    if Os.name() != "macos" { asr Net.listen("localhost", all.port) == nul; }
     let one = Net.listen("localhost", 0)!;
     asr Net.listen("localhost", one.port) == nul && Net.why() != "";
     one.close();

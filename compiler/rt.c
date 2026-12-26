@@ -307,6 +307,11 @@ static int o5_heap_open(O5 *c, u64 size) {
         if (p != MAP_FAILED) break;
     }
     if (p == MAP_FAILED) return 0;
+#if defined MADV_DONTDUMP && !defined O5_BARE
+    // As large as all memory and nearly empty: when the program dies of a signal,
+    // the system should not write out all of it.
+    if (size > 1 << 28) madvise((u8 *)p + (1 << 28), size - (1 << 28), MADV_DONTDUMP);
+#endif
     c->base = c->top = (u64)p;
     c->lim = c->base + size;
 #endif
@@ -355,6 +360,45 @@ INL void *o5_alloc(O5 *c, u64 type, u64 n) {
     *(u64 *)at = MKHDR(type, n);
     return (void *)(at + 8);
 }
+
+// ---- Objects that were laid out elsewhere ----
+
+// Copies of objects, one behind the other as in a heap. References between them
+// count from where they start and have this bit set, which no address has.
+#define O5_INSIDE (1ull << 62)
+INL u64 o5_inside(u64 v, u64 at) { return v & O5_INSIDE ? v - O5_INSIDE + at : v; }
+typedef u64 __attribute__((may_alias)) O5Bits;
+// Turns the references inside of `n` bytes at `d` into addresses, as if they
+// were at `at`.
+UNUSED static void o5_settle(const O5Type *types, u8 *d, u64 n, u64 at) {
+    for (u64 i = 0; i < n;) {
+        u64 h = *(O5Bits *)(d + i), words = HDR_SIZE(h) / 8;
+        O5Bits *w = (O5Bits *)(d + i + 8);
+        O5Type t = types[HDR_TYPE(h)];
+        if (t.refs)
+            for (u64 j = 0; j < words; j += t.stride)
+                for (u64 bits = t.refs; bits; bits &= bits - 1) {
+                    u64 k = j + __builtin_ctzll(bits);
+                    if (k < words) w[k] = o5_inside(w[k], at);
+                }
+        i += words * 8 + 8;
+    }
+}
+
+// A large constant of the program: `skip` words that are not objects, then the
+// objects. Copies those to the heap; gives where the places in it count from.
+typedef union { u64 u; O5_WORD void *p; } O5Cell;
+static u64 o5_table_copy(O5 *c, const O5Cell *k, u64 skip, u64 size) {
+    u64 at = c->top, n = size - skip * 8;
+    if (UNLIKELY(n > c->lim - at)) o5_more(c, n);
+    c->top = at + n;
+    memcpy((void *)at, k + skip, n);
+    at -= skip * 8;
+    o5_settle(c->types, (u8 *)at + skip * 8, n, at);
+    return at;
+}
+// The first word refers to the value itself.
+UNUSED static void *o5_table(O5 *c, const O5Cell *k, u64 size) { return (void *)o5_inside(k->u, o5_table_copy(c, k, 1, size)); }
 
 COLD static void o5_note_grow(O5 *c) {
     // Drop duplicates first: a loop often stores to the same few slots.
@@ -977,6 +1021,17 @@ UNUSED static void o5_map_set(O5 *c, void *p, u64 k, u64 v) {
     u64 *slot = o5_map_slot(c, p, k);
     if (((O5Map *)p)->kind & 2) o5_set_word(c, slot, v); else *slot = v;
 }
+// The same as a table, with `n` pairs of keys and values before the objects.
+UNUSED static void *o5_table_map(O5 *c, i64 kind, const O5Cell *k, i64 n, u64 size) {
+    u64 at = o5_table_copy(c, k, n * 2, size);
+    O5Map *m = o5_map(c, kind);
+    // Room for all of them at once.
+    m->n = (n + 1) / 2;
+    o5_rehash(c, m);
+    m->n = 0;
+    for (i64 i = 0; i < n; i++, k += 2) o5_map_set(c, m, k[0].u, kind & 2 ? o5_inside(k[1].u, at) : k[1].u);
+    return m;
+}
 // Null when missing.
 UNUSED static u64 *o5_map_get(void *p, u64 k) {
     O5Map *m = p;
@@ -1046,13 +1101,18 @@ UNUSED static void *o5_narrow(O5 *c, const wchar_t *w) {
 // would mean another file there; the empty name means none.
 UNUSED static int o5_torn(void *text) { O5Str *s = text; return memchr(s->b, 0, s->n) != 0; }
 UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((O5Str *)text)->b; }
+// Programs that are started meanwhile do not get the file: on Windows nobody else
+// could open it then until they end.
 UNUSED static FILE *o5_fopen(const char *path, const char *mode) {
 #ifdef _WIN32
-    wchar_t m[8] = {0};
-    for (int i = 0; i < 7 && mode[i]; i++) m[i] = mode[i];
-    return _wfopen(o5_wide(path), m);
+    int how = strchr(mode, '+') ? _O_RDWR : *mode == 'r' ? _O_RDONLY : _O_WRONLY;
+    if (*mode != 'r') how |= _O_CREAT | (*mode == 'w' ? _O_TRUNC : _O_APPEND);
+    int fd = _wopen(o5_wide(path), how | _O_BINARY | _O_NOINHERIT, 0600);
+    if (fd < 0) return 0;
+    FILE *f = _fdopen(fd, mode);
+    if (!f) _close(fd);
+    return f;
 #else
-    // Programs that are started from here do not get the file.
     char m[8];
     snprintf(m, sizeof m, "%se", mode);
     return fopen(path, m);
