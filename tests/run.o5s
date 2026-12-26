@@ -631,6 +631,16 @@ Io.out(Io.args());
     let a = Os.sh("{dir}/digits.a 2>&1");
     let b = Os.sh("{dir}/digits.b 2>&1");
     if both.code != 0 || a.code != 1 || b.code != 1 || a.out != b.out || a.out.lines().len < 500 { bad += "FAIL a bare build of `digits.o5s` differs {both.out.trim()} {a.code} {b.code}\n{Txt.diff(a.out, b.out).take(10).join("\n")}\n"; }
+    // Without optimizing, and with the other compiler, which takes other flags.
+    let ways = [("bare.o5s", "--debug")];
+    if Os.sh("zig version 2>&1").ok() { lop |n| ["bare.o5s", "digits.o5s"] { lop |f| ["", "--debug"] { ways.push((n, "{f} --cc 'zig cc'")); } } }
+    lop |(n, flags)| ways {
+        let want = n == "bare.o5s" ? normal : a;
+        let made = Os.sh("{o5s} build {dir}/{n} --bare {flags} -o {dir}/way 2>&1");
+        // What a failure says has the path in it that was built.
+        let got = made.ok() ? Os.sh("{dir}/way x y 2>&1") : made;
+        if got.code != want.code || got.out.replace("{dir}/", "") != want.out.replace("{dir}/", "") { bad += "FAIL `{n}` with --bare {flags} differs {made.out.trim()} {got.code}\n{Txt.diff(want.out, got.out).take(10).join("\n")}\n"; }
+    }
     ret bad.trim();
 }
 // The library for other programs, and one in C that uses it.

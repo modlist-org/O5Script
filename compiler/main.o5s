@@ -351,7 +351,9 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     save(src, code);
     save(ld, Chip.script(c));
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
-    let ok = quiet("{cc} {Chip.flags(c, cc)} {o.debug ? "-Og -g" : "-Os -g0"} {Tight} -T {Os.quote(ld)} -o {Os.quote(elf)} {Os.quote(src)}{c_libs(p)}{cc.has("zig") ? "" : " -nostdlib -lgcc"}");
+    // Or zig brings a library that looks for undefined behavior, 170 KB of it.
+    let how = !o.debug ? "-Os -g0" : cc.has("zig") ? "-Og -g -fno-sanitize=undefined" : "-Og -g";
+    let ok = quiet("{cc} {Chip.flags(c, cc)} {how} {Tight} -T {Os.quote(ld)} -o {Os.quote(elf)} {Os.quote(src)}{c_libs(p)}{cc.has("zig") ? "" : " -nostdlib -lgcc"}");
     Ui.rest();
     Io.remove(ld) ?? {};
     if ok != 0 { die("the C compiler failed", "`o5s build --emit c` shows what it got"); }
@@ -407,6 +409,19 @@ fun spare(cc: str, win: bool, elf: bool): str {
     if elf && (own || cc.has("x86_64")) { s += " -mno-red-zone -DO5_NO_RED_ZONE"; }
     ret s;
 }
+// The same for `--bare`, where little things count: also the table of sections, which
+// only tools read, and a note about the processor. zig knows none of these flags, and
+// at `-O0` it wants to look for undefined behavior with a library that is not there.
+fun spare_bare(cc: str, debug: bool): str {
+    if cc.has("zig") { ret debug ? " -fno-sanitize=undefined" : ""; }
+    if debug { ret " -Wl,-z,noseparate-code"; }
+    // Linkers go on without what they do not know behind `-z`, but not all assemblers
+    // take the other one, and `cc` can be anything.
+    let none = temp(".o");
+    let no_note = Io.run("{cc} -Wa,-mx86-used-note=no -c -x c /dev/null -o {Os.quote(none)} > /dev/null 2>&1") == 0;
+    Io.remove(none) ?? {};
+    ret " -Wl,-z,noseparate-code -Wl,-z,nosectionheader{no_note ? " -Wa,-mx86-used-note=no" : ""}";
+}
 fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let cc = o.cc != "" ? o.cc : c_compiler();
     if cc.has("wasm") && c.has("#define O5_TASKS\n") { die("WebAssembly has no threads, so a program with tasks cannot be built for it", "`asy`, `std.tsk` and what uses them have to go"); }
@@ -425,7 +440,7 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let dirs = p.cs.len == 0 ? [] : p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => " -I{Os.quote(Pth.dir(s.path) == "" ? "." : Pth.dir(s.path))}").uniq();
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
     let code = o.bare
-        ? quiet("{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none -Wl,-z,noseparate-code{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
+        ? quiet("{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{spare_bare(cc, o.debug)}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
         : quiet("{cc} {Flags} {o.debug ? "-O0 -g" : Small}{o.debug ? "" : spare(cc, win, elf)}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
     Ui.rest();
     // The shell of Windows has no code of its own for this.

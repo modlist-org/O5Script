@@ -91,9 +91,10 @@ belongs to the program is refused.
 | `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
 
 `--bare` links nothing but the program and its runtime, and that runtime makes
-Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. A small
-program is one or two kilobytes. It needs a C compiler; the core language, `std.io` and
-all that only computes work, while modules that bring the C runtime (`std.fs`, `std.net`,
+Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. The smallest
+programs take less than a kilobyte. Tools like `nm` and `objdump` find nothing in them
+without `--debug`. It needs a C compiler; the core language, `std.io` and all that only
+computes work, while modules that bring the C runtime (`std.fs`, `std.net`,
 `std.tsk`, ...) and C ABI functions do not. `asm fun` is the way to add system
 calls of your own and works on bare builds.
 
