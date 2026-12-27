@@ -135,11 +135,33 @@ fls fls 1 tru tru tru
 tru
 fls
 `;
-fun window(x: X, how: str, run: str) {
+// The same program with each name of the loop over them in its place: then there are only
+// numbers in it, and no names.
+fun constant(text: str, keys: []str): str => text.lines().map(fun(l) {
+    let from = l.find(`{ if win.hit(k)`) ?? ret l;
+    ret keys.map(fun(k) => l[from + 2..l.len - 2].replace("(k)", "(\"{k}\")").replace(`{k}`, k)).join(" ");
+}).join("\n");
+// Programs that want to know only a part of it, and what they say to the same events.
+con Parts = [
+    ("hit", `n += int(win.hit("a")) + 10 * int(win.hit("left x")) + 100 * int(win.hit("b"));`, "211"),
+    ("key", `if win.key("x a b") != was { was = !was; n += 1; }`, "8"),
+    ("mouse", `n += int(win.hit("mouse1")) + 10 * int(win.hit("mouse2 mouse3")); if win.hit("mouse2") { Io.out("{win.mouse_x} {win.mouse_y}"); }`, "319 199\n21"),
+    ("wheel", `n += win.wheel; if win.key("mouse3") != was { was = !was; n += 10; }`, "21"),
+];
+fun part(line: str): str => `con Win = @("std.win");
+con Io = @("std.io");
+let win = Win.open(320, 200, "Größe ★", 3);
+lop |i| win.pixels.len { win.pixels[i] = i * 77 & 0xFFFFFF; }
+let was = fls;
+let n = 0;
+lop win.frame() { LINE }
+Io.out("{n}");
+`.replace("LINE", line);
+fun window(x: X, how: str, run: str, want: str = said) {
     Io.write("{dir}/home/.Xauthority", entry("not the real one") + "\x01\x00\0\x03abc\0\x0212\0\x12MIT-MAGIC-COOKIE-1\0\x10" + "?".times(16) + entry(Key))!;
     let out_ = "{dir}/{how}.txt";
     x.real(6, 0, 640, 512);
-    let p = asy Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u XAUTHORITY HOME={dir}/home DISPLAY=:{x.num}.0 {run} > {out_} 2>&1");
+    let p = asy Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u XAUTHORITY HOME={dir}/home DISPLAY=:{x.num}.0 {run} > {Os.quote(out_)} 2>&1");
     let win = 0;
     let there = until(20, fun() => x.window() != nul);
     if !there { bad("{how}: no window comes: {Io.read(out_)}"); ret; }
@@ -164,7 +186,7 @@ fun window(x: X, how: str, run: str) {
     x.event(win, 2, 56, 9000); x.send(win, words([10, 0, 0, 0, 0, 0, 0, 0])); Tim.sleep(0.05);
     x.close(win);
     wat p;
-    same("{how}: what it says", Io.read(out_) ?? "", said);
+    same("{how}: what it says", (Io.read(out_) ?? "").trim_end(), want.trim_end());
 }
 // Runs a program for Windows on a desktop of its own: others may have started wine without any.
 fun on_desk(name: str, x: X): str => "env -u WAYLAND_DISPLAY DISPLAY=:{x.num} XAUTHORITY={dir}/server {Silent} timeout 90 wine explorer /desktop={name}{x.num},1280x1024 cmd /c '{name}.exe > {name}.txt'";
@@ -256,6 +278,8 @@ sta posted_says = `[71, 114, 246, 223, 101, 32, 9733]
 [] [] 0 0 0
 fls fls tru
 `;
+// The same with names that stand in the program.
+let posted_too = ["key", "hit"].fold(posted, fun(s, f) => s.replace("Keys.keep(fun(k) => win.{f}(k))", "[" + ["a", "home", "up", "left", "delete", "rctrl", "ralt", "lctrl", "mouse1", "enter"].map(fun(k) => `win.F("K") ? "K" : ""`.replace("F", f).replace("K", k)).join(", ") + `].keep(fun(k) => k != "")`));
 // Nothing of it can be heard, see bare_win.o5s. Without an address for D-Bus wine would start
 // one, which stays, and the X server with it.
 con Silent = "WINEDEBUG=-all DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=/nonexistent PULSE_SERVER=/nonexistent ALSA_CONFIG_PATH=silent.conf WINEDLLOVERRIDES='winepulse.drv,winealsa.drv,wineoss.drv,winewayland.drv='";
@@ -267,9 +291,10 @@ fun shows(s: str): int {
 }
 Fs.make_dir("{dir}/home")!;
 Io.write("{dir}/look.o5s", look)!;
-let ways = [("build", "./look", "./term")];
+Io.write("{dir}/look_too.o5s", constant(look, ["a", "left", "space", "mouse1", "mouse2", "mouse3", "delete", "f12", "", "nothing", "escape"]))!;
+let ways = [("build", "./look", "./term"), ("constant names", "./look_too", "./term_too")];
 if !Io.args().has("--native") { ways.push(("run", "{o5s} run look.o5s", "{o5s} run term.o5s")); }
-if bare { ways.push(("bare", "./look.bare", "./term.bare")); }
+if bare { ways.append([("bare", "./look.bare", "./term.bare"), ("bare, constant names", "./look_too.bare", "./term_too.bare")]); }
 fun build(name: str) {
     let r = Os.sh("cd {dir} && {o5s} build {name}.o5s -o {name} 2>&1");
     if bare && r.ok() { r = Os.sh("cd {dir} && {o5s} build {name}.o5s --bare -o {name}.bare 2>&1"); }
@@ -277,16 +302,22 @@ fun build(name: str) {
 }
 if has("Xvfb") {
     build("look");
+    build("look_too");
     let x = server(24);
     lop |(how, run, _)| ways { window(x, how, run); }
+    lop |(name, line, want)| Parts {
+        Io.write("{dir}/{name}.o5s", part(line))!;
+        let r = Os.sh("cd {dir} && {o5s} build {name}.o5s {bare ? "--bare --small" : ""} -o {name} 2>&1");
+        if r.ok() { window(x, "only {name}", "./{name}", want); } el { bad("`{name}` cannot be built: {r.out}"); }
+    }
     let ccs = ["x86_64-w64-mingw32-gcc", "zig cc -target x86_64-windows-gnu"].keep(fun(c) => has(c.split(" ")[0]));
     if ccs.len > 0 && has("wine") && Fs.is_dir(Io.env("WINEPREFIX") ?? "{Io.env("HOME") ?? ""}/.wine") {
-        Io.write("{dir}/posted.o5s", posted)!;
         Io.write("{dir}/silent.conf", "pcm.!default \{ type null \}\n")!;
         lop |cc, i| ccs {
             lop |how| i == 0 ? ["", "bare"] : ["bare"] {
                 let name = "win{i}{how}";
-                let r = Os.sh("cd {dir} && {o5s} build look.o5s {how == "" ? "" : "--bare"} --cc '{cc}' -o {name}.exe 2>&1");
+                Io.write("{dir}/posted.o5s", how == "" ? posted : posted_too)!;
+                let r = Os.sh("cd {dir} && {o5s} build {how == "" ? "look" : "look_too"}.o5s {how == "" ? "" : "--bare"} --cc '{cc}' -o {name}.exe 2>&1");
                 if r.ok() { on_wine(x, name); } el { bad("`look` cannot be built with `{cc} {how}`: {r.out}"); }
                 r = Os.sh("cd {dir} && rm -f posted.txt && {o5s} build posted.o5s {how == "" ? "" : "--bare"} --cc '{cc}' -o posted.exe 2>&1 && {on_desk("posted", x)} 2>&1");
                 same("{name}, by itself", Io.read("{dir}/posted.txt") ?? r.out, posted_says);
@@ -303,8 +334,8 @@ if has("Xvfb") {
 }
 
 if Os.name() == "windows" {
-    Io.write("{dir}/posted.o5s", posted)!;
     lop |how| ["", "--bare"] {
+        Io.write("{dir}/posted.o5s", how == "" ? posted : posted_too)!;
         let r = Os.sh("{o5s} build {Os.quote("{dir}/posted.o5s")} {how} -o {Os.quote("{dir}/posted.exe")} 2>&1");
         if !r.ok() { bad("`posted` cannot be built {how}: {r.out}"); skp; }
         let got = Os.sh(Os.quote("{dir}/posted.exe".replace("/", "\\"))).out.replace("\r", "");
@@ -365,7 +396,9 @@ fun screen(s: str): []int {
 }
 if has("script") && Os.name() == "linux" {
     Io.write("{dir}/term.o5s", term)!;
+    Io.write("{dir}/term_too.o5s", constant(term, ["left", "a", "space", "mouse1", "mouse2", "up", "lshift", "escape", "enter", "f5", "delete", "f1"]))!;
     build("term");
+    build("term_too");
     lop |(how, _, run)| ways {
         let s = typed(run, [`\033[D`, "a", " ", `\033[<0;11;3M`, `\033[<0;11;3m`, `\033[<2;200;300M`, `\033[<64;1;1M`, `\033`, `\r`, `\033[15~`, `\033[3~`, `\003`]);
         let end = s.find(Ends) ?? 0;
@@ -384,7 +417,7 @@ if has("script") && Os.name() == "linux" {
         s = typed(run, ["p"]);
         // `o5s run` shows more of it in a terminal.
         let end = s[(s.find(Ends) ?? 0) + Ends.len..];
-        if !end.has("term.o5s:9:23") || !end.has("the end") { bad("{how}, after a failure: {end}"); }
+        if !end.has(".o5s:9:23") || !end.has("the end") { bad("{how}, after a failure: {end}"); }
     }
     same("no terminal", Os.sh("cd {dir} && ./term < /dev/null 2>&1; echo $?").out, "there is no window: this is not a terminal\n1\n");
 }

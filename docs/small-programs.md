@@ -113,6 +113,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   well, and that is another 100 to 200 bytes.
 - **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
+- **Names of keys right where they are needed.** `win.key("left a")` is a number or two in the
+  program. A single name that is only known when it runs, as in `lop |k| list { win.hit(k) }`,
+  brings all of them and the search for them: some 300 bytes.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest.
 - **Few arguments for functions that are called in many places.** Each call has to put all of

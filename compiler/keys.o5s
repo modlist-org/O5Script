@@ -1,0 +1,139 @@
+// The keys of `std.win`. A program asks for them by their names, as in `win.key("left a")`,
+// and nearly always those stand in it. Then they are numbers before anything is translated to
+// C, so that neither the names nor what looks for them are in the program. A name that no key
+// has is never down, and as this is hardly ever meant, there is a warning.
+con Hir = @("hir.o5s");
+con Lex = @("lex.o5s");
+con Lib = @("lib.o5s");
+con Txt = @("std.txt");
+con Tok = Lex.Tok;
+con HE = Hir.HE;
+con HK = Hir.HK;
+con Fn = Hir.Fn;
+
+// The functions of screen.c for a key by its names, and for one by its number.
+con ByName = "win_key";
+con ByNumber = "win_state";
+
+// The number of each key by its name. They stand in screen.c, one after the other.
+fun numbers(): {str: int} {
+    let c = Lib.text(Lib.Screen);
+    let from = c.find("win_names[] =")!;
+    let to: {str: int};
+    let n = 1;
+    lop |l| c[from..c.find("\";\n", from)! + 1].lines()[1..] {
+        let all = l.trim().trim_of("\"").replace("\\\\", "\\").split("\\n");
+        // Nothing is behind the last end of a line.
+        lop |x| all[..all.len - 1] { if x != "" { to[x] = n; } n += 1; }
+    }
+    ret to;
+}
+
+// Every node of the program.
+fun nodes(p: Hir.Program): []HE {
+    let to = p.init[..];
+    if |b| p.main.body { to.push(b); }
+    lop |f| p.fns { if |b| f.body { to.push(b); } }
+    let i = 0;
+    lop i < to.len { to.append(Hir.kids(to[i])); i += 1; }
+    ret to;
+}
+
+// Whether nobody notices when this does not run.
+fun idle(h: HE): bool => !Hir.fx(h) && !Hir.fails(h);
+// What `h` gives in the end, if there is nothing to do before.
+fun inner(h: HE): HE => jmp h.k { .Seq(sts, val) => val != nul && sts.all(idle) ? inner(val!) : h, .Ret(e) => e == nul ? h : inner(e!), _ => h };
+
+// A function that does nothing but ask for a key: which of its arguments has the names, and
+// which bits it wants to know.
+stu Way { at: int, bits: int }
+// `ways`: those that are known already, so that one can call another.
+fun way(f: Fn, ways: {int: Way}): ?Way {
+    let b = inner(f.body ?? ret nul);
+    // A block with only a `ret` has no value of its own.
+    b = jmp b.k { .Seq(sts, val) => val == nul && sts.len > 0 && sts[..sts.len - 1].all(idle) ? inner(sts.last()) : b, _ => b };
+    let (g, args) = jmp b.k { .Call(g, args) => (g, args), _ => ret nul };
+    let to = g.ext_ && g.n == ByName ? Way { 0, jmp args[1].k { .Int(n) => n, _ => ret nul } } : ways.get(g.id) ?? ret nul;
+    if !g.ext_ && !others(args, to.at) { ret nul; }
+    let v = jmp args[to.at].k { .Var(v) => v, _ => ret nul };
+    ret Way { f.ps.find_by(fun(p) => p.id == v.id) ?? ret nul, to.bits };
+}
+// Whether all arguments but number `at` can be left out.
+fun others(args: []HE, at: int): bool => args[..at].all(idle) && args[at + 1..].all(idle);
+fun find(p: Hir.Program): {int: Way} {
+    let ways: {int: Way};
+    let more = p.fns.any(fun(f) => f.ext_ && f.n == ByName);
+    lop more {
+        more = fls;
+        lop |f| p.fns { if !ways.has(f.id) { if |w| way(f, ways) { ways[f.id] = w; more = tru; } } }
+    }
+    ret ways;
+}
+
+// The texts that `h` can be, of those that stand in the program.
+fun texts(h: HE): []HE => jmp inner(h).k { .Str => [inner(h)], .If(c, a, b) => { let to = texts(a); if |x| b { to.append(texts(x)); } to } _ => [] };
+// Warns about names that there are not.
+pub fun look(p: Hir.Program) {
+    let ways = find(p);
+    if ways.len == 0 { ret; }
+    let names = numbers();
+    lop |h| nodes(p) {
+        let (f, args) = jmp h.k { .Call(f, args) => (f, args), _ => skp };
+        let w = ways.get(f.id) ?? skp;
+        lop |t| texts(args[w.at]) {
+            let src = p.srcs[Hir.file_of(t.pos)];
+            if src.path.starts("std.") { skp; }
+            lop |n| jmp t.k { .Str(s) => s.split(" "), _ => [] } {
+                if n == "" || names.has(n) { skp; }
+                let near = Txt.nearest(n, names.keys());
+                Lex.note(src, t.pos & 0xFFFFFFFF, "there is no key `{n}`, so it is never down{near == nul ? "" : "; did you mean `{near}`?"}", tru);
+            }
+        }
+    }
+}
+
+stu Change {
+    names: {str: int},
+    state: Fn,
+
+    // Whether one of the keys with these names has one of the `bits`; nul when the program only
+    // knows them when it runs.
+    ask(names: HE, bits: int, h: HE): ?HE {
+        let n = fun(t: Hir.Type, k: HK) => HE { t, h.pos, k };
+        jmp inner(names).k {
+            .If(c, a, b) => { ret n(h.ty, HK.If(c, slf.ask(a, bits, h) ?? ret nul, slf.ask(b ?? ret nul, bits, h) ?? ret nul)); }
+            .Str(s) => {
+                let all: ?HE;
+                lop |code| s.split(" ").map(fun(w) => slf.names.get(w) ?? 0).keep(fun(c) => c > 0).uniq() {
+                    let one = n(Hir.Int, HK.Call(slf.state, [n(Hir.Int, HK.Int(code)), n(Hir.Int, HK.Int(bits))]));
+                    all = all == nul ? one : n(Hir.Int, HK.Bin(Tok.Pipe, all!, one));
+                }
+                // There is no such key, so it is never down.
+                if all == nul { ret n(h.ty, HK.Bool(fls)); }
+                ret n(h.ty, HK.Bin(Tok.BangEq, all!, n(Hir.Int, HK.Int(0))));
+            }
+            _ => { ret nul; }
+        }
+    }
+}
+
+// Puts numbers in place of names.
+pub fun run(p: Hir.Program) {
+    let ways = find(p);
+    if ways.len == 0 { ret; }
+    let c = Change { numbers(), Fn { id: p.fns.map(fun(f) => f.id).max() + 1, n: ByNumber, ret_: Hir.Int, ext_: tru, pos: p.fns[0].pos } };
+    lop |h| nodes(p) {
+        let (f, args) = jmp h.k { .Call(f, args) => (f, args), _ => skp };
+        let w = ways.get(f.id) ?? skp;
+        if others(args, w.at) { if |x| c.ask(args[w.at], w.bits, h) { h.k = x.k; } }
+    }
+    p.fns.push(c.state);
+    // Those that nobody calls any more would still ask by name.
+    lop {
+        let used: {int: bool};
+        lop |f| p.exports { used[f.id] = tru; }
+        lop |g| p.goes { used[g.f.id] = tru; }
+        lop |h| nodes(p) { jmp h.k { .Call(f) | .FunRef(f) => { used[f.id] = tru; } _ => {} } }
+        if p.fns.remove_by(fun(f) => !used.has(f.id) && (ways.has(f.id) || f.ext_ && (f.n == ByName || f.n == ByNumber))) == 0 { out; }
+    }
+}

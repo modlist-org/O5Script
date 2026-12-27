@@ -40,6 +40,9 @@ UNUSED static i64 win_key(O5 *c, void *names, i64 bits) {
     }
     return any != 0;
 }
+// These bits of the key with this number: what the compiler makes of a name that it knows, see
+// keys.o5s.
+UNUSED INL i64 win_state(O5 *c, i64 n, i64 bits) { (void)c; return win_keys[n] & bits; }
 
 // ---- For the terminal, which std/win.o5s does on its own ----
 
