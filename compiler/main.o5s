@@ -106,8 +106,12 @@ con Commands = [
     Cmd { "remove", "<name>", "Take a package out", [], ["o5s remove vec"], "Packages" },
     Cmd { "fetch", "", "Get the packages that `o5s.lock` names", [], ["o5s fetch"], "Packages" },
     Cmd { "update", "[name]", "Take newer versions of packages", [], ["o5s update", "o5s update vec"], "Packages" },
-    Cmd { "new", "<name>", "Start a program in a new directory", [], ["o5s new game"], "Set up" },
-    Cmd { "init", "", "Start a program in this directory", [], ["o5s init"], "Set up" },
+    Cmd { "new", "<name>", "Start a program in a new directory", [
+        Flag { "    --game", "a small game with a window, a sprite and sound" },
+    ], ["o5s new hello", "o5s new stars --game"], "Set up" },
+    Cmd { "init", "", "Start a program in this directory", [
+        Flag { "    --game", "a small game with a window, a sprite and sound" },
+    ], ["o5s init", "o5s init --game"], "Set up" },
     Cmd { "doctor", "", "Show what this installation can do", [], ["o5s doctor"], "Set up" },
     Cmd { "completions", "<shell>", "Print completions for bash, zsh or fish", [], ["o5s completions zsh > ~/.zfunc/_o5s"], "Set up" },
 ];
@@ -190,7 +194,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
     sizes: bool, most: str,
@@ -249,6 +253,7 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--save" => { o.profile = tru; o.save = val; }
             "--hot" => { o.hot = val; }
             "--small" => { o.small = tru; }
+            "--game" => { o.game = tru; }
             "--native" => { o.native = tru; }
             "--json" => { o.json = tru; }
             "--debug" => { o.debug = tru; }
@@ -1065,16 +1070,16 @@ fun new(o: Opts) {
     if dir == "" { die("the name is empty", "as in `o5s new game`"); }
     if Fs.exists(dir) { die("`{dir}` is already there", Fs.is_dir(dir) ? "`o5s init` starts a program in a directory that exists" : ""); }
     Fs.make_dir(dir) ?? |why| die("cannot make the directory {why}", "");
-    begin("{dir}/");
+    begin("{dir}/", o);
 }
-fun init() {
+fun init(o: Opts) {
     if Fs.exists("main.o5s") { die("there is a `main.o5s` already", "`o5s run` runs it"); }
-    begin("");
+    begin("", o);
 }
 // Puts a first program into `dir`.
-fun begin(dir: str) {
+fun begin(dir: str, o: Opts) {
     let name = called("{dir}.");
-    save("{dir}main.o5s", Hello);
+    save("{dir}main.o5s", o.game ? Lib.text(Lib.Game) : Hello);
     // What `o5s build` makes stays out of git.
     let old = Io.read("{dir}.gitignore") ?? "";
     if !old.lines().has("/bin/") { save("{dir}.gitignore", "{old}{old == "" || old.ends("\n") ? "" : "\n"}/bin/\n"); }
@@ -1233,7 +1238,7 @@ jmp cmd.n {
     "fmt" => format(o),
     "bench" => bench(o),
     "new" => new(o),
-    "init" => init(),
+    "init" => init(o),
     "doctor" => doctor(),
     "completions" => completions(o),
     "add" | "remove" => {

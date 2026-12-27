@@ -1,6 +1,6 @@
 # Limits and errors
 
-[Index](README.md) · Previous: [Examples](examples.md)
+[Index](README.md) · Previous: [Small programs](small-programs.md)
 
 ## What a message looks like
 

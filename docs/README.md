@@ -12,6 +12,7 @@
 | [Chips](chips.md) | Programs for microcontrollers without a system: registers, interrupts, time |
 | [WebAssembly](webassembly.md) | Programs and the compiler in a browser or in node |
 | [Examples](examples.md) | Complete programs |
+| [Small programs](small-programs.md) | Programs of a few KB, what makes them larger, and small games |
 | [Limits and errors](limits-and-errors.md) | What fails when, and what the limits are |
 
 The [specification](../SPEC.md) is the short, exact reference.

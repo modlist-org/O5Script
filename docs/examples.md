@@ -1,10 +1,11 @@
 # Examples
 
-[Index](README.md) · Previous: [Embedding](embedding.md) · Next: [Limits and errors](limits-and-errors.md)
+[Index](README.md) · Previous: [Embedding](embedding.md) · Next: [Small programs](small-programs.md)
 
-Complete programs. Save one as `name.o5s` and run it with `o5s name.o5s`. More
-are in [bench](../bench), and the compiler in [compiler](../compiler) is the
-largest one.
+Complete programs. Save one as `name.o5s` and run it with `o5s name.o5s`. Longer ones are
+in [examples](../examples/README.md), such as a [small game](../examples/dig.o5s) with a window,
+sprites and sound. More are in [bench](../bench), and the compiler in
+[compiler](../compiler) is the largest one.
 
 [Most frequent words](#most-frequent-words) ·
 [Words in many files](#words-in-many-files) · [A web server](#a-web-server) ·

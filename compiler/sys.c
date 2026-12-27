@@ -643,7 +643,7 @@ UNUSED static void *sys_random(O5 *c, i64 n) {
     for (i64 i = 0; i < n;) {
         ssize_t r = syscall(SYS_getrandom, p + i, n - i, 0);
         if (r > 0) i += r;
-        else if (r < 0 && errno != EINTR) o5_trapf(c, 0, "the system gives no random numbers: %s", strerror(errno));
+        else if (r < 0 && errno != EINTR) o5_trapf(c, 0, "the system gives no random numbers");
     }
 #else
     arc4random_buf(p, n);

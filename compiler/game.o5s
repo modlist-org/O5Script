@@ -1,0 +1,66 @@
+// Catch the falling stars. The left and right arrows steer, escape ends the game.
+con Win = @("std.win");
+con Draw = @("std.draw");
+con Snd = @("std.snd");
+con Rng = @("std.rng");
+
+// In dots, of which each is 4 dots of the screen wide and high.
+con Wide = 160;
+con High = 120;
+// Each `#` has the first color, each `o` the second, and a dot shows what is behind.
+con Ship = Draw.sprite("
+    ....#....
+    ...#o#...
+    .#######.
+    ###.#.###
+", "#o", [0x4FD1C5, 0xFFFFFF]);
+
+stu Game {
+    x: num = 76,
+    star_x: num = 80,
+    star_y: num,
+    score: int,
+
+    // What happens in `dt` seconds. `way` is -1 to go left and 1 to go right.
+    step(way: int, dt: num) {
+        slf.x = (slf.x + way * 120 * dt).clamp(0, Wide - Ship.width);
+        slf.star_y += (50 + slf.score * 4) * dt;
+        if slf.star_y < High - 12 { ret; }
+        if slf.star_x > slf.x - 3 && slf.star_x < slf.x + Ship.width {
+            slf.score += 1;
+            Snd.tone(660, 990, 0.15);
+        } el {
+            slf.score = 0;
+            Snd.tone(220, 80, 0.4);
+        }
+        slf.star_x = Rng.range(0, Wide - 3);
+        slf.star_y = 0;
+    }
+}
+
+fun play() {
+    let win = Win.open(Wide, High, "Stars", 4);
+    let d = Draw.on(win);
+    let g = Game {};
+    Rng.seed_any();
+    // 60 times a second.
+    lop win.frame() {
+        if win.hit("escape") { out; }
+        g.step(int(win.key("right")) - int(win.key("left")), win.dt);
+        d.clear(0x101820);
+        d.box(int(g.star_x), int(g.star_y), 3, 3, 0xF6D365);
+        d.sprite(Ship, int(g.x), High - 12);
+        d.text(4, 4, "{g.score}", 0xFFFFFF);
+    }
+}
+play();
+
+tst "a star that is caught counts, and one that is not starts again" {
+    let g = Game { star_y: High };
+    g.step(0, 0.01);
+    asr g.score == 1 && g.star_y == 0;
+    g.star_x = 20;
+    g.star_y = High;
+    g.step(1, 0.01);
+    asr g.score == 0 && g.x > 76;
+}

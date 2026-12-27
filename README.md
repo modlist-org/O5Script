@@ -61,7 +61,7 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
   no data races.
 - **A large standard library.** Files, a web server with https and web sockets,
   JSON, SQLite, screens in the terminal, regular expressions, big numbers and more,
-  in 36 modules. Only what a program uses gets into it.
+  in 40 modules. Only what a program uses gets into it.
 - **Everything in one file.** `o5s` also formats, tests, measures, shows where the
   time goes, brings in packages and helps editors while you type.
 - **Fits into other programs.** A C library and a .NET package compile scripts at
@@ -71,7 +71,8 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 [Language guide](docs/language-guide.md) ·
 [Standard library](docs/standard-library.md) · [Command line](docs/cli.md) ·
 [Packages](docs/packages.md) · [Editors](docs/editors.md) ·
-[Embedding](docs/embedding.md) · [Chips](docs/chips.md) · [Examples](docs/examples.md) ·
+[Embedding](docs/embedding.md) · [Chips](docs/chips.md) ·
+[Small programs](docs/small-programs.md) · [Examples](docs/examples.md) ·
 [Programs to try](examples/README.md) ·
 [Limits and errors](docs/limits-and-errors.md) · [Specification](SPEC.md)
 
@@ -145,6 +146,23 @@ the order of additions, and with it the result. `trees` gains so much because it
 frees memory with `mem` instead of collecting garbage.
 
 Repeat it with `bin/o5s run bench/run.o5s`; the sources are in [bench](bench).
+
+## Small programs
+
+`o5s build --bare` makes programs for Linux without a C library, and only what a program uses gets into
+it. The standard library has a window, drawing and sound for small games. `o5s new --game` starts one, and
+[Small programs](docs/small-programs.md) shows what each feature costs.
+
+<!-- sizes -->
+Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-27.
+
+| Program | `o5s build` | `--bare` | `--bare --small` | `--bare --small --pack` |
+| :--- | ---: | ---: | ---: | ---: |
+| prints "Hello, world!" | 7,232 | 624 | 600 | 600 |
+| `o5s new --game`: a window, a sprite, keys, sound | 23,992 | 15,256 | 12,744 | 7,699 |
+| [snake](examples/snake.o5s) in the terminal | 41,256 | 31,720 | 27,016 | 13,379 |
+| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 48,040 | 37,992 | 28,712 | 15,181 |
+<!-- end -->
 
 ## The compiler compiles itself
 

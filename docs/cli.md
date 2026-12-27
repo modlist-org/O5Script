@@ -367,6 +367,7 @@ in `~/.o5s_history`.
 | :--- | :--- |
 | `o5s new <name>` | A directory with a first program and a test. The name can be a path |
 | `o5s init` | The same in this directory. A `.gitignore` that is there gets a line for `bin/` |
+| `--game` | For both: a small game with a window, a sprite, sound and a test. See [Small programs](small-programs.md) |
 | `o5s doctor` | What works on this machine |
 | `o5s completions <shell>` | Completions for bash, zsh or fish: commands, their flags and files |
 

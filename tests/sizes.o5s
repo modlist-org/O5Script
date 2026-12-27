@@ -1,9 +1,11 @@
 // How large programs are, on Linux with x86-64: `bin/o5s run tests/sizes.o5s bin/o5s`.
-// With `--write` it measures those in sizes.txt again and writes the numbers there.
+// With `--write` it measures those in sizes.txt again and writes the numbers there, and into
+// the tables of the documentation.
 con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
 con Txt = @("std.txt");
+con Tim = @("std.tim");
 
 con Table = "tests/sizes.txt";
 con Front = `sta n = 3;
@@ -19,12 +21,27 @@ fun table(): (str, []Small) {
         ret Small { most.int()!, n, body.trim() };
     }));
 }
+fun Small.is_file(): bool => slf.body.starts("file ");
 // How many bytes it takes, or what the compiler says.
-fun measure(o5s: str, path: str, s: Small): !int {
-    Fs.write("{path}.o5s", s.body.has("id(") ? Front + s.body : s.body)!;
-    let made = Os.sh("{o5s} build {path}.o5s --bare -o {path} 2>&1");
+fun measure(o5s: str, path: str, s: Small, flags: str = "--bare"): !int {
+    let from = s.is_file() ? s.body[5..] : "{path}.o5s";
+    if !s.is_file() { Fs.write(from, s.body.has("id(") ? Front + s.body : s.body)!; }
+    let made = Os.sh("{o5s} build {from} {flags} -o {path} 2>&1");
     if !made.ok() { ret bad(made.out.trim()); }
     ret Fs.size(path)!;
+}
+// Puts a table between the two marks in a page, with a column for each of the flags.
+fun page(o5s: str, dir: str, file: str, name: str, all: []Small, flags: []str) {
+    sta count = 0;
+    let rows = all.map(fun(s) => flags.map(fun(f) { count += 1; ret asy measure(o5s, "{dir}/{name}{count}", s, f); }));
+    let when = Tim.today().text("%Y-%m-%d");
+    let to = "Bytes on Linux with x86-64 and gcc {Os.sh("cc -dumpfullversion").out.trim()}, {when}.\n\n";
+    to += "| {name} | {flags.map(fun(f) => f == "" ? "`o5s build`" : "`{f}`").join(" | ")} |\n| :--- |{" ---: |".times(flags.len)}\n";
+    lop |row, i| rows { to += "| {all[i].n} | {row.map(fun(size) => Txt.commas((wat size)!)).join(" | ")} |\n"; }
+    let text = Fs.read(file)!;
+    let (before, rest) = text.split_once("<!-- sizes -->\n")!;
+    let (_, behind) = rest.split_once("<!-- end -->")!;
+    Fs.write(file, "{before}<!-- sizes -->\n{to}<!-- end -->{behind}")!;
 }
 fun number(s: str): int => s.replace(",", "").int() ?? 0;
 // What is wrong with the parts that `--sizes` shows of a program, or "".
@@ -118,6 +135,9 @@ if args.get(1) == "--write" {
         Io.out("{size:>7}  {s.n}");
     }
     Fs.write(Table, "{to}\n")!;
+    page(o5s, dir, "docs/small-programs.md", "Feature", all.keep(fun(s) => !s.is_file()), ["--bare", "--bare --small"]);
+    // The links there start at the root.
+    page(o5s, dir, "README.md", "Program", all.keep(fun(s) => s.is_file() || s.n.has("Hello")), ["", "--bare", "--bare --small", "--bare --small --pack"]);
 } el {
     let bad: []str;
     lop |s, i| all {
