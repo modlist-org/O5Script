@@ -17,7 +17,7 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 | :--- | :--- |
 | Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.sys`](#stdsys) [`std.tim`](#stdtim) |
 | Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.tui`](#stdtui) [`std.log`](#stdlog) |
-| Games, pictures and sound | [`std.win`](#stdwin) [`std.snd`](#stdsnd) |
+| Games, pictures and sound | [`std.win`](#stdwin) [`std.draw`](#stddraw) [`std.snd`](#stdsnd) |
 | Tasks | [`std.tsk`](#stdtsk) |
 | Network | [`std.net`](#stdnet) [`std.web`](#stdweb) [`std.url`](#stdurl) |
 | Data formats | [`std.jsn`](#stdjsn) [`std.tom`](#stdtom) [`std.xml`](#stdxml) [`std.csv`](#stdcsv) [`std.ini`](#stdini) [`std.enc`](#stdenc) [`std.bin`](#stdbin) [`std.zip`](#stdzip) |
@@ -592,6 +592,106 @@ both, and there keys work as in a window. Letters go by what is on the keyboard.
 
 ```text
 let win = Win.try_open(80, 48, "Snake", 8) ?? Win.term(80, 48, "Snake");
+```
+
+## std.draw
+
+Paints into a list of `u32`, row by row from the top left. A pixel and a color are the
+same number, `0xRRGGBB`. `Draw.on(x)` is a pen for anything with `pixels`, `width` and
+`height`, such as a window; `Draw.sheet(width, height)` is one with a black picture of its
+own in memory. A pen has these three as well, so it is a picture too.
+
+```o5s
+con Draw = @("std.draw");
+let d = Draw.sheet(12, 5);
+d.box(1, 1, 4, 3, 0xFFFFFF);
+d.line(6, 4, 10, 0, 0xFF0000);
+lop |y| d.height {
+    Io.out(d.pixels[y * 12..y * 12 + 12].map(fun(p) => jmp p { 0 => ".", 0xFF0000 => "/", _ => "#" }).join(""));
+}
+// => ........../.
+// => .####..../..
+// => .####.../...
+// => .####../....
+// => ....../.....
+```
+
+For pixel games: whole numbers, nothing is smoothed.
+
+| | |
+| :--- | :--- |
+| `d.clear(color)` | The whole picture; black without a color |
+| `d.dot(x, y, color)` | |
+| `d.box(x, y, w, h, color)`, `d.frame(x, y, w, h, color)` | Filled, and only the outline |
+| `d.line(x0, y0, x1, y1, color)` | With both ends |
+| `d.sprite(s, x, y, scale, flip, over)` | A sprite, `scale` times as large; `flip` changes left and right, `over` top and bottom. The last three can be left out |
+| `d.copy(from, x, y, sx, sy, w, h, leave)` | A part of another picture, from `sx`, `sy` on, or all of it; without the pixels of the color `leave`. For tiles, and to move a part within one picture; but where the two places overlap, only with nothing left out and `alpha` at 1 |
+| `d.text(x, y, text, color, size)` | Letters of 5 times 7 dots, `size` pixels for each dot, 1 if left out. ASCII only |
+| `Draw.text_width(text, size)` | How wide that is. The next line is best 9 dots further down |
+
+Smooth: `num`, and pixels at an edge get a part of the color. The middle of the first
+pixel is at 0.5, 0.5.
+
+| | |
+| :--- | :--- |
+| `d.disc(x, y, r, color)`, `d.ring(x, y, r, w, color)` | A circle, filled or as a line of width `w` |
+| `d.glow(x, y, r, color)` | A light that fades towards its edge |
+| `d.stroke(x0, y0, x1, y1, w, color)` | A line of width `w` with round ends |
+| `d.poly([x0, y0, x1, y1, ...], color)` | The area between points |
+| `d.write(x, y, text, color, size)` | The letters of `text`, at the same places, drawn as lines |
+
+What lies outside of the picture is left out, and no number is a mistake: sizes of 0 and
+below, `nan` and huge ones paint nothing or what is visible of it.
+
+Two fields hold for everything but `clear`: `d.alpha`, from 0 to 1, is how much of a color
+covers what is there, and with `d.add = tru` it is added like light.
+
+```o5s
+con Draw = @("std.draw");
+let d = Draw.sheet(3, 1);
+d.clear(0x202020);
+d.alpha = 0.5;
+d.dot(0, 0, 0xFF0000);
+d.add = tru;
+d.dot(1, 0, 0xFF0000);
+Io.out(d.pixels.map(fun(p) => "{p:06x}")); // => [901010, a02020, 202020]
+```
+
+`Draw.sprite(rows, signs, colors)` makes a picture from text. Each of the `signs` stands
+for the color at the same place in the list; what is anything else, such as a dot, is
+left out when the sprite is drawn. Blanks and empty lines do not count. In a sheet those
+pixels have the color `Draw.Clear`, which `copy` can leave out too.
+
+```o5s
+con Draw = @("std.draw");
+con Ship = Draw.sprite("
+    ..#..
+    .#o#.
+    #####
+", "#o", [0x4FD1C5, 0xFFFFFF]);
+let d = Draw.sheet(320, 200);
+d.sprite(Ship, 20, 30);
+d.sprite(Ship, 40, 30, 3);
+Io.out("{Ship.width} {Ship.height} {d.pixels[31 * 320 + 22]:x}"); // => 5 3 ffffff
+```
+
+[examples/sprite.o5s](../examples/sprite.o5s) turns a PNG or a PPM into such text.
+
+`Draw.view(d)` paints with the pen `d`, but at places that are moved, turned and scaled:
+`v.move(x, y)`, `v.turn(radians)` and `v.zoom(k)` hold for what follows, from `v.push()`
+until `v.pop()`. It has `disc`, `ring`, `glow`, `stroke`, `poly`, a smooth `box`, and
+`write`, whose letters stay upright.
+
+```o5s
+con Draw = @("std.draw");
+let d = Draw.sheet(100, 100);
+let v = Draw.view(d);
+v.push();
+v.move(50, 50);
+v.turn(0.5);
+v.box(-20, -5, 40, 10, 0xFFCC00);
+v.pop();
+Io.out("{d.pixels[50 * 100 + 50]:x} {d.pixels[50 * 100 + 72]:x}"); // => ffcc00 0
 ```
 
 ## std.snd

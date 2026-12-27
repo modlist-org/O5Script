@@ -275,7 +275,7 @@ program does need:
 The whole language but for tasks, and the modules that only compute: `std.mat`
 `std.vec` `std.bit` `std.big` `std.rng` `std.nos` `std.hsh` `std.col` `std.txt` `std.chr`
 `std.rex` `std.jsn` `std.csv` `std.ini` `std.tom` `std.xml` `std.enc` `std.bin` `std.zip`
-`std.ver`, and `std.io` for text. Files, the network, tasks and the terminal need a
+`std.ver` `std.draw`, and `std.io` for text. Files, the network, tasks and the terminal need a
 system, and the compiler says so.
 
 C code comes in with [`ext "file.c";`](embedding.md), a library for the chip with

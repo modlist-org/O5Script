@@ -39,13 +39,15 @@ fun within(a: Span, b: Span): bool => none(a) || a.lo >= b.lo && a.hi <= b.hi;
 fun of(t: Type): Span => jmp t.k { .Small => Span { Hir.lo(t), Hir.hi(t) }, _ => Full };
 pub fun low(s: Span): int => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
 fun ins(a: Span, b: Span): int => (low(a) & low(b)) << 2;
+ext fun o5_num_bits(x: num): int;
+fun bits(x: num): Span { let b = o5_num_bits(x); ret x == x ? Span { b, b } : Full; }
 // The next step of a bound that keeps moving, so that it comes to rest soon.
 fun widen(was: Span, now: Span, step: int): Span {
     let lo = was.lo.min(now.lo);
     let hi = was.hi.max(now.hi);
     if none(was) || step < 2 || within(now, was) { ret Span { lo, hi }; }
     if lo < was.lo { lo = lo >= 0 ? 0 : step < 4 && lo >= -128 ? -128 : step < 6 && lo >= -0x80000000 ? -0x80000000 : Least; }
-    if hi > was.hi { hi = hi <= -1 ? -1 : step < 4 && hi <= 255 ? 255 : step < 5 && hi <= 0xFFFF ? 0xFFFF : step < 7 && hi <= 0x7FFFFFFF ? 0x7FFFFFFF : Most; }
+    if hi > was.hi { hi = hi <= -1 ? -1 : step < 4 && hi <= 255 ? 255 : step < 5 && hi <= 0xFFFF ? 0xFFFF : step < 7 && hi <= 0x7FFFFFFF ? 0x7FFFFFFF : step < 9 && hi <= 0xFFFF_FFFF_FFFF ? 0xFFFF_FFFF_FFFF : Most; }
     ret Span { lo, hi };
 }
 
@@ -260,6 +262,20 @@ pub stu Ranges {
         }
     }
 
+    // The runtime makes one of these, a `?T` as a struct, so what is in it can be anything.
+    made(t: Type) { jmp t.k { .Stu(d) => { lop |f, i| d.fields { slf.grow(slf.part(t, -1, i, f.ty), of(f.ty)); } } _ => {} } }
+    // What these give here. Everybody calls them, so what holds for all calls says nothing.
+    common(f: Fn, a: []Span): ?Span {
+        if slf.p.srcs.get(Hir.file_of(f.pos))?.path != "std.core" { ret nul; }
+        ret jmp f.n {
+            "int.min" => Span { a[0].lo.min(a[1].lo), a[0].hi.min(a[1].hi) },
+            "int.max" => Span { a[0].lo.max(a[1].lo), a[0].hi.max(a[1].hi) },
+            "int.clamp" => Span { a[0].lo.max(a[1].lo).min(a[2].lo), a[0].hi.min(a[2].hi).max(a[1].hi) },
+            "int.abs" => Span { 0, size(a[0]) },
+            _ => nul,
+        };
+    }
+
     // ---- Conditions ----
 
     // What is known where `h` is true, and where it is not.
@@ -324,8 +340,18 @@ pub stu Ranges {
         let got: []Span;
         lop |x| vals { got.push(slf.go(x)); }
         if slf.env.dead { ret; }
-        lop |x, i| vals { if Hir.whole(x.ty) { slf.grow(slf.part(t, v, i, x.ty), got[i]); } }
+        lop |x, i| vals { slf.grow(slf.part(t, v, i, x.ty), Hir.whole(x.ty) ? got[i] : slf.same(x)); }
     }
+    // For a field that holds something else only one question counts: is it the same
+    // everywhere? So a `num` and a `bool` stand here for their bits, and all that is not
+    // known yet is `Full`.
+    same(x: HE): Span => jmp x.k {
+        .Num(v) => bits(v),
+        .Bool(v) => Span { int(v), int(v) },
+        .ToNum(e) => jmp e.k { .Int(v) => bits(v), _ => Full },
+        .Field(o, f) => slf.read(slf.part(o.ty, -1, f, x.ty)),
+        _ => Full,
+    };
     index(h: HE, i: HE, s: Span) {
         if slf.env.dead { ret; }
         h.note = low(s) & (Low | LowU);
@@ -430,7 +456,7 @@ pub stu Ranges {
             .SetField(o, f, e) => {
                 slf.go(o);
                 let s = slf.go(e);
-                if !slf.env.dead && Hir.whole(e.ty) { slf.grow(slf.part(o.ty, -1, f, e.ty), s); }
+                if !slf.env.dead { slf.grow(slf.part(o.ty, -1, f, e.ty), Hir.whole(e.ty) ? s : slf.same(e)); }
                 ret Full;
             }
             .Field(o, f) => {
@@ -455,7 +481,7 @@ pub stu Ranges {
             .Index(o, i) => {
                 slf.go(o);
                 slf.index(h, i, slf.go(i));
-                ret jmp o.ty.k { .Str => Span { 0, 255 }, _ => of(t) };
+                ret jmp o.ty.k { .Str => Span { 0, 255 }, .List(e) => of(e), .Array(_, e) => of(e), _ => of(t) };
             }
             .SetIndex(o, i, e) => {
                 slf.go(o);
@@ -481,6 +507,7 @@ pub stu Ranges {
                     if !slf.seen.has(f.id) { slf.again(f.id); }
                 }
                 if f.ret_ == Hir.Never { slf.env = Dead; ret None; }
+                if |s| slf.common(f, got) { ret s; }
                 ret Hir.whole(f.ret_) ? slf.read(slf.of_fn(f)) : Full;
             }
             .Op(op, args) => {
@@ -497,6 +524,7 @@ pub stu Ranges {
                     }
                     .MapNext => { ret Span { -1, slf.far }; }
                     .MapHas | .MapDel => { ret Span { 0, 1 }; }
+                    .MapGet | .MapPeek => { slf.made(t); ret of(t); }
                     _ => { ret of(t); }
                 }
             }

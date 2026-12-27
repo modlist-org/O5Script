@@ -111,3 +111,51 @@ tst "ways that meet" {
     if i < 3 && a[i] == 1 { i = 2; }
     asr a[i] == 3 && (i > 5 || a[i - 1] == 2);
 }
+
+// Fields that are the same in the whole program are constants in the C code; one that
+// changes anywhere is none.
+stu Fixed { a: num = 1.5, on: bool, n: int = 7, inner: num = -0.0 }
+stu Moves { a: num = 1.5, on: bool, n: int = 7, back: num = 2, copy: num = 3 }
+tst "fields that never change" {
+    let list = [Fixed { }, Fixed { }];
+    asr list[1].a == 1.5 && !list[0].on && list[0].n == 7 && 1 / list[0].inner < 0;
+    let m = Moves { };
+    let k = Moves { ..m, a: 2.5 };
+    asr m.a == 1.5 && k.a == 2.5 && !m.on && m.n == 7;
+    m.on = tru;
+    m.n += 1;
+    m.back /= 4;
+    k.copy = m.copy;
+    asr m.on && !k.on && m.n == 8 && k.n == 7 && m.back == 0.5 && k.back == 2 && k.copy == 3;
+}
+tst "min, max, clamp and abs" {
+    lop |x| [Least, -5, 0, 5, 300, Most] {
+        let c = x.clamp(0, 255);
+        asr c + 1 == (x < 0 ? 1 : x > 255 ? 256 : x + 1);
+        asr x.max(3) >= 3 && x.min(3) <= 3 && x.max(-1) - 1 >= -2;
+        // Turned round: the lower end counts first.
+        asr x.clamp(10, 2) == (x < 10 ? 10 : 2);
+        if x != Least { asr x.abs() - 1 >= -1; }
+    }
+    asr Most.min(Most) == Most && Least.max(Least) == Least;
+}
+tst "elements have the range of their type" {
+    let a: []u32 = [u32.max, 1];
+    let b: []i8 = [-128, 127];
+    let c: []int = [Most - 1, Least];
+    asr a[0] + a[0] == 8589934590 && b[0] * b[0] == 16384 && b[0] - 1 == -129;
+    asr c[0] + 1 == Most;
+    let d = [2]u16{ 65535 };
+    asr d[1] * d[0] == 4294836225;
+}
+// Nothing else in this file gives a `?int` or a `?u8`, so what is known of them comes
+// from the map alone.
+tst "what a map gives" {
+    let m = { 1: Most, 2: -7 };
+    asr (m.get(1) ?? 0) == Most && (m.get(2) ?? 0) == -7 && (m.get(3) ?? 0) == 0;
+    asr m.get(1) != nul && m.get(3) == nul;
+    let small: {int: u8};
+    small[1] = 200;
+    asr (small.get(1) ?? 0) == 200 && (small.get(2) ?? 0) == 0;
+    if |x| small.get(1) { asr x + 100 == 300; } el { asr fls; }
+}

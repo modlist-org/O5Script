@@ -118,6 +118,7 @@ fun c_num(v: num): str {
     ret whole ? (v < 0.0 ? "({s}.0)" : "{s}.0") : v < 0.0 ? "({s})" : s;
 }
 ext fun o5_num_bits(x: num): int;
+ext fun o5_bits_num(x: int): num;
 fun c_int(v: int): str {
     if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
     ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
@@ -343,6 +344,14 @@ stu Gen {
         ret str(o);
     }
     ftype(t: Type, v: int, f: int, ty: Type): str => slf.kept(ty, slf.rg.field(t, v, f, ty)),
+    // A field that has the same value in the whole program, as an option that nobody
+    // changes: that value, so that the C compiler drops what is done for any other.
+    fixed(o: HE, f: int, t: Type): ?str {
+        let s = slf.rg.field(o.ty, -1, f, t);
+        if s.lo != s.hi { ret nul; }
+        jmp o.k { .Var => {} _ => { ret nul; } }
+        ret jmp t.k { .Int | .Small => c_int(s.lo), .Num => c_num(o5_bits_num(s.lo)), .Bool => "{s.lo}", _ => nul };
+    }
     // The runtime type of an object: `at` words, then these fields.
     obj(fs: []Hir.FieldT, at: int): str {
         let bits = 0;
@@ -733,6 +742,7 @@ stu Gen {
             }
             .Fmt(parts) => { ret slf.fmt(parts); }
             .Field(o, f) => {
+                if |x| slf.fixed(o, f, t) { ret x; }
                 let c = slf.ftype(o.ty, -1, f, t);
                 if Hir.val_words(o.ty) > 0 { ret slf.full(t, c, "({slf.ex(o)}).f{f}"); }
                 ret slf.full(t, c, "(({slf.stu_name(o.ty)} *){slf.ex(o)})->f{f}");

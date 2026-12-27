@@ -1,0 +1,328 @@
+// `std.draw`: exact pixels for what works on whole numbers, small tolerances for the rest.
+con Draw = @("std.draw");
+con Mat = @("std.mat");
+
+con White = 0xFFFFFF;
+con Far = [0, 1, -1, 3, 7, 8, 100, -100, 1 << 31, -(1 << 31), 1 << 62, Mat.int_max, Mat.int_min];
+con Odd = [0.0, 0.5, -3, 4.2, 1e4, -1e4, 1e18, -1e18, 1e300, -1e300, Mat.inf, -Mat.inf, Mat.nan];
+
+// The rows as text: `#` for what is there, `+` for a part of it.
+fun show(d: Draw.Pen): str => [0..d.height].map(fun(y) => [0..d.width].map(fun(x) => jmp d.pixels[y * d.width + x] {
+    0 => ".",
+    White => "#",
+    _ => "+",
+}).join("")).join(" ");
+fun red(d: Draw.Pen, x: int, y: int): int => d.pixels[y * d.width + x] >> 16;
+// How many pixels are covered, all parts added up.
+fun area(d: Draw.Pen): num => d.pixels.sum_by(fun(p) => p >> 16) / 255;
+fun empty(d: Draw.Pen): bool => d.pixels.all(fun(p) => p == 0);
+// Whether `f` paints the same on a small picture as on that part of a large one.
+fun cuts(f: fun(Draw.Pen, int, int)): bool {
+    let large = Draw.sheet(60, 50);
+    let small = Draw.sheet(20, 10);
+    f(large, 0, 0);
+    f(small, 20, 20);
+    ret [0..200].all(fun(i) => (red(small, i % 20, i ~/ 20) - red(large, 20 + i % 20, 20 + i ~/ 20)).abs() <= 1);
+}
+
+tst "a picture" {
+    let d = Draw.sheet(3, 2);
+    asr d.width == 3 && d.height == 2 && d.pixels.len == 6 && empty(d);
+    d.clear(0x123456);
+    asr d.pixels.all(fun(p) => p == 0x123456);
+    asr Draw.sheet(-1, 5).pixels.len == 0 && Draw.sheet(0, 0).pixels.len == 0;
+    // The same pixels, not a copy.
+    let e = Draw.on(d);
+    e.dot(1, 1, 7);
+    asr d.pixels[4] == 7;
+}
+tst "dots and boxes" {
+    let d = Draw.sheet(5, 4);
+    d.dot(0, 0, White);
+    d.dot(4, 3, White);
+    lop |x| Far { if x < 0 || x > 4 { d.dot(x, 1, White); d.dot(1, x, x == 3 ? 0 : White); } }
+    asr show(d) == "#.... ..... ..... ....#";
+    d.clear();
+    d.box(1, 1, 2, 2, White);
+    asr show(d) == "..... .##.. .##.. .....";
+    d.clear();
+    d.frame(0, 0, 4, 3, White);
+    asr show(d) == "####. #..#. ####. .....";
+    // Any numbers, against the definition itself.
+    let right = tru;
+    lop |x| Far { lop |w| Far {
+        d.clear();
+        d.box(x, 1, w, 1, White);
+        d.box(2, x, 1, w, White);
+        lop |i| 5 {
+            if (d.pixels[5 + i] != 0) != (inside(i, x, w) || i == 2 && inside(1, x, w)) { right = fls; }
+        }
+    } }
+    asr right;
+}
+fun inside(i: int, x: int, w: int): bool => w > 0 && x <= i && (x > 0 ? i - x < w : w + x > i);
+tst "a frame does not cover a corner twice" {
+    lop |(w, h)| [(1, 1), (2, 1), (1, 3), (2, 2), (4, 4), (0, 3), (3, -1)] {
+        let d = Draw.sheet(6, 6);
+        d.alpha = 0.5;
+        d.frame(1, 1, w, h, White);
+        asr d.pixels.all(fun(p) => p == 0 || p == 0x808080);
+        let n = w < 1 || h < 1 ? 0 : w * h - (w - 2).max(0) * (h - 2).max(0);
+        asr d.pixels.count(fun(p) => p != 0) == n;
+    }
+}
+tst "lines" {
+    let d = Draw.sheet(6, 4);
+    d.line(0, 0, 5, 3, White);
+    asr show(d) == "#..... .##... ...##. .....#";
+    d.clear();
+    d.line(5, 3, 0, 0, White);
+    asr show(d) == "#..... .##... ...##. .....#";
+    d.clear();
+    d.line(1, 3, 2, 0, White);
+    asr show(d) == "..#... ..#... .#.... .#....";
+    d.clear();
+    d.line(2, 2, 2, 2, White);
+    asr show(d) == "...... ...... ..#... ......";
+    asr cuts(fun(p, x, y) => p.line(3 - x, 11 - y, 57 - x, 38 - y, White));
+    asr cuts(fun(p, x, y) => p.line(33 - x, 1 - y, 22 - x, 49 - y, White));
+    d.clear();
+    d.line(-1000000, -1000000, 1000000, 1000000, White);
+    asr show(d) == "#..... .#.... ..#... ...#..";
+    lop |a| Far { lop |b| Far { d.line(a, b, b, 1, White); d.line(2, a, b, a, White); } }
+    asr d.pixels.all(fun(p) => p == 0 || p == White);
+}
+tst "alpha and light" {
+    let d = Draw.sheet(1, 1);
+    let mix = fun(was: int, color: int, alpha: num, add: bool): int {
+        d.clear(was);
+        d.alpha = alpha;
+        d.add = add;
+        d.dot(0, 0, color);
+        ret d.pixels[0];
+    };
+    lop |c| [0, 1, 0x7F80FF, 0xFFFFFF, 0x123456] {
+        // Exact at both ends, and a color over itself stays what it is.
+        asr mix(c, 0xABCDEF, 0, fls) == c && mix(0xABCDEF, c, 1, fls) == c;
+        asr mix(c, 0xABCDEF, 0, tru) == c && mix(0, c, 1, tru) == c && mix(c, 0, 1, tru) == c;
+        lop |a| [0.1, 0.25, 0.5, 0.77] { asr mix(c, c, a, fls) == c; }
+        asr mix(c, White, 1, tru) == White;
+    }
+    asr mix(0, White, 0.5, fls) == 0x808080 && mix(0x000000, 0xFF8000, 0.25, fls) == 0x402000;
+    asr mix(0x102030, 0x010203, 1, tru) == 0x112233 && mix(0xF08010, 0x208020, 1, tru) == 0xFFFF30;
+    // What is above the color does not matter.
+    lop |c| [-1, 1 << 40, Mat.int_min, Mat.int_max] {
+        d.clear(c);
+        lop |a| [1, 0.5] { lop |on| [fls, tru] { asr mix(0, c, a, on) & 0xFFFFFF == (c & 0xFF == 0 ? 0 : a == 1 ? White : 0x808080); } }
+    }
+    asr mix(0x7F000000, 0x55FFFFFF, 0.5, fls) == 0x808080;
+    asr mix(5, 9, -3, fls) == 5 && mix(5, 9, 1e300, fls) == 9 && mix(5, 9, Mat.nan, fls) == 5;
+}
+tst "sprites" {
+    let s = Draw.sprite("
+        ##.
+        #a
+
+        .a#x
+    ", "#a", [White, 1]);
+    asr s.width == 3 && s.height == 3;
+    asr s.pixels.same([White, White, Draw.Clear, White, 1, Draw.Clear, Draw.Clear, 1, White]);
+    let d = Draw.sheet(5, 4);
+    let at = fun(x: int, y: int, scale: int, flip: bool, over: bool): str { d.clear(); d.sprite(s, x, y, scale, flip, over); ret show(d); };
+    asr at(1, 0, 1, fls, fls) == ".##.. .#+.. ..+#. .....";
+    asr at(1, 0, 1, tru, fls) == "..##. ..+#. .#+.. .....";
+    asr at(1, 0, 1, fls, tru) == "..+#. .#+.. .##.. .....";
+    asr at(-1, -1, 1, fls, fls) == "+.... +#... ..... .....";
+    asr at(0, 0, 2, fls, fls) == "####. ####. ##++. ##++.";
+    asr at(0, 0, 0, fls, fls) == "..... ..... ..... .....";
+    lop |a| Far { lop |b| Far { at(a, b, 1, tru, tru); at(1, b, a, fls, fls); } }
+    asr Draw.sprite("", "", []).pixels.len == 0 && Draw.sprite("ab", "ab", [3]).pixels.same([3, Draw.Clear]);
+}
+tst "copies" {
+    let s = Draw.sheet(4, 3);
+    lop |i| 12 { s.pixels[i] = i + 1; }
+    let d = Draw.sheet(4, 3);
+    d.copy(s, 0, 0);
+    asr d.pixels.same(s.pixels);
+    d.clear();
+    d.copy(s, 1, 1, 2, 1, 2, 2);
+    asr d.pixels.same([0, 0, 0, 0, 0, 7, 8, 0, 0, 11, 12, 0]);
+    d.clear();
+    d.copy(s, 1, 1, 2, 1, 2, 2, 8);
+    asr d.pixels.same([0, 0, 0, 0, 0, 7, 0, 0, 0, 11, 12, 0]);
+    d.clear();
+    d.copy(s, -1, 2, -1, -1);
+    asr d.pixels.same([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    d.copy(s, -1, -1);
+    asr d.pixels.same([6, 7, 8, 0, 10, 11, 12, 0, 0, 0, 0, 0]);
+    // The same picture, in all directions.
+    s.copy(s, 1, 1);
+    asr s.pixels.same([1, 2, 3, 4, 5, 1, 2, 3, 9, 5, 6, 7]);
+    s.copy(s, -1, -1);
+    asr s.pixels.same([1, 2, 3, 4, 5, 6, 7, 3, 9, 5, 6, 7]);
+    lop |a| Far { lop |b| Far { d.copy(s, a, b); d.copy(s, 0, 0, a, b); d.copy(s, 1, 1, 0, 0, a, b, 4); d.copy(s, a, 0, b, 0, 2, 2, 1); } }
+}
+tst "text" {
+    let d = Draw.sheet(12, 8);
+    d.text(0, 0, "Hi", White);
+    asr show(d) == "#...#...#... #...#....... #...#..##... #####...#... #...#...#... #...#...#... #...#..###.. ............";
+    d.clear();
+    d.text(-6, -1, "xg~", White);
+    asr show(d)[..38] == "......#.#.#. .####....#.. #...#.......";
+    asr Draw.text_width("Hi") == 11 && Draw.text_width("") == 0 && Draw.text_width("abc", 3) == 51 && Draw.text_width("abc", -3) == 0 && Draw.text_width("abc", Mat.int_max) > 0;
+    d.clear();
+    d.text(0, 0, "l", White, 2);
+    asr show(d)[..25] == "..####...... ..####......";
+    d.clear();
+    d.text(0, 0, " \n\x01é\t\x7F", White);
+    asr empty(d);
+    lop |a| Far { lop |b| Far { d.text(a, b, "~!A", White); d.text(1, b, "gW", White, a); } }
+    // From dot to dot at size 1 it covers the same ones.
+    let e = Draw.sheet(12, 8);
+    d.clear();
+    d.text(0, 0, "Hi", White);
+    e.write(0, 0, "Hi", White, 1);
+    asr [0..96].all(fun(i) => (e.pixels[i] >> 16 > 200) == (d.pixels[i] == White));
+    lop |v| Odd { lop |w| Odd { if w < 1e4 || v > 1e4 { e.write(v, w, "gA", White, 2); e.write(1, v, "@", White, w.min(1e5)); } } }
+}
+tst "round shapes" {
+    let d = Draw.sheet(40, 40);
+    d.disc(20, 20, 10, White);
+    asr area(d).near(Mat.pi * 100, 2) && red(d, 20, 20) == 255 && red(d, 20, 5) == 0;
+    asr [0..40].all(fun(i) => [0..40].all(fun(j) => red(d, i, j) == red(d, 39 - i, j) && red(d, i, j) == red(d, j, i)));
+    asr show(Draw.sheet(3, 1)) == "...";
+    d.clear();
+    d.ring(20, 20, 12, 4, White);
+    asr area(d).near(Mat.tau * 12 * 4, 3) && red(d, 20, 20) == 0 && red(d, 20, 8) == 255;
+    d.clear();
+    d.ring(20, 20, 12, 1, White);
+    asr area(d).near(Mat.tau * 12, 3);
+    d.clear();
+    // Less than a pixel wide: less light, not less wide.
+    d.ring(20, 20, 12, 0.5, White);
+    asr area(d).near(Mat.tau * 6, 3);
+    d.clear();
+    d.glow(20, 20, 15, White);
+    asr area(d).near(Mat.pi * 225 / 3, 3) && red(d, 20, 20) > 250 && red(d, 20, 5) < 5 && red(d, 20, 3) == 0;
+    asr [20..34].all(fun(i) => red(d, i, 20) >= red(d, i + 1, 20));
+    asr cuts(fun(p, x, y) => p.disc(18.3 - x, 24.6 - y, 9.7, White));
+    asr cuts(fun(p, x, y) => p.ring(25.5 - x, 31.1 - y, 9, 3, White));
+    asr cuts(fun(p, x, y) => p.glow(30.5 - x, 15.5 - y, 15, White));
+    asr cuts(fun(p, x, y) => p.stroke(3 - x, 10.5 - y, 55 - x, 35 - y, 5, White));
+    asr cuts(fun(p, x, y) => p.poly([5.0 - x, 10 - y, 50 - x, 22.5 - y, 20.2 - x, 45 - y], White));
+}
+tst "strokes" {
+    let d = Draw.sheet(40, 40);
+    d.stroke(10, 20, 30, 20, 4, White);
+    asr area(d).near(20 * 4 + Mat.pi * 4, 2);
+    let same = |d|;
+    d.clear();
+    d.stroke(30, 20, 10, 20, 4, White);
+    asr d.pixels.same(same.pixels);
+    d.clear();
+    d.stroke(8, 9, 29, 33, 3, White);
+    asr area(d).near(Mat.hypot(21, 24) * 3 + Mat.pi * 2.25, 3);
+    d.clear();
+    d.stroke(20, 20, 20, 20, 10, White);
+    asr area(d).near(Mat.pi * 25, 2);
+    // In the middle of pixels, one wide.
+    d.clear();
+    d.stroke(5.5, 7.5, 9.5, 7.5, 1, White);
+    asr [5..10].all(fun(x) => red(d, x, 7) == 255 && red(d, x, 6) == 0 && red(d, x, 8) == 0);
+}
+tst "polygons" {
+    let d = Draw.sheet(20, 20);
+    d.poly([2, 3, 12, 3, 12, 8, 2, 8], White);
+    let e = Draw.sheet(20, 20);
+    e.box(2, 3, 10, 5, White);
+    asr d.pixels.same(e.pixels);
+    // The other way round, and half a pixel further.
+    d.clear();
+    d.poly([2.5, 8, 12.5, 8, 12.5, 3, 2.5, 3], White);
+    asr area(d).near(50, 0.2) && red(d, 2, 4) == 128 && red(d, 12, 4) == 128 && red(d, 3, 4) == 255;
+    d.clear();
+    d.poly([1, 1, 18, 5, 7, 17], White);
+    asr area(d).near((17 * 16 - 4 * 6) / 2, 1);
+    // A star: its middle is covered too, and a hole between two arms is none.
+    d.clear();
+    d.poly([10, 1, 16, 18, 1, 7, 19, 7, 4, 18], White);
+    asr red(d, 10, 10) == 255 && red(d, 10, 17) == 0;
+    // Nothing of one shape is left for the next.
+    d.clear();
+    d.poly([-50, -50, 70, -50, 70, 70, -50, 70], White);
+    asr d.pixels.all(fun(p) => p == White);
+    d.clear();
+    d.poly([5, 5, 6, 5, 6, 6, 5, 6], White);
+    asr area(d) == 1;
+    lop |points| [[], [1.0], [1.0, 2], [1.0, 2, 3, 4], [1.0, 2, Mat.nan, 4, 5, 6], [0.0, 0, Mat.inf, 5, 3, 9]] { d.clear(); d.poly(points, White); asr empty(d); }
+}
+tst "any numbers" {
+    let d = Draw.sheet(9, 7);
+    lop |a| Odd { lop |b| Odd {
+        d.disc(a, b, 3, White);
+        d.disc(4, a, b, White);
+        d.ring(a, 3, b, 2, White);
+        d.ring(4, 3, a, b, White);
+        d.glow(a, b, 5, White);
+        d.glow(4, a, b, White);
+        d.stroke(a, b, 4, 3, 2, White);
+        d.stroke(1, a, 5, b, 1, White);
+        d.stroke(b, 2, 5, 3, a, White);
+        d.poly([a, b, 4, 3, b, a, 1, 1], White);
+    } }
+    d.clear();
+    // Nothing to see of these.
+    lop |r| [0.0, -1, -1e300, -Mat.inf, Mat.nan] {
+        d.disc(4, 3, r, White);
+        d.ring(4, 3, 3, r, White);
+        d.glow(4, 3, r, White);
+        d.stroke(1, 1, 5, 5, r, White);
+        d.write(1, 1, "A", White, r);
+        d.disc(Mat.nan, 3, 2, White);
+        d.disc(4, Mat.nan, 2, White);
+        d.stroke(Mat.nan, 1, 5, 5, 2, White);
+    }
+    asr empty(d);
+    let none = Draw.sheet(0, 0);
+    none.clear(1);
+    none.dot(0, 0, 1);
+    none.box(-1, -1, 5, 5, 1);
+    none.line(-3, -3, 3, 3, 1);
+    none.disc(0, 0, 5, 1);
+    none.stroke(-3, -3, 3, 3, 1, 1);
+    none.poly([-3, -3, 3, -3, 0, 5], 1);
+    none.text(0, 0, "a", 1);
+    none.copy(d, 0, 0);
+    d.copy(none, 0, 0);
+    d.sprite(none, 0, 0);
+    asr empty(d);
+}
+tst "moved and turned" {
+    let d = Draw.sheet(30, 30);
+    let e = Draw.sheet(30, 30);
+    let v = Draw.view(d);
+    v.push();
+    v.move(10, 12);
+    v.zoom(2);
+    v.disc(1, 1, 3, White);
+    e.disc(12, 14, 6, White);
+    asr d.pixels.same(e.pixels);
+    d.clear();
+    v.turn(Mat.pi / 2);
+    // To the right is down now.
+    v.box(0, 0, 4, 1, White);
+    e.clear();
+    e.box(8, 12, 2, 8, White);
+    asr [0..900].all(fun(i) => (d.pixels[i] % 256 - e.pixels[i] % 256).abs() < 3);
+    v.pop();
+    v.pop();
+    d.clear();
+    v.stroke(3, 3, 20, 9, 2, White);
+    v.poly([1, 20, 9, 20, 5, 28], White);
+    v.ring(20, 20, 4, 1, White);
+    e.clear();
+    e.stroke(3, 3, 20, 9, 2, White);
+    e.poly([1, 20, 9, 20, 5, 28], White);
+    e.ring(20, 20, 4, 1, White);
+    asr d.pixels.same(e.pixels);
+}
