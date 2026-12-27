@@ -7,6 +7,7 @@ con Flat = @("flat.o5s");
 con Lex = @("lex.o5s");
 con Reach = @("reach.o5s");
 con Range = @("range.o5s");
+con Target = @("target.o5s");
 con Bare = @("bare.o5s");
 con Tok = @("lex.o5s").Tok;
 con Type = Hir.Type;
@@ -158,6 +159,10 @@ stu Gen {
     again: bool,
     // Which kinds of parts its texts have, a bit for each `Part`.
     parts: int,
+    // For WebAssembly without a C library: functions of others are those of a page.
+    page: bool,
+    // The functions that can get back to themselves, see `Hir.deep`.
+    deep: {int: bool},
     // By how many words they have.
     tables: {int: []Known},
     rg: Range.Ranges,
@@ -860,9 +865,9 @@ stu Gen {
                 }
                 if f.cabi != "" || f.asm_ != nul {
                     let to: []str;
-                    lop |p, i| f.ps { to.push(p.ty == Hir.Str ? "((char *){a[i]} + 8)" : a[i]); }
+                    lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
                     let x = "{f.cabi != "" ? "o5c" : "o5a"}_{f.id}({to.join(", ")})";
-                    if f.ret_ == Hir.Str { x = "o5_cstr(C, (char *){x})"; }
+                    if slf.page { x = Target.inside(f.ret_, x); } lf f.ret_ == Hir.Str { x = "o5_cstr(C, (char *){x})"; }
                     ret slf.called(t, x);
                 }
                 if slf.tasks && f.ext_ {
@@ -1371,7 +1376,7 @@ stu Gen {
         let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
         slf.w("{slf.sig(f)} \{ // {"{f.n}{place}".replace("\n", " ").replace("\\", "/")}\n");
         slf.about("f{f.id}");
-        if Hir.facts(f).calls { slf.w("O5_STACK({Hir.facts(f).frame});\n"); }
+        if slf.deep.has(f.id) { slf.w("O5_STACK({Hir.facts(f).frame});\n"); }
         slf.st(body);
         if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
         slf.w("\}\n");
@@ -1381,17 +1386,22 @@ stu Gen {
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
-// `firm`: what the functions for a firmware begin with, or nothing. `hot`: see hot.o5s.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", hot: []str = []): str {
-    if firm != "" { p.uses_mem = tru; }
+// `firm`: what the functions for a firmware begin with, or nothing. `os`: what a program
+// without a C library runs on, when that is no chip. `hot`: see hot.o5s.
+pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = []): str {
+    let page = bare && os == "wasi";
+    // What a page calls, and gives memory back between two calls.
+    let opens = page && Target.opens(p);
+    if firm != "" || opens { p.uses_mem = tru; }
     Flat.run(p);
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib) };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, deep: Hir.deep(p) };
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
     lop |f| p.fns {
-        if f.cabi != "" {
+        if page && f.cabi != "" { protos.append(Target.taken(f)); }
+        lf f.cabi != "" {
             let ps: []str;
             lop |x| f.ps { ps.push(g.abi(x.ty)); }
             protos.append("extern {g.abi(f.ret_)} o5c_{f.id}({ps.len == 0 ? "void" : ps.join(", ")}) __asm__({str(quote(f.n))});\n");
@@ -1452,7 +1462,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if firm != "" { g.w("static void o5_lib(void) \{\no5_init();\nf{p.main.id}();\n\}\n{doors(p, firm)}"); }
     lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
     lf g.tasks { g.w("int main(int argc, char **argv) \{\nO5 *c = &o5_all.c;\ntsk_host.globals = sizeof(O5Sta);\ntsk_host.first = c;\no5_start_in(c, argc, argv, o5_types, o5_files);\nc->lines = o5_lines;\no5_init(c);\n"); }
-    el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv{bare ? "" : ", o5_types, o5_files"});\n{bare ? "" : "C->lines = o5_lines;\n"}o5_init();\n"); }
+    el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv{bare ? "" : ", o5_types, o5_files"});\n{bare ? "" : "C->lines = o5_lines;\n"}{opens ? "o5_mem_begin(C);\n" : ""}o5_init();\n"); }
     if bare && p.tests.len > 0 {
         // A failure is the end of the program, so it runs only one: the one whose number it gets.
         g.w("int i = 0;\nfor (const char *s = argc > 1 ? argv[1] : \"\"; *s; s++) i = i * 10 + *s - '0';\nswitch (i) \{\n");
@@ -1462,7 +1472,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         g.w("static const O5Test tests[] = \{");
         lop |t| p.tests { g.w("\{"); g.o.append(quote(t.n)); g.w(", f{t.f.id}\}, "); }
         g.w("\};\no5_exit(C, o5_test(C, tests, {p.tests.len}));\n\}\n");
-    } lf !lib { g.w("f{p.main.id}({c});\n{g.tasks ? "tsk_exit(c);" : "o5_exit(C, 0);"}\n\}\n"); }
+    } lf !lib { g.w("f{p.main.id}({c});\n{g.tasks ? "tsk_exit(c);" : page ? "o5_at_end(C);\nreturn 0;" : "o5_exit(C, 0);"}\n\}\n{opens ? Target.doors(p) : ""}"); }
 
     let all: []u8;
     if lib { lop |f| p.exports { all.append("#define o5x_{f.n} f{f.id}\n"); } }
@@ -1473,27 +1483,32 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if g.tasks { all.append("#define O5_TASKS\n"); }
     all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n"}");
     let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
+    let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }
+    if bare { lop |n| has { all.append("#define O5_HAS_{n}\n"); } }
     if bare && chip == "" {
         let ways = Bare.ways(p);
         // One that writes only once needs no room to collect text in.
         if ways.writes > 1 { all.append("#define O5_OFTEN\n"); }
         // Only then the stack can be full.
         if ways.again { all.append("#define O5_AGAIN\n"); }
+        if sys { all.append("#define O5_BARE_SYS\n"); }
+        if opens { all.append("#define O5_DOORS\n"); }
+        if page && p.cs.len == 0 && Target.alone(p, has) { all.append("#define O5_PAGE\n"); }
     }
-    let sys = calls("sys_") || calls("win_");
-    if bare && chip == "" && sys { all.append("#define O5_BARE_SYS\n"); }
-    if chip != "" { lop |n| has { all.append("#define O5_HAS_{n}\n"); } all.append(chip); }
+    all.append(chip);
+    // Before anything there gets another meaning.
+    if bare && chip == "" && sys { all.append(Target.headers(os)); }
     if bare { all.append(Lib.text(Lib.Bare)); }
     if chip != "" { all.append(Lib.text(firm != "" ? Lib.Firm : Lib.Chip)); }
-    lf bare { all.append(Lib.text(Lib.Linux)); }
+    lf bare { all.append(Lib.text(page ? Lib.Wasm : os == "windows" ? Lib.Win : Lib.Linux)); }
     all.append(rt);
     if chip != "" { all.append(Lib.text(Lib.Mcu)); }
     if g.tasks { all.append(Lib.text(Lib.Tsk)); }
     // A program may bring these itself, as the compiler does.
     let add = fun(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
     let sql = p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
-    if bare && chip == "" && sys { add(Lib.Posix); }
+    if bare && chip == "" && os == "linux" && sys { add(Lib.Posix); }
     if sql || calls("con_") || sys || calls("net_") { add(Lib.Sys); }
     if calls("win_") { add(Lib.Screen); }
     if sql { add(Lib.Sql); }

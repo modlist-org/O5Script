@@ -10,6 +10,7 @@ con Chr = @("std.chr");
 con Lex = @("lex.o5s");
 con Check = @("check.o5s");
 con Cgen = @("cgen.o5s");
+con Target = @("target.o5s");
 con Chip = @("chip.o5s");
 con Hir = @("hir.o5s");
 con Ui = @("ui.o5s");
@@ -91,7 +92,7 @@ con Commands = [
         Flag { "-o, --output <path>", "where to put it" },
         Flag { "    --emit c", "stop at the C code" },
         Flag { "    --lib", "a shared library; with `--chip` C code for a firmware that is there already" },
-        Flag { "    --bare", "Linux x86-64 only: no C library, system calls only" },
+        Flag { "    --bare", "without a C library, much smaller: for Linux and Windows on x86-64, and WebAssembly" },
         Flag { "    --pack", "with `--bare`: a smaller file that unpacks itself, and starts later" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
@@ -469,11 +470,13 @@ fun spare(cc: str, win: bool, elf: bool): str {
     ret s;
 }
 // How the C compiler shall optimize. What the command for it says goes first. For Clang
-// `-Os` leaves out so little that a `--bare` program is just as fast with it.
-fun level(cc: str, o: Opts): str => o.debug ? "-O0 -g" : cc.split(" ").any(fun(w) => w.starts("-O")) ? "" : o.small || o.bare && cc.has("zig") ? "-Os" : "-O2";
+// `-Os` leaves out so little that a `--bare` program is about as fast with it, and a page has
+// to load what is more.
+fun level(cc: str, o: Opts): str => o.debug ? "-O0 -g" : cc.split(" ").any(fun(w) => w.starts("-O")) ? "" : o.small || o.bare && (cc.has("zig") || cc.has("wasm")) ? "-Os" : "-O2";
 // What not every C compiler, assembler and linker takes, in parts that can go one by one.
-fun extras(cc: str, elf: bool, o: Opts): []str {
-    if !elf || cc.has("zig") || o.debug && !o.bare { ret []; }
+fun extras(cc: str, at: Check.Target, o: Opts): []str {
+    let win = at.os == "windows" && o.bare && !o.debug;
+    if cc.has("zig") || !win && !Target.elf(at) || o.debug && !o.bare { ret []; }
     let close = "-Wl,-z,noseparate-code";
     if o.debug || o.lib { ret [close]; }
     // Only tools read the table of the sections. `relro` leaves a gap in the file, so that
@@ -483,6 +486,7 @@ fun extras(cc: str, elf: bool, o: Opts): []str {
     if !o.bare { ret [close, "-Wl,-z,norelro {gap}", "-Wl,-z,nosectionheader"]; }
     // Nothing else is in such a program, and its place is known.
     let list = level(cc, o) == "-O2" || o.hot != "" ? [Tuned] : [];
+    if win { list.append([Whole, "-malign-data=abi"]); ret list; }
     list.append([Whole, close, gap, "-malign-data=abi", "-fno-pie -no-pie", "-Wl,-z,nosectionheader", "-Wa,-mx86-used-note=no"]);
     ret list;
 }
@@ -497,14 +501,30 @@ fun taken(cc: str, bare: bool, more: []str): []str {
     Io.remove(to) ?? {};
     ret good;
 }
+// Makes a program without a C library that is no ELF file, by the first way that works. Only
+// what the last one has to say matters: not every compiler knows the others.
+fun smallest(at: Check.Target, cc: str, c: str, src: str, to: str, how: str, libs: str, say: bool, debug: bool): int {
+    let obj = temp(".o");
+    let bad = quiet(Target.compile(at, cc, src, obj, how), say);
+    if bad != 0 { ret bad; }
+    let ways = Target.ways(at, cc, c, obj, to, temp, libs, debug);
+    lop |way, i| ways {
+        let last = i == ways.len - 1;
+        let code = 0;
+        lop |cmd| way { if code == 0 { code = last ? quiet(cmd, say) : cli_run("{cmd} > {nowhere()} 2>&1"); } }
+        if code == 0 && (last || Target.sound(at, to)) || code == 130 || last { ret code; }
+    }
+    ret 0;
+}
 fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let cc = o.cc != "" ? o.cc : c_compiler();
-    if cc.has("wasm") && c.has("#define O5_TASKS\n") { die("WebAssembly has no threads, so a program with tasks cannot be built for it", "`asy`, `std.tsk` and what uses them have to go"); }
+    let at = Target.of(cc);
+    if at.os == "wasi" && c.has("#define O5_TASKS\n") { die("WebAssembly has no threads, so a program with tasks cannot be built for it", "`asy`, `std.tsk` and what uses them have to go"); }
     // A debugger wants to show it later.
     let src = o.debug ? "{to}.debug.c" : temp(".c");
     save(src, c);
-    let win = cc.has("windows") || cc.has("mingw") || windows() && !cc.has("linux");
-    let elf = !win && !cc.has("wasm") && (cc.has("linux") || Os.name() != "macos" && !["macos", "darwin", "apple"].any(fun(s) => cc.has(s)));
+    let win = at.os == "windows";
+    let elf = Target.elf(at);
     // On Windows nothing else has to be there. zig takes `-static` as the wish
     // for an archive when it makes a library. A program gets 8 MB of stack as on
     // Linux; it would be 1 MB.
@@ -515,11 +535,16 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let dirs = p.cs.len == 0 ? [] : p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => " -I{Os.quote(Pth.dir(s.path) == "" ? "." : Pth.dir(s.path))}").uniq();
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
     // At `-O0` zig looks for undefined behavior, with a library that is not there.
+    let start = "{level(cc, o)}{o.debug ? " -fno-sanitize=undefined" : " {Close}"}";
     let how = o.bare
-        ? "-std=gnu11 {level(cc, o)}{o.debug ? "" : " {Close}"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{o.debug ? " -fno-sanitize=undefined" : ""}"
+        ? "-std=gnu11 {start} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none"
         : "{Flags} {level(cc, o)}{o.debug ? "" : " -s {Close} {Deep}{spare(cc, win, elf)}"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}";
-    let run = fun(more: []str, say: bool): int => compile(o, to, "{cc} {how}{more.map(fun(f) => " " + f).join("")}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}", say);
-    let more = extras(cc, elf, o);
+    let run = fun(list: []str, say: bool): int {
+        let more = list.map(fun(f) => " " + f).join("") + dirs.join("");
+        if o.bare && !elf { ret smallest(at, cc, c, src, to, start + more, c_libs(p), say, o.debug); }
+        ret compile(o, to, "{cc} {how}{more} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}", say);
+    };
+    let more = extras(cc, at, o);
     let code = run(more, more.len == 0);
     // Mostly all of it goes. Only when it does not is it worth to find out why: a tool that
     // is older or another one, C that something else calls, or a mistake in the C.
@@ -619,9 +644,11 @@ fun called(dir: str): str {
     ret name == "" ? "main" : name;
 }
 // What is loaded from now on becomes a program without a C library.
-fun for_bare() {
-    if Os.name() != "linux" || Os.cpu() != "x86-64" { die("`--bare` makes a Linux x86-64 program", "leave `--bare` out here"); }
-    Check.target = Check.Target { "linux", "x86-64", "", tru };
+fun for_bare(o: Opts) {
+    let t = Target.of(o.cc != "" ? o.cc : c_compiler());
+    if !Target.bares(t) { die("`--bare` makes programs for Linux and Windows on x86-64 and for WebAssembly, not for {t.os} on {t.cpu}", "leave `--bare` out here, or name a C compiler for one of those with `--cc`"); }
+    t.bare = tru;
+    Check.target = t;
 }
 // What cannot be packed.
 fun for_pack(o: Opts) {
@@ -631,7 +658,8 @@ fun for_pack(o: Opts) {
     if !o.bare { die("`--pack` only works with `--bare`", "other programs need the system to load them"); }
     if o.debug { die("a debugger finds nothing in what `--pack` makes", "leave `--debug` or `--pack` out"); }
     if o.emit != "" { die("`--emit c` stops before there is something to pack", "leave `--pack` out here"); }
-    if Os.name() != "linux" || Os.cpu() != "x86-64" || ["windows", "mingw", "wasm", "macos", "aarch64"].any(fun(s) => cc.has(s)) { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
+    let t = Target.of(cc);
+    if t.os != "linux" || t.cpu != "x86-64" { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
 }
 // Puts a program that unpacks itself in the place of `path`, if that is smaller.
 fun packed(path: str): str {
@@ -665,9 +693,10 @@ fun build(o: Opts) {
         o.bare = tru;
     } lf o.bare {
         if o.lib { die("`--bare` makes a program, not a library", ""); }
-        for_bare();
-    }
+        for_bare(o);
+    } el { Check.target = Target.of(o.cc != "" ? o.cc : c_compiler()); }
     if (o.sizes || o.most != "") && (o.emit != "" || o.lib && chip != nul) { die("`--sizes` and `--max-size` are about a program that is complete", "C code alone has no size yet"); }
+    if o.sizes && chip == nul && !Target.elf(Check.target!) { die("`--sizes` looks into ELF files, and a program for {Check.target!.os} is none", "it knows programs for Linux and for chips; `--max-size` works for all"); }
     if o.most == "" && !o.debug { o.most = Pkg.max_size(file); }
     if o.most == "none" { o.most = ""; }
     if o.most != "" && Chip.size(o.most) == nul { die("`{o.most}` is no size for a program", "`--max-size`, or `max-size` below `[build]` in `o5s.ini`, is like `16K` or `800`"); }
@@ -683,10 +712,10 @@ fun build(o: Opts) {
             if !own { die("`{f.n}` comes from the library `{f.cabi}`, which is not on a chip", "a C file of the program can have it with `ext \"file.c\";`, or a library for the chip with `ext \"file.a\" fun`"); }
             if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[f.pos >> 32].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
         }
-    } lf o.bare { Bare.refuse(p, "linux"); }
+    } lf o.bare { Bare.refuse(p, Check.target!.os); }
     if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t); ret; }
     let hot = o.hot == "" ? [] : Hot.read(Io.read(o.hot) ?? |why| die("cannot read {why}", "`o5s run --profile --save {o.hot}` makes it"));
-    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!), "", hot) + (chip == nul ? "" : Chip.extra(chip!));
+    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!), "", Check.target!.os, hot) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
     if o.emit == "c" {
         let to = target(o.output == "" ? "{base}.c" : o.output);
@@ -695,7 +724,7 @@ fun build(o: Opts) {
         ret;
     }
     if |x| chip { link_chip(p, x, c, base, o); ret; }
-    let to = target(o.output != "" ? o.output : "{base}{o.lib ? (windows() ? ".dll" : ".so") : windows() ? ".exe" : ""}");
+    let to = target(o.output != "" ? o.output : "{base}{Target.ending(Check.target!, o.lib)}");
     link(p, c, to, o);
     // Nobody can look into it once it is packed.
     let r = look(p, c, to, 0, o);
@@ -765,7 +794,10 @@ fun list.any_same(d: Lex.Diag): bool {
 
 fun test(o: Opts, args: []str) {
     if o.watch { watch("test", o, args); }
-    if o.bare { for_bare(); }
+    if o.bare {
+        for_bare(o);
+        if Check.target!.os != Os.name() { die("tests for {Check.target!.os} cannot run here", "leave `--cc` out"); }
+    }
     let list = files(o.files, tru);
     let none = fun(): ! => die("there are no `tst` blocks {within(o)}", "a test is `tst \"name\" \{ asr 1 + 1 == 2; \}`");
     if list.len == 0 { none(); }
@@ -858,18 +890,19 @@ fun told(name: str, ok: bool, took: num, title: str, titled: bool, sum: Sum): bo
 fun tests_bare(p: Hir.Program, o: Opts, title: str, sum: Sum) {
     let exe = temp();
     let log = temp(".log");
+    let os = Check.target!.os;
     // The program itself does not run, and what a test needs may not be there.
     p.main.body!.k = Hir.HK.Seq([], nul);
     p.tests = p.tests.keep(fun(x) {
         if !x.n.has(o.filter) { ret fls; }
-        let why = Bare.lacks(p, "linux", x.f);
+        let why = Bare.lacks(p, os, x.f);
         if why != "" { sum.without += 1; }
         if why != "" && title == "" { Io.err("    {Ui.dim("-")} {Ui.plain(x.n)}  {Ui.dim(why)}"); }
         ret why == "";
     });
     if p.tests.len == 0 { ret; }
-    Bare.refuse(p, "linux");
-    link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls, tru), exe, o);
+    Bare.refuse(p, os);
+    link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls, tru, "", "", os), exe, o);
     let titled = title == "";
     lop |x, i| p.tests {
         let from = Io.clock();

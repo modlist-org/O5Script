@@ -4,7 +4,7 @@
 // Functions that can fail return null, 0 or -1 and leave the reason for `o5_why`.
 #ifndef O5_SYS
 #define O5_SYS
-// Without a C library, posix.c is in front of this.
+// Without a C library, posix.c is in front of this, or win.c and wasm.c, which have less.
 #ifndef O5_BARE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,8 +20,6 @@ __declspec(dllimport) int __cdecl rand_s(unsigned int *);
 #include <poll.h>
 #include <sys/ioctl.h>
 extern char **environ;
-// What a system for WebAssembly does not have fails like anything else.
-UNUSED static int sys_none(O5 *c) { errno = ENOSYS; return o5_fault(c); }
 #else
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -39,6 +37,10 @@ UNUSED static int sys_none(O5 *c) { errno = ENOSYS; return o5_fault(c); }
 #endif
 extern char **environ;
 #endif
+#endif
+#ifdef __wasi__
+// What a system for WebAssembly does not have fails like anything else.
+UNUSED static int sys_none(O5 *c) { errno = ENOSYS; return o5_fault(c); }
 #endif
 
 #define TXT(p) o5_name(p)
@@ -61,7 +63,12 @@ COLD UNUSED static int sys_fault(O5 *c, DWORD code) {
     DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, 0, code, 0, w, 200, 0);
     while (n && (w[n - 1] <= ' ' || w[n - 1] == '.')) n--;
     w[n] = 0;
+#ifdef O5_BARE
+    static char why[600];
+    c->why = n && WideCharToMultiByte(CP_UTF8, 0, w, -1, why, sizeof why, 0, 0) ? why : "error of the system";
+#else
     if (!n || !WideCharToMultiByte(CP_UTF8, 0, w, -1, c->why, sizeof c->why, 0, 0)) snprintf(c->why, sizeof c->why, "error %lu", code);
+#endif
     return 0;
 }
 #define SYS_FAULT() sys_fault(c, GetLastError())
@@ -275,6 +282,7 @@ UNUSED static i64 sys_cd(O5 *c, void *path) {
 #endif
 }
 
+#if !defined O5_BARE || defined __linux__
 // Open files. The program holds the number of one, and 0 once it is closed: its
 // place here, and above that how often that has been used. So a copy of a file
 // that was closed finds nothing, instead of memory that is something else now.
@@ -340,6 +348,8 @@ UNUSED static i64 sys_close(O5 *c, i64 h) {
     if (f) f = __atomic_exchange_n(&sys_files[(uint32_t)h].f, 0, __ATOMIC_ACQ_REL);
     return f && (!fclose(f) || o5_fault(c));
 }
+
+#endif
 
 // ---- The machine and this process ----
 
@@ -611,7 +621,7 @@ UNUSED static i64 sys_zone(O5 *c, i64 seconds) {
     if (t < 0) seconds = t = t % 883612800 + 883612800;
     struct tm *l = localtime(&t);
     return l ? (i64)_mkgmtime(l) - seconds : 0;
-#elif defined O5_BARE
+#elif defined O5_BARE && defined __linux__
     return o5_zone(t);
 #else
     struct tm l;
@@ -637,7 +647,9 @@ UNUSED static void *sys_random(O5 *c, i64 n) {
     O5Buf b = o5_fbegin(c);
     if (n < 0) n = 0;
     u8 *p = o5_room(c, &b, n);
-#ifdef _WIN32
+#if defined _WIN32 && defined O5_BARE
+    o5_secret(p, n);
+#elif defined _WIN32
     for (i64 i = 0; i < n; i++) { unsigned v = 0; rand_s(&v); p[i] = v >> 8; }
 #elif defined __linux__
     for (i64 i = 0; i < n;) {
@@ -736,11 +748,16 @@ static int sys_key_text(const KEY_EVENT_RECORD *k, u8 *to) {
         for (u64 i = 0; i < sizeof keys / sizeof *keys; i++) {
             int end = keys[i][1];
             if (keys[i][0] != k->wVirtualKeyCode) continue;
-            return end < 'A' ? sprintf((char *)to, "\x1b[%d%s~", end, ctrl ? ";5" : "") : sprintf((char *)to, "\x1b[%s%c", ctrl ? "1;5" : "", end);
+            to[n++] = 27;
+            to[n++] = '[';
+            if (end < 'A') to[n++] = '0' + end; else if (ctrl) to[n++] = '1';
+            if (ctrl) { to[n++] = ';'; to[n++] = '5'; }
+            to[n++] = end < 'A' ? '~' : end;
+            return n;
         }
         return 0;
     }
-    if (w == 9 && with & SHIFT_PRESSED) return sprintf((char *)to, "\x1b[Z");
+    if (w == 9 && with & SHIFT_PRESSED) { memcpy(to, "\x1b[Z", 3); return 3; }
     if (IS_HIGH_SURROGATE(w)) { high = w; return 0; }
     // Together with Ctrl it is the way to more letters on many keyboards.
     if (with & LEFT_ALT_PRESSED && !ctrl && k->bKeyDown) to[n++] = 27;

@@ -7,7 +7,13 @@
 //     O5_WATCH(f)             has `f` called when the stack is full, if that can be told
 //     o5_ground(&size)        the memory for all objects
 //     o5_seconds()            a clock that never goes back
-// and an entry that calls `main`.
+// but chips also these, where -1 says that `errno` knows why not:
+//     o5_read(fd, to, n)      how much of the input came, 0 at its end
+//     o5_open_as(name, how)   O5_READ, O5_WRITE or O5_APPEND
+//     o5_close(fd)
+//     o5_unlink(name)
+// and an entry that calls `main`. Where the memory comes piece by piece, O5_GROWS is the
+// most that there can be, and `o5_widen(at, n)` says whether there is more from `at` on.
 
 // ---- The system ----
 
@@ -46,6 +52,15 @@ __attribute__((noreturn)) static void _exit(int code) {
 static int o5_put(int fd, const void *p, u64 n) {
     for (i64 r; n; p = (const u8 *)p + r, n -= r) if ((r = o5_call(SYS_WRITE, fd, (i64)p, n, 0)) <= 0) return 0;
     return 1;
+}
+enum { O5_READ = 0, O5_WRITE = 01 | 0100 | 01000, O5_APPEND = 01 | 0100 | 02000 };
+#define o5_read(fd, to, n) o5_call(SYS_READ, fd, (i64)(to), n, 0)
+#define o5_open_as(name, how) (int)o5_call(SYS_OPENAT, -100, (i64)(name), how, 0666)
+#define o5_close(fd) o5_call(SYS_CLOSE, fd, 0, 0, 0)
+static inline __attribute__((unused)) i64 o5_unlink(const char *name) {
+    i64 r = o5_call(SYS_UNLINKAT, -100, (i64)name, 0, 0);
+    // A directory: there is a flag for those.
+    return r == -21 ? o5_call(SYS_UNLINKAT, -100, (i64)name, 0x200, 0) : r;
 }
 // Whether a file is a terminal: only those have such settings.
 __attribute__((unused)) static int o5_tty(int fd) { i64 t[8]; return o5_call(SYS_IOCTL, fd, 0x5401, (i64)t, 0) >= 0; }

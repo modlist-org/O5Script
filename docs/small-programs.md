@@ -9,7 +9,7 @@ How to build programs of a few KB, what makes them larger, and how to write smal
 ## Building
 
 ```sh
-o5s build --bare                      # no C library: Linux on x86-64
+o5s build --bare                      # no C library: Linux and Windows on x86-64, WebAssembly
 o5s build --bare --small              # as small as possible, and slower where it calculates
 o5s build --bare --small --pack       # unpacks itself when it starts
 ```
@@ -25,6 +25,8 @@ o5s build --bare --small --pack       # unpacks itself when it starts
 
 A program can stay fast and get small: save a profile once, keep the file beside the program, and
 build with `--bare --hot hot.txt --pack`.
+
+`--pack` and `--sizes` are only for Linux, and so are windows with `--bare`.
 
 Where there is no `--bare`, the same flags without it still help. Such a program needs the C
 library of the system, and is some 7 to 10 KB larger.

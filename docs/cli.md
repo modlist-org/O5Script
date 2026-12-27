@@ -86,7 +86,7 @@ belongs to the program is refused.
 | `-o`, `--output <path>` | Where to put it |
 | `--emit c` | Stops at the C code |
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
-| `--bare` | Linux x86-64 only: a static program with no C library, system calls only |
+| `--bare` | A program with no C library, much smaller: for Linux and Windows on x86-64, and for WebAssembly |
 | `--pack` | With `--bare`: a smaller file that unpacks itself when it starts, see [below](#programs-that-unpack-themselves) |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
@@ -109,9 +109,28 @@ thread. `@bare` is `tru` in such a program, so it can go another way there:
 if @bare { Io.out("small"); } el { Io.out("with everything"); } // => with everything
 ```
 
-[`std.sys`](standard-library.md#stdsys) has the system calls themselves. A C file of the
+On Linux [`std.sys`](standard-library.md#stdsys) has the system calls themselves. A C file of the
 program, as in `ext "file.c";`, can make them with `o5_call(n, a, b, c, d)` or
 `o5_call6(n, a, b, c, d, e, f)`, which give what comes back.
+
+For Windows such a program takes everything from `kernel32.dll`, which is always there,
+and has 2 KB at least. Text goes to the console and comes from there in Unicode,
+whatever language Windows is set to. Files that are open for longer (`Fs.open`,
+`Fs.create`, `Fs.extend`), `Fs.link_to`, `Tim.local` and `Win.open` are refused there; `Win.term`,
+sound and `ext "user32" fun` and the like are not. For a page or another host of WebAssembly see
+[there](webassembly.md#without-a-c-library).
+
+```sh
+o5s build game.o5s --bare --cc x86_64-w64-mingw32-gcc -o game.exe
+```
+
+`zig cc` can build for other systems:
+
+```sh
+o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
+```
+
+With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
 
 #### Programs that unpack themselves
 
@@ -144,7 +163,13 @@ program, but that is no protection against somebody who changes it on purpose.
 
 Without a flag the C compiler gets `-O2`, also with `--bare`, but there without what
 gains next to nothing. `--small` means `-Os`, as does `--bare` with `zig cc`, where that is
-just as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these.
+about as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these.
+
+For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
+seven measured programs were 13 and 15 percent faster with
+`--bare --cc "zig cc -target wasm32-wasi -O2"`, the others 3 at most, and all files were 12 to
+39 percent larger. With MinGW `-O2` is what `--bare` does anyway, and up to a quarter
+faster than `--small` for about 1 KB.
 
 Most of a program hardly ever runs, and only the rest has to be fast:
 
@@ -174,14 +199,6 @@ So that they are small, programs for Linux have no table of their sections, whic
 `objdump`, `readelf -S` and `patchelf` want (`--debug` and `--lib` keep it), and the
 addresses of the C library are not made read-only after the start (`-z norelro`). A C
 compiler, assembler or linker that does not take one of these flags does without it.
-
-`zig cc` can build for other systems:
-
-```sh
-o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
-```
-
-With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
 
 #### What a program is made of
 

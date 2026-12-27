@@ -54,6 +54,90 @@ let t = asy { Io.out("never"); };
 wat t;
 `;
 
+// All that there is of a system without a C library, and a sound that nobody hears.
+con Bare = `con Io = @("std.io");
+con Os = @("std.os");
+con Rng = @("std.rng");
+con Snd = @("std.snd");
+con Ter = @("std.ter");
+con Tim = @("std.tim");
+let from = Tim.now();
+Tim.sleep(0.02);
+Io.out("{Os.name()} {Os.cpu()} {Tim.now() - from > 0.015} {from > 1.7e9} {Rng.secret(9).len} {Ter.is_tty_in()} {Ter.size()} {Os.envs()["GREETING"]}");
+let id = Snd.play("c d", 960);
+Io.out("{Snd.playing(id)}");
+Snd.wait();
+Io.out("{Snd.playing(id)}");
+// It goes on when the memory grows meanwhile, which may move things there.
+Snd.samples([0.5], 1, loop: tru);
+Snd.mix(10);
+let large: []int = [];
+large.resize(1000000, 1);
+Io.out(Snd.mix(300)[299]);
+Snd.stop();
+`;
+
+// What a page would do, with `load` from docs/webassembly.md in front of it.
+con Page = `import { readFileSync } from 'node:fs';
+const bytes = readFileSync(process.argv[2]), log = [];
+console.log(WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map(i => i.module + '.' + i.name).sort().join(' '));
+const page = await load(bytes, ({ text, give, list }) => ({
+  tell: (s, n) => { log.push(text(s) + ' ' + n); },
+  sum: (at, n) => { const all = list(Float32Array, at, n); all[0] = 0.5; return all.reduce((a, b) => a + b); },
+  ask: s => give(text(s) + '? wörld 😀'),
+  color: n => { log.push(n >>> 0); },
+}));
+const { run, text, give, list } = page;
+const fails = f => { try { return String(f()); } catch (e) { return e.message; } };
+console.log(run.frame(0.5), run.frame(0.25), log.join(', '));
+console.log(text(run.greet(give('Zoë'), 5n)), text(run.greet(give(''), -5n)), text(run.greet(0, 0n)));
+console.log(run.small(256 + 7, -3, -1, 5n, 2.5, 1), run.back(-5), run.back(200), run.half(3));
+console.log(list(BigInt64Array, run.squares(4n), 4).join(' '), text(run.told()));
+const before = run.memory.buffer.byteLength;
+for (let i = 0; i < 20000; i++) run.work(1000n);
+console.log(run.work(1000n), run.memory.buffer.byteLength - before < 4e6, run.memory.buffer.byteLength < 8e6);
+console.log(fails(() => run.pick(2n)), '|', fails(() => run.pick(7n)), '|', fails(() => run.pick(2n)));
+const again = await load(bytes, () => ({ tell: () => {}, sum: () => 0, ask: () => 0, color: () => {} }));
+console.log(fails(() => again.run.deep(100000000n)));
+`;
+con Game = `ext "env" fun tell(s: str, n: num);
+ext "env" fun sum(list: []f32, n: int): num;
+ext "env" fun ask(s: str): str;
+ext "env" fun color(n: u32);
+ext "env" fun unused(n: int);
+sta x = 1.0;
+sta names: []str;
+tell("start", x);
+pub fun frame(dt: num): bool {
+    x += dt;
+    let l: []f32 = [];
+    lop |i| 100 { l.push(f32(i)); }
+    tell("sum", sum(l, l.len));
+    tell("first", l[0]);
+    color(0xFF008000);
+    ret x < 1.6;
+}
+pub fun greet(name: str, n: int): str { names.push(name); ret "hello {name} {n} {names}"; }
+pub fun small(a: u8, b: i16, c: u32, d: u64, e: f32, f: bool): int => int(a) + int(b) + int(c) + int(d) + int(e) + (f ? 1 : 0);
+pub fun back(a: i8): i8 => a;
+pub fun half(x: f32): f32 => x / 2.0;
+pub fun squares(n: int): []int { let l: []int = []; lop |i| n { l.push(i * i); } ret l; }
+pub fun told(): str => ask("well") + "!";
+pub fun work(n: int): int { let l: []str = []; lop |i| n { l.push("text {i}"); } ret l.len; }
+pub fun pick(i: int): int => [1, 2, 3][i];
+pub fun deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
+pub fun left_out(m: {str: int}): int => m.len;
+`;
+con Paged = `env.ask env.color env.o5_fail env.sum env.tell
+1 0 start 1, sum 4950.5, first 0.5, 4278222848, sum 4950.5, first 0.5, 4278222848
+hello Zoë 5 [Zoë] hello  -5 [Zoë, ] hello  0 [Zoë, , ]
+4294967307n -5 -56 1.5
+0 1 4 9 well? wörld 😀!
+1000n true true
+3 | game.o5s:25:39: runtime error: index 7 is out of range for length 3 | runtime error: the program was called while it runs, or after a failure
+runtime error: stack overflow (too much recursion)
+`;
+
 let o5s = Io.args().get(0) ?? "bin/o5s";
 if !Os.sh("zig version && node --version 2>&1").ok() { Io.out("skipped: this takes zig and node"); Io.exit(0); }
 let dir = Fs.temp_dir("o5s-wasm")!;
@@ -96,6 +180,48 @@ let got = both("printf 'one\\ntwo' | GREETING=hi {node} {dir}/files.wasm a 'b c'
 must(got == "[a, b c] hi one two\ndoneexit 3\n" || got == "[a, b c] hi one two\ndone\nexit 3\n", "files, arguments, input, exit code", got);
 got = both("{to_wasm} {dir}/task.wasm {dir}/task.o5s");
 must(got.has("WebAssembly has no threads") && got.ends("exit 2\n"), "tasks are refused", got);
+
+Io.out("without a C library");
+let bare = "{to_wasm} {dir}/b.wasm --bare";
+// All of these print the same as elsewhere, and those that fail say why.
+Io.write("{dir}/digits.o5s", Fs.read("tests/run.o5s")!.split_once("con Digits = \x60")!.1.split("\x60;")[0])!;
+let files = ["{dir}/digits.o5s"];
+files.append(Fs.list("bench")!.keep(fun(n) => n.ends(".o5s") && n != "run.o5s").map(fun(n) => "bench/{n}").sorted());
+lop |c, i| cases { files.push("{dir}/{i}.o5s"); }
+lop |file, i| files {
+    let made = Os.sh("{bare} {file} 2>&1");
+    if made.out.has("which `--bare`") || made.out.has("C library") { skp; }
+    let (a, b) = (both("{o5s} run {file}"), both("{node} {dir}/b.wasm"));
+    // `o5s run` also tells the way there.
+    let first = files.len - cases.len;
+    let same = i < first ? a == b : b.has(cases[i - first].split_once("\n")!.0) && b.ends("exit 1\n");
+    must(made.ok() && same, file.replace(dir, ""), "{made.out}{a[..a.len.min(1000)]}\n--\n{b[..b.len.min(1000)]}");
+}
+Io.write("{dir}/system.o5s", Bare)!;
+let system = Os.sh("{bare} {dir}/system.o5s 2>&1");
+got = both("GREETING=hi {node} {dir}/b.wasm < /dev/null");
+must(system.ok() && got.starts("wasi wasm32 tru tru 9 fls ") && got.ends(" hi\ntru\nfls\n0.5\nexit 0\n"), "what there is of a system", "{system.out}{got}");
+got = both("{bare} --sizes {dir}/system.o5s");
+must(got.has("a program for wasi is none") && got.ends("exit 2\n"), "--sizes", got);
+Io.write("{dir}/game.o5s", Game)!;
+Io.write("{dir}/page.mjs", "// o5s.js" + Fs.read("docs/webassembly.md")!.split_once("```js\n// o5s.js")!.1.split("\n```")[0] + "\n" + Page)!;
+let page = Os.sh("cd {dir} && {Os.quote(Fs.full(o5s)!)} build game.o5s --bare --cc '{Zig}' -o game.wasm 2>&1");
+got = both("node {dir}/page.mjs {dir}/game.wasm");
+must(page.out.has("a page cannot call `left_out`") && got == "{Paged}exit 0\n", "a page", "{page.out}{got}");
+Io.write("{dir}/hello.o5s", "con Io = @(\"std.io\");\nIo.out(\"Hello\");\n")!;
+Os.sh("{bare} {dir}/hello.o5s");
+must(Fs.size("{dir}/b.wasm")! < 1200 && Fs.size("{dir}/game.wasm")! < 20000, "small files", "{Fs.size("{dir}/b.wasm")!} {Fs.size("{dir}/game.wasm")!}");
+lop |(text, why)| [
+    ("pub fun memory(): int => 1;\n", "every WebAssembly program has something called `memory` already"),
+    ("asm fun f(): int => \"ret\";\nf();\n", "`f` is for a processor, and WebAssembly is none"),
+    ("ext \"m\" fun cos(x: num): num;\ncos(1.0);\n", "`cos` comes from the C library `m`, and `--bare` links none"),
+    ("con Fs = @(\"std.fs\");\nFs.list(\".\")!;\n", "`Fs.list` needs a C library here"),
+    ("con Win = @(\"std.win\");\nWin.open(9, 9, \"no\").close();\n", "`Win.open` needs a window"),
+] {
+    Io.write("{dir}/no.o5s", text)!;
+    got = both("{bare} {dir}/no.o5s");
+    must(got.has(why) && got.ends("exit 1\n"), why, got);
+}
 
 Io.out("the compiler");
 got = both("{o5s} build compiler/main.o5s --cc '{Zig} {Jumps}' -o {dir}/o5s.wasm");

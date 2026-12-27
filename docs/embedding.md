@@ -219,8 +219,8 @@ compiler. On System V x86-64 (Linux, macOS) the first integer arguments are in
 `xmm0`-`xmm7`, and the result is in `rax` or `xmm0`; Windows x64 uses its own
 integer registers. A `str` arrives as a pointer to its bytes, so the length is
 not next to it; pass `s.len` as another argument when the assembly needs the
-length. `o5s build --bare` (Linux x86-64) links no C library at all and is the
-usual way to make a small program with system calls written as `asm fun`.
+length. `o5s build --bare` links no C library at all, and on Linux it is the usual way
+to make a small program with system calls written as `asm fun`.
 
 On a [chip](chips.md) the text is what its assembler takes, in the unified syntax for
 ARM. There an `int` takes two registers and a `u32` one: `asm fun f(a: int, b: u32)`

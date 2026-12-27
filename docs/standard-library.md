@@ -362,7 +362,7 @@ Io.put("{r.code} {r.out}"); // => 0 hello
 
 ## std.sys
 
-System calls of Linux. Only programs that `o5s build --bare` makes have this, see
+System calls of Linux. Only programs that `o5s build --bare` makes for it have this, see
 [Command line](cli.md#build).
 
 | | |
@@ -375,7 +375,7 @@ and arrays, and nobody looks whether they are long enough: `resize` a list befor
 
 ```o5s
 con Sys = @("std.sys");
-if @bare {
+if @bare && @os == "linux" {
     // `clock_gettime`: seconds and nanoseconds since 1970.
     let now: [2]int;
     asr Sys.call(228, 0, now) == 0;

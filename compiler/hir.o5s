@@ -288,6 +288,8 @@ pub fun real(t: Type): bool => t == Num || t == F32;
 // The least and the largest value of a whole type, as far as an `int` has them.
 pub fun lo(t: Type): int => jmp t.k { .Small(bits, neg) => neg ? -(1 << bits - 1) : 0, .U64 => 0, _ => 1 << 63 };
 pub fun hi(t: Type): int => jmp t.k { .Small(bits, neg) => (1 << (neg ? bits - 1 : bits)) - 1, _ => ~(1 << 63) };
+// A list or an array of nothing but numbers, one behind the other as C has them.
+pub fun row(t: Type): bool => jmp t.k { .List(e) => whole(e) || real(e), .Array(n, e) => whole(e) || real(e) || jmp e.k { .Array => row(e), _ => fls }, _ => fls };
 // How many bytes an element of a list or array takes.
 pub fun width(t: Type): int => jmp t.k { .Small(bits) => bits ~/ 8, .Bool => 1, .F32 => 4, _ => 8 };
 
@@ -470,6 +472,9 @@ pub stu Facts {
     again: bool,
     frame: int,
     loops: bool,
+    // It calls one that is a value, and one that is not in O5Script.
+    by_value: bool,
+    out_: bool,
     // Whether it calls C.
     leaves: bool,
     // The functions that it calls, and whether from a loop.
@@ -491,14 +496,45 @@ fun gather(h: HE, f: Fn, to: Facts, looped: bool) {
         // Code of the runtime ends up in the middle of these.
         .Fmt | .New | .NewVariant | .List | .Array | .Map | .Fill | .Slice | .Index | .SetIndex | .Op | .Mem => 32,
         .Call(g, args) => {
-            if !g.ext_ { to.calls = tru; to.to.push(g); to.in_loop.push(looped); } lf g.cabi == "" && g.asm_ == nul { to.leaves = tru; }
+            if !g.ext_ { to.calls = tru; to.to.push(g); to.in_loop.push(looped); } el { to.out_ = tru; if g.cabi == "" && g.asm_ == nul { to.leaves = tru; } }
             if g == f { to.again = tru; }
             g.ext_ ? 32 : 4 + args.len * 4
         }
-        .CallRef => { to.calls = tru; 4 }
+        .CallRef => { to.calls = tru; to.by_value = tru; 4 }
         .Seq => 0,
         .Loop => { to.loops = tru; looped = tru; 4 }
         _ => list.len == 0 ? 0 : 4,
     };
     lop |k| list { gather(k, f, to, looped); }
+}
+// The ids of functions that may get back to themselves while they run, over others or
+// not, so that nobody knows how deep the calls go: those that are left when all are gone
+// that nobody calls, and all that call nobody. A function that is a value may be called
+// wherever some value is, and by any C code when some of that has got one.
+pub fun deep(p: Program): {int: bool} {
+    let all = p.fns.keep(fun(f) => f.body != nul);
+    let values = all.keep(fun(f) => f.ref);
+    let lent = p.fns.any(fun(f) => f.body == nul && f.ps.any(fun(v) => jmp v.ty.k { .Fun => tru, _ => fls }));
+    let is: {int: bool};
+    let to: {int: []Fn};
+    let from: {int: []Fn};
+    lop |f| all {
+        is[f.id] = tru;
+        let x = facts(f);
+        let list = x.to.keep(fun(g) => g.body != nul);
+        if x.by_value || lent && x.out_ { list.append(values); }
+        to[f.id] = list;
+        lop |g| list { from.get_or_set(g.id, []).push(f); }
+    }
+    lop |(next, back)| [(to, from), (from, to)] {
+        let left: {int: int};
+        let ends: []Fn;
+        lop |f| all { if is.has(f.id) { left[f.id] = (next.get(f.id) ?? []).count(fun(g) => is.has(g.id)); if left[f.id] == 0 { ends.push(f); } } }
+        lop ends.len > 0 {
+            let f = ends.pop();
+            is.del(f.id);
+            lop |g| back.get(f.id) ?? [] { if is.has(g.id) { left[g.id] -= 1; if left[g.id] == 0 { ends.push(g); } } }
+        }
+    }
+    ret is;
 }

@@ -207,6 +207,14 @@ static int snd_busy;
 #define o5_let_go(lock) (void)0
 #endif
 
+#ifdef O5_GROWS
+// The heap has become larger, and all copies are `by` bytes further on.
+UNUSED static void snd_moved(up by) {
+    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++)
+        if (v->id && v->own) { v->own = (u8 *)v->own + by; if (v->next) v->next += by; }
+}
+#endif
+
 static double snd_least(double a, double b) { return a < b ? a : b; }
 // Between `lo` and `hi`, also what is no number.
 static double snd_fit(double x, double lo, double hi) { return x > lo ? x < hi ? x : hi : lo; }

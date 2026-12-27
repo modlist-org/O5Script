@@ -1094,7 +1094,9 @@ Io.out(cos(0.0));        // 1
 Arguments and results are passed as the C ABI of the machine says. `int` is a
 64-bit C integer, `num` a `double`, `bool` a 64-bit 0 or 1, and `str` a
 NUL-terminated `char *`; a `str` that a C function gives back is copied into
-an O5Script text. Other types are refused.
+an O5Script text. Of a list or an array of numbers the function gets the address
+of the first one and may write there, so its length has to go along as another
+argument. Other types are refused.
 
 `asm fun name(params): type => "...";` defines a function whose body is
 assembly, called like any other function and following the C calling
@@ -1107,8 +1109,9 @@ let s = "hello\n";
 let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
 ```
 
-On Linux x86-64, `o5s build --bare` makes a program that links no C library at
-all and speaks to the system only through system calls, as
+With `o5s build --bare` a program links no C library at all: for WebAssembly these
+are [functions of the page](webassembly.md#in-a-page), for Windows those of its own
+libraries such as `"user32"`. On Linux it speaks to the system only through system calls, as
 [`Sys.call`](standard-library.md#stdsys) does too. For a
 [chip](chips.md) the text is in the language of its assembler.
 

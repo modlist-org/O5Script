@@ -37,7 +37,10 @@ typedef uint8_t u8;
 typedef u8 __attribute__((vector_size(16), aligned(1), may_alias)) O5Wide;
 #define O5_ANYWHERE 1
 #else
-#if defined __ARM_FEATURE_UNALIGNED || defined __riscv_misaligned_fast
+#ifdef __wasm__
+#define O5_ANYWHERE 1
+typedef u64 __attribute__((may_alias, aligned(1))) O5Wide;
+#elif defined __ARM_FEATURE_UNALIGNED || defined __riscv_misaligned_fast
 #define O5_ANYWHERE 1
 typedef size_t __attribute__((may_alias, aligned(1))) O5Wide;
 #else
@@ -77,6 +80,10 @@ static void *memset(void *to, int c, size_t n);
 static int memcmp(const void *a, const void *b, size_t n);
 static void *memchr(const void *s, int c, size_t n);
 static size_t strlen(const char *s);
+#endif
+#if defined O5_FIRM || defined _WIN32
+// On Windows Clang has the constants of all functions in one place, where the linker
+// cannot leave out any: 3 KB. Of these the compiler itself leaves out what nobody calls.
 static double fabs(double x);
 static float fabsf(float x);
 static double trunc(double x);
@@ -165,7 +172,7 @@ O5_SEEN O5_LOOPS void *memset(void *to, int c, size_t n) {
     void *a = d;
     __asm__ volatile("rep stosb" : "+D"(a), "+c"(n) : "a"(c) : "memory");
 #else
-    size_t all = (size_t)-1 / 255 * (u8)c;
+    __typeof__(*(O5Wide *)0) all = (__typeof__(all))-1 / 255 * (u8)c;
     if (O5_ANYWHERE || !((uintptr_t)d & (O5_WIDE - 1))) for (; n >= O5_WIDE; n -= O5_WIDE, d += O5_WIDE) *(O5Wide *)d = all;
     while (n--) *d++ = (u8)c;
 #endif
@@ -198,10 +205,18 @@ O5_SEEN O5_LOOPS size_t strlen(const char *s) {
 
 // ---- Numbers as text and back, without any mistake ----
 
+// Whether a processor cannot divide 64 bits. WebAssembly can, with addresses of 32.
+#ifdef __wasm__
+#define O5_NARROW 0
+#define O5_APART __attribute__((noinline))
+#else
+#define O5_NARROW (sizeof(void *) < 8)
+#define O5_APART
+#endif
 // Takes the last digit away from `v` and gives it.
-static uint32_t o5_last(u64 *v) {
+O5_APART static uint32_t o5_last(u64 *v) {
     uint32_t r = 0;
-    if (sizeof(void *) == 8) { r = *v % 10; *v /= 10; return r; }
+    if (!O5_NARROW) { r = *v % 10; *v /= 10; return r; }
     // On paper, 16 bits at a time: chips cannot divide such numbers, and the function
     // that does it for them is slower and has 800 bytes.
     u64 q = 0;
@@ -244,7 +259,7 @@ static int o5_times(uint32_t *w, int n, uint32_t by, uint32_t add) {
 static uint32_t o5_part(uint32_t *w, int n, uint32_t by) {
     uint32_t r = 0;
     while (n--) {
-        if (sizeof(void *) < 8) {
+        if (O5_NARROW) {
             r = r << 16 | w[n] >> 16;
             uint32_t q = r / by << 16;
             r = r % by << 16 | (w[n] & 0xFFFF);
@@ -259,7 +274,7 @@ static uint32_t o5_part(uint32_t *w, int n, uint32_t by) {
     return r;
 }
 // Several powers of ten at once, as many as `o5_part` can take.
-enum { O5_FEW = sizeof(void *) < 8 ? 4 : 9, O5_TENS = sizeof(void *) < 8 ? 10000 : 1000000000 };
+enum { O5_FEW = O5_NARROW ? 4 : 9, O5_TENS = O5_NARROW ? 10000 : 1000000000 };
 // Puts m * 2^e * 10^tens there, and gives how many words are in front of the point.
 // `many`: it is worth it to take several of the tens at once.
 O5_SLOW static int o5_scaled(uint32_t *b, u64 m, int e, int tens, int many) {
@@ -685,13 +700,13 @@ double hypot(double x, double y) {
 
 // a * b + *more: gives the lower half, and the upper one in `more`.
 #if defined __SIZEOF_INT128__ && UINTPTR_MAX > 0xFFFFFFFF
-static u64 o5_wide(u64 a, u64 b, u64 *more) {
+static u64 o5_mul_wide(u64 a, u64 b, u64 *more) {
     unsigned __int128 p = (unsigned __int128)a * b + *more;
     *more = (u64)(p >> 64);
     return (u64)p;
 }
 #else
-__attribute__((noinline)) static u64 o5_wide(u64 a, u64 b, u64 *more) {
+__attribute__((noinline)) static u64 o5_mul_wide(u64 a, u64 b, u64 *more) {
     u64 al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
     u64 l = al * bl, m = ah * bl + (l >> 32), k = al * bh + (uint32_t)m, r = k << 32 | (uint32_t)l;
     a = r + *more;
@@ -723,7 +738,7 @@ static int o5_quarters(double a, O5Two *r) {
     int at = (int)(u >> 52) - 1075 + 62;
     for (int i = 3; i--;) {
         const u64 *t = o5_two_pi + at / 64 + i;
-        p[i] = o5_wide(m, t[0] << at % 64 | t[1] >> 1 >> (63 - at % 64), &c);
+        p[i] = o5_mul_wide(m, t[0] << at % 64 | t[1] >> 1 >> (63 - at % 64), &c);
     }
     // Two bits in front of the point are left of the count, and the rest goes from -1/2 to 1/2.
     n = (int)((p[0] >> 61) + 1) >> 1;
@@ -734,10 +749,10 @@ static int o5_quarters(double a, O5Two *r) {
     // Times pi/8, which gives 126 bits: a `double` for the upper ones, and what that
     // leaves together with the next.
     u64 x = 0, y = 0;
-    o5_wide(l << z, 0x6487ED5110B4611A, &x);
-    o5_wide(h, 0x62633145C06E0E69, &y);
+    o5_mul_wide(l << z, 0x6487ED5110B4611A, &x);
+    o5_mul_wide(h, 0x62633145C06E0E69, &y);
     x += y;
-    l = o5_wide(h, 0x6487ED5110B4611A, &x);
+    l = o5_mul_wide(h, 0x6487ED5110B4611A, &x);
     double by = o5_unraw((u64)(1023 - 62 - z) << 52 | sign), v = (double)(i64)(x | 1);
     r->h = v * by;
     r->l = (double)(i64)((x - (u64)(i64)v) << 53 | l >> 11) * 0x1p-53 * by;

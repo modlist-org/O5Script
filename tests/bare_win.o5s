@@ -1,0 +1,195 @@
+// Programs for Windows that do without a C library: `bin/o5s run tests/bare_win.o5s bin/o5s`.
+// They have to do the same as others. This takes Windows itself, or wine that has been used
+// before and a C compiler for Windows; tests/run.o5s runs it too.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Txt = @("std.txt");
+
+con Here = Os.name() == "windows";
+con Gcc = "x86_64-w64-mingw32-gcc";
+con Zig = "zig cc -target x86_64-windows-gnu";
+sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+sta ccs = [Here ? Io.env("CC") ?? "gcc" : Gcc, Zig].keep(fun(c) => Os.sh("{c.split(" ")[0]} {c.has("zig") ? "version" : "--version"} 2>&1").ok());
+if ccs.len == 0 || !Here && !(Os.sh("wine --version 2>&1").ok() && Fs.is_dir(Io.env("WINEPREFIX") ?? "{Io.env("HOME") ?? ""}/.wine")) { Io.out("skipped: this takes Windows or wine"); Io.exit(0); }
+sta dir = Fs.temp_dir("o5s-bare")!;
+fin Fs.remove_all(dir)!;
+sta failed = 0;
+fun bad(what: str) { Io.out("bare on Windows: {what}"); failed += 1; }
+if !Here {
+    Os.set_env("WINEDEBUG", "-all");
+    // Nobody shall see or hear anything of this. Wine 11 no longer asks `WINEDLLOVERRIDES`
+    // about its drivers for sound. With these settings all that ALSA has is a device that
+    // throws away what it gets.
+    lop |n| ["DISPLAY", "WAYLAND_DISPLAY"] { Os.set_env(n, ""); }
+    lop |n| ["XDG_RUNTIME_DIR", "PULSE_SERVER"] { Os.set_env(n, "/nonexistent"); }
+    Io.write("{dir}/silent.conf", "pcm.!default \{ type null \}\n")!;
+    Os.set_env("ALSA_CONFIG_PATH", "{dir}/silent.conf");
+    Os.set_env("WINEDLLOVERRIDES", "winepulse.drv,winealsa.drv,wineoss.drv,winex11.drv,winewayland.drv=");
+    // It has something to say when it starts.
+    Os.sh("wine cmd /c exit 2>&1");
+}
+
+// What a program says and gives in a directory of its own, with `input` to read.
+fun said(exe: str, args: []str, input: str): str {
+    let at = "{dir}/in";
+    Fs.make_dir(at)!;
+    Io.write("{dir}/input", input)!;
+    let path = Here ? "{dir}/{exe}".replace("/", "\\") : "{dir}/{exe}";
+    let r = Os.sh("cd {Here ? "/d " : ""}{Os.quote(at)} && {Here ? "" : "wine "}{Os.quote(path)}{args.map(fun(a) => " {Os.quote(a)}").join("")} < {Here ? "..\\" : "../"}input 2>&1");
+    Fs.remove_all(at)!;
+    // Wine starts anew after a while, and some drivers have something to say then.
+    let text = r.out.replace("WARNING: radv is not a conformant Vulkan implementation, testing use only.\n", "");
+    if !Here { text = text.split("\n").keep(fun(l) => !l.starts("ALSA lib ")).join("\n"); }
+    ret "{text}code {r.code}\n";
+}
+fun build(name: str, more: str, to: str): bool {
+    let r = Os.sh("cd {Here ? "/d " : ""}{Os.quote(dir)} && {o5s} build {name}.o5s {more} -o {to} 2>&1");
+    if !r.ok() { bad("`{name}` cannot be built with `{more}`: {r.out.trim()}"); }
+    ret r.ok();
+}
+// Builds a program in both ways, and compares what they say.
+fun both(name: str, text: str, runs: [](([]str, str))) {
+    Io.write("{dir}/{name}.o5s", text)!;
+    if !build(name, "--cc \"{ccs[0]}\"", "a.exe") { ret; }
+    let want = runs.map(fun(r) => said("a.exe", r.0, r.1));
+    lop |cc| ccs {
+        // Without optimizing it is the same code for all of them.
+        lop |flags| cc == ccs[0] ? ["", " --debug"] : [""] {
+            if !build(name, "--bare{flags} --cc \"{cc}\"", "b.exe") { skp; }
+            lop |r, i| runs {
+                let got = said("b.exe", r.0, r.1);
+                if got != want[i] { bad("`{name}` differs with {r.0}, {cc}{flags}\n{Txt.diff(want[i], got)}"); }
+            }
+        }
+    }
+}
+
+both("files", `con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Tim = @("std.tim");
+con Rng = @("std.rng");
+con Ter = @("std.ter");
+fun tell(x: !()) { Io.out(x.why()); }
+Io.out("{Os.name()} {Os.cpu()} {Os.cores()} {Os.machine()} {Os.pid() > 1} {Os.self().len > 3} {Os.envs().len > 3}");
+Io.out(Io.args());
+tell(Io.write("a", "one\ntwo\r\nthree")); tell(Io.append("a", "\nfour\n")); Io.out(Fs.lines("a")!);
+lop |p| ["nope", ".", "no/x", "", "a\0b", "x".times(300)] { Io.out("{Io.read(p).why()} {Fs.exists(p)} {Fs.is_dir(p)} {Fs.info(p).why()} {Fs.list(p).why()}"); }
+lop |p| [".", "no/x"] { tell(Io.write(p, "x")); }
+tell(Fs.make_dir("d/e")); tell(Fs.make_dir("a")); tell(Io.remove("d")); tell(Io.remove("nope")); tell(Io.remove("d/e"));
+tell(Fs.rename("a", "d/b")); tell(Fs.rename("a", "b"));
+tell(Fs.copy("d/b", "c")); tell(Fs.copy("nope", "x")); tell(Fs.copy("c", "d"));
+tell(Fs.chmod("c", "400")); Io.out(Fs.info("c")!.mode); tell(Io.write("c", "x")); tell(Fs.chmod("c", "600")); tell(Fs.chmod("nope", "600"));
+let list = Fs.list(".")!; list.sort(); Io.out(list); Io.out(Fs.walk(".").len);
+Io.out(Fs.full("d/../c")! == "{Fs.cwd()}/c"); Io.out(Fs.full("nope/x").why()); tell(Fs.cd("nope")); tell(Fs.cd("d")); tell(Fs.cd(".."));
+Io.out(Io.env("NOT_THERE")); Os.set_env("NOT_THERE", "1ü"); Io.out(Io.env("NOT_THERE")); Io.out(Os.envs()["NOT_THERE"]); Os.set_env("NOT_THERE", nul); Io.out(Io.env("NOT_THERE"));
+Io.write("größe 😀.txt", "ß")!; Io.out(Io.read("größe 😀.txt")!); Io.out(Fs.list(".")!.len);
+Io.out("{Ter.is_tty()} {Ter.is_tty_in()} {Ter.key(0.5)} {Ter.key()} {Ter.key()} {Ter.key()} {Ter.key(0)}");
+Rng.seed_any(); Io.out(Rng.bits() != Rng.bits() && Rng.secret(20) != Rng.secret(20));
+let t = Io.clock(); Tim.sleep(0.02); Tim.sleep(-1); Io.out("{Io.clock() - t >= 0.02} {Tim.now() > 1.7e9}");
+`, [(["a", "b c", "d\"e", "f\\", "", "ü€😀", "g\\\\\"h", "i j\\", "\\\\k", "\t", "a\"\"b", "*"], "k\n"), ([], "")]);
+
+// Text comes in the same order, and none of it gets lost.
+both("text", `con Io = @("std.io");
+fun deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
+stu Big { a: [400]int }
+fun wide(n: int): int { let b = Big { }; b.a[n % 400] = n; ret n == 0 ? 0 : b.a[n % 400] - n + wide(n - 1); }
+let how = Io.args()[0];
+Io.out("a"); Io.put("b"); Io.err("error"); Io.put("c"); Io.flush();
+Io.out(Io.line()); Io.put("f"); Io.put(Io.all().len);
+Io.out("{deep(50000)} {wide(1500)}");
+lop |i| 5000 { Io.out("{i}"); }
+Io.put("x".times(70000));
+Io.put("last");
+jmp how {
+    "index" => { Io.out([1, 2][how.len]); }
+    "panic" => { panic("because"); }
+    "exit" => { Io.exit(7); }
+    "deep" => { Io.out(deep(1000000000)); }
+    _ => {}
+}
+`, ["none", "index", "panic", "exit", "deep"].map(fun(e) => ([e], e == "none" ? "" : "line\r\nmore")));
+
+// The heap grows piece by piece, with lists on both of its ends.
+both("heap", `con Io = @("std.io");
+fun fill(n: int, by: int): []int { let l: []int = []; lop |i| n { l.push(i * by); } ret l; }
+sta keep: [][]int = [];
+let total = 0;
+lop |round| 25 {
+    let kept = mem {
+        let junk: [][]int = [];
+        lop |i| 30 { junk.push(fill(20000 + i * 100, round + i)); }
+        |junk[round % 30]|
+    };
+    total += kept.sum();
+    keep.push(kept);
+    if keep.len > 7 { keep = keep[1..]; }
+}
+Io.out("{total} {keep.len} {keep.map(fun(l) => l.sum())}");
+let m: {str: []int} = {};
+lop |i| 60000 { m["k{i}"] = [i, i * 2]; }
+let t = 0;
+lop |k, v| m { t += v[1]; }
+Io.out("{m.len} {t}");
+`, [([], "")]);
+
+// Tones by `winmm`, and a window that is a terminal.
+both("sound", `con Io = @("std.io");
+con Snd = @("std.snd");
+con Win = @("std.win");
+let id = Snd.tone(440, 880, 0.2, wave: "square");
+Io.out("{id} {Snd.playing(id)}");
+Snd.wait();
+Io.out(Snd.playing(id));
+Snd.samples([0.1, 0.2, 0.3], loop: tru);
+Snd.wait(0.1);
+Snd.stop();
+Snd.wait();
+Io.out(Snd.playing());
+// It goes on when the memory grows meanwhile, which may move things there.
+Snd.samples([0.5], 1, loop: tru);
+Snd.mix(10);
+let large: []int = [];
+large.resize(1000000, 1);
+Io.out(Snd.mix(300)[299]);
+Snd.stop();
+Win.term(20, 10, "none").close();
+`, [([], "")]);
+
+// Functions of Windows, and of the program for this processor.
+both("own", `con Io = @("std.io");
+ext "kernel32" fun MulDiv(a: i32, b: i32, c: i32): i32;
+ext "user32" fun GetSystemMetrics(i: i32): i32;
+asm fun add(a: int, b: int): int => "lea rax, [rcx + rdx]\nret";
+Io.out("{MulDiv(6, 7, 2)} {GetSystemMetrics(0) > 0} {add(40, 2)}");
+`, [([], "")]);
+
+// The numbers and texts of tests/run.o5s. The C library of MinGW gets some of them wrong, so
+// they have to be as on other systems.
+if !Here {
+    Io.write("{dir}/digits.o5s", Fs.read("tests/run.o5s")!.split_once("con Digits = \x60")!.1.split("\x60;")[0])!;
+    let r = Os.sh("cd {Os.quote(dir)} && {o5s} run digits.o5s 2>/dev/null");
+    lop |cc| ccs { if build("digits", "--bare --cc \"{cc}\"", "b.exe") && !said("b.exe", [], "").starts(r.out) { bad("`digits` differs with {cc}"); } }
+}
+// Programs that take their time.
+lop |n| ["strings", "maps", "nbody", "structs"] { both(n, Fs.read("bench/{n}.o5s")!, [([], "")]); }
+
+// They are small.
+Io.write("{dir}/hello.o5s", "con Io = @(\"std.io\");\nIo.out(\"Hello\");\n")!;
+lop |cc| ccs { if build("hello", "--bare --cc \"{cc}\"", "b.exe") && Fs.size("{dir}/b.exe")! > 5000 { bad("hello has {Fs.size("{dir}/b.exe")!} bytes with {cc}"); } }
+
+// What there is not is refused.
+lop |(text, why)| [
+    ("con Fs = @(\"std.fs\");\nFs.open(\"a\")!;\n", "error: `Fs.open` needs a C library here"),
+    ("con Tim = @(\"std.tim\");\nTim.local(0.0);\n", "error: `Tim.local` needs a C library here"),
+    ("con Win = @(\"std.win\");\nWin.open(9, 9, \"no\").close();\n", "error: `Win.open` needs a window"),
+    ("con Os = @(\"std.os\");\nOs.sh(\"dir\");\n", "error: `Os.sh` needs a shell"),
+    ("ext \"c\" fun abs(x: int): int;\nabs(1);\n", "error: `abs` comes from the C library `c`"),
+] {
+    Io.write("{dir}/no.o5s", text)!;
+    let got = Os.sh("cd {Here ? "/d " : ""}{Os.quote(dir)} && {o5s} build no.o5s --bare --cc \"{ccs[0]}\" -o no.exe 2>&1");
+    if got.ok() || !got.out.has(why) { bad("instead of {why}: {got.out}"); }
+}
+if failed > 0 { Io.exit(1); }
+Io.out("all is well");
