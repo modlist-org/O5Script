@@ -166,6 +166,10 @@ Without a flag the C compiler gets `-O2`, also with `--bare`, but there without 
 gains next to nothing. `--small` means `-Os`, as does `--bare` with `zig cc`, where that is
 about as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these.
 
+With `--bare --small` and gcc the instructions also stay in the order in which they were made,
+which `--pack` makes 2% less of, and values that a loop keeps over calls may wait on the
+stack: one program in `bench/` takes a third longer with that, and most are as fast as before.
+
 For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
 seven measured programs were 13 and 15 percent faster with
 `--bare --cc "zig cc -target wasm32-wasi -O2"`, the others 3 at most, and all files were 12 to

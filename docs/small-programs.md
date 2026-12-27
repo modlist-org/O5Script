@@ -17,7 +17,7 @@ o5s build --bare --small --pack       # unpacks itself when it starts
 | Flag | |
 | :--- | :--- |
 | `--bare` | A static file with nothing in it but the program and the parts of the runtime that it uses. [What such a program can do](cli.md#build) |
-| `--small` | `-Os` instead of `-O2` |
+| `--small` | `-Os` instead of `-O2`, and with `--bare` [some more](cli.md#fast-and-small) |
 | `--hot <file>` | Fast where the time goes, small elsewhere. [`o5s run --profile --save` writes the file](cli.md#fast-and-small) |
 | `--pack` | Half to three quarters of the size, for a start that takes some milliseconds longer. [What else it costs](cli.md#programs-that-unpack-themselves) |
 | `--sizes` | [Which parts there are](cli.md#what-a-program-is-made-of), and which line of the program asked for each |

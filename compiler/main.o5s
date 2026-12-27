@@ -41,6 +41,11 @@ con Deep = "--param max-inline-recursive-depth=3";
 // For `--bare`: what `-O2` does for speed costs a fifth more space than it has to. These
 // leave out what gains next to nothing in bench/.
 con Tuned = "--param max-inline-recursive-depth=2 --param=max-inline-insns-recursive=100 --param=max-inline-insns-single=30 --param=max-inline-insns-auto=8 -freorder-blocks-algorithm=simple -fno-shrink-wrap-separate -fno-partial-inlining";
+// For `--bare --small`: when nobody puts instructions into another order, the same things look
+// the same more often. `--pack` makes 2% less of that, and it is as fast.
+con Plain = "-fno-schedule-insns2";
+// The same again for a fifth of that, but loops with calls in them can take a third longer.
+con Kept = "-fno-caller-saves";
 
 // What `watch` runs: one shell command at a time, with all that it starts.
 ext fun cli_start(cmd: str): bool;
@@ -488,6 +493,7 @@ fun extras(cc: str, at: Check.Target, o: Opts): []str {
     if !o.bare { ret [close, "-Wl,-z,norelro {gap}", "-Wl,-z,nosectionheader"]; }
     // Nothing else is in such a program, and its place is known.
     let list = level(cc, o) == "-O2" || o.hot != "" ? [Tuned] : [];
+    if o.small && level(cc, o) != "" { list.append(o.hot != "" ? [Plain] : [Plain, Kept]); }
     if win { list.append([Whole, "-malign-data=abi"]); ret list; }
     list.append([Whole, close, gap, "-malign-data=abi", "-fno-pie -no-pie", "-Wl,-z,nosectionheader", "-Wa,-mx86-used-note=no"]);
     ret list;
