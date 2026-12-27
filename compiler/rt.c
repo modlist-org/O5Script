@@ -364,6 +364,20 @@ static void o5_at_end(O5 *c) {
     o5_flush(c);
     if (o5_put_back) o5_put_back();
 }
+#ifndef O5_PUT_FEW
+#define O5_PUT_FEW o5_put
+#endif
+#ifdef O5_TERSE
+// With `--terse` every failure is this one, which knows nothing about it: then the names of
+// files, the lines and what shows numbers are not in the program either.
+COLD UNUSED __attribute__((noreturn)) static void o5_stop(void) {
+    o5_at_end(C);
+    O5_PUT_FEW(2, "runtime error\n", 14);
+    _exit(1);
+}
+#define o5_trap(c, pos, text) o5_stop()
+#define o5_trapf(c, pos, ...) o5_stop()
+#else
 // The first part of a message about a failure: where it was.
 COLD static void o5_place(O5 *c, uint32_t pos) {
     o5_at_end(c);
@@ -407,6 +421,7 @@ COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf
     o5_err("\n");
     _exit(1);
 }
+#endif
 #else
 COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
     if (o5_put_back && (!c->root || c->root == c)) { o5_flush(c); o5_put_back(); }
@@ -462,9 +477,13 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
 #else
 #define O5_HOT __attribute__((hot))
 #endif
+#ifdef O5_TERSE
+#define O5_FAILS UNUSED INL __attribute__((noreturn)) void
+#else
 #define O5_FAILS COLD UNUSED __attribute__((noreturn)) static void
+#endif
 O5_FAILS o5_oob_in(O5 *c, uint32_t pos, i64 i, i64 n) {
-#ifdef O5_BARE
+#if defined O5_BARE && !defined O5_TERSE
     // Often the only message with values in it: without `o5_trapf` that is much less.
     o5_place(c, pos);
     o5_err("index ");
@@ -520,8 +539,8 @@ enum { F_END, F_STR, F_INT, F_UINT, F_IW, F_UW, F_BOOL, F_NUM, F_FLT, F_FIX, F_H
 // times as much code as all else about this, and what is so large is hardly ever a
 // number that somebody would know again. A negative one for a `u64` may be.
 #define O5_BEYOND(v, what) ((v) != (v) ? "nan does not fit in " what : (v) - (v) != 0 ? "infinity does not fit in " what : "a number this large does not fit in " what)
-COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an int")); }
-COLD UNUSED __attribute__((noreturn)) static void o5_badu64(O5 *c, uint32_t pos, double v) {
+O5_FAILS o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an int")); }
+O5_FAILS o5_badu64(O5 *c, uint32_t pos, double v) {
     if (v > -0x1p63 && v < 0) o5_trapf(c, pos, "%lld does not fit in a u64", (long long)v);
     o5_trap(c, pos, O5_BEYOND(v, "a u64"));
 }
@@ -557,7 +576,11 @@ COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
 }
 COLD UNUSED __attribute__((noreturn)) static void o5_panic(O5 *c, uint32_t pos, void *msg) {
     O5Str *s = msg;
-#ifdef O5_BARE
+#ifdef O5_TERSE
+    o5_at_end(c);
+    o5_err("runtime error: ");
+    o5_fail(c, msg);
+#elif defined O5_BARE
     o5_place(c, pos);
     o5_fail(c, msg);
 #else
@@ -1179,8 +1202,8 @@ INL i64 o5_n2u(O5 *c, uint32_t pos, double v) {
     return (i64)(u64)v;
 }
 // Whether `v` fits in a type that goes from `lo` to `hi`; `what` is its name.
-COLD UNUSED __attribute__((noreturn)) static void o5_unfit(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%lld does not fit in %s", (long long)v, what); }
-COLD UNUSED __attribute__((noreturn)) static void o5_unfitu(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%llu does not fit in %s", (unsigned long long)v, what); }
+O5_FAILS o5_unfit(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%lld does not fit in %s", (long long)v, what); }
+O5_FAILS o5_unfitu(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%llu does not fit in %s", (unsigned long long)v, what); }
 INL i64 o5_fit(O5 *c, uint32_t pos, i64 v, i64 lo, i64 hi, const char *what) {
     if (UNLIKELY((u64)v - (u64)lo > (u64)hi - (u64)lo)) o5_unfit(c, pos, v, what);
     return v;
@@ -2002,7 +2025,7 @@ UNUSED static u64 *o5_map_get(void *p, u64 k) {
 }
 UNUSED INL void *o5_map_ref(void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? (void *)(up)*v : 0; }
 UNUSED static void *o5_map_box(O5 *c, void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? o5_box(c, *v) : 0; }
-COLD UNUSED __attribute__((noreturn)) static void o5_nokey(O5 *c, uint32_t pos, O5Map *m, u64 k) {
+O5_FAILS o5_nokey(O5 *c, uint32_t pos, O5Map *m, u64 k) {
     if (m->kind & KEY_STR) o5_trapf(c, pos, "no key \"%s\" in the map", (char *)((O5Str *)(up)k)->b);
     o5_trapf(c, pos, "no key %lld in the map", (long long)k);
 }
@@ -2434,6 +2457,9 @@ UNUSED INL i64 o5_trail(O5 *c, i64 x) { (void)c; return x ? __builtin_ctzll((u64
 static void o5_full(u64 at, u64 stack) {
     o5_at_end(C);
     if (at - stack + 4096 > 1 << 24) _exit(139);
+#ifdef O5_TERSE
+    o5_stop();
+#endif
     o5_put(2, "runtime error: stack overflow (too much recursion)\n", 51);
     _exit(1);
 }

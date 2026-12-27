@@ -12,6 +12,7 @@ How to build programs of a few KB, what makes them larger, and how to write smal
 o5s build --bare                      # no C library: Linux and Windows on x86-64, WebAssembly
 o5s build --bare --small              # as small as possible, and slower where it calculates
 o5s build --bare --small --pack       # unpacks itself when it starts
+o5s build --bare --small --terse --pack  # and fails without saying why
 ```
 
 | Flag | |
@@ -19,6 +20,7 @@ o5s build --bare --small --pack       # unpacks itself when it starts
 | `--bare` | A static file with nothing in it but the program and the parts of the runtime that it uses. [What such a program can do](cli.md#build) |
 | `--small` | `-Os` instead of `-O2`, and with `--bare` [some more](cli.md#fast-and-small) |
 | `--hot <file>` | Fast where the time goes, small elsewhere. [`o5s run --profile --save` writes the file](cli.md#fast-and-small) |
+| `--terse` | A failure only says `runtime error`: 0.5 to 0.8 KB less, and [every check stays](cli.md#without-the-words-of-failures) |
 | `--pack` | Half to three quarters of the size, for a start that takes some milliseconds longer. [What else it costs](cli.md#programs-that-unpack-themselves) |
 | `--sizes` | [Which parts there are](cli.md#what-a-program-is-made-of), and which line of the program asked for each |
 | `--max-size 16K` | Fails when the program is larger. As `max-size` below `[build]` in `o5s.ini` it holds for each build |
@@ -109,7 +111,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 - **Make things while starting instead of storing them:** a level from a number, noise, a
   gradient, a sound. `Rng.gen(7)` gives the same numbers on each machine.
 - **Failures are cheap.** Checked indexes, overflow and messages with a line together cost about
-  1 KB, once. There is no reason to go without.
+  1 KB, once, and most of that are the messages: with `--terse` the checks stay and the words go. A
+  check that is never needed takes some 10 bytes then, so there is no reason to write `+%` or a
+  mask only to get rid of it.
 - **Look before you change something.** `--sizes` names the line that brought the largest part in.
   It is often a single one.
 

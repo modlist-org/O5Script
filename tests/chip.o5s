@@ -239,6 +239,8 @@ con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-6668333
         let got = sh("{cc} {strict} && {dir}/app").replace(dir, "@");
         must(got == Told, "called from C", got);
         must(sh("{dir}/app 1").has("`app_start` has to be called first"), "it has to be started", sh("{dir}/app 1"));
+        let short = sh("{o5s} build {dir}/app.o5s --chip esp32,heap=4K --lib --terse > {dir}/log 2>&1 && {cc} {strict} && {dir}/app; {o5s} build {dir}/app.o5s --chip esp32,heap=4K --lib > {dir}/log 2>&1");
+        must(short.has("\nas before 7\nruntime error\nend 1\n"), "`--terse` in a firmware", short);
     }
     let arm = "arm-none-eabi-gcc";
     if can(arm) && can("qemu-system-arm") && sh("{arm} --print-file-name=rdimon.specs").has("/") {
@@ -295,6 +297,12 @@ fun board(o5s: str, dir: str, b: Board, cc: str, texts: []str, wants: []str): (s
 let all: [](Board, str);
 lop |b| Boards { lop |cc| ccs { if b.qemu.starts("arm") || cc.starts("zig") { all.push((b, cc)); } } }
 lop |(what, bad)| wat all.map(fun((b, cc)) => asy board(o5s, dir, b, cc, texts, wants)) { must(bad == "", what, bad); }
+{
+    let i = Same.len - 1;
+    let made = build(o5s, dir, i, "microbit", ccs[0], "{dir}/short.elf --terse");
+    let got = can("qemu-system-arm") ? play(dir, i, Boards[0], "{dir}/short.elf") : "3\nruntime error\nexit 1\n";
+    must(made.ends("exit 0\n") && got == "3\nruntime error\nexit 1\n", "`--terse`", made + got);
+}
 
 // The files for the tools of the makers.
 con Blink = `con Mcu = @("std.mcu"); con Led = Mcu.Reg { 0xD000_001C }; lop { Led.put(1 << 25); Mcu.wait(500); }`;

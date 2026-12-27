@@ -46,13 +46,19 @@ enum { SYS_READ = 0, SYS_WRITE = 1, SYS_CLOSE = 3, SYS_IOCTL = 16, SYS_CLOCK_GET
 static void (*o5_files_out)(void);
 __attribute__((noreturn)) static void _exit(int code) {
     if (o5_files_out) o5_files_out();
-    for (;;) o5_call(SYS_EXIT_GROUP, code, 0, 0, 0);
+    // Nothing comes back from there.
+    __asm__ volatile("syscall\nhlt" : : "a"(SYS_EXIT_GROUP), "D"(code));
+    __builtin_unreachable();
 }
 // 1 is the output, 2 the one for what goes wrong. Gives whether all of it went out.
 static int o5_put(int fd, const void *p, u64 n) {
     for (i64 r; n; p = (const u8 *)p + r, n -= r) if ((r = o5_call(SYS_WRITE, fd, (i64)p, n, 0)) <= 0) return 0;
     return 1;
 }
+// The same for a few bytes, which go out at once, in a program that writes nothing else.
+#if !defined O5_HAS_o5_write && !defined O5_HAS_o5_write_err
+#define O5_PUT_FEW(fd, p, n) o5_call(SYS_WRITE, fd, (i64)(p), n, 0)
+#endif
 enum { O5_READ = 0, O5_WRITE = 01 | 0100 | 01000, O5_APPEND = 01 | 0100 | 02000 };
 #define o5_read(fd, to, n) o5_call(SYS_READ, fd, (i64)(to), n, 0)
 #define o5_open_as(name, how) (int)o5_call(SYS_OPENAT, -100, (i64)(name), how, 0666)

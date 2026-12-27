@@ -88,6 +88,7 @@ belongs to the program is refused.
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
 | `--bare` | A program with no C library, much smaller: for Linux and Windows on x86-64, and for WebAssembly |
 | `--pack` | With `--bare`: a smaller file that unpacks itself when it starts, see [below](#programs-that-unpack-themselves) |
+| `--terse` | With `--bare` or `--chip`: a failure says only that there was one, see [below](#without-the-words-of-failures) |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
 | `--hot <file>` | Fast where that file says, small elsewhere, see [below](#fast-and-small) |
@@ -199,6 +200,25 @@ do nothing, so an old file is never a mistake; only new functions are small unti
 next profile. `--profile` cannot look into programs with `asm fun` or C files. For these,
 write the list by hand. The C files themselves stay as fast as they are. With `--small`
 the runtime is small as well, and only the functions in the list are fast.
+
+#### Without the words of failures
+
+A program that fails says where and why, and for that it has the names of its files, all of the
+messages and what writes numbers in it. With `--bare --terse` it says `runtime error`, whatever has
+gone wrong, and ends with 1 as before. That takes 0.5 to 0.8 KB less in a small program, and 6 to 11
+percent in larger ones.
+
+```text
+$ o5s build game.o5s --bare --terse
+$ ./game
+runtime error
+```
+
+Nothing else is different: every index, every sum and every `!` is still checked, and what was
+printed before still comes out. Of `panic("no level {n}")` in the program itself the text stays, as in
+`runtime error: no level 7`; those in the standard library, and the text behind an `asr`, are
+messages about a check, and go. To find out where a program fails, build it once more without
+the flag.
 
 #### What is not in the file
 

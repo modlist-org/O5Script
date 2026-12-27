@@ -101,6 +101,7 @@ con Commands = [
         Flag { "    --lib", "a shared library; with `--chip` C code for a firmware that is there already" },
         Flag { "    --bare", "without a C library, much smaller: for Linux and Windows on x86-64, and WebAssembly" },
         Flag { "    --pack", "with `--bare`: a smaller file that unpacks itself, and starts later" },
+        Flag { "    --terse", "with `--bare`: a failure says only that there was one, and not what and where" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
         Flag { "    --hot <file>", "fast where that file says, small elsewhere; `o5s run --profile --save` writes it" },
@@ -202,7 +203,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, terse: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
     sizes: bool, most: str,
@@ -268,6 +269,7 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--lib" => { o.lib = tru; }
             "--bare" => { o.bare = tru; }
             "--pack" => { o.pack = tru; }
+            "--terse" => { o.terse = tru; }
             "--chip" => { o.chip = val; }
             "--check" => { o.check = tru; }
             "--md" => { o.md = tru; }
@@ -445,12 +447,12 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
 }
 // A program as a part of a firmware that is there already: a C file for whatever builds
 // that, and its header.
-fun firmware(p: Hir.Program, c: Chip.Chip, file: str, to: str, t: num) {
+fun firmware(p: Hir.Program, c: Chip.Chip, file: str, to: str, t: num, o: Opts) {
     if Pth.ext(to) != ".c" { die("`{to}` could be anything", "with `--chip` and `--lib` a name for `-o` ends in `.c`"); }
     let firm = Pth.stem(to).bytes().map(fun(b) => Chr.is_word(b) && b < 128 ? b.char() : "_").join("");
     if firm == "" || Chr.is_digit(firm[0]) { die("a C function cannot begin with `{Pth.stem(to)}`", "`-o` with another name says what they are called"); }
     let head = "{to[..to.len - 2]}.h";
-    let code = Cgen.emit(p, Lib.text(Lib.Rt), tru, tru, Chip.firm(c, firm), firm);
+    let code = Cgen.emit(p, Lib.text(Lib.Rt), tru, tru, Chip.firm(c, firm), firm, terse: o.terse);
     Ui.done("Checked", file, "", Io.clock() - t);
     save(to, code);
     save(target(head), Cgen.header(p, firm, Pth.name(file)));
@@ -703,6 +705,7 @@ fun build(o: Opts) {
         if o.lib { die("`--bare` makes a program, not a library", ""); }
         for_bare(o);
     } el { Check.target = Target.of(o.cc != "" ? o.cc : c_compiler()); }
+    if o.terse && !o.bare { die("`--terse` only works with `--bare` and with `--chip`", "a program with a C library is not much smaller without its messages"); }
     let page = o.output.ends(".html");
     if page && (Check.target!.os != "wasi" || o.lib) { die("a page takes a program for WebAssembly", "as in `--bare --cc \"zig cc -target wasm32-wasi\"`"); }
     if (o.sizes || o.most != "") && (o.emit != "" || o.lib && chip != nul) { die("`--sizes` and `--max-size` are about a program that is complete", "C code alone has no size yet"); }
@@ -723,9 +726,9 @@ fun build(o: Opts) {
             if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[f.pos >> 32].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
         }
     } lf o.bare { Bare.refuse(p, Check.target!.os); }
-    if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t); ret; }
+    if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t, o); ret; }
     let hot = o.hot == "" ? [] : Hot.read(Io.read(o.hot) ?? |why| die("cannot read {why}", "`o5s run --profile --save {o.hot}` makes it"));
-    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!), "", Check.target!.os, hot) + (chip == nul ? "" : Chip.extra(chip!));
+    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!), "", Check.target!.os, hot, o.terse) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
     if o.emit == "c" {
         let to = target(o.output == "" ? "{base}.c" : o.output);

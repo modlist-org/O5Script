@@ -461,6 +461,12 @@ fun on_board(board: str, file: str, text: str, want: str): bool {
     ret all == want.trim() || all.has("runtime error: out of memory") || all.has("runtime error: stack overflow");
 }
 
+// What is left of `all` with `--terse`: the last line is the failure, if there was one.
+fun terse(all: str): str {
+    let last = all.split("\n").last();
+    ret last.has("runtime error: ") && !all.starts("0\n") ? all[..all.len - last.len] + "runtime error" : all;
+}
+
 // What `o5s build` makes with some flags.
 fun built(flags: str, file: str, text: str): str {
     Io.write(file, text)!;
@@ -488,7 +494,7 @@ lop |i| count {
     let one = result("run", file, text);
     if one.has(": error: ") { bad += 1; Io.out("seed {seed + i} does not compile: {one}"); skp; }
     if !one.starts("0\n") { failed += 1; }
-    let what = board.starts("-") ? (built(board, file, text) != one ? "with {board}" : "") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
+    let what = board.starts("-") ? (built(board, file, text) != (board.has("--terse") ? terse(one) : one) ? "with {board}" : "") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
     if what == "" { Io.remove(file) ?? {}; skp; }
     bad += 1;
     Io.write(file, text)!;

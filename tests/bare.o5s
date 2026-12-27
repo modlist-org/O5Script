@@ -4,6 +4,7 @@ con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
 con Txt = @("std.txt");
+con Tsk = @("std.tsk");
 
 sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
 sta dir = Fs.temp_dir("o5s-bare")!;
@@ -119,6 +120,49 @@ lop |r| [
     lop |l, i| list { right = right && l.starts("no.o5s:{r.want[i]}"); }
     if !right { bad("other mistakes than {r.want} in\n{r.text}{got.out}"); }
 }
+// `--terse` changes what a failure says and nothing else: all programs of errors.txt that fail
+// while they run fail in the same place.
+fun terse() {
+    let parts = "\n{Io.read("tests/errors.txt")!}".split("\n!!! ").drop(1).map(fun(p) => p.split("\n=== ")[0].split_once("\n")!.1);
+    parts.append([
+        "con Io = @(\"std.io\"); Io.out(\"before\"); Io.put(\"and\"); let l = [1.5]; Io.out(l[Io.args().len + 3]);",
+        "con Io = @(\"std.io\"); let l: [][]int; lop \{ l.push([1, 2]); if l.len == 9 \{ Io.out([1, 2, 3][l.len]); \} \}",
+        "con Ter = @(\"std.ter\"); Ter.at_end(\"[the end]\"); con Io = @(\"std.io\"); Io.put(\"x\"); Io.read(\"not/there\")!;",
+        "con Io = @(\"std.io\"); fun told(x: int): int \{ Io.out(x); ret x; \} asr told(1) == 2, \"so \{told(3)\}\";",
+        "con Io = @(\"std.io\"); let s = \"text\"; Io.out(s[1..Io.args().len + 3]); Io.out(s[3..Io.args().len]);",
+        "con Io = @(\"std.io\"); let k = Io.args().len; lop |i| 0..9 by k \{ Io.out(i); \}",
+        "con Io = @(\"std.io\"); let l = [1, 2]; Io.out(l.insert(Io.args().len + 7, 1));",
+        "con Io = @(\"std.io\"); fun f(l: []int, n: int): int => n < 0 ? l[0] : f(l, n + 1) + n; Io.out(f([1], 0));",
+    ]);
+    // What is wrong with one, or that it is no program for this.
+    let judge = fun(text: str, i: int): str {
+        Io.write("{dir}/short{i}.o5s", text)!;
+        let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build short{i}.o5s {flags} -o short{i} > /dev/null 2>&1 && (./short{i} 2> short{i}.err; echo \"code $?\"; cat short{i}.err)").out;
+        let a = run("--bare");
+        // Those with tasks are refused.
+        if !a.has("runtime error: ") { ret "none"; }
+        let (front, why) = a.split_once("runtime error: ")!;
+        front = front.split("short{i}.o5s:")[0];
+        let want = "{front}runtime error{text.has("panic(") ? ": {why}" : "\n"}";
+        lop |flags| ["--bare --terse", "--bare --small --terse --pack"] {
+            let b = run(flags);
+            if b != want { ret "`{flags}` gives {b} instead of {want} for\n{text}"; }
+        }
+        ret "";
+    };
+    let work: []Tsk.Task[str];
+    lop |text, i| parts { work.push(asy judge(text, i)); }
+    let all = wat work;
+    lop |s| all { if s != "" && s != "none" { bad(s); } }
+    if all.count(fun(s) => s != "none") < 30 { bad("too few programs fail"); }
+    Io.write("{dir}/short.o5s", "con Io = @(\"std.io\"); let l = [1, 2, 3]; Io.err(l[Io.args().len] > 1 ? \"a\" : \"b\");")!;
+    let none = Os.sh("cd {dir} && {o5s} build short.o5s --terse 2>&1");
+    if none.code != 2 || !none.out.has("only works with `--bare`") { bad("`--terse` alone gives {none.out}"); }
+    let made = Os.sh("cd {dir} && {o5s} build short.o5s --bare --terse -o short 2>&1");
+    let has = Io.read("{dir}/short") ?? "";
+    if !made.ok() || has.has("short.o5s") || has.has("out of") { bad("`--terse` leaves the words of failures in the program"); }
+}
+terse();
 // `std.sys` is only there without a C library.
 Io.write("{dir}/sys.o5s", "con Io = @(\"std.io\");\ncon Sys = @(\"std.sys\");\nIo.out(Sys.call(39) > 1);\nif @bare \{ Io.out(\"bare\"); \} el \{ Io.out(\"not\"); \}\n")!;
 let raw = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1 && ./sys");

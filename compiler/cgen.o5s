@@ -161,6 +161,8 @@ stu Gen {
     parts: int,
     // For WebAssembly without a C library: functions of others are those of a page.
     page: bool,
+    // `--terse`: a failure says no more than that there was one.
+    terse: bool,
     // The functions that can get back to themselves, see `Hir.deep`.
     deep: {int: bool},
     // By how many words they have.
@@ -1297,7 +1299,13 @@ stu Gen {
                 slf.mems.pop();
                 if body.ty != Hir.Never { slf.mem_end(roots, []); }
             }
-            .Trap(msg) => {
+            .Trap(msg, said) => {
+                // The library only says why a check of its own has failed.
+                if slf.terse && (!said || slf.p.srcs[Hir.file_of(h.pos)].path.starts("std.")) {
+                    if Hir.fx(msg) { slf.st(msg); }
+                    slf.w("o5_stop();\n");
+                    ret;
+                }
                 let x = slf.ex(msg);
                 slf.w("o5_panic({slf.at(h)}{x});\n");
             }
@@ -1387,15 +1395,15 @@ stu Gen {
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
 // `firm`: what the functions for a firmware begin with, or nothing. `os`: what a program
-// without a C library runs on, when that is no chip. `hot`: see hot.o5s.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = []): str {
+// without a C library runs on, when that is no chip. `hot`: see hot.o5s. `terse`: see `Gen`.
+pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls): str {
     let page = bare && os == "wasi";
     // What a page calls, and gives memory back between two calls.
     let opens = page && Target.opens(p);
     if firm != "" || opens { p.uses_mem = tru; }
     Flat.run(p);
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, deep: Hir.deep(p) };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, deep: Hir.deep(p) };
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
@@ -1485,6 +1493,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }
+    if terse { all.append("#define O5_TERSE\n"); }
     if bare { lop |n| has { all.append("#define O5_HAS_{n}\n"); } }
     if bare && chip == "" {
         let ways = Bare.ways(p);
