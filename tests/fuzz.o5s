@@ -1,9 +1,10 @@
 // Makes random programs and compares what they print as machine code from
 // `o5s run` with what they print through the C compiler and without `mem`,
 // which may only change how much memory they need:
-//     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed] [board]
+//     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed] [board or flags]
 // `board` is one that QEMU has and `o5s chips` knows, such as `mps2-an386`: the C code
-// is then the one for that.
+// is then the one for that. Flags like '--bare --small' are for `o5s build`, and what it
+// makes is run; `RUN` in the environment may say how, such as `node run.mjs`.
 con Io = @("std.io");
 con Rng = @("std.rng");
 
@@ -13,6 +14,10 @@ fun chance(percent: int): bool => roll(100) < percent;
 
 enm Ty { Int, Num, Bool, Str, Pt, Ints, Strs, Map, Opt, Fun, Two, Box, U8, I16, U32, I32, U64, F32, Shorts, Floats, Regs, Res, Word }
 con Types = 23;
+// Those that the variables of this program have. With only a few of them the compiler can
+// find out more about each.
+sta kinds: []Ty;
+fun a_type(): Ty => kinds[roll(kinds.len)];
 fun Ty.text(): str => jmp slf {
     .Int => "int", .Num => "num", .Bool => "bool", .Str => "str", .Pt => "Pt", .Ints => "[]int", .Strs => "[]str",
     .Map => "\{int: int\}", .Opt => "?int", .Fun => "fun(int): int", .Two => "(int, str)", .Box => "Box[int]",
@@ -286,14 +291,14 @@ stu Gen {
                 slf.in_fin = saved;
             }
             0..=5 => {
-                let t = Ty(roll(Types));
+                let t = a_type();
                 let e = slf.ex(t, 1 + roll(3));
                 let n = slf.name();
                 slf.line("let {n}: {t.text()} = {e};");
                 slf.vars.push(V { n, t });
             }
             6..=9 => {
-                let t = Ty(roll(Types));
+                let t = a_type();
                 let v = slf.old(t, tru);
                 if v != "" { slf.line("{v} = {slf.ex(t, 1 + roll(3))};"); }
             }
@@ -342,7 +347,7 @@ stu Gen {
         }
     }
     fun_(i: int) {
-        let f = F { n: "f{i}", ret_: Ty(roll(Types)) };
+        let f = F { n: "f{i}", ret_: a_type() };
         slf.vars = [V { "g0", Ty.Int }, V { "g1", Ty.Num }, V { "g2", Ty.Str }, V { "g3", Ty.Ints }, V { "g4", Ty.Strs }, V { "g5", Ty.Fun }, V { "g6", Ty.Regs }, V { "g7", Ty.U32 }, V { "g8", Ty.Floats }];
         slf.left = 120;
         slf.ret_ = f.ret_;
@@ -351,7 +356,7 @@ stu Gen {
         f.own = roll(count + 1);
         slf.calm = tru;
         lop |k| count {
-            let t = Ty(roll(Types));
+            let t = a_type();
             f.ps.push(t);
             ps.push("p{k}: {t.text()}{k < f.own ? "" : " = {slf.ex(t, 2)}"}");
         }
@@ -411,8 +416,10 @@ sta g8: []f32;
 
 fun make(): str {
     let g = Gen {};
-    g.o.append(Head);
-    lop |i| 8 { g.fun_(i); }
+    let few = chance(50);
+    kinds = few ? [Ty.Int, .Map] : [];
+    lop |i| few ? roll(3) : Types { kinds.push(Ty(few ? roll(Types) : i)); }
+    lop |i| few ? 1 + roll(3) : 8 { g.fun_(i); }
     // Parameters get fresh values, so that no call works on another's lists.
     g.vars = [];
     lop |f, i| g.funs {
@@ -424,7 +431,11 @@ fun make(): str {
         }
         g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\} \{g6\} \{g7\} \{g8\}\");");
     }
-    ret str(g.o);
+    let text = str(g.o);
+    // Without the functions that nobody calls: the compiler takes what it finds in them for
+    // something that happens.
+    let used = fun(l: str): bool => l.has("fun next(") || text.has(l.split("(")[0].split("[")[0].split(" ")[1].split(".").last());
+    ret Head.lines().keep(fun(l) => !l.starts("fun ") || used(l)).join("\n") + "\n" + text;
 }
 
 // The exit code, what was printed, and the first line about a failure: only
@@ -450,6 +461,17 @@ fun on_board(board: str, file: str, text: str, want: str): bool {
     ret all == want.trim() || all.has("runtime error: out of memory") || all.has("runtime error: stack overflow");
 }
 
+// What `o5s build` makes with some flags.
+fun built(flags: str, file: str, text: str): str {
+    Io.write(file, text)!;
+    let made = Io.run("{o5s} build {file} {flags} -o {file}.exe > {file}.out 2>&1");
+    if made != 0 { ret Io.read("{file}.out")!; }
+    let code = Io.run("timeout 60 {Io.env("RUN") ?? ""} {file}.exe > {file}.out 2> {file}.err");
+    let all = "{code}\n{Io.read("{file}.out")!}{(Io.read("{file}.err")!).split("\n")[0]}";
+    lop |end| ["exe", "out", "err"] { Io.remove("{file}.{end}") ?? {}; }
+    ret all;
+}
+
 let args = Io.args();
 let count = args.len > 1 ? args[1].int()! : 20;
 let seed = args.len > 2 ? args[2].int()! : 1;
@@ -466,7 +488,7 @@ lop |i| count {
     let one = result("run", file, text);
     if one.has(": error: ") { bad += 1; Io.out("seed {seed + i} does not compile: {one}"); skp; }
     if !one.starts("0\n") { failed += 1; }
-    let what = board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
+    let what = board.starts("-") ? (built(board, file, text) != one ? "with {board}" : "") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
     if what == "" { Io.remove(file) ?? {}; skp; }
     bad += 1;
     Io.write(file, text)!;
