@@ -170,7 +170,7 @@ pub con Fine = 217;
 
 // What a program does, as far as that can be told before it runs.
 pub fun ways(p: Hir.Program): Ways {
-    let w = Ways { };
+    let w = Ways { values: p.fns.keep(fun(f) => f.ref && f.body != nul) };
     lop |h| p.init { w.writes += w.of(h); }
     w.writes += w.of(p.main.body);
     lop |t| p.tests { w.writes += w.of(t.f.body); }
@@ -179,6 +179,8 @@ pub fun ways(p: Hir.Program): Ways {
 pub stu Ways {
     // How often it writes something: 0, 1, or more for any number.
     writes: int,
+    // The functions that a call of a value can get to.
+    values: []Fn,
     // The writes of each function; -1 while that is being found out, and -2 when it has
     // called itself meanwhile.
     fns: {int: int},
@@ -189,8 +191,7 @@ pub stu Ways {
         lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += slf.of(k); }
         sum += jmp e.k {
             .Call(f) => slf.fun_(f),
-            // It could be any, also the one that this is in.
-            .CallRef => 2,
+            .CallRef => slf.values.any(fun(f) => slf.fun_(f) > 0) ? 2 : 0,
             .If(_, a, b) => slf.of(a).max(slf.of(b)),
             .Switch(_, arms, other) => arms.map(fun(a) => slf.of(a.body)).fold(slf.of(other), fun(a, b) => a.max(b)),
             .Loop => sum * 2,
