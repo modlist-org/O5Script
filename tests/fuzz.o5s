@@ -6,6 +6,7 @@
 // is then the one for that. Flags like '--bare --small' are for `o5s build`, and what it
 // makes is run; `RUN` in the environment may say how, such as `node run.mjs`.
 con Io = @("std.io");
+con Os = @("std.os");
 con Rng = @("std.rng");
 
 sta o5s = Io.args().len > 0 ? Io.args()[0] : "bin/o5s";
@@ -102,8 +103,17 @@ stu Gen {
             .Shorts => "[{slf.ex(Ty.I16, d)}, {slf.ex(Ty.I16, d)}]",
             .Floats => "[{slf.ex(Ty.F32, d)}, {slf.ex(Ty.F32, d)}]",
             .Regs => chance(80) ? "(Regs \{ {slf.ex(Ty.U8, d)}, {slf.ex(Ty.I16, d)}, {slf.ex(Ty.U32, d)}, {slf.ex(Ty.I32, d)}, {slf.ex(Ty.U64, d)}, {slf.ex(Ty.F32, d)} \})" : slf.call(t, d),
-            .Int => jmp roll(31) {
+            .Int => jmp roll(40) {
                 30 => "spin({slf.ex(t, d)})",
+                31 => "weave({slf.ex(t, d)})",
+                32 => "primes({slf.ex(t, d)})",
+                33 => "down({slf.ex(t, d)} & 15, {slf.ex(t, d)})",
+                34 => "odd({slf.ex(t, d)} & 7)",
+                35 => "blend({slf.ex(t, d)}, {slf.ex(Ty.I32, d)}, {slf.ex(Ty.U8, d)})",
+                36 => "word({slf.ex(t, d)})",
+                37 => "turn({slf.ex(t, d)}, {slf.ex(t, d)})",
+                38 => "size({slf.ex(Ty.Str, d)})",
+                39 => "wide[({slf.ex(t, d)} & 0xFFFFFF) % 40]",
                 28 | 29 => "({slf.ex(Ty.Res, d)} ?? {slf.ex(t, d)})",
                 22 | 23 => "({slf.ex(a_small(), d)} {["+", "-", "*"][roll(3)]} {slf.ex(a_small(), d)})",
                 24 => "int.wrap({slf.ex(Ty.U64, d)})",
@@ -141,7 +151,8 @@ stu Gen {
                 7 => "{slf.ex(t, d)}.{["min", "max"][roll(2)]}({slf.ex(t, d)})",
                 _ => slf.call(t, d),
             },
-            .Bool => jmp roll(12) {
+            .Bool => jmp roll(13) {
+                12 => "beyond({slf.ex(Ty.Int, d)}, {slf.ex(Ty.Int, d)})",
                 11 => "{slf.ex([Ty.Res, Ty.Word][roll(2)], d)}.ok()",
                 9 | 10 => {
                     let of = [Ty.U64, Ty.F32, a_small()][roll(3)];
@@ -252,7 +263,16 @@ stu Gen {
     st() {
         slf.left -= 1;
         if slf.left < 0 { ret; }
-        jmp roll(27) {
+        jmp roll(29) {
+            27 => slf.line("put({slf.ex(Ty.Int, 2)}, {slf.ex(Ty.Int, 2)});"),
+            28 => {
+                // Mostly inside of the array, and sometimes the last round is not.
+                if slf.loops > 1 { ret; }
+                let i = slf.name();
+                slf.vars.push(V { i, Ty.Int, tru });
+                slf.line("lop |{i}| {steps()} \{ wide[{i} + {roll(13)}] = i32.wrap(wide[{i}] +% {slf.ex(Ty.Int, 1)}); \}");
+                slf.vars.pop();
+            }
             23 => {
                 let t = [Ty.U64, a_small(), a_small()][roll(3)];
                 let v = slf.old(t, tru);
@@ -330,7 +350,7 @@ stu Gen {
             16 | 17 => {
                 if slf.loops > 1 { ret; }
                 let i = slf.name();
-                slf.line(chance(70) ? "lop |{i}| {2 + roll(9)} \{" : "lop |{i}| {roll(9)}..{20 + roll(9)} by {1 + roll(5)} \{");
+                slf.line(chance(70) ? "lop |{i}| {2 + roll(9)} \{" : "lop |{i}| {steps()} \{");
                 slf.vars.push(V { i, Ty.Int, tru });
                 slf.loops += 1;
                 slf.block(1 + roll(5));
@@ -371,6 +391,12 @@ stu Gen {
         slf.line("\}");
         slf.funs.push(f);
     }
+}
+// From somewhere below 9 to somewhere below 29 or back, or no round at all.
+fun steps(): str {
+    let (a, b, k) = (roll(9), 20 + roll(9), 1 + roll(5));
+    let to = chance(40) ? "..=" : "..";
+    ret chance(50) ? "{a}{to}{b} by {k}" : chance(90) ? "{b}{to}{a} by -{k}" : "{b}{to}{a} by {k}";
 }
 fun str.wrap(): str => "({slf})";
 fun list.keep_type(t: Ty, change: bool): []str {
@@ -416,8 +442,43 @@ sta g8: []f32;
 // Never set again as a whole: without a C library they lie beside the program.
 sta row: [5]int;
 sta few = [3]i16\{1, -2, 3\};
+sta grid: [3][4]u8;
+sta halves = [2]num\{0.5, -0.0\};
+sta marks: [7]bool;
+sta wide: [40]i32;
+// Nobody changes these, but some change what is a copy of them.
+con Primes = [2, 3, 5, 7];
+sta lasting = [4]int\{4, 3, 2, 1\};
 fun spin(n: int): int \{ let i = n & 3; row[i + 1] = row[i] +% n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] +% c[1] +% c[0] +% few[..].len; \}
+fun weave(n: int): int \{ let (y, x) = (n & 1, n >> 1 & 3); grid[y + 1][x] = u8.wrap(grid[y][x] +% n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] +% int(halves[0] * 4.0) +% (marks[y] ? 1 : 0); \}
+fun primes(n: int): int \{ let l = |Primes|; l[n & 3] = n; l.push(l[0]); let a = |lasting|; a[n >> 2 & 3] = n; ret l.fold(a[1], fun(a, b) => a *% 31 +% b) +% Primes[n & 3] +% lasting[n >> 2 & 3]; \}
+fun down(n: int, s: int): int => n <= 0 ? s : down(n - 1, s *% 31 +% n);
+fun odd(n: int): int => n <= 1 ? 1 : even(n - 1) +% odd(n - 2); fun even(n: int): int => n <= 0 ? 2 : odd(n - 1) *% 3;
+{Plain.join("\n")}
 ";
+// What one can write in assembly, or with addresses, when there is no C library.
+con Plain = [
+    "fun blend(a: int, b: i32, c: u8): int => (a ^ b) +% c;",
+    "fun turn(a: int, n: int): int => int.wrap(u64.wrap(a) << (n & 63) | u64.wrap(a) >> 64 - (n & 63));",
+    "fun size(s: str): int => s.len;",
+    "fun beyond(a: int, b: int): bool => a > b;",
+    "fun word(i: int): int => row[i & 3];",
+    "fun put(i: int, v: int) \{ row[i & 3] = v; \}",
+];
+con Close = [
+    "asm fun blend(a: int, b: i32, c: u8): int => \"movsxd rax, esi\\nxor rax, rdi\\nmovzx edx, dl\\nadd rax, rdx\\nret\";",
+    "asm fun turn(a: int, n: int): int => \"mov rcx, rsi\\nmov rax, rdi\\nrol rax, cl\\nret\";",
+    "asm fun size(s: str): int => \"xor eax, eax\\n1: cmp byte ptr [rdi+rax], 0\\nje 2f\\ninc rax\\njmp 1b\\n2:\\nret\";",
+    "asm fun beyond(a: int, b: int): bool => \"xor eax, eax\\ncmp rdi, rsi\\nsetg al\\nret\";",
+    "asm fun load(at: int): int => \"mov rax, [rdi]\\nret\"; fun word(i: int): int => load(Sys.at(row) + (i & 3) * 8);",
+    "asm fun store(at: int, v: int) => \"mov [rdi], rsi\\nret\"; fun put(i: int, v: int) \{ store(Sys.at(row) + (i & 3) * 8, v); \}",
+];
+// Every line stays where it is, as mistakes tell theirs.
+fun close(text: str): str {
+    let to = "con Sys = @(\"std.sys\"); " + text;
+    lop |s, i| Plain { to = to.replace(s, Close[i]); }
+    ret to;
+}
 
 fun make(): str {
     let g = Gen {};
@@ -434,11 +495,11 @@ fun make(): str {
             lop |p| f.ps { list.push(g.ex(p, 1)); }
             g.line("Io.out(\"{i}.{k} \{{f.n}({list.join(", ")}){f.ret_ == .Fun ? "(5)" : ""}\}\");");
         }
-        g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\} \{g6\} \{g7\} \{g8\}\");");
+        g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\} \{g6\} \{g7\} \{g8\} \{row\} \{few\} \{halves\} \{marks\} \{wide.sum()\}\");");
     }
     let text = str(g.o);
     // Without the functions that nobody calls: the compiler takes what it finds in them for
-    // something that happens.
+    // something that happens. Those that only another one calls are in the line of that.
     let used = fun(l: str): bool => l.has("fun next(") || text.has(l.split("(")[0].split("[")[0].split(" ")[1].split(".").last());
     ret Head.lines().keep(fun(l) => !l.starts("fun ") || used(l)).join("\n") + "\n" + text;
 }
@@ -474,7 +535,8 @@ fun terse(all: str): str {
 
 // What `o5s build` makes with some flags.
 fun built(flags: str, file: str, text: str): str {
-    Io.write(file, text)!;
+    let linux = flags.has("--bare") && !["wasm", "mingw", "windows"].any(fun(s) => flags.has(s)) && Os.name() == "linux" && Os.cpu() == "x86-64";
+    Io.write(file, linux ? close(text) : text)!;
     let made = Io.run("{o5s} build {file} {flags} -o {file}.exe > {file}.out 2>&1");
     if made != 0 { ret Io.read("{file}.out")!; }
     let code = Io.run("timeout 60 {Io.env("RUN") ?? ""} {file}.exe > {file}.out 2> {file}.err");
