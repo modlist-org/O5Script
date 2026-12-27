@@ -51,7 +51,8 @@ pub stu Window {
     second: num = 1,
 
     // Whether a key is down, or was pressed since the last frame: "left", "space", "a",
-    // "mouse1". A name that there is not never is.
+    // "mouse1". A name that there is not never is. Of several with a space between them, as
+    // in "left a", one is enough.
     key(name: str): bool => win_key(name, Down),
     hit(name: str): bool => win_key(name, New),
     // Shows the picture and waits for the next frame. `fls` when the window is closed.
@@ -109,11 +110,16 @@ fun make(w: int, h: int, turn: fun([]u32, num): int): Window {
 // ---- In a terminal ----
 
 // The same in the terminal, where each letter shows two dots: what does not fit is not
-// seen. Few terminals tell when a key goes up. In the others `key` is true for a short
-// while after each press, which a held key repeats. ctrl-c closes it.
-pub fun term(w: int, h: int, title: str): Window {
-    if !fits(w, 1) || !fits(h, 1) { fail(Size); }
+// seen. With 0 it is as wide or as high as the terminal. Few terminals tell when a key goes
+// up. In the others `key` is true for a short while after each press, which a held key
+// repeats. ctrl-c closes it.
+pub fun term(w: int, h: int, title: str): Window => @os == "wasi" ? fail("a page has no terminal") : in_term(w, h, title);
+fun in_term(w: int, h: int, title: str): Window {
     if !sys_tty(0) || !sys_tty(1) { fail("this is not a terminal"); }
+    let size = room();
+    if w == 0 { w = size >> 32; }
+    if h == 0 { h = (size & 0xFFFFFFFF) * 2; }
+    if !fits(w, 1) || !fits(h, 1) { fail(Size); }
     let t = Tty { w: w, h: h };
     t.old.resize(w * ((h + 1) ~/ 2), 0);
     t.until.resize(256, 0);
@@ -125,6 +131,8 @@ pub fun term(w: int, h: int, title: str): Window {
     t.to.push(7);
     ret make(w, h, fun(pixels, seconds) => t.turn(pixels, seconds));
 }
+// The columns and the rows, in the upper and the lower half.
+fun room(): int { let size = sys_size(); ret size > 0 ? size : 80 << 32 | 24; }
 // The other screen without a cursor; all that the mouse does, and when the focus goes; keys
 // with their way up, where the terminal can do that, and the question whether it does; at
 // last the title, after keeping the one from before.
@@ -176,8 +184,7 @@ stu Tty {
         slf.to.push('m');
     }
     paint(pixels: []u32) {
-        let size = sys_size();
-        if size == 0 { size = 80 << 32 | 24; }
+        let size = room();
         if size != slf.size {
             slf.size = size;
             slf.old.fill(-1);

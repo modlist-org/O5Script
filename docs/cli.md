@@ -83,7 +83,7 @@ belongs to the program is refused.
 
 | Flag | |
 | :--- | :--- |
-| `-o`, `--output <path>` | Where to put it |
+| `-o`, `--output <path>` | Where to put it. For WebAssembly a name with `.html` makes [a page that runs the program](webassembly.md#a-window-in-a-page) |
 | `--emit c` | Stops at the C code |
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
 | `--bare` | A program with no C library, much smaller: for Linux and Windows on x86-64, and for WebAssembly |
@@ -116,7 +116,7 @@ program, as in `ext "file.c";`, can make them with `o5_call(n, a, b, c, d)` or
 For Windows such a program takes everything from `kernel32.dll`, which is always there,
 and has 2 KB at least. Text goes to the console and comes from there in Unicode,
 whatever language Windows is set to. Files that are open for longer (`Fs.open`,
-`Fs.create`, `Fs.extend`), `Fs.link_to`, `Tim.local` and `Win.open` are refused there; `Win.term`,
+`Fs.create`, `Fs.extend`), `Fs.link_to` and `Tim.local` are refused there; a window,
 sound and `ext "user32" fun` and the like are not. For a page or another host of WebAssembly see
 [there](webassembly.md#without-a-c-library).
 
@@ -130,7 +130,8 @@ o5s build game.o5s --bare --cc x86_64-w64-mingw32-gcc -o game.exe
 o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
 ```
 
-With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
+With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md), and a page with
+`-o game.html`.
 
 #### Programs that unpack themselves
 

@@ -1,6 +1,7 @@
 // Programs and the compiler as WebAssembly, run by node:
 //     bin/o5s run tests/wasm.o5s bin/o5s
-// Needs `zig` and `node`, and does nothing without them. Takes about a minute.
+// Needs `zig` and `node`, and does nothing without them. Takes about a minute. Where there is
+// a Chrome or Chromium, it opens a page as well, which nobody can see or hear.
 con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
@@ -138,6 +139,131 @@ hello Zoë 5 [Zoë] hello  -5 [Zoë, ] hello  0 [Zoë, , ]
 runtime error: stack overflow (too much recursion)
 `;
 
+// A window and sound, with functions of a page that do not wait.
+con Seen = `con Win = @("std.win");
+con Io = @("std.io");
+con Snd = @("std.snd");
+Snd.samples([0.5], 1, loop: tru);
+let win = Win.open(4, 3, "Größe", 2);
+Io.out("{Win.try_open(1, 1, "").why()}");
+win.pixels[1] = 0x123456;
+let seen = "";
+let large: []int;
+lop win.frame() {
+    if win.hit("nothing a left") { seen += "hit "; }
+    if win.key("a") { seen += "down {win.mouse_x} {win.mouse_y} {win.wheel} "; }
+    if win.hit("escape") { win.close(); }
+    // The memory grows, and all that the page knows of it is another one.
+    large.resize(large.len + 100000, 1);
+}
+Io.out("{seen}{win.frame()}");
+Win.term(9, 9, "none");
+`;
+con See = `import { WASI } from 'node:wasi';
+import { readFileSync } from 'node:fs';
+const wasi = new WASI({ version: 'preview1', args: ['seen'], returnOnExit: true });
+const log = [];
+let frame = 0, keys, waits = 0, run;
+const env = {
+  o5_window: (w, h, scale, title, n, at) => { keys = at; log.push(w, h, scale, new TextDecoder().decode(new Uint8Array(run.exports.memory.buffer, title, n))); return 1; },
+  o5_show: (at, seconds) => {
+    if (seconds < 0) return -1;
+    frame++;
+    const state = new Uint8Array(run.exports.memory.buffer, keys, 256);
+    state.fill(0);
+    if (frame === 2 || frame === 3) state[33] = frame === 2 ? 3 : 1;
+    if (frame === 9) state[4] = 3;
+    if (new Uint32Array(run.exports.memory.buffer, at, 12)[1] !== 0x123456) log.push('wrong dots');
+    return 3 + 2 * 2 ** 16 - 2 ** 32;
+  },
+  o5_sound: (at, n) => { if (n && !new Float32Array(run.exports.memory.buffer, at, n).every(x => x === 0.5)) log.push('wrong sound'); waits += n; return waits -= Math.min(waits, 700); },
+};
+run = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[2])), { ...wasi.getImportObject(), env });
+const code = wasi.start(run);
+console.log(log.join(' '), frame, waits > 0, code);
+`;
+con Saw = `there is one already
+hit down 3 2 -1 down 3 2 -1 fls
+there is no window: a page has no terminal
+4 3 2 Größe 9 true 1
+exit 0
+`;
+// The same in a real page, where somebody presses keys.
+con Paint = `con Win = @("std.win");
+con Io = @("std.io");
+con Snd = @("std.snd");
+con Tim = @("std.tim");
+let win = Win.open(40, 30, "Painted", 2);
+con Keys = ["a", "0", "left", "f12", "delete", "space", "rctrl", "ralt", "mouse1", "nothing"];
+let seen: {str: int} = {};
+let turned = 0;
+Snd.tone(440, 440, 1);
+lop win.frame() {
+    win.pixels.fill(0x123456);
+    lop |k| Keys { if win.hit(k) { seen[k] = (seen.get(k) ?? 0) + 1; Io.out("{k} {win.key(k)}"); } }
+    turned += win.wheel;
+    if win.hit("escape") { out; }
+}
+Tim.sleep(0.01);
+Io.out("{seen.len} {turned} {win.mouse_x} {win.mouse_y} {win.time < 60} {Io.args()}");
+[1][Io.args().len + 5];
+`;
+// Opens a page in a browser and does this there.
+con Browse = `import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+const press = async () => {
+  const c = document.querySelector('canvas'), wait = () => new Promise(r => setTimeout(r, 100));
+  const send = (to, kind, how) => to.dispatchEvent(new (kind.startsWith('key') ? KeyboardEvent : kind === 'wheel' ? WheelEvent : MouseEvent)(kind, { bubbles: true, cancelable: true, ...how }));
+  while (c.hidden) await wait();
+  for (const code of ['KeyA', 'Digit0', 'ArrowLeft', 'F12', 'Delete', 'Space', 'ControlRight', 'AltRight']) {
+    for (const repeat of [false, true]) { send(window, 'keydown', { code, repeat }); await wait(); }
+    send(window, 'keyup', { code });
+  }
+  const r = c.getBoundingClientRect(), at = { clientX: r.left + 21, clientY: r.top + 11, button: 0 };
+  send(window, 'mousemove', at); send(c, 'mousedown', at); await wait(); send(window, 'mouseup', at);
+  send(c, 'mousedown', { ...at, button: 4 });
+  send(c, 'wheel', { deltaY: -150 }); send(c, 'wheel', { deltaY: -60 });
+  await wait();
+  const dot = c.getContext('2d').getImageData(39, 29, 1, 1).data.join(' ');
+  send(window, 'keydown', { code: 'Escape' });
+  while (!document.body.className) await wait();
+  return document.querySelector('pre').textContent + document.title + ' ' + dot;
+};
+const [,, name, profile, page] = process.argv;
+const chrome = spawn(name, ['--headless=new', '--mute-audio', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'file://' + page], { stdio: 'ignore' });
+const wait = () => new Promise(r => setTimeout(r, 100));
+process.on('exit', () => chrome.kill());
+const end = text => { console.log(text); chrome.on('exit', () => process.exit()); chrome.kill(); };
+setTimeout(() => end('too late'), 30000);
+let port, tab;
+// It takes a while until all of that is there.
+while (!tab) {
+  await wait();
+  try {
+    port = readFileSync(profile + '/DevToolsActivePort', 'utf8').split('\n')[0];
+    tab = (await (await fetch('http://127.0.0.1:' + port + '/json')).json()).find(t => t.url.startsWith('file:'));
+  } catch {}
+}
+const socket = new WebSocket(tab.webSocketDebuggerUrl);
+socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: '(' + press + ')()', awaitPromise: true } }));
+socket.addEventListener('message', m => end(JSON.parse(m.data).result.result.value ?? m.data), { once: true });
+`;
+con Painted = `a tru
+0 tru
+left tru
+f12 tru
+delete tru
+space tru
+rctrl tru
+ralt tru
+mouse1 tru
+9 2 10 5 tru []
+paint.o5s:18:4: runtime error: index 5 is out of range for length 1
+The program has ended. Enter or a click starts it again.
+Painted 18 52 86 255
+exit 0
+`;
+
 let o5s = Io.args().get(0) ?? "bin/o5s";
 if !Os.sh("zig version && node --version 2>&1").ok() { Io.out("skipped: this takes zig and node"); Io.exit(0); }
 let dir = Fs.temp_dir("o5s-wasm")!;
@@ -216,12 +342,34 @@ lop |(text, why)| [
     ("asm fun f(): int => \"ret\";\nf();\n", "`f` is for a processor, and WebAssembly is none"),
     ("ext \"m\" fun cos(x: num): num;\ncos(1.0);\n", "`cos` comes from the C library `m`, and `--bare` links none"),
     ("con Fs = @(\"std.fs\");\nFs.list(\".\")!;\n", "`Fs.list` needs a C library here"),
-    ("con Win = @(\"std.win\");\nWin.open(9, 9, \"no\").close();\n", "`Win.open` needs a window"),
 ] {
     Io.write("{dir}/no.o5s", text)!;
     got = both("{bare} {dir}/no.o5s");
     must(got.has(why) && got.ends("exit 1\n"), why, got);
 }
+
+Io.out("a window");
+Io.write("{dir}/seen.o5s", Seen)!;
+Io.write("{dir}/see.mjs", See)!;
+Io.write("{dir}/browse.mjs", Browse)!;
+Io.write("{dir}/paint.o5s", Paint)!;
+// Old versions of node cannot talk to a browser.
+let talks = Os.sh("node -e 'new WebSocket' 2>&1").out.has("argument");
+let chrome = !talks ? nul : ["google-chrome", "chromium", "chromium-browser"].first_by(fun(n) => Os.sh("command -v {n}").ok());
+lop |how| ["", "--bare "] {
+    let made = Os.sh("{o5s} build {how}--cc '{Zig}' -o {dir}/seen.wasm {dir}/seen.o5s 2>&1");
+    got = both("node --no-warnings {dir}/see.mjs {dir}/seen.wasm");
+    must(made.ok() && got == Saw, "{how}for a page that does not wait", "{made.out}{got}");
+    made = Os.sh("{o5s} build {how}--cc '{Zig}' -o {dir}/paint.html {dir}/paint.o5s 2>&1");
+    must(made.ok(), "{how}-o paint.html", made.out);
+    let name = chrome ?? skp;
+    let quiet = "env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/nonexistent PULSE_SERVER=/nonexistent HOME={dir}/chrome";
+    Fs.remove_all("{dir}/chrome") ?? {};
+    got = both("{quiet} node --no-warnings {dir}/browse.mjs {name} {dir}/chrome {dir}/paint.html").replace("{dir}/", "");
+    must(got == Painted, "{how}in {name}", got);
+}
+got = both("{o5s} build -o {dir}/paint.html {dir}/paint.o5s");
+must(got.has("a page takes a program for WebAssembly") && got.ends("exit 2\n"), "only for WebAssembly", got);
 
 Io.out("the compiler");
 got = both("{o5s} build compiler/main.o5s --cc '{Zig} {Jumps}' -o {dir}/o5s.wasm");

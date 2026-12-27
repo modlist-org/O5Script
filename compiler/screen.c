@@ -29,8 +29,17 @@ UNUSED static int win_code(const u8 *name, i64 len) {
     }
     return 0;
 }
-// Whether one of these bits is set for a key.
-UNUSED static i64 win_key(O5 *c, void *name, i64 bits) { (void)c; O5Str *s = name; return (win_keys[win_code(s->b, s->n)] & bits) != 0; }
+// Whether one of these bits is set for a key, or for any of those with spaces between them.
+UNUSED static i64 win_key(O5 *c, void *names, i64 bits) {
+    (void)c;
+    O5Str *s = names;
+    i64 any = 0;
+    for (const u8 *p = s->b, *end = p + s->n, *q; p < end; p = q + 1) {
+        for (q = p; q < end && *q != ' ';) q++;
+        any |= win_keys[win_code(p, q - p)] & bits;
+    }
+    return any != 0;
+}
 
 // ---- For the terminal, which std/win.o5s does on its own ----
 
@@ -50,15 +59,147 @@ UNUSED static void win_put(O5 *c, void *text) {
 // Waits, and lets the sound go on meanwhile.
 UNUSED static void win_wait(O5 *c, double seconds) {
     if (o5_each_frame) o5_each_frame(c);
+#ifdef _WIN32
+    // `Sleep` may take 15 ms longer than it should. This clock is there since Windows 10.
+    static HANDLE timer;
+    if (!timer) timer = CreateWaitableTimerExW(0, 0, 2, 0x1F0003);
+    LARGE_INTEGER t = {.QuadPart = (i64)(seconds * -1e7)};
+    if (timer && t.QuadPart < 0 && SetWaitableTimer(timer, &t, 0, 0, 0, 0)) {
+        o5_flush(c);
+        WaitForSingleObject(timer, INFINITE);
+        return;
+    }
+#endif
     sys_sleep(c, seconds);
 }
 
-#if defined _WIN32 || defined __wasi__
+#ifdef __wasi__
+
+// ---- A page in a browser ----
+
+// These are functions of the page: see page.html. The first one tells it where `win_keys`
+// is. The second one does all that `win_show` has to, and as long as it takes, the program
+// stands still and the page goes on.
+__attribute__((import_module("env"), import_name("o5_window"))) int win_page(int w, int h, int scale, const void *title, size_t n, u8 *keys);
+__attribute__((import_module("env"), import_name("o5_show"))) double win_frame(const void *pixels, double seconds);
+// How many dots it has, or 0 without one.
+static i64 win_dots;
 UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
-    (void)w; (void)h; (void)scale; (void)title;
-    return sys_text(c, "this system has none yet");
+    O5Str *s = title;
+    if (win_dots) return sys_text(c, "there is one already");
+    if (!win_page(w, h, scale, s->b, s->n, win_keys)) return sys_text(c, "the page has none");
+    win_dots = w * h;
+    return 0;
 }
-UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) { (void)c; (void)pixels; (void)seconds; return -1; }
+UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
+    O5List *l = pixels;
+    if (!win_dots) return -1;
+    if (o5_each_frame) o5_each_frame(c);
+    o5_flush(c);
+    // The list belongs to the program, which may have made it shorter.
+    i64 got = win_frame(l->n < win_dots ? 0 : l->d, seconds);
+    if (got == -1) win_dots = 0;
+    return got;
+}
+#else
+// The other systems have a struct `W` with the window and the mouse, and these three:
+//     win_close()             ends it, also when there is none
+//     win_paint(pixels, n)    shows them
+//     win_events()            takes all that waits, and gives how far the wheel was turned
+#ifdef _WIN32
+
+// ---- Windows ----
+
+// All that is not in `kernel32`. It is only loaded when a window is opened, so that no
+// program has to be linked to more libraries.
+#define WIN_CALLS(X) X(SetProcessDPIAware) X(LoadCursorA) X(RegisterClassW) X(AdjustWindowRect) X(CreateWindowExW) X(DestroyWindow) X(GetDC) \
+    X(PeekMessageW) X(DispatchMessageW) X(DefWindowProcW) X(SetCapture) X(ReleaseCapture) X(StretchDIBits)
+#define WIN_NUMBER(f) WIN_##f,
+#define WIN_NAME(f) #f "\0"
+enum { WIN_CALLS(WIN_NUMBER) WIN_N };
+static void *win_calls[WIN_N];
+#define WIN(f) ((__typeof__(f) *)win_calls[WIN_##f])
+
+static struct { HWND on; HDC dc; int w, h, scale, x, y, turned; } W;
+
+static void win_close(void) {
+    if (W.on) WIN(DestroyWindow)(W.on);
+    W.on = 0;
+}
+static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
+    // The number of a key or a button, and whether it went down.
+    int k = 0, down = 0;
+    if (m >= WM_MOUSEMOVE && m <= WM_MBUTTONUP) {
+        W.x = (int16_t)b;
+        W.y = (int16_t)(b >> 16);
+        if (m > WM_MOUSEMOVE) {
+            k = (m - WM_LBUTTONDOWN) / 3 + 1;
+            down = (m - WM_LBUTTONDOWN) % 3 == 0;
+            // Or nobody would tell when it is let go outside of the window.
+            if (down) WIN(SetCapture)(h);
+            else if (!(a & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) WIN(ReleaseCapture)();
+        }
+    }
+    if (m == WM_KEYDOWN || m == WM_KEYUP || m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) {
+        k = b >> 16 & 127;
+        // Some keys came later and share a number with another one: these are at the right,
+        // and those from `home` to `delete`.
+        if (b >> 24 & 1) k = k == 29 ? 97 : k == 56 ? 100 : k >= 71 && k <= 83 ? "fgh\0i\0j\0klmno"[k - 71] : 0;
+        if (k) k += WIN_KEYS;
+        down = !(b >> 31 & 1);
+        // It comes again and again while it is held.
+        if (down && b >> 30 & 1) k = 0;
+    }
+    if (k && down) win_keys[k] |= 3;
+    else if (k) win_keys[k] &= 2;
+    if (m == WM_MOUSEWHEEL) W.turned += (int16_t)(a >> 16);
+    // What is let go while another window has the focus nobody tells.
+    if (m == WM_KILLFOCUS) memset(win_keys, 0, sizeof win_keys);
+    if (m == WM_CLOSE) { win_close(); return 0; }
+    // Alt alone would open a menu that is not there, and everything would wait for its end.
+    if (m == WM_SYSCOMMAND && (a & 0xFFF0) == SC_KEYMENU) return 0;
+    return WIN(DefWindowProcW)(h, m, a, b);
+}
+UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
+    if (W.on) return sys_text(c, "there is one already");
+    HMODULE user = LoadLibraryA("user32.dll"), gdi = LoadLibraryA("gdi32.dll");
+    void **to = win_calls;
+    for (const char *s = WIN_CALLS(WIN_NAME); *s; s += strlen(s) + 1, to++)
+        if (!(*to = (void *)GetProcAddress(user, s)) && !(*to = (void *)GetProcAddress(gdi, s))) return sys_text(c, "this Windows has none");
+    memset(win_keys, 0, sizeof win_keys);
+    W.w = w;
+    W.h = h;
+    W.scale = scale;
+    // Or Windows would make all of it larger on a screen with small dots, and blur it.
+    WIN(SetProcessDPIAware)();
+    // With a device for itself, which stays the same.
+    WNDCLASSW kind = {.style = CS_OWNDC, .lpfnWndProc = win_told, .hInstance = GetModuleHandleW(0), .hCursor = WIN(LoadCursorA)(0, (void *)32512), .lpszClassName = L"o5s"};
+    WIN(RegisterClassW)(&kind);
+    // It cannot become smaller or larger.
+    DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
+    RECT r = {0, 0, w * scale, h * scale};
+    WIN(AdjustWindowRect)(&r, style, 0);
+    W.on = WIN(CreateWindowExW)(0, kind.lpszClassName, o5_wide((char *)((O5Str *)title)->b), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, kind.hInstance, 0);
+    if (!W.on) return sys_text(c, "Windows opens none here");
+    W.dc = WIN(GetDC)(W.on);
+    // One that was started by a double click has a console that nobody asked for.
+    if (GetConsoleProcessList(&(DWORD){0}, 1) == 1) FreeConsole();
+    return 0;
+}
+static void win_paint(const uint32_t *px, i64 n) {
+    BITMAPINFO how = {{sizeof how.bmiHeader, W.w, -W.h, 1, 32}};
+    // The list belongs to the program, which may have made it shorter.
+    if (n >= (i64)W.w * W.h) WIN(StretchDIBits)(W.dc, 0, 0, W.w * W.scale, W.h * W.scale, 0, 0, W.w, W.h, px, &how, DIB_RGB_COLORS, SRCCOPY);
+}
+static int win_events(void) {
+    MSG m;
+    for (int i = 0; i < 256; i++) win_keys[i] &= 1;
+    while (WIN(PeekMessageW)(&m, 0, 0, 0, PM_REMOVE)) WIN(DispatchMessageW)(&m);
+    // Some wheels have steps that are smaller than one.
+    int wheel = W.turned / WHEEL_DELTA;
+    W.turned %= WHEEL_DELTA;
+    return wheel;
+}
 #else
 
 // ---- X11 ----
@@ -286,6 +427,10 @@ static int win_events(void) {
     }
     return wheel;
 }
+#endif
+
+// ---- On all of them but in a page ----
+
 // The dot of the picture that a dot of the window is in, or the next one to it.
 static i64 win_dot(int x, int n) { x /= W.scale; return x < 0 ? 0 : x < n ? x : n - 1; }
 UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {

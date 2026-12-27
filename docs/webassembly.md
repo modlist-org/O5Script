@@ -37,11 +37,40 @@ o5s build game.o5s --bare --cc "zig cc -target wasm32-wasi" -o game.wasm
 It asks its host only for what the program uses. Printing, input, arguments,
 environment variables, files as a whole (`Io.read`, `Io.write`, `Io.append`,
 `Io.remove`), `Io.clock`, `Tim.now`, `Tim.sleep`, `Rng.seed_any`, `Os.name` and `Os.cpu`
-are there, and sound that nobody hears. What else needs a system is refused while building, with the place of the
+are there, a window and sound [in a page](#a-window-in-a-page), and elsewhere sound that nobody
+hears. What else needs a system is refused while building, with the place of the
 call. More memory comes piece by piece, up to 2 GB; with `-Wl,--max-memory=<bytes>` in
 `--cc` it can be less.
 
-## In a page
+## A window in a page
+
+A program with a window of [`std.win`](standard-library.md#stdwin), such as a game, needs no change
+for a browser, and no page written for it. This makes one file with everything in it,
+which works from any server and also when it is opened from the disk:
+
+```sh
+o5s build game.o5s --bare --cc "zig cc -target wasm32-wasi" -o game.html
+```
+
+The window is a canvas, `win.frame()` waits for the screen, and `std.snd` is heard after the
+first key or click. What the program prints is shown below, also why it failed.
+`game.html?7+hard` gives it the arguments `7` and `hard`. There are 60 frames in a second also
+where the screen shows more. There are no files, no terminal (`Win.term`) and no input.
+
+The program waits inside of its own loop, which takes a browser that can let WebAssembly
+do that (JSPI, `WebAssembly.Suspending`). In one that cannot, the page says so.
+Without `--bare` it works as well, and the file is larger.
+
+The page is [compiler/page.html](../compiler/page.html), and takes 9 KB. A page of your own can
+have its script: with `-o game.wasm` the module asks its host for these, and for WASI.
+
+| `env` | |
+| :--- | :--- |
+| `o5_window(w, h, scale, title, n, keys) -> i32` | Opens the window. The title has `n` bytes of UTF-8 at `title`. At `keys` there is a byte for each key: 1 while it is down, and 2 if that is new. Gives 0 if there can be no window |
+| `o5_show(pixels, seconds) -> f64` | Shows `w * h` numbers `0xRRGGBB` at `pixels`, or nothing new with 0, waits for the next frame and writes the keys. Gives `x + y * 2 ** 16 + wheel * 2 ** 32` for the mouse, or -1 when the window is closed, which less than 0 `seconds` ask for |
+| `o5_sound(samples, n) -> i32` | Plays `n` more `f32` with 44100 in a second. Gives how many of all are not heard yet |
+
+## In a page of your own
 
 Then functions of the page are those of a library called `env`, and every `pub fun` of
 the file that is built is one that the page can call:
@@ -166,4 +195,5 @@ would need machine code or a C compiler, and there is neither.
 `bin/o5s run tests/wasm.o5s bin/o5s` builds the tests of the language as WebAssembly
 and runs them in node, then compares the compiler as WebAssembly with the other
 one. It does the same for programs with `--bare`, and calls one as a page would, by the
-code above. It takes `zig` and `node`, and is no part of the usual tests.
+code above. Where there is Chrome or Chromium it opens a window in a page there, unseen.
+It takes `zig` and `node`, and is no part of the usual tests.

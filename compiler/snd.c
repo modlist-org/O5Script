@@ -15,7 +15,6 @@ enum { SND_RATE = 44100, SND_VOICES = 32, SND_MOST = SND_RATE / 2 };
 //     snd_wanted()     how many more there is room for, so that `SND_AHEAD` are ready
 //     snd_send(n)      takes the first `n` of `snd_out`
 //     snd_close()      ends, and sets `snd_on` to 0
-// A page in a browser that asks for samples by itself needs only `snd_mix`.
 // What goes out, with room in front for what a system wants to say about it.
 static struct { uint32_t head[5]; float s[SND_MOST]; } snd_out;
 static int snd_on;
@@ -160,6 +159,15 @@ static void snd_send(int n) {
     }
 }
 // What waits there may still be read, so nothing is taken away.
+static void snd_close(void) { snd_on = 0; }
+#elif defined __wasi__ && defined WIN_KEYS
+// A page, which has a window as well: see page.html. It plays what it gets behind all that
+// came before, and says how much of that nobody has heard yet.
+__attribute__((import_module("env"), import_name("o5_sound"))) int snd_page(const float *from, int n);
+enum { SND_AHEAD = SND_RATE / 20 };
+static void snd_open(void) { snd_on = 1; }
+static int snd_wanted(void) { return SND_AHEAD - snd_page(0, 0); }
+static void snd_send(int n) { snd_page(snd_out.s, n); }
 static void snd_close(void) { snd_on = 0; }
 #else
 // Silence.

@@ -26,7 +26,7 @@ o5s build --bare --small --pack       # unpacks itself when it starts
 A program can stay fast and get small: save a profile once, keep the file beside the program, and
 build with `--bare --hot hot.txt --pack`.
 
-`--pack` and `--sizes` are only for Linux, and so are windows with `--bare`.
+`--pack` and `--sizes` are only for Linux.
 
 Where there is no `--bare`, the same flags without it still help. Such a program needs the C
 library of the system, and is some 7 to 10 KB larger.
@@ -39,7 +39,7 @@ than ``prints an `int` `` is about what the feature costs. Several of them toget
 their sum, as they share parts.
 
 <!-- sizes -->
-Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-27.
+Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-28.
 
 | Feature | `--bare` | `--bare --small` |
 | :--- | ---: | ---: |
@@ -84,8 +84,8 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-27.
 | `Mat.pow` | 4,008 | 3,464 |
 | rest of a `num` | 2,216 | 1,816 |
 | `std.jsn`, reads and prints | 19,384 | 14,632 |
-| a window, with keys | 7,752 | 6,488 |
-| the same in a terminal | 12,368 | 8,576 |
+| a window, with keys | 7,880 | 6,536 |
+| the same in a terminal | 12,496 | 8,688 |
 | plays a tone | 4,160 | 3,168 |
 | plays a tune | 4,960 | 3,840 |
 | `std.draw`, a box | 3,112 | 2,440 |
@@ -125,8 +125,21 @@ This makes a game of 70 lines with a window, a sprite, keys, sound, points and a
 [examples/dig.o5s](../examples/dig.o5s) is a complete one: caves from a number, stones that fall,
 bats, in a window or in the terminal.
 
-**Where they run.** A window needs Linux, or macOS with XQuartz. The terminal works everywhere but
-in browsers. <!-- Other systems for std.win: change it here. -->
+**Where they run.** A window opens on Linux, on Windows, in browsers, and on macOS with XQuartz.
+The terminal works everywhere but in browsers. The same program makes all of them:
+
+```sh
+o5s build main.o5s --bare                                                 # this system
+o5s build main.o5s --bare --cc x86_64-w64-mingw32-gcc -o game.exe         # Windows
+o5s build main.o5s --bare --cc "zig cc -target wasm32-wasi" -o game.html  # a page, to open or to upload
+```
+
+Bytes with `--bare`, 2026-12-28. The compiler for WebAssembly gets `-Os`, the others `-O2`.
+
+| Program | Linux, gcc | Windows, MinGW | Windows, zig | `.wasm` | page |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `o5s new --game` | 15,320 | 16,896 | 15,872 | 10,696 | 17,533 |
+| [dig](../examples/dig.o5s) | 37,736 | 40,960 | 35,328 | 23,838 | 25,549 |
 
 **The loop.** [`std.win`](standard-library.md#stdwin) opens a window with a picture of dots. `win.frame()`
 shows it and waits for the next 1/60 of a second:
@@ -140,7 +153,8 @@ lop win.frame() {
 }
 ```
 
-- `win.key` is for what goes on while a key is down, `win.hit` for what happens once.
+- `win.key` is for what goes on while a key is down, `win.hit` for what happens once. Both take
+  several names: `win.key("left a")`.
 - Multiply speeds with `win.dt`. A game that goes from field to field adds up `win.dt`, and makes
   a step whenever a tenth of a second or so is full.
 - In most terminals a key counts as down for 0.12 seconds after each press. Games in steps play

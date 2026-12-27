@@ -1110,7 +1110,7 @@ let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
 ```
 
 With `o5s build --bare` a program links no C library at all: for WebAssembly these
-are [functions of the page](webassembly.md#in-a-page), for Windows those of its own
+are [functions of the page](webassembly.md#in-a-page-of-your-own), for Windows those of its own
 libraries such as `"user32"`. On Linux it speaks to the system only through system calls, as
 [`Sys.call`](standard-library.md#stdsys) does too. For a
 [chip](chips.md) the text is in the language of its assembler.

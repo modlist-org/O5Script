@@ -1,0 +1,185 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>@TITLE</title>
+<style>
+  body { background: #111; color: #ccc; font: 14px monospace; }
+  canvas { position: fixed; inset: 0; margin: auto; image-rendering: pixelated; }
+  .over canvas { opacity: 0.4; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  canvas:not([hidden]) + pre { position: fixed; inset: auto 0 0 0; max-height: 40vh; overflow: hidden; background: #000a; }
+</style>
+<canvas hidden></canvas>
+<pre></pre>
+<script type="module">
+// Runs a program of O5Script that `o5s build -o game.html` has put at the end of this page:
+// a window of std.win is the canvas, and what the program prints comes over its lower end. A
+// program that waits for its next frame or sleeps gives the page back until then.
+
+const canvas = document.querySelector('canvas'), out = document.querySelector('pre');
+const say = text => { out.textContent = (out.textContent + text).slice(-10000); out.scrollTop = 1e6; };
+
+if (!WebAssembly.Suspending) {
+  say('This browser cannot run the program: it knows no way to let WebAssembly wait (JSPI). A newer one does.');
+  throw new Error('no JSPI');
+}
+
+// The memory of the program is another one after it has grown, so nobody may keep these.
+let run;
+const bytes = (at, n) => new Uint8Array(run.memory.buffer, at, n);
+const set = (at, n) => new DataView(run.memory.buffer).setUint32(at, n, true);
+const get = at => new DataView(run.memory.buffer).getUint32(at, true);
+
+// ---- Keys and the mouse ----
+
+// The keys by their place, in the order in which screen.c counts them: `Q` is `KeyQ`, and
+// a dot is one without a name. The first three numbers are the buttons of the mouse.
+const places = ('. . . . Escape 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace Tab Q W E R T Y U I O P BracketLeft BracketRight Enter ControlLeft '
+  + 'A S D F G H J K L Semicolon Quote Backquote ShiftLeft Backslash Z X C V B N M Comma Period Slash ShiftRight . AltLeft Space CapsLock '
+  + 'F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 ' + '. '.repeat(18) + 'F11 F12 ' + '. '.repeat(8) + 'ControlRight . . AltRight . '
+  + 'Home ArrowUp PageUp ArrowLeft ArrowRight End ArrowDown PageDown Insert Delete').split(' ')
+  .map(p => /^[A-Z]$/.test(p) ? 'Key' + p : /^\d$/.test(p) ? 'Digit' + p : p);
+// Of each 1 while it is down, and 2 if that is new.
+const keys = new Uint8Array(256);
+let x = 0, y = 0, turned = 0;
+const press = n => { if (n) keys[n] = 3; audio?.resume(); };
+const release = n => { keys[n] &= 2; };
+
+function listen() {
+  addEventListener('keydown', e => {
+    const n = places.indexOf(e.code);
+    if (n < 0) return;
+    if (!e.repeat) press(n);
+    // Nothing shall scroll, but what the browser does with these is still wanted.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d/.test(e.code)) e.preventDefault();
+  });
+  addEventListener('keyup', e => release(Math.max(places.indexOf(e.code), 0)));
+  // What is let go in another window nobody tells.
+  addEventListener('blur', () => keys.fill(0));
+  addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    const dot = (at, size, n) => Math.min(Math.max(Math.floor(at * n / size), 0), n - 1);
+    x = dot(e.clientX - r.left, r.width, canvas.width);
+    y = dot(e.clientY - r.top, r.height, canvas.height);
+  });
+  // The second button is the one in the middle.
+  canvas.addEventListener('mousedown', e => press([1, 3, 2][e.button] ?? 0));
+  addEventListener('mouseup', e => release([1, 3, 2][e.button] ?? 0));
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => { turned -= e.deltaY / (e.deltaMode ? 3 : 100); e.preventDefault(); }, { passive: false });
+}
+
+// ---- What std.win and std.snd need ----
+
+let image, state, due = 0;
+let audio, loud, ready = 0;
+const env = {
+  // Makes the window. `at` is where the program wants to have the state of the keys.
+  o5_window(w, h, scale, title, n, at) {
+    if (!image) listen();
+    state = at;
+    document.title = new TextDecoder().decode(bytes(title, n));
+    canvas.width = w;
+    canvas.height = h;
+    canvas.hidden = false;
+    image = new ImageData(w, h);
+    // Whole dots of the screen for each one of the picture, as long as there is room.
+    onresize = () => {
+      const r = devicePixelRatio, k = Math.min(scale * r, innerWidth * r / w, innerHeight * r / h);
+      canvas.style.width = w * (k < 1 ? k : Math.floor(k)) / r + 'px';
+    };
+    onresize();
+    return 1;
+  },
+  // Shows the pixels, if there are any, and waits for the next frame, about which the screen
+  // knows more than `seconds` do. Less than 0 close the window, and its picture stays.
+  o5_show: new WebAssembly.Suspending(async (at, seconds) => {
+    if (seconds < 0) return -1;
+    if (at) {
+      // From 0xRRGGBB to the bytes R G B A.
+      const from = new Uint32Array(run.memory.buffer, at, canvas.width * canvas.height), to = new Uint32Array(image.data.buffer);
+      for (let i = 0; i < to.length; i++) { const p = from[i]; to[i] = 0xFF000000 | (p & 0xFF) << 16 | p & 0xFF00 | p >> 16 & 0xFF; }
+      canvas.getContext('2d').putImageData(image, 0, 0);
+    }
+    // 60 times in a second also where the screen shows more. One with 59.9 or 60.1 sets the
+    // pace itself, or now and then a frame would be left out.
+    let now;
+    do now = await new Promise(requestAnimationFrame); while (now < due - 4);
+    due = (Math.abs(now - due) < 1 || now > due + 8 ? now : due) + 1000 / 60;
+    bytes(state, 256).set(keys);
+    keys.forEach((k, i) => { keys[i] = k & 1; });
+    const wheel = Math.trunc(turned);
+    turned -= wheel;
+    return x + y * 2 ** 16 + wheel * 2 ** 32;
+  }),
+  // Plays `n` samples behind those from before. Gives how many of all nobody has heard yet.
+  o5_sound(at, n) {
+    audio ??= new AudioContext({ sampleRate: 44100 });
+    // A page has to be silent until the first key or click. Until then only time goes on.
+    const on = audio.state === 'running', now = Math.ceil(on ? audio.currentTime * 44100 : performance.now() * 44.1);
+    if (on !== loud || ready < now) ready = now + 256;
+    loud = on;
+    if (on && n) {
+      const part = audio.createBuffer(1, n, 44100), source = audio.createBufferSource();
+      part.copyToChannel(new Float32Array(run.memory.buffer, at, n), 0);
+      source.buffer = part;
+      source.connect(audio.destination);
+      source.start(ready / 44100);
+    }
+    ready += n;
+    return ready - now;
+  },
+};
+
+// ---- What any program needs of a system ----
+
+class Exit { }
+// The arguments of the program: `game.html?7+hard` has two.
+const args = [document.title, ...location.search.slice(1).split('+').filter(a => a).map(decodeURIComponent)].map(a => new TextEncoder().encode(a + '\0'));
+const texts = [0, 1, 2].map(() => new TextDecoder());
+const clock = which => (which ? performance.now() : Date.now()) * 1e6;
+const wasi = {
+  args_sizes_get(n, size) { set(n, args.length); set(size, args.reduce((sum, a) => sum + a.length, 0)); return 0; },
+  args_get(to, text) { for (const a of args) { set(to, text); bytes(text, a.length).set(a); to += 4; text += a.length; } return 0; },
+  environ_sizes_get(n, size) { set(n, 0); set(size, 0); return 0; },
+  environ_get: () => 0,
+  clock_time_get(which, exact, to) { new DataView(run.memory.buffer).setBigInt64(to, BigInt(Math.round(clock(which))), true); return 0; },
+  random_get(to, n) { for (let i = 0; i < n; i += 65536) crypto.getRandomValues(bytes(to + i, Math.min(n - i, 65536))); return 0; },
+  fd_write(fd, parts, n, done) {
+    let all = 0;
+    for (let i = 0; i < n; i++, parts += 8) { say(texts[fd].decode(bytes(get(parts), get(parts + 4)), { stream: true })); all += get(parts + 4); }
+    set(done, all);
+    return 0;
+  },
+  // Nobody types anything there.
+  fd_read(fd, parts, n, done) { set(done, 0); return 0; },
+  proc_exit() { throw new Exit(); },
+  // Sleeps: the only thing to wait for is a clock.
+  poll_oneoff: new WebAssembly.Suspending(async (what, got, n, done) => {
+    const view = new DataView(run.memory.buffer), until = Number(view.getBigUint64(what + 24, true));
+    const ns = view.getUint16(what + 40, true) & 1 ? until - clock(view.getUint32(what + 16, true)) : until;
+    await new Promise(wake => setTimeout(wake, ns / 1e6));
+    bytes(got, 32).fill(0);
+    set(done, 1);
+    return 0;
+  }),
+};
+
+try {
+  const packed = Uint8Array.from(atob(document.querySelector('#program').textContent), c => c.charCodeAt(0));
+  const module = await WebAssembly.compile(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  // There are no files, and nothing else: 8 is what WASI says then.
+  for (const { module: from, name } of WebAssembly.Module.imports(module)) if (from === 'wasi_snapshot_preview1') wasi[name] ??= () => 8;
+  run = (await WebAssembly.instantiate(module, { env, wasi_snapshot_preview1: wasi })).exports;
+  await WebAssembly.promising(run._start)();
+} catch (e) {
+  if (!(e instanceof Exit)) say(e + '\n');
+}
+if (image) {
+  document.body.className = 'over';
+  say('The program has ended. Enter or a click starts it again.\n');
+  addEventListener('keydown', e => { if (e.key === 'Enter') location.reload(); });
+  canvas.addEventListener('mousedown', () => location.reload());
+}
+</script>
+<script type="text/plain" id="program">@PROGRAM</script>

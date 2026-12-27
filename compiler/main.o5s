@@ -7,6 +7,8 @@ con Txt = @("std.txt");
 con Mat = @("std.mat");
 con Pth = @("std.pth");
 con Chr = @("std.chr");
+con Enc = @("std.enc");
+con Zip = @("std.zip");
 con Lex = @("lex.o5s");
 con Check = @("check.o5s");
 con Cgen = @("cgen.o5s");
@@ -101,7 +103,7 @@ con Commands = [
         Flag { "    --sizes", "show what the program is made of, and why" },
         Flag { "    --max-size <size>", "fail when it is larger, as in `16K`" },
         Flag { "    --debug", "no optimization, with symbols for a debugger" },
-    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build blink.o5s --chip pico", "o5s build rules.o5s --chip esp32,heap=32K --lib"], "Ship it", "b" },
+    ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build game.o5s --bare --cc \"zig cc -target wasm32-wasi\" -o game.html", "o5s build blink.o5s --chip pico", "o5s build rules.o5s --chip esp32,heap=32K --lib"], "Ship it", "b" },
     Cmd { "chips", "", "Show the chips that `o5s build --chip` knows", [], ["o5s chips"], "Ship it" },
     Cmd { "add", "<url>[@version]", "Bring in a package from a git repository", [], ["o5s add https://github.com/ada/vec", "o5s add https://github.com/ada/vec@1.2.0", "o5s add ../vec"], "Packages" },
     Cmd { "remove", "<name>", "Take a package out", [], ["o5s remove vec"], "Packages" },
@@ -695,6 +697,8 @@ fun build(o: Opts) {
         if o.lib { die("`--bare` makes a program, not a library", ""); }
         for_bare(o);
     } el { Check.target = Target.of(o.cc != "" ? o.cc : c_compiler()); }
+    let page = o.output.ends(".html");
+    if page && (Check.target!.os != "wasi" || o.lib) { die("a page takes a program for WebAssembly", "as in `--bare --cc \"zig cc -target wasm32-wasi\"`"); }
     if (o.sizes || o.most != "") && (o.emit != "" || o.lib && chip != nul) { die("`--sizes` and `--max-size` are about a program that is complete", "C code alone has no size yet"); }
     if o.sizes && chip == nul && !Target.elf(Check.target!) { die("`--sizes` looks into ELF files, and a program for {Check.target!.os} is none", "it knows programs for Linux and for chips; `--max-size` works for all"); }
     if o.most == "" && !o.debug { o.most = Pkg.max_size(file); }
@@ -729,6 +733,7 @@ fun build(o: Opts) {
     // Nobody can look into it once it is packed.
     let r = look(p, c, to, 0, o);
     let how = o.pack ? packed(to) : "";
+    if page { save(to, Lib.text(Lib.Page).replace("@TITLE", Enc.html(Pth.stem(to))).replace("@PROGRAM", Enc.base64(Zip.gzip(Io.read(to)!)))); }
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
     if how != "" { Ui.note(how); }
     weigh(r, to, 0, o);

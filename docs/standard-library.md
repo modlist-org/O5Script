@@ -541,7 +541,8 @@ hours puts the body of its loop into `mem { }`.
 
 A window with a picture of dots, keys and the mouse, for games and small programs that
 draw. It needs no library: on Linux, and on macOS with XQuartz, it speaks to the X
-server, or to XWayland. Windows and WebAssembly do not have it yet, and chips never will.
+server, or to XWayland; on Windows it is a window like any other, and in a browser
+[a canvas](webassembly.md#a-window-in-a-page). Chips have none.
 
 ```text
 con Win = @("std.win");
@@ -559,10 +560,10 @@ lop win.frame() {
 | :--- | :--- |
 | `open(w, h, title, scale = 1)` | A window for `w` times `h` dots, each `scale` dots of the screen wide and high. Without a screen the program ends with a message and the code 1 |
 | `try_open(w, h, title, scale = 1)` | The same as a `!Window`, with the reason if there is none |
-| `term(w, h, title)` | The same in the terminal, see below |
+| `term(w, h, title)` | The same in the terminal, see below. With 0 it is as wide or as high as the terminal |
 | `win.frame()` | Shows the picture, waits for the next frame, and takes what was pressed meanwhile. `fls` once the window is closed |
 | `win.pixels`, `win.width`, `win.height` | `[]u32`, row by row from the top left: `0xRRGGBB`. The upper 8 bits mean nothing. It is always the same list, and keeps what was painted |
-| `win.key(name)` | Whether a key is down |
+| `win.key(name)` | Whether a key is down. Of several with a space between them, as in `win.key("left a")`, one is enough |
 | `win.hit(name)` | Whether it went down since the last frame. A key that is held does that once |
 | `win.mouse_x`, `win.mouse_y`, `win.wheel` | Where the mouse is, always inside of the picture; how far the wheel was turned since the last frame, up is more than 0 |
 | `win.dt`, `win.time`, `win.fps` | The seconds since the last frame, at most 0.05; those since `open`; how many frames the last second had |
@@ -581,6 +582,10 @@ tasks. Memory that each frame uses can go back at once with `mem`:
 `page_down`, `insert`, `delete`, `f1` to `f12`, `caps_lock`, and `lshift`, `rshift`,
 `lctrl`, `rctrl`, `lalt`, `ralt`. The buttons of the mouse are `mouse1` (left), `mouse2`
 (right) and `mouse3` (the one in the middle). Any other name is never down.
+
+On Windows everything stands still while somebody moves the window. A program that was started by a
+double click loses its console once the window is open. In a browser everything stands
+still while another tab is shown.
 
 **In a terminal** each letter shows two dots, one above the other, in 24-bit colors, and
 only what has changed is sent. What does not fit is not shown: 80 columns and 24 rows have
@@ -739,8 +744,9 @@ times a second or more. At the end of a program everything is silent, so one tha
 something ends with `Snd.wait()`.
 
 Sound never makes a program fail or wait. It goes to PulseAudio or PipeWire on Linux and to
-`waveOut` on Windows, without a library. Where there is neither, there is silence, and
-tunes still take their time.
+`waveOut` on Windows, without a library. In a browser a program with a window is heard from
+the first key or click on, which is a rule of browsers. Where there is nothing of this,
+there is silence, and tunes still take their time.
 
 ```o5s
 con Snd = @("std.snd");

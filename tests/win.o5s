@@ -1,6 +1,8 @@
 // The window of `std.win`: `bin/o5s run tests/win.o5s bin/o5s`. On a screen that nobody
-// sees, where there is Xvfb, and in a terminal, where there is `script`; tests/run.o5s runs
-// this too, with `--native` where there is no JIT. A small client of the same X server looks at the window, and presses keys.
+// sees, where there is Xvfb, also that of Windows, where there is wine; and in a terminal,
+// where there is `script`; tests/run.o5s runs this too, with `--native` where there is no JIT.
+// A small client of the same X server looks at the window, and presses keys. How it is in a
+// page tells tests/wasm.o5s.
 con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
@@ -64,7 +66,8 @@ stu X {
         let n = s[16] | s[17] << 8;
         ret n > 0 ? word(s, 28 + n * 4) : nul;
     }
-    image(win: int, w: int, h: int): str { slf.ask(73, 2, words([win, 0, w | h << 16, -1])); ret slf.answer()[32..]; }
+    // From the dot `at`, which is x | y << 16.
+    image(win: int, w: int, h: int, at: int = 0): str { slf.ask(73, 2, words([win, at, w | h << 16, -1])); ret slf.answer()[32..]; }
     send(win: int, event: str) { slf.ask(25, 0, words([win, 0]) + event); }
     // A key or a button, at a time and a place.
     event(win: int, kind: int, code: int, time: int, x: int = 0, y: int = 0) {
@@ -108,8 +111,8 @@ lop win.frame() {
     frames += 1;
     lop |k| Keys { if win.hit(k) { Io.out("{k} {win.key(k)} {win.mouse_x} {win.mouse_y}"); } }
     wheel += win.wheel;
-    if win.key("b") { held += 1; }
-    if win.hit("b") { Io.out("b"); }
+    if win.key("nothing  b x") { held += 1; }
+    if win.hit("b x") { Io.out("b"); }
 }
 Io.out("{win.frame()} {win.hit("a")} {wheel} {held > 15} {frames / win.time < 62} {win.fps > 20}");
 win.close();
@@ -163,6 +166,98 @@ fun window(x: X, how: str, run: str) {
     wat p;
     same("{how}: what it says", Io.read(out_) ?? "", said);
 }
+// Runs a program for Windows on a desktop of its own: others may have started wine without any.
+fun on_desk(name: str, x: X): str => "env -u WAYLAND_DISPLAY DISPLAY=:{x.num} XAUTHORITY={dir}/server {Silent} timeout 90 wine explorer /desktop={name}{x.num},1280x1024 cmd /c '{name}.exe > {name}.txt'";
+// The same for Windows, which wine shows on that screen. The picture has a title around it
+// there, and only real keys count.
+fun on_wine(x: X, how: str) {
+    let out_ = "{dir}/{how}.txt";
+    let p = asy Os.sh("cd {dir} && {on_desk(how, x)} > {out_}.err 2>&1");
+    fin wat p;
+    // Where its first dots are.
+    let at = -1;
+    let end = Io.clock() + 60;
+    lop at < 0 && Io.clock() < end && p.within(0.05) == nul {
+        let all = x.image(x.root, 200, 200);
+        let dot = fun(i: int): int => word(all, i * 4) & 0xFFFFFF;
+        lop |i| 200 * 190 { if dot(i) == 0 && dot(i + 3) == 77 && dot(i + 6) == 154 { at = i; out; } }
+    }
+    if at < 0 { bad("{how}: no window comes: {Io.read(out_)}{Io.read("{out_}.err")}"); ret; }
+    let (left, top) = (at % 200, at ~/ 200);
+    at = left | top << 16;
+    if !until(5, fun() => shows(x.image(x.root, 960, 600, at)) == 0) { bad("{how}: {shows(x.image(x.root, 960, 600, at))} dots are wrong"); }
+    let move = fun(a: int, b: int) { x.real(6, 0, left + a, top + b); };
+    let press = fun(kind: int, code: int) { x.real(kind, code); Tim.sleep(0.08); x.real(kind + 1, code); Tim.sleep(0.08); };
+    move(640, 512); press(4, 7); press(2, 38); press(2, 113);
+    move(30, 60); press(4, 1);
+    move(959, 599); press(4, 3);
+    // Let go outside of the window.
+    move(3, 3); x.real(4, 2); Tim.sleep(0.08); x.real(6, 0, 0, 0); Tim.sleep(0.05); x.real(5, 2); Tim.sleep(0.08);
+    move(3, 3); press(4, 4); press(4, 4); press(4, 5);
+    move(0, 0); press(2, 119);
+    x.real(2, 56); Tim.sleep(1.0); x.real(3, 56); Tim.sleep(0.1);
+    // The focus goes to nobody while this is down.
+    x.real(2, 56); Tim.sleep(0.08); x.ask(42, 0, words([0, 0])); Tim.sleep(0.05); x.real(3, 56); Tim.sleep(0.1);
+    x.ask(42, 0, words([1, 0]));
+    // Alt and F4.
+    move(3, 3); press(4, 7); x.real(2, 64); press(2, 70); x.real(3, 64);
+    wat p;
+    same("{how}: what it says", Io.read(out_) ?? "", said);
+}
+// On Windows itself nobody else can press a key. This one sends all of it to its own window.
+let posted = `con Win = @("std.win");
+con Io = @("std.io");
+ext "user32" fun GetActiveWindow(): int;
+ext "user32" fun PostMessageW(w: int, m: int, a: int, b: int): i32;
+ext "user32" fun GetDC(w: int): int;
+ext "user32" fun GetWindowTextW(w: int, to: []u16, n: int): i32;
+ext "gdi32" fun GetPixel(dc: int, x: int, y: int): i32;
+let win = Win.try_open(40, 30, "Größe ★", 5) ?? |why| { Io.out("none: {why}"); Io.exit(0); };
+let w = GetActiveWindow();
+let title: []u16 = [];
+title.resize(20, 0);
+let n = GetWindowTextW(w, title, 20);
+Io.out(title[..n]);
+win.pixels[41] = 0x123456;
+win.frame();
+Io.out("{GetPixel(GetDC(w), 5, 5):x} {GetPixel(GetDC(w), 9, 9):x} {GetPixel(GetDC(w), 10, 9):x}");
+let send = fun(m: int, a: int, b: int) { PostMessageW(w, m, a, b); };
+// A key and its number, and what else comes with that.
+let key = fun(code: int, more: int) { send(more >> 31 == 1 ? 0x101 : 0x100, 0, code << 16 | more | 1); };
+con Later = 1 << 24;
+con Up = 3 << 30;
+key(30, 0);
+lop |code| [71, 72, 75, 83, 29, 56] { key(code, Later); }
+send(0x200, 0, 30 | 60 << 16);
+send(0x201, 1, 30 | 60 << 16);
+send(0x20A, 180 << 16, 0);
+con Keys = ["a", "home", "up", "left", "delete", "rctrl", "ralt", "lctrl", "mouse1", "enter"];
+let tell = fun() { Io.out("{Keys.keep(fun(k) => win.key(k))} {Keys.keep(fun(k) => win.hit(k))} {win.mouse_x} {win.mouse_y} {win.wheel}"); };
+win.frame();
+tell();
+key(30, 1 << 30);
+key(72, Later | Up);
+key(28, 0);
+key(28, Up);
+send(0x202, 0, 0xFFFF);
+send(0x20A, 60 << 16, 0);
+win.frame();
+tell();
+send(8, 0, 0);
+win.frame();
+tell();
+send(0x10, 0, 0);
+Io.out("{win.frame()} {win.frame()} {Win.try_open(1, 1, "again").ok()}");
+`;
+sta posted_says = `[71, 114, 246, 223, 101, 32, 9733]
+563412 563412 0
+[a, home, up, left, delete, rctrl, ralt, mouse1] [a, home, up, left, delete, rctrl, ralt, mouse1] 6 12 1
+[a, home, left, delete, rctrl, ralt] [enter] 0 0 1
+[] [] 0 0 0
+fls fls tru
+`;
+// Nothing of it can be heard, see bare_win.o5s.
+con Silent = "WINEDEBUG=-all XDG_RUNTIME_DIR=/nonexistent PULSE_SERVER=/nonexistent ALSA_CONFIG_PATH=silent.conf WINEDLLOVERRIDES='winepulse.drv,winealsa.drv,wineoss.drv,winewayland.drv='";
 // How many dots of the picture are not what the program has painted.
 fun shows(s: str): int {
     let n = 0;
@@ -183,6 +278,20 @@ if has("Xvfb") {
     build("look");
     let x = server(24);
     lop |(how, run, _)| ways { window(x, how, run); }
+    let ccs = ["x86_64-w64-mingw32-gcc", "zig cc -target x86_64-windows-gnu"].keep(fun(c) => has(c.split(" ")[0]));
+    if ccs.len > 0 && has("wine") && Fs.is_dir(Io.env("WINEPREFIX") ?? "{Io.env("HOME") ?? ""}/.wine") {
+        Io.write("{dir}/posted.o5s", posted)!;
+        Io.write("{dir}/silent.conf", "pcm.!default \{ type null \}\n")!;
+        lop |cc, i| ccs {
+            lop |how| i == 0 ? ["", "bare"] : ["bare"] {
+                let name = "win{i}{how}";
+                let r = Os.sh("cd {dir} && {o5s} build look.o5s {how == "" ? "" : "--bare"} --cc '{cc}' -o {name}.exe 2>&1");
+                if r.ok() { on_wine(x, name); } el { bad("`look` cannot be built with `{cc} {how}`: {r.out}"); }
+                r = Os.sh("cd {dir} && rm -f posted.txt && {o5s} build posted.o5s {how == "" ? "" : "--bare"} --cc '{cc}' -o posted.exe 2>&1 && {on_desk("posted", x)} 2>&1");
+                same("{name}, by itself", Io.read("{dir}/posted.txt") ?? r.out, posted_says);
+            }
+        }
+    }
     let small = server(16);
     let say = fun(env: str) => Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u DISPLAY {env} ./look 2>&1; echo $?").out;
     same("16 bits", say("XAUTHORITY={dir}/server DISPLAY=:{small.num}"), "there is no window: the screen does not have 24 bits for each dot\n1\n");
@@ -190,6 +299,17 @@ if has("Xvfb") {
     same("nothing", say("A=1"), "there is no window: DISPLAY is not set\n1\n");
     same("no server", say("DISPLAY=:98765"), "there is no window: no X server answers where DISPLAY says\n1\n");
     same("far away", say("DISPLAY=example.com:0"), "there is no window: the X server that DISPLAY names is not on this machine\n1\n");
+}
+
+if Os.name() == "windows" {
+    Io.write("{dir}/posted.o5s", posted)!;
+    lop |how| ["", "--bare"] {
+        let r = Os.sh("{o5s} build {Os.quote("{dir}/posted.o5s")} {how} -o {Os.quote("{dir}/posted.exe")} 2>&1");
+        if !r.ok() { bad("`posted` cannot be built {how}: {r.out}"); skp; }
+        let got = Os.sh(Os.quote("{dir}/posted.exe".replace("/", "\\"))).out.replace("\r", "");
+        // Not every Windows that runs tests has a screen.
+        if got.starts("none: ") { Io.out("skipped: {got.trim()}"); } el { same("by itself {how}", got, posted_says); }
+    }
 }
 
 // ---- In a terminal ----
@@ -205,6 +325,9 @@ lop win.frame() {
     if win.hit("p") { panic("the end"); }
 }
 Io.out("{win.frame()} {seen.join(", ")}");
+let all = Win.term(0, 0, "All");
+all.close();
+Io.out("{all.width} {all.height}");
 `;
 con Ends = "\x1b[?25h\x1b[?1049l";
 // What comes out when `keys` are pressed one after the other.
@@ -245,7 +368,9 @@ if has("script") && Os.name() == "linux" {
     lop |(how, _, run)| ways {
         let s = typed(run, [`\033[D`, "a", " ", `\033[<0;11;3M`, `\033[<0;11;3m`, `\033[<2;200;300M`, `\033[<64;1;1M`, `\033`, `\r`, `\033[15~`, `\033[3~`, `\003`]);
         let end = s.find(Ends) ?? 0;
-        same("{how}, in a terminal", s[end + Ends.len..].trim(), "fls left 0 0, a 0 0, space 0 0, mouse1 10 4, mouse2 49 30, wheel 1, escape 0 0, enter 0 0, f5 0 0, delete 0 0");
+        let rest = s[end + Ends.len..].trim();
+        same("{how}, in a terminal", rest.split("\r\n")[0], "fls left 0 0, a 0 0, space 0 0, mouse1 10 4, mouse2 49 30, wheel 1, escape 0 0, enter 0 0, f5 0 0, delete 0 0");
+        if !rest.ends("40 24") { bad("{how}: not as large as the terminal: {rest.split("\n").last()}"); }
         let begin = s.find("\x1b[?1049h") ?? 0;
         let dots = screen(s[begin..end]);
         let wrong = 0;
@@ -254,7 +379,7 @@ if has("script") && Os.name() == "linux" {
         if !s.has("\x1b]2;A title\x07") { bad("{how}, in a terminal: no title"); }
         // Keys that tell when they go up, as in kitty.
         s = typed(run, [`\033[?11u`, `\033[97u`, `\033[97;1:2u`, `\033[97;1:3u`, `\033[97;1:1u`, `\033[1;1:1A`, `\033[1;1:3A`, `\033[57441;2u`, `\033[27u`, `\033[P`, `\033[99;5u`]);
-        same("{how}, in another terminal", s[(s.find(Ends) ?? 0) + Ends.len..].trim(), "fls a 0 0, a 0 0, up 0 0, lshift 0 0, escape 0 0, f1 0 0");
+        same("{how}, in another terminal", s[(s.find(Ends) ?? 0) + Ends.len..].trim().split("\r\n")[0], "fls a 0 0, a 0 0, up 0 0, lshift 0 0, escape 0 0, f1 0 0");
         s = typed(run, ["p"]);
         // `o5s run` shows more of it in a terminal.
         let end = s[(s.find(Ends) ?? 0) + Ends.len..];

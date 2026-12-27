@@ -154,14 +154,14 @@ it. The standard library has a window, drawing and sound for small games. `o5s n
 [Small programs](docs/small-programs.md) shows what each feature costs.
 
 <!-- sizes -->
-Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-27.
+Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-28.
 
 | Program | `o5s build` | `--bare` | `--bare --small` | `--bare --small --pack` |
 | :--- | ---: | ---: | ---: | ---: |
 | prints "Hello, world!" | 7,232 | 624 | 600 | 600 |
-| `o5s new --game`: a window, a sprite, keys, sound | 23,992 | 15,256 | 12,744 | 7,699 |
+| `o5s new --game`: a window, a sprite, keys, sound | 24,056 | 15,320 | 12,808 | 7,741 |
 | [snake](examples/snake.o5s) in the terminal | 41,256 | 31,720 | 27,016 | 13,379 |
-| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 48,040 | 37,992 | 28,712 | 15,181 |
+| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 47,656 | 37,736 | 28,232 | 15,057 |
 <!-- end -->
 
 ## The compiler compiles itself
