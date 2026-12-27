@@ -9,6 +9,7 @@ con Reach = @("reach.o5s");
 con Range = @("range.o5s");
 con Target = @("target.o5s");
 con Bare = @("bare.o5s");
+con Cread = @("cread.o5s");
 con Tok = @("lex.o5s").Tok;
 con Type = Hir.Type;
 con HE = Hir.HE;
@@ -72,6 +73,15 @@ fun still(h: HE): bool => jmp h.k {
 };
 fun mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fun(k) => mentions(k, v)) };
 fun by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
+// Whether a new array needs nothing for this.
+fun zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
+// Every node of the program.
+fun each(p: Hir.Program, f: fun(HE)) {
+    let left = p.init[..];
+    if |b| p.main.body { left.push(b); }
+    lop |x| p.fns { if |b| x.body { left.push(b); } }
+    lop left.len > 0 { let h = left.pop(); f(h); left.append(Hir.kids(h)); }
+}
 fun maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
 // How much a struct has inside, in 64-bit words.
 fun words(fs: []Hir.FieldT): int => fs.sum_by(fun(f) => Hir.val_words(f.ty).max(1));
@@ -163,6 +173,10 @@ stu Gen {
     page: bool,
     // `--terse`: a failure says no more than that there was one.
     terse: bool,
+    // The arrays that lie where the program is, by the global that has one, see `settle`.
+    placed: {int: bool},
+    // Whether somebody looks at what stands in front of an array.
+    heads: bool,
     // The functions that can get back to themselves, see `Hir.deep`.
     deep: {int: bool},
     // By how many words they have.
@@ -678,7 +692,46 @@ stu Gen {
 
     // ---- Expressions ----
 
-    name(v: Var): str => slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
+    name(v: Var): str => slf.placed.has(v.id) ? "((void *)a{v.id}{slf.heads ? ".d" : ""})" : slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
+    // Stores each of `items`, of which `a` has the values already, in the array `n`.
+    items(n: str, e: Type, items: []HE, a: []str) {
+        lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *){n})[{i}].v = {v};\n"); }
+    }
+    // Stores `e` in each place of the array `n`, which is all zeros.
+    fill(n: str, et: Type, count: int, e: HE) {
+        if zero(e) { ret; }
+        let i = slf.tmp();
+        slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
+        slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n");
+    }
+    // An array of numbers that a global gets when the program starts, and keeps for good,
+    // needs no heap: it lies where the program is. Gives what C has to know of it, and says
+    // in `init` what is left to do for it then; nul when it is none of these.
+    settle(v: Var, e: HE, init: {int: str}): ?str {
+        let count = jmp e.k { .Fill(n) => n, .Array(items) => items.len, _ => ret nul };
+        let et = elem(e.ty);
+        if count == 0 || slf.ref(et) { ret nul; }
+        slf.placed[v.id] = tru;
+        let head = "MKHDR(T_RAW, {(count * slf.esize(et) + 7) ~/ 8 * 8})";
+        let was = slf.o;
+        slf.o = [];
+        let known = "";
+        jmp e.k {
+            .Array(items) => {
+                let all: []str;
+                lop |x| items { all.push("\{{slf.known(x) ?? out}\}"); }
+                if all.len == count { known = "\{{all.join(", ")}\}"; } el { slf.items(slf.name(v), et, items, slf.few(items)); }
+            }
+            .Fill(n, x) => { slf.fill(slf.name(v), et, n, x); }
+            _ => {}
+        }
+        if slf.heads && known == "" { slf.w("a{v.id}.h = {head};\n"); }
+        init[v.id] = str(slf.o);
+        slf.o = was;
+        // The same distance from everything as on the heap.
+        let a = "_Alignas(8) {slf.ectype(et)} {slf.heads ? "d" : "a{v.id}"}[{count}]";
+        ret slf.heads ? "struct \{ u64 h; {a}; \} a{v.id}{known == "" ? "" : " = \{{head}, {known}\}"}" : a + (known == "" ? "" : " = {known}");
+    }
     // C code calls functions of ours without a context.
     bare(f: Fn): str {
         let n = "bare{f.id}";
@@ -815,17 +868,13 @@ stu Gen {
                 let a = slf.few(items);
                 let e = elem(t);
                 let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {items.len * slf.esize(e)})");
-                lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *){n})[{i}].v = {v};\n"); }
+                slf.items(n, e, items, a);
                 ret n;
             }
             .Fill(count, e) => {
                 let et = elem(t);
                 let n = slf.temp(t, "o5_array(C, {slf.eclass(et)}, {count * slf.esize(et)})");
-                let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
-                if blank { ret n; }
-                let i = slf.tmp();
-                slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
-                slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n");
+                slf.fill(n, et, count, e);
                 ret n;
             }
             .Map(keys, vals) => {
@@ -1391,6 +1440,22 @@ stu Gen {
     }
 }
 
+// Whether anything that runs could come to `n`, by what names what in the C code. That does
+// not show functions that are values.
+fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
+    let seen: {str: bool};
+    let left = ["_start", "o5_enter", "main"];
+    each(p, fun(h) { jmp h.k { .FunRef(f) => { left.push("f{f.id}"); } _ => {} } });
+    lop left.len > 0 {
+        let k = left.pop();
+        if k == n { ret tru; }
+        if seen.has(k) { skp; }
+        seen[k] = tru;
+        if |d| defs.get(k) { left.append(d.to.keys()); }
+    }
+    ret fls;
+}
+
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
@@ -1443,7 +1508,21 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
             }
         }
     }
-    lop |v| p.globals { protos.append("{g.tasks ? "" : "static "}{g.vtype(v)} {ready.get(v.id) ?? "v{v.id}"}; // {v.n}\n"); }
+    let init: {int: str};
+    if bare && chip == "" && !g.tasks && !lib {
+        g.heads = p.cs.len > 0;
+        let sets: {int: int};
+        each(p, fun(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } .Op(op) => { if op == Rt.Copy { g.heads = tru; } } _ => {} } });
+        // More than that is no part of a program.
+        let room = 1 << 26;
+        lop |h| p.init {
+            let (v, e) = jmp h.k { .Set(v, e) => (v, e), _ => skp };
+            let size = jmp v.ty.k { .Array(n, t) => n * g.esize(t), _ => skp };
+            if ready.has(v.id) || sets[v.id] != 1 || size > room { skp; }
+            if |x| g.settle(v, e, init) { ready[v.id] = x; room -= size; }
+        }
+    }
+    lop |v| p.globals { protos.append("{g.tasks ? "" : "static "}{g.placed.has(v.id) ? ready[v.id] : "{g.vtype(v)} {ready.get(v.id) ?? "v{v.id}"}"}; // {v.n}\n"); }
     if g.tasks {
         protos.append("\} O5Sta;\nstatic struct \{ O5 c; O5Sta g; \} o5_all;\n#undef C\n#define C c\n#define STA ((O5Sta *)(c + 1))\n");
         lop |set, i| p.sets {
@@ -1460,7 +1539,9 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     g.w("static void o5_init({g.tasks ? "O5 *c" : "void"}) \{\n");
     g.about("o5_init");
     lop |h| p.init {
-        if jmp h.k { .Set(v, e) => ready.has(v.id), _ => fls } { skp; }
+        let v = jmp h.k { .Set(v, e) => v.id, _ => -1 };
+        if |x| init.get(v) { if x != "" { g.w("\{\n{x}\}\n"); } }
+        if ready.has(v) { skp; }
         g.w("\{\n");
         g.st(h);
         g.w("\}\n");
@@ -1494,6 +1575,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }
     if terse { all.append("#define O5_TERSE\n"); }
+    if g.heads && g.placed.len > 0 { all.append("#define O5_PLACED o5_placed\nstatic int o5_placed(const void *p);\n"); }
     if bare { lop |n| has { all.append("#define O5_HAS_{n}\n"); } }
     if bare && chip == "" {
         let ways = Bare.ways(p);
@@ -1538,7 +1620,13 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     all.append(protos);
     all.append(g.o);
     all.append(asms);
-    ret str(all);
+    if g.heads && g.placed.len > 0 {
+        all.append("static int o5_placed(const void *p) \{ return {g.placed.keys().map(fun(id) => "p == a{id}.d").join(" || ")}; \}\n");
+    }
+    let text = str(all);
+    // Nothing makes an object if it cannot get to the code for when the heap is full.
+    if bare && chip == "" && !g.tasks && !opens && p.cs.len == 0 && !gets(p, Cread.read(text), "o5_more") { ret "#define O5_NO_HEAP\n{text}"; }
+    ret text;
 }
 
 // ---- For a firmware ----

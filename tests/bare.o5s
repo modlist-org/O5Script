@@ -101,6 +101,56 @@ Io.write("ready", "")!;
 Tim.sleep(20);
 `, ["TERM", "HUP"].map(fun(s) => "PROGRAM & p=$!; while [ ! -e ready ]; do sleep 0.01; done; sleep 0.05; kill -{s} $p; wait $p 2> /dev/null; echo $?"));
 
+// Arrays of numbers that a global holds for good lie where the program is. They still can be
+// copied, handed on, cut in parts and kept in others, and begin with what they should.
+both("arrays", `con Io = @("std.io");
+sta zeros: [100]i32;
+sta some = [3]int{3, 1, 2};
+sta bytes: [5]u8;
+sta halves = [3]num{0.5, 1.5, -0.0};
+sta small: [7]i16;
+sta yes = [3]bool{tru, fls, tru};
+stu Dot { x: num = 1.5, y: num }
+sta nines = [6]int{9, 9, 9, 9, 9, Io.args().len}; sta dots: [4]Dot;
+sta floats: [3]f32;
+sta later = [2]int{Io.args().len + 4, 5};
+sta again: [4]int;
+sta whole: [3]int;
+sta names = [2]str{"a", "b"};
+stu Vec { x: num, y: num }
+sta vecs: [3]Vec;
+fun swap(a: [3]int) { let t = a[0]; a[0] = a[2]; a[2] = t; }
+fun sum(a: []int): int { let s = 0; lop |x| a { s += x; } ret s; }
+stu Box { a: [3]int, n: int }
+zeros[99] = 7; bytes[4] = 255; halves[1] = 2.5; small[6] = -5; yes[1] = tru; floats[2] = 1.5; again[0] = 4;
+swap(some); whole = some; whole[1] = 11;
+vecs[1].x = 4.0; names[0] = "c";
+let copy = |some|; copy[0] = 100;
+let twice = |[some, some]|; twice[0][0] = 77;
+let box = Box { some, 2 }; let other = |box|; other.a[1] = -1;
+Io.out("{some} {copy} {twice} {box.a} {other.a} {whole.same(some)}");
+Io.out("{zeros[99]} {zeros[0..3]} {bytes} {halves} {small} {yes} {nines} {floats} {later} {again} {names} {vecs} {dots}");
+let part = some[0..2]; part.push(8); Io.out("{part} {some} {sum(some[..])} {some.len} {nines.max()}");
+mem { let l: []int; lop |i| 1000 { l.push(i); } some[0] = l.len; again = [4]int{l[1], l[2], l[3], l[4]}; }
+Io.out("{some} {again}");
+let k = Io.args().len + 3;
+Io.out(some[k]);
+`, ["PROGRAM", "PROGRAM x"]);
+// Without anything on the heap there is none, and no word about a full one. A function that is
+// a value counts, wherever it is called.
+both("still", `// The heap is only asked for by a function that is a value.
+con Io = @("std.io");
+fun loud(n: int): int { let l: []int; lop |i| n { l.push(i); } ret l.len; }
+fun calm(n: int): int => n + 1;
+sta which: [2]int;
+fun pick(n: int): fun(int): int => n > 0 ? loud : calm;
+which[0] = Io.args().len;
+if pick(which[0] + 1)(300) == 300 && pick(which[0])(3) == 4 { Io.out("right"); }
+`, ["PROGRAM"]);
+Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfun f(n: int): int \{ m[n] = i32.wrap(n * 3); ret m[n] + m[69999]; \}\nlet s = 0;\nlop |i| 70000 \{ s += f(i); \}\nif s == 7350104997 \{ Io.out(\"right\"); \}\n")!;
+let none = Os.sh("cd {dir} && {o5s} build none.o5s --bare -o none > /dev/null 2>&1 && ./none; {o5s} build still.o5s --bare -o still > /dev/null 2>&1; grep -l 'out of memory' none still; [ $(stat -c %s none) -lt 1500 ] && echo small");
+if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {none.out}"); }
+
 // What there is not is refused by the names that the program has for it.
 stu Refused { text: str, want: []str }
 lop |r| [

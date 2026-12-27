@@ -106,6 +106,11 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 - **Lists of structs instead of maps.** A list is needed anyway, and searching ten elements takes no
   time. A map brings hashing and a table that grows.
 - **One number for a color,** `0x4FD1C5`, instead of three or four.
+- **Arrays of numbers in a `sta`.** `sta level: [4096]u8;` costs nothing with `--bare`, however
+  long it is, if the program never puts another array in its place: it lies beside the program
+  instead of on the heap, and so do those with numbers to begin with. When there are no other
+  objects either, no lists, no closures and no text that is made while it runs, the heap goes as
+  well, and that is another 100 to 200 bytes.
 - **Few arguments for functions that are called in many places.** Each call has to put all of
   them in place. What stays the same for many calls belongs into a field.
 - **Make things while starting instead of storing them:** a level from a number, noise, a

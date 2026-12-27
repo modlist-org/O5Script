@@ -1076,6 +1076,10 @@ static int o5_is_frozen(u64 p) {
     for (O5Frozen *f = __atomic_load_n(&o5_frozen, __ATOMIC_ACQUIRE); f; f = f->next) if (p - f->at < f->n) return 1;
     return 0;
 }
+// Arrays of the program that lie beside its constants, and still can change.
+#ifndef O5_PLACED
+#define O5_PLACED(p) 0
+#endif
 // In the kind of a map: looking something up leaves no note in it.
 #define KEEP_STILL 4
 // Where the copy of a shared object is noted: nothing may be written to it.
@@ -1099,7 +1103,7 @@ static void **o5_far(O5Copy *s, void *p) {
 
 static void *o5_copy_one(O5 *c, O5Copy *s, void *p) {
     if (!p || ((up)p > s->from && (up)p < c->top)) return p;
-    int away = (up)p - c->base >= c->end - c->base;
+    int away = (up)p - c->base >= c->end - c->base && !O5_PLACED(p);
     // Constants of the program never change.
     if (away && !(o5_frozen && o5_is_frozen((up)p))) return p;
     u64 h = HDR(p);
@@ -2471,7 +2475,9 @@ UNUSED static void o5_start(int argc, char **argv) {
 #if defined O5_AGAIN && defined O5_WATCH
     O5_WATCH(o5_full);
 #endif
+#ifndef O5_NO_HEAP
     if (!o5_heap_open(c)) o5_no_room();
+#endif
 }
 #else
 // ---- Tests ----
