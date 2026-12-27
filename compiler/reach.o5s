@@ -47,6 +47,8 @@ stu Scan {
     taken: {str: Var},
     // Variables whose value matters to somebody, by their id.
     seen: {int: bool},
+    // A copy counts as the object itself: that of a constant is one, see `o5_copy_one`.
+    same: bool,
 
     taken_at(t: Type, i: int): Var => slf.taken.get("{t.id}.{i}") ?? {
         let c = caps(t).keep(fun(c) => c.at == i);
@@ -64,7 +66,7 @@ stu Scan {
         .Unwrap(e, check) => slf.root(e),
         .Some(e) => slf.root(e),
         .Seq(sts, val) => sts.len > 0 || val == nul ? nul : slf.root(val!),
-        .Op(op, args) => jmp op { .MapAt | .MapGet | .MapPeek | .MapKey | .MapVal => slf.root(args[0]), _ => nul },
+        .Op(op, args) => jmp op { .MapAt | .MapGet | .MapPeek | .MapKey | .MapVal => slf.root(args[0]), .Copy => slf.same ? slf.root(args[0]) : nul, _ => nul },
         _ => nul,
     };
     list(hs: []HE) { lop |h| hs { slf.go(h); } }
@@ -122,7 +124,8 @@ stu Scan {
             .Op(op, args) => {
                 jmp op {
                     .Push | .Pop | .Append | .Clear | .Resize | .Fill | .Over | .MapSet | .MapDel | .MapClear => slf.change(args[0], h.pos),
-                    .MapHas | .MapNext | .Copy | .BytesToStr | .StrToBytes => slf.read(args[0]),
+                    .MapHas | .MapNext | .BytesToStr | .StrToBytes => slf.read(args[0]),
+                    .Copy => { if slf.same { slf.go(args[0]); } el { slf.read(args[0]); } }
                     _ => slf.go(args[0]),
                 }
                 slf.list(args[1..]);
@@ -163,9 +166,10 @@ pub stu Reach {
     changed: {int: bool},
     taken: {str: Var},
     seen: {int: bool},
+    same: bool,
 
     body(sts: []HE): Body {
-        let s = Scan { taken: slf.taken, seen: slf.seen };
+        let s = Scan { taken: slf.taken, seen: slf.seen, same: slf.same };
         s.list(sts);
         ret s.b;
     }
@@ -185,8 +189,10 @@ pub stu Reach {
     }
 
     // Finds out what changes, and gives the functions that are used as values. With
-    // `out`, a function that is not in O5Script may do anything to what it gets.
+    // `out`, a function that is not in O5Script may do anything to what it gets, and who
+    // changes a copy needs one that is not the original.
     scan(out_: bool): {int: bool} {
+        slf.same = out_;
         let all: []Body;
         lop |f| slf.p.fns { if |b| f.body { slf.bodies[f.id] = slf.body([b]); all.push(slf.bodies[f.id]); } }
         all.push(slf.body([slf.p.main.body!]));
