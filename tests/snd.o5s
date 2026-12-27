@@ -1,0 +1,77 @@
+// What `std.snd` sends to a sound server: `bin/o5s run tests/snd.o5s bin/o5s`, on Linux.
+// The server is snd.c. How it sounds is looked at in lang/std_snd.o5s.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Bin = @("std.bin");
+con Mat = @("std.mat");
+con Tsk = @("std.tsk");
+
+let o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+let dir = Fs.temp_dir("o5s-snd")!;
+fin Fs.remove_all(dir)!;
+sta failed = 0;
+fun must(ok: bool, what: str) { if !ok { Io.out("snd: {what}"); failed += 1; } }
+
+// Its samples count from 1 to 1000, again and again, so that nothing can be missing.
+Io.write("{dir}/p.o5s", `con Io = @("std.io");
+con Snd = @("std.snd");
+let t = Io.clock();
+let id = Snd.samples([1..=1000].map(fun(i) => i / 1000), 1, loop: tru);
+Snd.wait(0.2);
+Snd.stop(id);
+Snd.wait(0.8);
+// A later one is heard as well.
+Snd.samples([1..=1000].map(fun(i) => i / 1000), 1);
+// Ends also when nobody ever asks for them.
+Snd.wait();
+Io.out("{Snd.playing()} {Io.clock() - t < 10}");
+`)!;
+Fs.make_dir("{dir}/home/.config/pulse")!;
+Io.write("{dir}/home/.config/pulse/cookie", str([0..256].map(fun(i) => u8.wrap(i * 7))))!;
+let made = Os.sh("cc -o {dir}/server tests/snd.c 2>&1 && cd {dir} && {o5s} build p.o5s -o normal 2>&1");
+must(made.ok(), "nothing to test: {made.out}");
+let ways = ["{o5s} run {dir}/p.o5s", "{dir}/normal"];
+if Os.cpu() == "x86-64" {
+    let r = Os.sh("cd {dir} && {o5s} build p.o5s --bare -o bare 2>&1");
+    must(r.ok(), "with --bare: {r.out}");
+    ways.push("{dir}/bare");
+}
+// Runs one program with a server of its own, and gives what is wrong, or "".
+fun play(dir: str, at: str, way: str, how: str): str {
+    let who = "`{way}` with a server that {how}";
+    let got = Os.sh("mkdir {at} && cd {at} && (../server . {how} & s=$!; while [ ! -e pulse/native ]; do sleep 0.01; done; sleep 0.05; XDG_RUNTIME_DIR={at} HOME={dir}/home {way}; echo \"code $?\"; {how == "sleeps" ? "kill $s; " : ""}wait $s) 2>&1").out;
+    if got != "fls tru\ncode 0\n" { ret "{who}: {got}"; }
+    if how != "plays" { ret ""; }
+    let r = Bin.reader(Io.read("{at}/heard")!);
+    let list: []int;
+    lop r.left() > 0 { list.push(int(Mat.round(r.f32() * 1000))); }
+    // The first one, how it goes out when it ends, silence, and the second one.
+    let n = 0;
+    lop n < list.len && list[n] == n % 1000 + 1 { n += 1; }
+    if n < 5000 || n > 100000 { ret "{who}: {n} samples in a row, of {list.len}"; }
+    let from = n + 300;
+    let next = from;
+    lop next < list.len && list[next] == 0 { next += 1; }
+    if next - from < 5000 { ret "{who}: silence for {next - from}"; }
+    n = 0;
+    lop next + n < list.len && list[next + n] == n + 1 { n += 1; }
+    ret n == 1000 && list[next + n..].all(fun(x) => x == 0) ? "" : "{who}: {n} samples after the silence";
+}
+let work: []Tsk.Task[str];
+lop |way, i| ways { lop |how| ["plays", "leaves", "sleeps"] { let at = "{dir}/{i}{how}"; work.push(asy play(dir, at, way, how)); } }
+lop |s| wat work { must(s == "", s); }
+// A window calls what the runtime has for that with each frame, and knows nothing of sound.
+Io.write("{dir}/window.c", "static void frame(O5 *c) \{ if (o5_each_frame) o5_each_frame(c); \}\n")!;
+Io.write("{dir}/window.o5s", `con Snd = @("std.snd");
+con Tim = @("std.tim");
+ext "window.c";
+ext fun frame();
+frame();
+Snd.tone(440, 440, 0.2);
+lop 30 { frame(); Tim.sleep(0.01); }
+`)!;
+let window = Os.sh("cd {dir} && {o5s} build window.o5s -o window 2>&1 && mkdir w && (./server w plays & while [ ! -e w/pulse/native ]; do sleep 0.01; done; sleep 0.05; XDG_RUNTIME_DIR={dir}/w HOME={dir}/home ./window; wait) 2>&1");
+let heard = Fs.size("{dir}/w/heard") ?? 0;
+must(window.ok() && heard > 8820 * 4, "a window: {heard} bytes, {window.out}");
+if failed > 0 { Fs.remove_all(dir) ?? {}; Io.exit(1); }

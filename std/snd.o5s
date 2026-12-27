@@ -1,0 +1,69 @@
+// Sound for games and small programs: tones, tunes that are written as text, and what a
+// program makes itself. Sound never stops a program and never holds it up: where nothing
+// can play it there is silence, and everything else goes on as usual.
+//
+//     Snd.tone(660, 220, 0.2);
+//     let music = Snd.play("c4 e g - c5:2", tempo: 140, wave: "square", loop: tru);
+//     Snd.stop(music);
+//
+// `win.frame()` of `std.win` keeps the sound going. A program without a window calls
+// `update` or `wait`.
+con Io = @("std.io");
+con Tim = @("std.tim");
+ext fun snd_tone(from: num, to: num, seconds: num, volume: num, wave: str): int;
+ext fun snd_play(tune: str, tempo: num, volume: num, wave: str, loop: bool): int;
+ext fun snd_samples(list: []num, volume: num, speed: num, loop: bool): int;
+ext fun snd_stop(id: int);
+ext fun snd_playing(id: int): bool;
+ext fun snd_volume(x: num);
+ext fun snd_update();
+ext fun snd_take(to: []f32);
+
+// How many samples a second has.
+pub con rate = 44100;
+
+// All of these start a sound and give a number for it, which `stop` and `playing` take.
+// Volumes are from 0 to 1. Up to 32 sounds go at once, and any further ones are left out.
+
+// A tone that slides from one pitch to another, both in Hz, and fades until it ends. The
+// waves are "sine", "square", "triangle", "saw" and "noise": 200 Hz of that rumble, and
+// 8000 hiss. One that lasts for `Mat.inf` seconds does neither and goes on until `stop`.
+pub fun tone(from: num, to: num, seconds: num, volume: num = 0.3, wave: str = "sine"): int => snd_tone(from, to, seconds, volume, wave);
+// Notes with spaces between them: "c4 e4 g#4 bb4 - c5:2". `#` is a half step up and `b`
+// one down, 4 is the octave with the `a` of 440 Hz, and a note without one stays in that
+// of the note before. Each lasts for one beat or for as many as the number behind `:`
+// says, such as 2 or 0.5. `-` is a rest. Lines and `|` only make it easier to read.
+// `tempo` is in beats per minute. Tunes that start together stay together.
+pub fun play(tune: str, tempo: num = 120, volume: num = 0.3, wave: str = "sine", loop: bool = fls): int => snd_play(tune, tempo, volume, wave, loop);
+// Any sound as a list of numbers from -1 to 1, `rate` of them for each second. It is
+// copied, so the list can change afterwards. With a `speed` of 2 it is over in half of
+// the time and an octave higher.
+pub fun samples(list: []num, volume: num = 0.3, speed: num = 1, loop: bool = fls): int => snd_samples(list, volume, speed, loop);
+
+// Ends one sound, or all of them.
+pub fun stop(sound: int = 0) { snd_stop(sound); }
+// Whether a sound is still going on, or any at all.
+pub fun playing(sound: int = 0): bool => snd_playing(sound);
+// How loud all of it is, from 0 to 1, also what plays already.
+pub fun volume(x: num) { snd_volume(x); }
+
+// Hands over what is heard next. Without a window it has to be called again and again, at
+// least four times a second.
+pub fun update() { snd_update(); }
+// Does that for so many seconds, or until everything has been heard.
+pub fun wait(seconds: ?num = nul) {
+    let end = Io.clock() + (seconds ?? 0);
+    lop {
+        snd_update();
+        let left = seconds == nul ? 0.01 : end - Io.clock();
+        if left <= 0 || seconds == nul && !snd_playing(-1) { ret; }
+        Tim.sleep(left.min(0.01));
+    }
+}
+// The next `n` samples as numbers instead of as sound, for a file or a test.
+pub fun mix(n: int): []f32 {
+    let to: []f32;
+    to.resize(n, 0);
+    snd_take(to);
+    ret to;
+}

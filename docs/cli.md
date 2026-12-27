@@ -99,7 +99,7 @@ belongs to the program is refused.
 `--bare` links nothing but the program and its runtime, and that runtime makes
 Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. The smallest
 programs take less than a kilobyte. Tools like `nm` and `objdump` find nothing in them
-without `--debug`. Files, the terminal, a window, time and chance work as in other
+without `--debug`. Files, the terminal, a window, sound, time and chance work as in other
 programs, with the same messages; only what a program uses gets into it. There is no network, no shell,
 no other programs, no SQLite and no tasks, and no function of a C library: a program that
 calls one of these is refused, with the place of the call. `Tsk.map` does its work in one

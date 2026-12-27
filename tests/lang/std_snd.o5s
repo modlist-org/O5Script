@@ -1,0 +1,162 @@
+// Sound: what is mixed, looked at as numbers. Nothing in here is heard.
+con Io = @("std.io");
+con Mat = @("std.mat");
+con Snd = @("std.snd");
+
+// How often a wave comes up through 0 in a second.
+fun pitch(list: []f32): num {
+    let n = 0;
+    let first = -1;
+    let last = 0;
+    lop |i| 1..list.len {
+        if list[i - 1] < 0 && list[i] >= 0 {
+            if first < 0 { first = i; } el { n += 1; }
+            last = i;
+        }
+    }
+    ret n == 0 ? 0 : n * Snd.rate / (last - first);
+}
+fun loudest(list: []f32): num { let m = 0.0; lop |x| list { m = Mat.max(m, Mat.abs(x)); } ret m; }
+// The largest step from one sample to the next, from silence and back to it.
+fun jump(list: []f32): num {
+    let m = 0.0;
+    let was = 0.0;
+    lop |x| list { m = Mat.max(m, Mat.abs(x - was)); was = x; }
+    ret Mat.max(m, Mat.abs(was));
+}
+fun about(a: num, b: num, off: num): bool => Mat.abs(a - b) <= off;
+// Ends all, and leaves out what still fades.
+fun quiet() { Snd.stop(); Snd.mix(1000); }
+
+tst "tones have their pitch, their volume and their length" {
+    lop |wave| ["sine", "square", "triangle", "saw"] {
+        lop |hz| [110, 440, 2000] {
+            Snd.tone(hz, hz, 0.5, 0.5, wave);
+            let list = Snd.mix(22050);
+            asr about(pitch(list), hz, hz * 0.01), "{wave} {hz}: {pitch(list)}";
+            asr loudest(list) > 0.44 && loudest(list) <= 0.5, "{wave} {hz}: {loudest(list)}";
+            asr loudest(Snd.mix(1000)) == 0 && !Snd.playing();
+        }
+    }
+    // It fades until its end.
+    Snd.tone(440, 440, 1, 0.8);
+    lop |i| 10 { asr about(loudest(Snd.mix(4410)), 0.8 - i * 0.08, 0.03); }
+}
+tst "a tone slides" {
+    Snd.tone(200, 1000, 1);
+    let all = Snd.mix(Snd.rate);
+    lop |i| 10 { asr about(pitch(all[i * 4410..(i + 1) * 4410]), 240 + 80 * i, 12), "{i}: {pitch(all[i * 4410..(i + 1) * 4410])}"; }
+}
+tst "nothing cracks" {
+    // As steep as a sine of that pitch gets, and a little more.
+    let steep = 0.5 * Mat.tau * 440 / Snd.rate * 1.05;
+    lop |seconds| [0.001, 0.01, 0.0333, 0.5] {
+        Snd.tone(440, 440, seconds, 0.5);
+        let list = Snd.mix(Snd.rate);
+        asr jump(list) < steep, "{seconds}: {jump(list)}";
+    }
+    // Also when it is ended, or all gets louder or not.
+    let id = Snd.tone(440, 440, Mat.inf, 0.5);
+    Snd.mix(5000);
+    Snd.volume(0.2);
+    let less = Snd.mix(10000);
+    asr jump(less[1..]) < steep + 0.3 && about(loudest(less[5000..]), 0.1, 0.01);
+    Snd.volume(1);
+    Snd.mix(10000);
+    asr Snd.playing(id);
+    Snd.stop(id);
+    asr !Snd.playing(id);
+    let end = Snd.mix(1000);
+    lop |i| 1..end.len { asr Mat.abs(end[i] - end[i - 1]) < steep; }
+    asr end[400] == 0 && end.last() == 0;
+}
+tst "noise" {
+    Snd.tone(8000, 8000, 0.5, 0.5, "noise");
+    let high = pitch(Snd.mix(22050));
+    Snd.tone(400, 400, 0.5, 0.5, "noise");
+    let low = pitch(Snd.mix(22050));
+    asr about(high, 2000, 300) && about(low, 100, 40), "{high} {low}";
+}
+tst "a tune has its notes at the right time" {
+    // 120 beats per minute: each has half a second.
+    Snd.play("a4 a5:2 - | c4:0.5 e g# \n Bb3 b", 120, 0.4);
+    let list = Snd.mix(Snd.rate * 5);
+    let at = fun(from: num, to: num): []f32 => list[int(from * Snd.rate)..int(to * Snd.rate)];
+    asr about(pitch(at(0, 0.5)), 440, 4);
+    asr about(pitch(at(0.5, 1.5)), 880, 4);
+    asr loudest(at(1.501, 1.999)) == 0;
+    asr about(pitch(at(2, 2.25)), 261.6, 5);
+    asr about(pitch(at(2.25, 2.75)), 329.6, 4);
+    asr about(pitch(at(2.75, 3.25)), 415.3, 4);
+    asr about(pitch(at(3.25, 3.75)), 233.1, 4);
+    asr about(pitch(at(3.75, 4.25)), 246.9, 4);
+    asr loudest(at(4.251, 5)) == 0 && !Snd.playing();
+    asr loudest(list) > 0.37 && loudest(list) <= 0.4;
+    asr jump(list) < 0.4 * Mat.tau * 880 / Snd.rate * 1.05;
+}
+tst "several at once, around and around" {
+    let one = Snd.play("a4 -", 600, 0.2, loop: tru);
+    let two = Snd.play("- a5", 600, 0.2, "square", loop: tru);
+    asr one != two;
+    let list = Snd.mix(Snd.rate * 4);
+    // 0.1 s each, still so after 20 rounds.
+    lop |i| [0, 7, 19] {
+        let from = i * 8820;
+        asr about(pitch(list[from + 5..from + 4400]), 440, 9) && about(pitch(list[from + 4415..from + 8815]), 880, 9), "round {i}";
+    }
+    Snd.stop(one);
+    Snd.mix(300);
+    asr !Snd.playing(one) && Snd.playing(two) && Snd.playing();
+    quiet();
+    asr !Snd.playing();
+}
+tst "what the program makes itself" {
+    let wave = [0..4410].map(fun(i) => Mat.sin(i * Mat.tau / 100) * 0.9);
+    Snd.samples(wave, 1);
+    let same = Snd.mix(4410);
+    lop |x, i| wave { asr about(same[i], x, 0.000001); }
+    asr loudest(Snd.mix(500)) == 0;
+    Snd.samples(wave, 0.5, 2);
+    wave[0] = 5;
+    asr about(pitch(Snd.mix(2205)), 882, 9) && loudest(Snd.mix(100)) == 0;
+    let id = Snd.samples(wave[10..], loop: tru);
+    asr about(pitch(Snd.mix(Snd.rate)), 441, 5) && Snd.playing(id);
+    quiet();
+}
+tst "nothing of it fails" {
+    lop |x| [Mat.nan, -Mat.inf, -1.0, 0.0, 1e-300, 1e300, Mat.inf] {
+        Snd.tone(x, 440, 0.01); Snd.tone(440, x, 0.01); Snd.tone(440, 440, x); Snd.tone(440, 440, 0.01, x);
+        Snd.play("a b", x); Snd.play("a", 60, x);
+        Snd.samples([x, 0.5], x); Snd.samples([0.5, x], 1, x); Snd.samples([x], 1, x, tru);
+        lop |y| Snd.mix(300) { asr y >= -1 && y <= 1; }
+        quiet();
+    }
+    lop |s| ["", " ", "|", "-", "x", "a:", "a:0", "a:.", "a:x", ":", "#", "ab#", "a99", "cb0", "한 é", "a:99999999999999999999999"] {
+        Snd.play(s, 6000, loop: tru);
+        lop |y| Snd.mix(500) { asr y >= -1 && y <= 1; }
+        quiet();
+    }
+    lop |s| ["", "s", "what", "한"] { asr Snd.tone(440, 440, 0.01, wave: s) > 0; }
+    Snd.samples([]);
+    Snd.mix(0);
+    // The ones that are too many are left out.
+    lop 100 { Snd.tone(440, 440, 1); }
+    asr Snd.tone(440, 440, 1) == 0;
+    asr loudest(Snd.mix(2000)) == 1;
+    quiet();
+    asr Snd.tone(440, 440, 0.01) > 0;
+    quiet();
+}
+// At a volume of 0, as somebody may have speakers.
+tst "it goes on in time" {
+    let from = Io.clock();
+    Snd.tone(440, 440, 0.2, 0);
+    Snd.wait();
+    let took = Io.clock() - from;
+    asr took > 0.2, "{took}";
+    let from = Io.clock();
+    let id = Snd.play("a:0.5 - -", 60, 0, loop: tru);
+    Snd.wait(0.05);
+    asr Io.clock() - from >= 0.05 && Snd.playing(id);
+    quiet();
+}

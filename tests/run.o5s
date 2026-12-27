@@ -681,7 +681,7 @@ fun step(x: int): int => (x * 1103515245 + 12345) % 2147483648;
 fun work(n: int): int { let x = 1; lop n { x = step(x); } ret x; }
 fun rest(n: int): str { let s = ""; lop |i| n { s += "{i * 0.5} "; } ret s; }
 let sum = 0;
-lop |i| 40 { sum += work(1000000) % 7; }
+lop |i| Io.args().len == 0 ? 40 : 300 { sum += work(1000000) % 7; }
 Io.out("{sum} {rest(5)}");
 Io.out([3, 1, 2].map(fun(x) => x * 2));
 `)!;
@@ -696,7 +696,8 @@ Io.out(top());
     Io.write("{dir}/tuned/hand.txt", "\n  c.o5s top\n")!;
     Io.write("{dir}/tuned/cc", "#!/bin/sh\nfor a; do case \"$a\" in -fwhole-program|-malign*|*nosectionheader|*norelro|-Wa,*) echo \"what is $a?\" >&2; exit 1;; esac; done\nexec cc \"$@\"\n")!;
     Os.sh("chmod +x {dir}/tuned/cc");
-    let saved = Os.sh("{at} run --profile --save hot.txt busy.o5s 2>&1");
+    // For so long that a single look at the wrong moment does not count.
+    let saved = Os.sh("{at} run --profile --save hot.txt busy.o5s long 2>&1");
     let hot = Io.read("{dir}/tuned/hot.txt") ?? "";
     if !saved.ok() || !hot.has("busy.o5s work") || hot.has("busy.o5s rest") { ret "FAIL `--save` wrote {hot}{saved.out}"; }
     let bad = "";
@@ -759,6 +760,8 @@ let o5s = Os.quote(path);
 let native = args.get(1) ?? "";
 // Some tests start it themselves.
 Os.set_env("O5S", path);
+// What examples and tests play is not for the speakers of whoever runs this.
+Os.set_env("XDG_RUNTIME_DIR", "/nowhere");
 let dir = Fs.temp_dir("o5s-tests")!;
 fin Fs.remove_all(dir)!;
 
@@ -782,6 +785,7 @@ if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} run {native} tests/pkg.o5
 if native == "" && Os.name() == "linux" && Os.cpu() == "x86-64" { runs.push(asy Os.sh("{o5s} run tests/sizes.o5s {o5s} 2>&1")); }
 // Windows, and a screen in a terminal.
 if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} run {native} tests/win.o5s {o5s} {native} 2>&1")); }
+if native == "" && Os.name() == "linux" { runs.push(asy Os.sh("{o5s} run tests/snd.o5s {o5s} 2>&1")); }
 // It needs named pipes.
 if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} test {native} tests/lsp.o5s 2>&1")); }
 lop |r| wat runs {

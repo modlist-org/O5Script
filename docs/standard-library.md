@@ -17,7 +17,7 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 | :--- | :--- |
 | Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.sys`](#stdsys) [`std.tim`](#stdtim) |
 | Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.tui`](#stdtui) [`std.log`](#stdlog) |
-| Games and pictures | [`std.win`](#stdwin) |
+| Games, pictures and sound | [`std.win`](#stdwin) [`std.snd`](#stdsnd) |
 | Tasks | [`std.tsk`](#stdtsk) |
 | Network | [`std.net`](#stdnet) [`std.web`](#stdweb) [`std.url`](#stdurl) |
 | Data formats | [`std.jsn`](#stdjsn) [`std.tom`](#stdtom) [`std.xml`](#stdxml) [`std.csv`](#stdcsv) [`std.ini`](#stdini) [`std.enc`](#stdenc) [`std.bin`](#stdbin) [`std.zip`](#stdzip) |
@@ -592,6 +592,70 @@ both, and there keys work as in a window. Letters go by what is on the keyboard.
 
 ```text
 let win = Win.try_open(80, 48, "Snake", 8) ?? Win.term(80, 48, "Snake");
+```
+
+## std.snd
+
+Tones, tunes and sounds of your own, for games and small programs.
+
+```o5s
+con Snd = @("std.snd");
+Snd.tone(660, 220, 0.2);
+let music = Snd.play("c4 e g - c5:2", tempo: 240, wave: "square", loop: tru);
+Snd.wait(0.5);
+Io.out(Snd.playing(music)); // => tru
+Snd.stop(music);
+```
+
+| | |
+| :--- | :--- |
+| `tone(from, to, seconds, volume = 0.3, wave = "sine")` | Slides from one pitch to the other, in Hz, and fades until it ends |
+| `play(tune, tempo = 120, volume = 0.3, wave = "sine", loop = fls)` | Plays notes, `tempo` beats per minute |
+| `samples(list, volume = 0.3, speed = 1, loop = fls)` | Plays a `[]num` from -1 to 1, `Snd.rate` (44100) of them per second. With a `speed` of 2 it takes half as long and is an octave higher |
+| `stop(sound = 0)` `playing(sound = 0)` | Ends one sound, or all; whether one is going on, or any |
+| `volume(x)` | How loud everything is, from 0 to 1, also what plays already |
+| `update()` | Keeps the sound going |
+| `wait(seconds = nul)` | Does that for so long, or until everything has been heard |
+| `mix(n)` | The next `n` samples as a `[]f32` instead of as sound, for a file or a test |
+
+The first three give a number for the sound, which `stop` and `playing` take. Up to 32
+sounds go at once; while there are so many, a new one is left out and its number is 0.
+
+- **Waves:** `"sine"`, `"square"`, `"triangle"`, `"saw"` and `"noise"`. Noise has a pitch
+  too: 200 Hz rumble, 8000 hiss. Any other name is a sine.
+- **Notes** have spaces between them. `c4` is the letter and the octave, and `a4` has 440 Hz.
+  Without an octave a note stays in that of the one before; the first is 4. `#` behind
+  the letter is a half step up, `b` one down: `f#4`, `bb3`. `:2` or `:0.5` at the end is
+  how many beats it lasts, or else one. `-` is a rest, and so is anything that is no
+  note. New lines and `|` only help to read it.
+- Tunes that start together stay together: one for the melody, one for the bass, and one
+  with `wave: "noise"` for the drums.
+- A tone with `Mat.inf` seconds does not fade or slide, and lasts until `stop`.
+
+`win.frame()` of a window calls `update` by itself. Other programs call it in their loop, at
+least four times a second, or use `Snd.wait(0.1)` where they would `Tim.sleep(0.1)`. The
+more often it is called, the sooner a new sound is heard: after about 50 ms with 40
+times a second or more. At the end of a program everything is silent, so one that only plays
+something ends with `Snd.wait()`.
+
+Sound never makes a program fail or wait. It goes to PulseAudio or PipeWire on Linux and to
+`waveOut` on Windows, without a library. Where there is neither, there is silence, and
+tunes still take their time.
+
+```o5s
+con Snd = @("std.snd");
+con Mat = @("std.mat");
+// A bell: three sines, each of which fades in its own time.
+let bell: []num;
+lop |i| Snd.rate {
+    let t = i / Snd.rate;
+    let x = 0.0;
+    lop |hz| [440, 1108, 2217] { x += Mat.sin(t * hz * Mat.tau) * Mat.exp(-t * hz / 100) / 3; }
+    bell.push(x);
+}
+Snd.samples(bell);
+let next = Snd.mix(441);
+Io.out("{next.len} {next[200] != 0}"); // => 441 tru
 ```
 
 ## std.log

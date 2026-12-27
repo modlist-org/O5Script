@@ -360,6 +360,14 @@ COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran
     X(con_answer, con_answer(c, x, y, N(z), v)) \
     X(con_cert, con_cert(c, P(x), P(y))) \
     X(con_close, (con_close(c, x), 0)) \
+    X(snd_tone, snd_tone(c, N(x), N(y), N(z), N(v), P(w))) \
+    X(snd_play, snd_play(c, P(x), N(y), N(z), P(v), w)) \
+    X(snd_samples, snd_samples(c, P(x), N(y), N(z), v)) \
+    X(snd_stop, (snd_stop(c, x), 0)) \
+    X(snd_playing, snd_playing(c, x)) \
+    X(snd_volume, (snd_volume(c, N(x)), 0)) \
+    X(snd_update, (snd_update(c), 0)) \
+    X(snd_take, (snd_take(c, P(x)), 0)) \
     X(tsk_go, tsk_go(c, P(x), P(y), z)) \
     X(tsk_give, (tsk_give(c, P(x)), 0)) \
     X(tsk_wait, tsk_wait(c, x, N(y))) \

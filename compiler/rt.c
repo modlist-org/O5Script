@@ -325,7 +325,8 @@ UNUSED static void *o5_zeros(up n, up size) { void *p = o5_space(0, n * size); r
 // Gives the terminal back when the program has taken it, so that the message
 // of a failure is seen. A task that fails may not be the end of the program.
 static void (*o5_put_back)(void);
-// What `std.snd` has to do once for each frame of a window, see screen.c.
+// What goes on beside the program while it shows its pictures, as the sound does. A
+// window calls it for each of them, see screen.c.
 static void (*o5_each_frame)(O5 *c);
 
 // The number of the file with a place, and the line in it.
