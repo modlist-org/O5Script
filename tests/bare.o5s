@@ -152,6 +152,11 @@ Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfun f(n
 let none = Os.sh("cd {dir} && {o5s} build none.o5s --bare -o none > /dev/null 2>&1 && ./none; {o5s} build still.o5s --bare -o still > /dev/null 2>&1; grep -l 'out of memory' none still; [ $(stat -c %s none) -lt 1500 ] && echo small");
 if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {none.out}"); }
 
+// What is too large to be a part of a program stays on the heap, also when it has rows.
+Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]\} \{far[0][k]\} \{near[29][19]\} \{near[k][3]\}\");\n")!;
+let rows = Os.sh("cd {dir} && {o5s} build rows.o5s --bare --pack -o rows > log 2>&1 && ./rows || cat log").out;
+if rows != "5 0 -7 0\n" { bad("large arrays with rows: {rows}"); }
+
 // What can stand in the middle of a function, and what the C compiler has to know then.
 let reg_names = fun(of: {int: bool}): str => of.keys().map(fun(r) => Asm.Names[r][0]).sorted().join(" ");
 let regs = fun(t: str, n: int): str => if |x| Asm.inside(t, n) { "{reg_names(x.uses)} / {reg_names(x.sets)}" } el { "no" };
