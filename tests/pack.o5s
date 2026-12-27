@@ -1,0 +1,181 @@
+// Programs that unpack themselves: `bin/o5s run tests/pack.o5s bin/o5s`. They have to do
+// the same as before. Linux x86-64 only; tests/run.o5s runs this too.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Txt = @("std.txt");
+con Rng = @("std.rng");
+con Pack = @("../compiler/pack.o5s");
+
+sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+sta dir = Fs.temp_dir("o5s-pack")!;
+fin Fs.remove_all(dir)!;
+sta failed = 0;
+fun bad(what: str) { Io.out("pack: {what}"); failed += 1; }
+
+// ---- The bytes in pack.o5s are those of unpack.s ----
+
+fun assembled() {
+    if !Os.sh("as --version 2>&1 | grep GNU && objcopy --version").ok() { ret; }
+    let names = {
+        "BASE": 0x400000, "SPAN": 0x123000, "INPUT": 0x2345678, "FIRST": 0xE8, "WEIGHTS": 0x654000, "SHIFT": 10, "TABLE": 0x543000, "ENDS": 0x405678, "BEGINS": 0x406789,
+        "END": 0x40789A, "CODE": 0x4000E9, "CODE_END": 0x405672, "PART": 0x401000, "SIZE": 0x4567, "RIGHTS": 5, "ROOM": 0x88000, "ENTRY": 0x401234,
+    };
+    let sets = "";
+    lop |n, v| names { sets += " --defsym {n}={v}"; }
+    let r = Os.sh("as{sets} -o {dir}/u.o compiler/unpack.s 2>&1 && objcopy -O binary -j .text {dir}/u.o {dir}/u.bin 2>&1");
+    if !r.ok() { bad("unpack.s cannot be assembled: {r.out}"); ret; }
+    names["WEIGHTS2"] = names["WEIGHTS"] + 0x40000;
+    let want = Io.read("{dir}/u.bin")!.bytes();
+    let have = Pack.all(names);
+    if want.same(have) { ret; }
+    let at = 0;
+    lop at < want.len.min(have.len) && want[at] == have[at] { at += 1; }
+    bad("unpack.s and pack.o5s differ from byte {at} on, in {want.len} and {have.len} bytes. The first has:\n{want.map(fun(x) => "{x:02x}").join("")}");
+}
+assembled();
+
+// ---- They do the same ----
+
+// Builds a program in both ways, and gives what each one says to the same command.
+fun both(name: str, text: str, commands: []str, flags: str = "") {
+    Io.write("{dir}/{name}.o5s", text)!;
+    let made = Os.sh("cd {dir} && mkdir -p a b && {o5s} build {name}.o5s --bare {flags} -o a/{name} 2>&1 && {o5s} build {name}.o5s --bare --pack {flags} -o b/{name} 2>&1");
+    if !made.ok() { bad("`{name}` cannot be built: {made.out.trim()}"); ret; }
+    if !made.out.has("packed, from") || Fs.size("{dir}/b/{name}")! >= Fs.size("{dir}/a/{name}")! { bad("`{name}` is not smaller: {made.out}"); }
+    lop |c| commands {
+        let run = fun(n: str) => Os.sh("cd {dir}/{n} && ({c.replace("PROGRAM", "./{name}")}) 2>&1; echo \"code $?\"").out;
+        let a = run("a");
+        let b = run("b");
+        if a != b || a.has("code 127") { bad("`{name}` {flags} differs with `{c}`\n{Txt.diff(a, b).take(20).join("\n")}"); }
+    }
+}
+
+con Many = `con Io = @("std.io");
+con Os = @("std.os");
+con Fs = @("std.fs");
+con Sys = @("std.sys");
+fun deep(n: int): int => n == 0 ? 0 : deep(n - 1) + n % 3;
+fun ever(n: int): int => ever(n + 1) + n;
+let a = Io.args();
+let m = {"one": 1, "two": 2};
+Io.out("{a} {m} {Io.env("WORD")} {Os.envs().len} {0.1 + 0.2} {deep(1000)}");
+jmp a.len == 0 ? "" : a[0] {
+    "index" => { Io.out(a[a.len + 3]); }
+    "panic" => { panic("no way"); }
+    "full" => { Io.out(ever(0)); }
+    "exit" => { Io.exit(7); }
+    "all" => { Io.put(Io.all()); }
+    "self" => {
+        Io.out(Fs.link_to("/proc/self/exe")!.split("/").last());
+        Io.out(Io.read("/proc/self/exe")![1..4]);
+        Io.out(Io.read("/proc/self/auxv")!.len);
+        Io.out(Io.read("/proc/self/cmdline")!.split("\0"));
+        // Nothing can be written and executed, and the room for unpacking is gone.
+        let room = 0;
+        lop |l| Io.read("/proc/self/maps")!.lines() {
+            let w = l.words();
+            if w[1].has("wx") { Io.out(l); }
+            let (from, to) = w[0].split_once("-")!;
+            if l[0] == '0' && w[1].has("w") { room += to.int(16)! - from.int(16)!; }
+        }
+        Io.out(room);
+    }
+    "brk" => {
+        // A heap in the old way, and one in the new.
+        let from = Sys.call(12, 0);
+        Io.out(from > 0 && Sys.call(12, from + 100000) == from + 100000);
+        let list: []str;
+        lop |i| 200000 { list.push("{i}"); }
+        Io.out(list.len);
+    }
+    _ => {}
+}
+`;
+both("many", Many, [
+    "PROGRAM", "PROGRAM '' 'a b' \"$(seq 2000)\"", "WORD='x y' PROGRAM", "env -i WORD=1 PROGRAM a", "env -i PROGRAM",
+    "PROGRAM index", "PROGRAM panic", "PROGRAM exit", "PROGRAM full", "seq 100000 | PROGRAM all", "PROGRAM self", "PROGRAM brk",
+    "PROGRAM all < /dev/null > /dev/full", "ulimit -s 256; PROGRAM full", "(exec -a other PROGRAM b)",
+]);
+
+// Tables that are hard to guess, that are easy to guess, and memory that begins as zeros.
+let r = Rng.gen(7);
+let noise = [0..20000].map(fun(_) => r.between(0, 255));
+// Among the code, bytes that look like calls and addresses, often one inside of the other.
+let looks = [0x48, 0x8B, 0x05, 0xE8, 0x0F, 0x4D, 0xC5, 0xFF, 0];
+let tricky = [0..4000].map(fun(_) => looks[r.between(0, looks.len - 1)]);
+Io.write("{dir}/tables.c", "static const unsigned char noise[] = \{{noise.join(",")}\};
+static unsigned char easy[40000] = \{1, [20000] = 2, [39999] = 3\};
+static int empty[300000];
+asm(\".pushsection .text\\n.globl o5t_tricky\\no5t_tricky: .byte {tricky.join(",")}\\n.popsection\");
+extern const unsigned char o5t_tricky[];
+static i64 tables(O5 *c, i64 k) \{
+    unsigned long h = k;
+    for (int i = 0; i < 300000; i++) h += empty[i];
+    if (h != k) return -1;
+    empty[k] = easy[k] = k;
+    for (int i = 0; i < 20000; i++) h = h * 31 + noise[i];
+    for (int i = 0; i < 40000; i++) h = h * 31 + easy[i];
+    for (int i = 0; i < 4000; i++) h = h * 31 + o5t_tricky[i];
+    return h >> 1;
+\}
+")!;
+con Tables = `con Io = @("std.io");
+ext "tables.c";
+ext fun tables(k: int): int;
+Io.out("{tables(5)} {tables(-tables(5) % 1 + 77)}");
+`;
+both("tables", Tables, ["PROGRAM"]);
+// `pack` takes the smaller one of two ways. Both have to be right.
+fun ways(name: str) {
+    let plain = Io.read("{dir}/a/{name}")!;
+    let want = Os.sh("{dir}/a/{name}").out;
+    lop |filter| [tru, fls] {
+        Io.write("{dir}/way", Pack.pack(plain, [filter])!)!;
+        Fs.chmod("{dir}/way", "755")!;
+        let got = Os.sh("{dir}/way 2>&1");
+        if got.code != 0 || got.out != want { bad("`{name}` packed with {filter} gives {got.code} {got.out} instead of {want}"); }
+    }
+}
+ways("tables");
+// Its linker makes other parts of a program.
+if Os.sh("zig version 2>&1").ok() {
+    both("many", Many, ["PROGRAM a b", "PROGRAM index", "PROGRAM self", "PROGRAM full"], "--cc 'zig cc'");
+    both("tables", Tables, ["PROGRAM"], "--cc 'zig cc'");
+    ways("tables");
+}
+both("trees", Io.read("bench/trees.o5s")!, ["PROGRAM"]);
+
+// ---- What is damaged fails, and does nothing else ----
+
+let whole = Io.read("{dir}/b/trees")!;
+Io.write("{dir}/bad", whole)!;
+Fs.chmod("{dir}/bad", "755")!;
+let ends = fun(what: str, text: str) {
+    Io.write("{dir}/bad", text)!;
+    let got = Os.sh("cd {dir} && ulimit -c 0; timeout 20 ./bad 2>/dev/null");
+    if got.code == 0 || got.code == 124 || got.out != "" { bad("a program with {what} gives {got.code} {got.out[..got.out.len.min(100)]}"); }
+};
+// The input is behind the headers and all of the code, which has less than 700 bytes. The
+// last of it says where to go, and that may be right by chance.
+lop |i| 30 {
+    let at = r.between(700, whole.len - 16);
+    ends("a wrong byte at {at}", whole[..at] + str([whole[at] ^ 1 << i % 8]) + whole[at + 1..]);
+    ends("only {at} bytes", whole[..at - 1]);
+}
+ends("noise in it", whole[..700] + str([700..whole.len].map(fun(_) => r.between(0, 255))));
+lop |s| ["", "\x7FELF", whole[..200], Io.read("compiler/unpack.s")!] { if Pack.pack(s).ok() { bad("something that is no program was packed"); } }
+
+// ---- What it says ----
+
+Io.write("{dir}/small.o5s", `con Io = @("std.io"); Io.out("Hello");`)!;
+lop |(flags, want)| [
+    ("--bare --pack", "so it stays as it is"), ("--pack", "`--pack` only works with `--bare`"), ("--bare --pack --debug", "a debugger finds nothing"), ("--bare --pack --lib", "not a library"),
+    ("--bare --pack --sizes", "sizes: small, "), ("--pack --chip pico", "is for Linux"), ("--bare --pack --emit c", "something to pack"), ("--bare --pack --cc 'zig cc -target x86_64-windows-gnu'", "makes a Linux x86-64 program"),
+] {
+    let got = Os.sh("cd {dir} && {o5s} build small.o5s {flags} -o small 2>&1 && ./small").out;
+    if !got.has(want) { bad("`{flags}` gives {got}"); }
+}
+
+if failed > 0 { Fs.remove_all(dir) ?? {}; Io.exit(1); }
+Io.out("packed programs are fine");

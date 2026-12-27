@@ -86,6 +86,7 @@ belongs to the program is refused.
 | `--emit c` | Stops at the C code |
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
 | `--bare` | Linux x86-64 only: a static program with no C library, system calls only |
+| `--pack` | With `--bare`: a smaller file that unpacks itself when it starts, see [below](#programs-that-unpack-themselves) |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
 | `--sizes` | Shows what the program is made of, and why, see [below](#what-a-program-is-made-of) |
@@ -108,6 +109,33 @@ if @bare { Io.out("small"); } el { Io.out("with everything"); } // => with every
 [`std.sys`](standard-library.md#stdsys) has the system calls themselves. A C file of the
 program, as in `ext "file.c";`, can make them with `o5_call(n, a, b, c, d)` or
 `o5_call6(n, a, b, c, d, e, f)`, which give what comes back.
+
+#### Programs that unpack themselves
+
+`o5s build --bare --pack` makes the file smaller, to about half of it with 50 KB and to
+two thirds or three quarters with 3 to 5 KB. If it would get larger, as with a "Hello,
+world!", the plain program stays there, and the command says so. The packed program does
+the same as the plain one and is as fast once it runs. Nothing has to be installed for it,
+and it writes no file. No memory is ever open for writing and execution at once. What it
+costs:
+
+- The start takes longer, by about 0.4 ms for each KB of the plain program: 1.5 ms with
+  4 KB, some 20 ms with 50 KB. A program that starts a thousand times in a loop is better
+  off without this.
+- While it unpacks it needs 1.5 to 9 MB more memory, which it gives back.
+- Copies that run at the same time do not share the memory of their code, and that memory
+  cannot be dropped and read again from the file.
+- `perf`, `gdb`, `objdump` and similar tools see only the part that unpacks. `--debug` is
+  refused for that reason.
+- The code is written first and may be executed afterwards. Where the system forbids that
+  too, as `MemoryDenyWriteExecute` of systemd does, the program crashes at its start.
+- Virus scanners distrust packed programs, whatever is in them.
+- `--sizes` shows the parts of the plain program. `--max-size` is about the packed one.
+- `/proc/self/exe` is the packed file.
+
+A packed file is trusted like any other program: there is no checksum in it. If it is
+damaged or cut off it crashes in nearly every case, before or right after the jump into the
+program, but that is no protection against somebody who changes it on purpose.
 
 `zig cc` can build for other systems:
 

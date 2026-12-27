@@ -17,6 +17,7 @@ con Diag = @("diag.o5s");
 con Fmt = @("fmt.o5s");
 con Exec = @("exec.o5s");
 con Bare = @("bare.o5s");
+con Pack = @("pack.o5s");
 con Lib = @("lib.o5s");
 con Repl = @("repl.o5s");
 con Doc = @("doc.o5s");
@@ -85,6 +86,7 @@ con Commands = [
         Flag { "    --emit c", "stop at the C code" },
         Flag { "    --lib", "a shared library; with `--chip` C code for a firmware that is there already" },
         Flag { "    --bare", "Linux x86-64 only: no C library, system calls only" },
+        Flag { "    --pack", "with `--bare`: a smaller file that unpacks itself, and starts later" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
         Flag { "    --sizes", "show what the program is made of, and why" },
@@ -180,7 +182,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
     sizes: bool, most: str,
@@ -241,6 +243,7 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--debug" => { o.debug = tru; }
             "--lib" => { o.lib = tru; }
             "--bare" => { o.bare = tru; }
+            "--pack" => { o.pack = tru; }
             "--chip" => { o.chip = val; }
             "--check" => { o.check = tru; }
             "--md" => { o.md = tru; }
@@ -358,14 +361,17 @@ fun compile(o: Opts, to: str, cmd: str): int {
     if code == 0 && (o.sizes || large) && Sizes.can(to) { o.named = Sizes.again(cmd, to, temp()); }
     ret code;
 }
+// What a program is made of, when somebody wants to know. `flash`: what it takes of a
+// chip, or 0.
+fun look(p: Hir.Program, c: str, path: str, flash: int, o: Opts): ?Sizes.Report {
+    if o.named == "" { ret nul; }
+    let cs = p.cs.map(fun(text) => Lex.files.first_by(fun(f) => Io.read(f).opt() == text) ?? "a C file");
+    ret Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash);
+}
 // Shows what `--sizes` asks for. It is a failure when the program is larger than it may be.
-// `flash`: what it takes of a chip, or 0.
-fun weigh(p: Hir.Program, c: str, path: str, flash: int, o: Opts) {
+fun weigh(r: ?Sizes.Report, path: str, flash: int, o: Opts) {
     let size = flash > 0 ? flash : Fs.size(path) ?? 0;
     let most = o.most == "" ? size : Chip.size(o.most)!;
-    if !o.sizes && size <= most { ret; }
-    let cs = p.cs.map(fun(text) => Lex.files.first_by(fun(f) => Io.read(f).opt() == text) ?? "a C file");
-    let r = o.named == "" ? nul : Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash);
     if o.sizes {
         if r == nul { die("`--sizes` cannot look into `{path}`", "it knows programs for Linux and for chips"); }
         Ui.to(1);
@@ -373,7 +379,7 @@ fun weigh(p: Hir.Program, c: str, path: str, flash: int, o: Opts) {
         Ui.to(2);
     }
     if size <= most { ret; }
-    tell("`{path}` takes {Txt.commas(size)} bytes, and its `max-size` is {Txt.commas(most)}", r == nul || o.sizes ? "" : "these are its largest parts, and `--sizes` shows all of them");
+    tell("`{path}` takes {Txt.commas(size)} bytes, and its `max-size` is {Txt.commas(most)}", r == nul || o.sizes ? "" : "these are its largest parts{o.pack ? " before it was packed" : ""}, and `--sizes` shows all of them");
     if |x| r { if !o.sizes { lop |l| x.most(8) { Io.err("  {l}"); } } }
     Io.exit(1);
 }
@@ -411,7 +417,7 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     let used = fun(n: int, of: int): str => "{size(n)} of {size(of)} ({n * 100 / of:.1}%)";
     if c.flash_size > 0 { Ui.note("flash {used(im.flash, c.flash_size)}"); }
     Ui.note("RAM   {used(im.ram, c.ram_size)}, with a stack of {size(c.stack)}; the rest is for objects");
-    weigh(p, code, elf, im.flash, o);
+    weigh(look(p, code, elf, im.flash, o), elf, im.flash, o);
 }
 // A program as a part of a firmware that is there already: a C file for whatever builds
 // that, and its header.
@@ -580,8 +586,27 @@ fun for_bare() {
     if Os.name() != "linux" || Os.cpu() != "x86-64" { die("`--bare` makes a Linux x86-64 program", "leave `--bare` out here"); }
     Check.target = Check.Target { "linux", "x86-64", "", tru };
 }
+// What cannot be packed.
+fun for_pack(o: Opts) {
+    let cc = o.cc != "" ? o.cc : c_compiler();
+    if o.lib { die("`--pack` makes a program, not a library", ""); }
+    if o.chip != "" && o.chip != "none" { die("`--pack` is for Linux, and a chip runs its program where it lies", "leave `--pack` out here"); }
+    if !o.bare { die("`--pack` only works with `--bare`", "other programs need the system to load them"); }
+    if o.debug { die("a debugger finds nothing in what `--pack` makes", "leave `--debug` or `--pack` out"); }
+    if o.emit != "" { die("`--emit c` stops before there is something to pack", "leave `--pack` out here"); }
+    if Os.name() != "linux" || Os.cpu() != "x86-64" || ["windows", "mingw", "wasm", "macos", "aarch64"].any(fun(s) => cc.has(s)) { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
+}
+// Puts a program that unpacks itself in the place of `path`, if that is smaller.
+fun packed(path: str): str {
+    let old = Io.read(path) ?? |why| die("cannot read {why}", "");
+    let new = Pack.pack(old) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
+    if new.len >= old.len { ret "packed it would take {new.len} bytes instead of {old.len}, so it stays as it is"; }
+    save(path, new);
+    ret "packed, from {Ui.size(old.len)}";
+}
 fun build(o: Opts) {
     if o.files.len > 1 { die("`o5s build` takes one file", "as in `o5s build game.o5s`"); }
+    if o.pack { for_pack(o); }
     let whole = o.files.len == 0;
     let dir = whole ? root() : "";
     let file = whole ? "{dir}main.o5s" : o.files[0];
@@ -634,8 +659,12 @@ fun build(o: Opts) {
     if |x| chip { link_chip(p, x, c, base, o); ret; }
     let to = target(o.output != "" ? o.output : "{base}{o.lib ? (windows() ? ".dll" : ".so") : windows() ? ".exe" : ""}");
     link(p, c, to, o);
+    // Nobody can look into it once it is packed.
+    let r = look(p, c, to, 0, o);
+    let how = o.pack ? packed(to) : "";
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
-    weigh(p, c, to, 0, o);
+    if how != "" { Ui.note(how); }
+    weigh(r, to, 0, o);
 }
 
 // All `.o5s` files below the given places; whatever is hidden or made by
