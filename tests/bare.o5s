@@ -167,11 +167,15 @@ lop |(t, n, want)| [
     ("1: dec edi\njnz 1b\nmov eax, edi\nret", 1, "rax rdi / rax rdi"),
     ("mov eax, edi\nimul rsi\nret", 2, "rax rdi rdx rsi / rax rdx"),
     ("xchg [rdi], rsi; mov rax, rsi; ret", 2, "rax rdi rsi / rax rsi"),
-    ("mov r10, 36\nmov eax, ecx\nsyscall\nret", 4, "r10 r11 rax rcx rdi rdx rsi / r10 r11 rax rcx"),
+    ("mov r10, 36\nmov eax, 44\nsyscall\nret", 4, "r10 r11 rax rcx rdi rdx rsi / r10 r11 rax rcx"),
+    ("xor eax, eax\nsyscall\ntest rax, rax\nmov [rdi], rax\n1: mov eax, 0x3\nsyscall\nret", 2, "r11 rax rcx rdi rsi / r11 rax rcx"),
 ] { if regs(t, n) != want { bad("`{t}` has the registers {regs(t, n)}"); } }
 // The stack, registers that have to stay, what is not known, names, a second end.
 lop |t| ["mov rax, [rsp]\nret", "xor ebx, ebx\nret", "cpuid\nret", "lea rax, [rip+x]\nret", "test edi, edi\njz 1f\nret\n1: mov eax, 1\nret", "ret 8",
-    "mov eax, 1", "push rdi\npop rax\nret", "pop rax\nret", "x: ret", "mov eax, 1 # one\nret", "jmp x\nret", "1: ret", "mov rax, fs:0\nret", "mov rax, 'a'\nret", ".byte 144\nret"] {
+    "mov eax, 1", "push rdi\npop rax\nret", "pop rax\nret", "x: ret", "mov eax, 1 # one\nret", "jmp x\nret", "1: ret", "mov rax, fs:0\nret", "mov rax, 'a'\nret", ".byte 144\nret",
+    // A system call that may come back on another stack: 56 is `clone`.
+    "mov eax, 56\nsyscall\nret", "mov eax, 0x38\nsyscall\nret", "mov eax, 070\nsyscall\nret", "mov eax, edi\nsyscall\nret", "mov eax, 55\ninc eax\nsyscall\nret", "mov al, 56\nsyscall\nret",
+    "mov eax, 1\nsyscall\nsyscall\nret", "test edi, edi\njz 1f\nmov eax, 1\n1: syscall\nret", "syscall\nret"] {
         if regs(t, 1) != "no" { bad("`{t}` has the registers {regs(t, 1)}"); }
     }
 both("asm", `con Io = @("std.io");
@@ -203,6 +207,21 @@ let s = "text {Io.args().len}"; let sum = 0;
 lop |i| 0..300 { sum = sum * 3 +% mix(u8.wrap(i), i16.wrap(i * -7), u32.wrap(i * i), i32.wrap(-i), i << 33, u64.wrap(i)) +% f(i) +% swap(i, sum) +% bits(sum); }
 Io.out("{sum} {peek(at(s), 0)} {peek(at("abc"), 2)} {m} {bits(1000)} {yes(sum)} {yes(sum - sum)} {half(-2)} {half(300)} {pid() == pid()} {top() & 7} {twice(1.5)}");
 `, ["PROGRAM", "PROGRAM x"]);
+
+// A thread as one writes it by hand: `ret` of the new one takes what lies on its own stack.
+Io.write("{dir}/thread.o5s", `con Io = @("std.io");
+sta stack: [4096]int;
+asm fun clone(flags: int, top: int): int => "mov eax, 56\nsyscall\nret";
+asm fun where(m: [4096]int): int => "mov rax, rdi\nret";
+asm fun begin(): int => "lea rax, [rip+1f]\nret\n1: lock add qword ptr [rsp], 5\nmov eax, 60\nxor edi, edi\nsyscall";
+asm fun rest() => "mov eax, 24\nsyscall\nret";
+stack[4000] = begin();
+let id = clone(0x10F00, where(stack) + 4000 * 8);
+lop stack[4001] != 5 { rest(); }
+Io.out("{id > 0} {stack[4001]}");
+`)!;
+let thread = Os.sh("cd {dir} && {o5s} build thread.o5s --bare --small -o thread > log 2>&1 && timeout 10 ./thread || cat log").out;
+if thread != "tru 5\n" { bad("a thread made by hand: {thread}"); }
 
 // What there is not is refused by the names that the program has for it.
 stu Refused { text: str, want: []str }

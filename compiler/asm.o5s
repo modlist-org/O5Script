@@ -21,18 +21,25 @@ con Alone = {"nop": [Ax][..0], "pause": [], "lfence": [], "mfence": [], "sfence"
 con Wide = "mul div idiv imul".words();
 con Ends = "o no b nae c nb ae nc z e nz ne be na nbe a s ns p pe np po l nge nl ge le ng nle g".words();
 con Sizes = "byte word dword qword ptr".words();
+// System calls that come back on another stack, or on one that somebody else has used: after
+// `clone` the `ret` goes to where the new stack says.
+con Leaves = [15, 56, 58, 435];
 
 // `body`: the text without its `ret`. `steps`: how many instructions that are. `uses` and
 // `sets`: which registers it looks at or changes, by their places in `Names`.
 pub stu Inside { body: str, steps: int, uses: {int: bool}, sets: {int: bool} }
 
 fun reg(w: str): int => Names.find_by(fun(l) => l.has(w)) ?? -1;
+// The value of such a text for certain: to an assembler a 0 in front means another one.
+fun number(w: str): ?int => w.starts("0x") ? w[2..].int(16) : w.starts("0") && w != "0" ? nul : w.int();
 
 // `params`: how many registers have an argument in them. nul: it has to stay a function.
 pub fun inside(text: str, params: int): ?Inside {
     let to = Inside { "", 0, {}, {} };
     let out_: []str;
     let done = fls;
+    // What is in rax, if that is certain: the number of the next system call.
+    let call: ?int;
     lop |line| text.replace(";", "\n").lines() {
         let l = line.trim();
         if l == "" { skp; }
@@ -45,6 +52,7 @@ pub fun inside(text: str, params: int): ?Inside {
             let (n, rest) = l.split_once(":")!;
             if !n.bytes().all(Chr.is_digit) || rest.has(":") { ret nul; }
             l = rest.trim();
+            call = nul;
             if l == "" { skp; }
         }
         let w = l.words()[0].lower();
@@ -72,9 +80,17 @@ pub fun inside(text: str, params: int): ?Inside {
         lf Wide.has(w) && ops.len == 1 { to.sets[Ax] = tru; to.sets[Dx] = tru; }
         lf Alone.has(w) && ops.len == 0 {
             lop |r| Alone[w] { to.sets[r] = tru; }
-            // The system gets all of them.
-            if w == "syscall" { lop |r| params { to.uses[r] = tru; } }
+            if w == "syscall" {
+                if call == nul || Leaves.has(call!) { ret nul; }
+                // The system gets all of them.
+                lop |r| params { to.uses[r] = tru; }
+            }
         } el { ret nul; }
+        // What is in rax now, if that is certain.
+        let at = ops.len == 2 && ["rax", "eax"].has(ops[0].lower()) ? ops[1].lower() : "";
+        if at != "" && w == "mov" { call = number(at); }
+        lf at != "" && w == "xor" && at == ops[0].lower() { call = 0; }
+        lf !Looks.has(w) && (ops.len == 0 || Wide.has(w) || ops.any(fun(o) => reg(o.lower()) == Ax)) { call = nul; }
     }
     if !done { ret nul; }
     lop |r| to.sets.keys() { to.uses[r] = tru; }
