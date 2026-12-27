@@ -196,7 +196,7 @@ if has("Xvfb") {
 
 let term = `con Win = @("std.win");
 con Io = @("std.io");
-let win = Win.term(50, 31, "A\\x1b title");
+let win = Win.term(50, 31, "A\x1b title");
 let seen: []str;
 lop |i| win.pixels.len { win.pixels[i] = i % 3 == 0 ? 0x102030 : i * 7919 & 0xFFFFFF; }
 lop win.frame() {
@@ -210,9 +210,9 @@ con Ends = "\x1b[?25h\x1b[?1049l";
 // What comes out when `keys` are pressed one after the other.
 fun typed(run: str, keys: []str): str {
     let press = keys.map(fun(k) => "printf '{k}'; sleep 0.1; ").join("");
-    // Not before the program has begun.
-    let begin = "n=0; until grep -q 1049h seen 2> /dev/null || [ $n = 200 ]; do sleep 0.05; n=$((n + 1)); done; sleep 0.1";
-    ret Os.sh("cd {dir} && rm -f seen && ({begin}; {press} sleep 0.1) | TERM=xterm script -qefc 'stty cols 40 rows 12; exec {run}' seen").out;
+    // Not before the program has begun, and no end before it has ended.
+    let until = fun(what: str): str => "n=0; until grep -q {what} seen 2> /dev/null || [ $n = 200 ]; do sleep 0.05; n=$((n + 1)); done";
+    ret Os.sh("cd {dir} && rm -f seen && ({until("1049h")}; sleep 0.1; {press} {until("1049l")}; sleep 0.3) | TERM=xterm script -qefc 'stty cols 40 rows 12; exec {run}' seen").out;
 }
 // The dots of a terminal with 40 columns and 12 rows after all of this.
 fun screen(s: str): []int {
@@ -256,7 +256,9 @@ if has("script") && Os.name() == "linux" {
         s = typed(run, [`\033[?11u`, `\033[97u`, `\033[97;1:2u`, `\033[97;1:3u`, `\033[97;1:1u`, `\033[1;1:1A`, `\033[1;1:3A`, `\033[57441;2u`, `\033[27u`, `\033[P`, `\033[99;5u`]);
         same("{how}, in another terminal", s[(s.find(Ends) ?? 0) + Ends.len..].trim(), "fls a 0 0, a 0 0, up 0 0, lshift 0 0, escape 0 0, f1 0 0");
         s = typed(run, ["p"]);
-        same("{how}, after a failure", s[(s.find(Ends) ?? 0) + Ends.len..].trim(), "term.o5s:9:23: runtime error: the end");
+        // `o5s run` shows more of it in a terminal.
+        let end = s[(s.find(Ends) ?? 0) + Ends.len..];
+        if !end.has("term.o5s:9:23") || !end.has("the end") { bad("{how}, after a failure: {end}"); }
     }
     same("no terminal", Os.sh("cd {dir} && ./term < /dev/null 2>&1; echo $?").out, "there is no window: this is not a terminal\n1\n");
 }
