@@ -113,7 +113,7 @@ Io.out("done"); // => 0 1 2 done
 | `index 5 is out of range for length 3` | Also for slices and texts |
 | `integer overflow` | `+% -% *%` wrap around instead |
 | `integer division by zero` | `num`s give `Infinity` or `NaN` |
-| `1e+300 does not fit in an int` | From `int(x)`, also for NaN |
+| `a number this large does not fit in an int` | From `int(x)`; `infinity` and `nan` are named |
 | `no key "a" in the map` | `m.get(k)` gives `nul` instead |
 | `unwrapped a nul value` | From `x!` |
 | `assertion failed: x == 3 (2 == 3 is false)` | From `asr` |

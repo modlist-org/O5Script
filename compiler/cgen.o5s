@@ -1,6 +1,7 @@
 // Typed tree to C. `ex` returns a C expression and first writes whatever
 // statements that needs to `o`, so no operand ever runs out of order.
 con Hir = @("hir.o5s");
+con Hot = @("hot.o5s");
 con Lib = @("lib.o5s");
 con Flat = @("flat.o5s");
 con Lex = @("lex.o5s");
@@ -150,7 +151,8 @@ stu Gen {
     room: int,
     taken: int,
     // See there.
-    rare: {int: bool},
+    // What `--hot` says about functions, by their ids.
+    marks: {int: str},
     // The function calls itself.
     again: bool,
     // Which kinds of parts its texts have, a bit for each `Part`.
@@ -1346,8 +1348,8 @@ stu Gen {
         let never = f.ret_ == Hir.Never ? "__attribute__((noreturn)) " : "";
         // C compilers take one of those into itself when it is small, which saves many
         // calls. By themselves they would not, unless told to be generous everywhere.
-        let how = Hir.facts(f).again ? "inline " : slf.rare.has(f.id) ? "O5_RARE " : "";
-        ret "UNUSED {never}static {how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
+        let how = Hir.facts(f).again ? "inline " : "";
+        ret "UNUSED {never}static {slf.marks.get(f.id) ?? ""}{how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
     }
     fun_(f: Fn) {
         let body = f.body ?? ret;
@@ -1369,13 +1371,12 @@ stu Gen {
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
-// `firm`: what the functions for a firmware begin with, or nothing.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = ""): str {
+// `firm`: what the functions for a firmware begin with, or nothing. `hot`: see hot.o5s.
+pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", hot: []str = []): str {
     if firm != "" { p.uses_mem = tru; }
     Flat.run(p);
-    let rare = Hir.rare(p);
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", rare: rare, rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib) };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib) };
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;

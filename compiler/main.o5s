@@ -22,6 +22,7 @@ con Lib = @("lib.o5s");
 con Repl = @("repl.o5s");
 con Doc = @("doc.o5s");
 con Pkg = @("pkg.o5s");
+con Hot = @("hot.o5s");
 con Prof = @("prof.o5s");
 con Cover = @("cover.o5s");
 con Sizes = @("sizes.o5s");
@@ -29,10 +30,14 @@ con Lsp = @("lsp.o5s");
 
 con Version = "0.6.0";
 con Flags = "-std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off";
-// `-O3` makes programs a third larger and none of those in bench/ faster. The same goes
-// for the gaps that put functions and jumps at round addresses. What does help is to
-// take a function that calls itself into itself, three times.
-con Small = "-O2 -s -falign-functions=1 -falign-jumps=1 -falign-labels=1 -falign-loops=1 --param max-inline-recursive-depth=3";
+// The gaps that put functions and jumps at round addresses make none of the programs in
+// bench/ faster.
+con Close = "-falign-functions=1 -falign-jumps=1 -falign-labels=1 -falign-loops=1";
+// What does help is to take a function that calls itself into itself, three times.
+con Deep = "--param max-inline-recursive-depth=3";
+// For `--bare`: what `-O2` does for speed costs a fifth more space than it has to. These
+// leave out what gains next to nothing in bench/.
+con Tuned = "--param max-inline-recursive-depth=2 --param=max-inline-insns-recursive=100 --param=max-inline-insns-single=30 --param=max-inline-insns-auto=8 -freorder-blocks-algorithm=simple -fno-shrink-wrap-separate -fno-partial-inlining";
 
 // What `watch` runs: one shell command at a time, with all that it starts.
 ext fun cli_start(cmd: str): bool;
@@ -54,6 +59,7 @@ con Commands = [
         Flag { "-w, --watch", "run it again whenever a source file changes" },
         Flag { "-t, --time", "show what checking, compiling and running took" },
         Flag { "-p, --profile", "show which functions and lines take the time" },
+        Flag { "    --save <file>", "with `--profile`: the functions that take the time, for `o5s build --hot`" },
         Flag { "    --stacks <file>", "the same as a file for flame graphs" },
         Flag { "    --native", "go through the C compiler, for the last bit of speed" },
     ], ["o5s run", "o5s run -- --level 3", "o5s run -w", "o5s game.o5s --level 3", "o5s - < game.o5s"], "Run", "r" },
@@ -89,6 +95,8 @@ con Commands = [
         Flag { "    --pack", "with `--bare`: a smaller file that unpacks itself, and starts later" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
+        Flag { "    --hot <file>", "fast where that file says, small elsewhere; `o5s run --profile --save` writes it" },
+        Flag { "    --small", "as small as possible, even if it is slower" },
         Flag { "    --sizes", "show what the program is made of, and why" },
         Flag { "    --max-size <size>", "fail when it is larger, as in `16K`" },
         Flag { "    --debug", "no optimization, with symbols for a debugger" },
@@ -182,7 +190,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
     sizes: bool, most: str,
@@ -238,6 +246,9 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--profile" => { o.profile = tru; }
             "--cover" => { o.cover = tru; }
             "--stacks" => { o.profile = tru; o.stacks = val; }
+            "--save" => { o.profile = tru; o.save = val; }
+            "--hot" => { o.hot = val; }
+            "--small" => { o.small = tru; }
             "--native" => { o.native = tru; }
             "--json" => { o.json = tru; }
             "--debug" => { o.debug = tru; }
@@ -320,14 +331,14 @@ fun save(path: str, text: str) {
 // A command that takes the place of the shell which reads it.
 fun direct(cmd: str): str => windows() ? cmd : "exec {cmd}";
 // Runs a command whose errors only matter when it fails.
-fun quiet(cmd: str): int {
+fun quiet(cmd: str, say: bool = tru): int {
     let log = temp(".log");
     let code = cli_run("{cmd} 2> {Os.quote(log)}");
-    if code != 0 { Ui.rest(); }
+    if code != 0 && say { Ui.rest(); }
     // After ctrl-c nobody wants to know more.
     if code == 130 { Io.exit(code); }
     // That there is no such command says the caller.
-    if code != 0 && code != 127 { Io.err_put(Io.read(log) ?? ""); }
+    if say && code != 0 && code != 127 { Io.err_put(Io.read(log) ?? ""); }
     Io.remove(log) ?? {};
     ret code;
 }
@@ -355,8 +366,8 @@ fun chips() {
 }
 // Runs the C compiler, which makes `to`, and once more when somebody wants to know what
 // that is made of.
-fun compile(o: Opts, to: str, cmd: str): int {
-    let code = quiet(cmd);
+fun compile(o: Opts, to: str, cmd: str, say: bool = tru): int {
+    let code = quiet(cmd, say);
     let large = o.most != "" && (Fs.size(to) ?? 0) > (Chip.size(o.most) ?? 0);
     if code == 0 && (o.sizes || large) && Sizes.can(to) { o.named = Sizes.again(cmd, to, temp()); }
     ret code;
@@ -445,27 +456,41 @@ fun c_libs(p: Hir.Program): str {
 // about which the linker of zig cannot be told anything; and the 128 bytes below the
 // stack that functions may use without saying so.
 fun spare(cc: str, win: bool, elf: bool): str {
-    let zig = cc.has("zig");
     let s = win ? "" : " -fno-asynchronous-unwind-tables -fno-unwind-tables";
     if elf { s += " -Wl,--build-id=none"; }
-    if elf && !zig { s += " -Wl,-z,noseparate-code"; }
     // Then rare calls of the runtime need not step over it, see `O5_CALM` in rt.c.
     let own = Os.cpu() == "x86-64" && ["cc", "gcc", "clang", "zig"].has(Pth.name(cc.split(" ")[0])) && !cc.has("target") && !cc.has("-m32");
     if elf && (own || cc.has("x86_64")) { s += " -mno-red-zone -DO5_NO_RED_ZONE"; }
     ret s;
 }
-// The same for `--bare`, where little things count: also the table of sections, which
-// only tools read, and a note about the processor. zig knows none of these flags, and
-// at `-O0` it wants to look for undefined behavior with a library that is not there.
-fun spare_bare(cc: str, debug: bool): str {
-    if cc.has("zig") { ret debug ? " -fno-sanitize=undefined" : ""; }
-    if debug { ret " -Wl,-z,noseparate-code"; }
-    // Linkers go on without what they do not know behind `-z`, but not all assemblers
-    // take the other one, and `cc` can be anything.
-    let none = temp(".o");
-    let no_note = Io.run("{cc} -Wa,-mx86-used-note=no -c -x c /dev/null -o {Os.quote(none)} > /dev/null 2>&1") == 0;
-    Io.remove(none) ?? {};
-    ret " -Wl,-z,noseparate-code -Wl,-z,nosectionheader{no_note ? " -Wa,-mx86-used-note=no" : ""}";
+// How the C compiler shall optimize. What the command for it says goes first. For Clang
+// `-Os` leaves out so little that a `--bare` program is just as fast with it.
+fun level(cc: str, o: Opts): str => o.debug ? "-O0 -g" : cc.split(" ").any(fun(w) => w.starts("-O")) ? "" : o.small || o.bare && cc.has("zig") ? "-Os" : "-O2";
+// What not every C compiler, assembler and linker takes, in parts that can go one by one.
+fun extras(cc: str, elf: bool, o: Opts): []str {
+    if !elf || cc.has("zig") || o.debug && !o.bare { ret []; }
+    let close = "-Wl,-z,noseparate-code";
+    if o.debug || o.lib { ret [close]; }
+    // Only tools read the table of the sections. `relro` leaves a gap in the file, so that
+    // the addresses of the C library can be locked once they are known. And where that saves
+    // a page of memory the linker would fill up the file to the next one.
+    let gap = "-Wl,-z,common-page-size=16";
+    if !o.bare { ret [close, "-Wl,-z,norelro {gap}", "-Wl,-z,nosectionheader"]; }
+    // Nothing else is in such a program, and its place is known.
+    let list = level(cc, o) == "-O2" || o.hot != "" ? [Tuned] : [];
+    list.append([Whole, close, gap, "-malign-data=abi", "-fno-pie -no-pie", "-Wl,-z,nosectionheader", "-Wa,-mx86-used-note=no"]);
+    ret list;
+}
+con Whole = "-fwhole-program";
+// Those of `more` with which `cc` makes an empty program.
+fun taken(cc: str, bare: bool, more: []str): []str {
+    let src = temp(".c");
+    let to = temp();
+    save(src, "int main(void) \{ return 0; }\n");
+    let good = more.keep(fun(f) => quiet("{cc} -w {bare ? "-nostdlib -static -Wl,-e,main " : ""}{f} -o {Os.quote(to)} {Os.quote(src)}", fls) == 0);
+    Io.remove(src) ?? {};
+    Io.remove(to) ?? {};
+    ret good;
 }
 fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let cc = o.cc != "" ? o.cc : c_compiler();
@@ -484,9 +509,16 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     // C files of the program may include others that are beside them.
     let dirs = p.cs.len == 0 ? [] : p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => " -I{Os.quote(Pth.dir(s.path) == "" ? "." : Pth.dir(s.path))}").uniq();
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
-    let code = o.bare
-        ? compile(o, to, "{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{spare_bare(cc, o.debug)}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
-        : compile(o, to, "{cc} {Flags} {o.debug ? "-O0 -g" : Small}{o.debug ? "" : spare(cc, win, elf)}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
+    // At `-O0` zig looks for undefined behavior, with a library that is not there.
+    let how = o.bare
+        ? "-std=gnu11 {level(cc, o)}{o.debug ? "" : " {Close}"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{o.debug ? " -fno-sanitize=undefined" : ""}"
+        : "{Flags} {level(cc, o)}{o.debug ? "" : " -s {Close} {Deep}{spare(cc, win, elf)}"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}";
+    let run = fun(more: []str, say: bool): int => compile(o, to, "{cc} {how}{more.map(fun(f) => " " + f).join("")}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}", say);
+    let more = extras(cc, elf, o);
+    let code = run(more, more.len == 0);
+    // Mostly all of it goes. Only when it does not is it worth to find out why: a tool that
+    // is older or another one, C that something else calls, or a mistake in the C.
+    if code != 0 && code != 127 && more.len > 0 { code = run(taken(cc, o.bare, more).keep(fun(f) => f != Whole), tru); }
     Ui.rest();
     // The shell of Windows has no code of its own for this.
     if code == 127 || code < 0 || code != 0 && windows() && first_line("{cc} --version") == "" { die("there is no C compiler `{cc}`", "install gcc or clang, or name one with `--cc`; `o5s run` needs none"); }
@@ -520,7 +552,7 @@ fun run(o: Opts, args: []str) {
     let l = Exec.make(p, o.profile) ?? run_native(p, args[rest..], o, t);
     // The program sees its own name first, as usual.
     Exec.args(l, rest);
-    if o.profile { Prof.run(l, o.stacks); }
+    if o.profile { Prof.run(l, o.stacks, o.save); }
     let mid = Io.clock();
     let ok = Exec.go(l, l.im.init) && Exec.go(l, l.im.main);
     let left = Exec.finish(l, ok);
@@ -648,7 +680,8 @@ fun build(o: Opts) {
         }
     } lf o.bare { Bare.refuse(p, "linux"); }
     if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t); ret; }
-    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!)) + (chip == nul ? "" : Chip.extra(chip!));
+    let hot = o.hot == "" ? [] : Hot.read(Io.read(o.hot) ?? |why| die("cannot read {why}", "`o5s run --profile --save {o.hot}` makes it"));
+    let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!), "", hot) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
     if o.emit == "c" {
         let to = target(o.output == "" ? "{base}.c" : o.output);

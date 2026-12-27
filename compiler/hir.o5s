@@ -470,6 +470,8 @@ pub stu Facts {
     again: bool,
     frame: int,
     loops: bool,
+    // Whether it calls C.
+    leaves: bool,
     // The functions that it calls, and whether from a loop.
     to: []Fn,
     in_loop: []bool,
@@ -489,7 +491,7 @@ fun gather(h: HE, f: Fn, to: Facts, looped: bool) {
         // Code of the runtime ends up in the middle of these.
         .Fmt | .New | .NewVariant | .List | .Array | .Map | .Fill | .Slice | .Index | .SetIndex | .Op | .Mem => 32,
         .Call(g, args) => {
-            if !g.ext_ { to.calls = tru; to.to.push(g); to.in_loop.push(looped); }
+            if !g.ext_ { to.calls = tru; to.to.push(g); to.in_loop.push(looped); } lf g.cabi == "" && g.asm_ == nul { to.leaves = tru; }
             if g == f { to.again = tru; }
             g.ext_ ? 32 : 4 + args.len * 4
         }
@@ -500,33 +502,3 @@ fun gather(h: HE, f: Fn, to: Facts, looped: bool) {
     };
     lop |k| list { gather(k, f, to, looped); }
 }
-// The ids of functions that run a few times at most and have no loop: what starts a
-// program, or ends it. How fast they are makes no difference.
-pub fun rare(p: Program): {int: bool} {
-    // How many calls of each one there are to look at, and how often those run.
-    let left: {int: int};
-    let times: {int: int};
-    let all = p.fns.keep(fun(f) => f.body != nul);
-    lop |f| all { lop |g| facts(f).to { left[g.id] = (left.get(g.id) ?? 0) + 1; } }
-    lop |g| facts(p.main).to { left[g.id] = (left.get(g.id) ?? 0) + 1; }
-    lop |f| p.exports { times[f.id] = Often; }
-    lop |t| p.tests { times[t.f.id] = Often; }
-    times[p.main.id] = 1;
-    // Whoever calls itself, over others or not, never gets here, nor does what it calls.
-    let next = [p.main];
-    lop |f| all { if !left.has(f.id) { next.push(f); } }
-    let is: {int: bool};
-    lop next.len > 0 {
-        let f = next.pop();
-        let x = facts(f);
-        let n = f.ref ? Often : times.get(f.id) ?? Often;
-        if n < Often && !x.loops { is[f.id] = tru; }
-        lop |g, i| x.to {
-            times[g.id] = ((times.get(g.id) ?? 0) + (x.in_loop[i] ? Often : n)).min(Often);
-            left[g.id] -= 1;
-            if left[g.id] == 0 { next.push(g); }
-        }
-    }
-    ret is;
-}
-con Often = 10;

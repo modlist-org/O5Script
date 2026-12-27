@@ -5,6 +5,7 @@ con Txt = @("std.txt");
 con Diag = @("diag.o5s");
 con Exec = @("exec.o5s");
 con Hir = @("hir.o5s");
+con Hot = @("hot.o5s");
 con Jit = @("jit.o5s");
 con Ui = @("ui.o5s");
 
@@ -30,6 +31,8 @@ stu Report {
     lines: {int: int},
     // What `--stacks` writes.
     folded: {str: int},
+    // What `--save` writes: here a body that replaced a call counts for both.
+    took: {str: int},
     ms: int,
 
     // What the code at `pc` belongs to, from the inside out: bodies that replaced
@@ -84,6 +87,7 @@ stu Report {
             let way: []Call;
             lop |k| i + 2..i + 2 + d[i + 1] { way.append(slf.at(d[k])); }
             if way.len == 0 { way.push(Call { slf.l.p.tasks ? "between tasks" : "start and end", Outside, 1 << 62 }); }
+            if d[i + 1] > 0 { lop |c| slf.at(d[i + 2]) { slf.took.add(c.at <= 0 ? "globals" : Hot.key(slf.l.p.srcs[c.at >> 32].path, c.name), d[i]); } }
             slf.add(way, d[i]);
             slf.fold(way, d[i]);
             i += d[i + 1] + 2;
@@ -133,8 +137,8 @@ stu Report {
 
 // Goes on in a copy of this process, which runs the program. The one that was
 // called waits for its end, shows what it did and ends too. `stacks`: a file for
-// flame graphs, or "".
-pub fun run(l: Exec.Loaded, stacks: str) {
+// flame graphs, or "". `hot`: one for `o5s build --hot`, or "".
+pub fun run(l: Exec.Loaded, stacks: str, hot: str) {
     let t = Io.clock();
     let code = prof_start(l.h, l.im.starts);
     if code == -1 { ret; }
@@ -153,6 +157,10 @@ pub fun run(l: Exec.Loaded, stacks: str) {
     if r.ms > 0 && d[1] * 100 >= r.ms { notes.push("for {r.share(d[1])} of the time the calls went so deep that the total of the outer functions lacks it"); }
     if d[0] > 0 { notes.push("{Ui.time(d[0] / 1000)} more are not in here: there was no room for so many different ways"); }
     lop |s| notes { Io.err(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
+    if hot != "" {
+        Io.write(hot, Hot.text(r.took, r.ms)) ?? |why| { Io.err("o5s: cannot write {why}"); Io.exit(2) };
+        Io.err("{Ui.rich ? "  {Ui.green("✓")} " : ""}{hot} is for `o5s build --hot`");
+    }
     if stacks != "" {
         let text = r.folded.pairs().map(fun((way, ms)) => "{way} {ms}\n").join("");
         Io.write(stacks, text) ?? |why| { Io.err("o5s: cannot write {why}"); Io.exit(2) };

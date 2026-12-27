@@ -72,7 +72,9 @@ static const char *strerror(int e) {
     other[6 + n] = 0;
     return other;
 }
-// The heap: addresses for 64 GB, of which only those that are used cost memory.
+// The heap: addresses for 64 GB, of which only those that are used cost memory. All
+// of them are there from the start, so `o5_more` can only fail, see `o5_more_here`.
+#define O5_HEAP_ENDS
 static u8 *o5_ground(u64 *size) {
     for (*size = 1ull << 36; *size > 1 << 16; *size >>= 1) {
         i64 r = o5_kernel(9, 0, *size, 3, 0x4022, -1, 0);

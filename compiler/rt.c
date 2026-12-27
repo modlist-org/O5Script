@@ -436,8 +436,19 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
 #else
 #define O5_ONE(c) (__builtin_constant_p((c) == C) && (c) == C)
 #endif
-// A function that hardly ever runs: it shall be small.
+// What `--hot` says about functions, see hot.o5s. Where a cold one is called, the C compiler
+// takes all that is around the call for cold too; so what a hot one calls is only small.
 #define O5_RARE __attribute__((cold))
+#ifdef __clang__
+#define O5_LESS __attribute__((minsize))
+#else
+#define O5_LESS __attribute__((optimize("Os")))
+#endif
+#if defined __OPTIMIZE_SIZE__ && !defined __clang__
+#define O5_HOT __attribute__((hot, optimize("O2")))
+#else
+#define O5_HOT __attribute__((hot))
+#endif
 #define O5_FAILS COLD UNUSED __attribute__((noreturn)) static void
 O5_FAILS o5_oob_in(O5 *c, uint32_t pos, i64 i, i64 n) {
 #ifdef O5_BARE
@@ -492,23 +503,15 @@ enum { F_END, F_STR, F_INT, F_UINT, F_IW, F_UW, F_BOOL, F_NUM, F_FLT, F_FIX, F_H
 #ifndef O5_F
 #define O5_F (-1)
 #endif
-COLD UNUSED __attribute__((noreturn)) static void o5_badto(O5 *c, uint32_t pos, double v, const char *what) {
-#ifdef O5_BARE
-    if (v != v) o5_trapf(c, pos, "nan does not fit in %s", what);
-    // Four times as much code as all else about this, if nothing else shows such numbers.
-    if (O5_SMALL && !(O5_F >> F_NUM & 1)) o5_trapf(c, pos, "a number does not fit in %s", what);
-    char text[40];
-    text[o5_any_text(text, v, 0)] = 0;
-    o5_trapf(c, pos, "%s does not fit in %s", text, what);
-#else
-    // The sign of "not a number" is up to the processor.
-    if (v != v) o5_trapf(c, pos, "nan does not fit in %s", what);
-    char text[32];
-    o5_repoint(text, sprintf(text, "%g", v));
-    o5_trapf(c, pos, "%s does not fit in %s", text, what);
-#endif
+// `int(x)` and `u64(x)` of a `num` for which there is no such number. To show it takes four
+// times as much code as all else about this, and what is so large is hardly ever a
+// number that somebody would know again. A negative one for a `u64` may be.
+#define O5_BEYOND(v, what) ((v) != (v) ? "nan does not fit in " what : (v) - (v) != 0 ? "infinity does not fit in " what : "a number this large does not fit in " what)
+COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an int")); }
+COLD UNUSED __attribute__((noreturn)) static void o5_badu64(O5 *c, uint32_t pos, double v) {
+    if (v > -0x1p63 && v < 0) o5_trapf(c, pos, "%lld does not fit in a u64", (long long)v);
+    o5_trap(c, pos, O5_BEYOND(v, "a u64"));
 }
-COLD UNUSED __attribute__((noreturn)) static void o5_badint(O5 *c, uint32_t pos, double v) { o5_badto(c, pos, v, "an int"); }
 
 // Calls that go too deep: elsewhere the end of the stack is seen without
 // looking. Here each function that calls others says how many bytes it takes, see
@@ -688,7 +691,16 @@ O5_CALM_FN(o5_more_calm, o5_more_one, 8)
 #else
 #define O5_SPARE __attribute__((noinline))
 #endif
+#if defined O5_HEAP_ENDS && defined __x86_64__ && !defined __clang__
+// Where nothing can be added to the heap this never returns. Called like this the C compiler sees no
+// call: a function that only asks for memory need not keep its values for one.
+__attribute__((noreturn, noinline, cold, force_align_arg_pointer)) UNUSED static void o5_no_more(void) { o5_more(C, 0); }
+#endif
 INL void o5_more_here(O5 *c, up n) {
+#if defined O5_HEAP_ENDS && defined __x86_64__ && !defined __clang__
+    __asm__ volatile("call %P0" : : "i"(o5_no_more));
+    __builtin_unreachable();
+#endif
 #ifdef O5_CALM
     if (O5_CALM_MORE || O5_ONE(c)) { O5_CALM_CALL(c, o5_more_calm, "push %[n]\n", [n] "er"(n)); return; }
 #endif
@@ -1090,7 +1102,7 @@ INL i64 o5_divu(O5 *c, uint32_t pos, i64 a, i64 b) { if (UNLIKELY(!b)) o5_div0(c
 INL i64 o5_remu(O5 *c, uint32_t pos, i64 a, i64 b) { if (UNLIKELY(!b)) o5_div0(c, pos); return (i64)((u64)a % (u64)b); }
 INL i64 o5_shru(i64 a, i64 b) { return (u64)b < 64 ? (i64)((u64)a >> b) : 0; }
 INL i64 o5_n2u(O5 *c, uint32_t pos, double v) {
-    if (UNLIKELY(!(v > -1.0 && v < 18446744073709551616.0))) o5_badto(c, pos, v, "a u64");
+    if (UNLIKELY(!(v > -1.0 && v < 18446744073709551616.0))) o5_badu64(c, pos, v);
     return (i64)(u64)v;
 }
 // Whether `v` fits in a type that goes from `lo` to `hi`; `what` is its name.

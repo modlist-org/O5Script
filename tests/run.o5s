@@ -648,6 +648,95 @@ Io.out(Io.args());
     }
     ret bad.trim();
 }
+// Failures of a `--bare` program say what they say elsewhere, and a number that does not
+// fit does not bring along the code that shows numbers.
+fun bare_fails(o5s: str, dir: str): str {
+    Io.write("{dir}/fits.o5s", `con Io = @("std.io");
+let xs = [1e300, -1.0 / 0, 0.0, 1e20, -3.0];
+if xs[2] == 0 { xs[2] = xs[2] / xs[2]; }
+let n = Io.args().len;
+if n < 3 { int(xs[n]); }
+u64(xs[n]);
+`)!;
+    let made = Os.sh("cd {dir} && {o5s} build fits.o5s -o fits.a 2>&1 && {o5s} build fits.o5s --bare -o fits.b 2>&1");
+    if !made.ok() { ret "FAIL `fits.o5s` was not built: {made.out}"; }
+    let bad = "";
+    lop |args| ["", " x", " x x", " x x x", " x x x x"] {
+        let a = Os.sh("{dir}/fits.a{args} 2>&1");
+        let b = Os.sh("{dir}/fits.b{args} 2>&1");
+        if a.code != 1 || b.code != 1 || a.out != b.out || !a.out.has("does not fit in") { bad += "FAIL a bare program fails with {b.out} instead of {a.out}\n"; }
+    }
+    let size = Fs.info("{dir}/fits.b")!.size;
+    if size > 8000 { bad += "FAIL a number that does not fit takes {size} bytes\n"; }
+    ret bad.trim();
+}
+// `--save`, `--hot` and `--small` change how fast and large a program is, and nothing else. A
+// compiler that does not take some of the flags gets on without them.
+fun tuned(o5s: str, dir: str): str {
+    Fs.make_dir("{dir}/tuned")!;
+    let at = "cd {dir}/tuned && {o5s}";
+    Io.write("{dir}/tuned/half.c", "static int half(int x) \{ return x / 2; \}\nstatic i64 o5_half(O5 *c, i64 x) \{ int n = 0; while (x > 1) \{ x = half(x); n++; \} return n; \}\n")!;
+    Io.write("{dir}/tuned/busy.o5s", `con Io = @("std.io");
+fun step(x: int): int => (x * 1103515245 + 12345) % 2147483648;
+fun work(n: int): int { let x = 1; lop n { x = step(x); } ret x; }
+fun rest(n: int): str { let s = ""; lop |i| n { s += "{i * 0.5} "; } ret s; }
+let sum = 0;
+lop |i| 40 { sum += work(1000000) % 7; }
+Io.out("{sum} {rest(5)}");
+Io.out([3, 1, 2].map(fun(x) => x * 2));
+`)!;
+    Io.write("{dir}/tuned/c.o5s", `con Io = @("std.io");
+ext "half.c";
+ext fun o5_half(x: i32): i32;
+fun deep(n: i32): i32 => o5_half(n) + 1;
+fun top(): i32 { let s = 0i32; lop |i| 100 { s += deep(i32(i)); } ret s; }
+Io.out(top());
+`)!;
+    Io.write("{dir}/tuned/old.txt", "# from last year\nbusy.o5s gone  # 90%\nother.o5s work\n")!;
+    Io.write("{dir}/tuned/hand.txt", "\n  c.o5s top\n")!;
+    Io.write("{dir}/tuned/cc", "#!/bin/sh\nfor a; do case \"$a\" in -fwhole-program|-malign*|*nosectionheader|*norelro|-Wa,*) echo \"what is $a?\" >&2; exit 1;; esac; done\nexec cc \"$@\"\n")!;
+    Os.sh("chmod +x {dir}/tuned/cc");
+    let saved = Os.sh("{at} run --profile --save hot.txt busy.o5s 2>&1");
+    let hot = Io.read("{dir}/tuned/hot.txt") ?? "";
+    if !saved.ok() || !hot.has("busy.o5s work") || hot.has("busy.o5s rest") { ret "FAIL `--save` wrote {hot}{saved.out}"; }
+    let bad = "";
+    let busy = Os.sh("{at} run busy.o5s 2>&1").out;
+    let sizes: {str: int};
+    lop |(file, flags)| [("busy", ""), ("busy", "--hot hot.txt"), ("busy", "--small"), ("busy", "--bare"), ("busy", "--bare --hot hot.txt"), ("busy", "--bare --small"),
+        ("busy", "--bare --small --hot hot.txt"), ("busy", "--bare --hot old.txt"), ("busy", "--bare --cc ./cc"), ("busy", "--cc ./cc"), ("busy", "--bare --cc 'cc -O1'"),
+        ("c", ""), ("c", "--bare"), ("c", "--bare --hot hand.txt"), ("c", "--bare --debug"), ("c", "--bare --cc ./cc")] {
+            let made = Os.sh("{at} build {file}.o5s {flags} -o out 2>&1");
+            let got = made.ok() ? Os.sh("{dir}/tuned/out 2>&1") : made;
+            let want = file == "c" ? "574\n" : busy;
+            if got.out != want { bad += "FAIL `build {file}.o5s {flags}` gave {got.out}\n"; }
+            if made.out.has("changes nothing") != flags.has("old.txt") { bad += "FAIL `build {file}.o5s {flags}` says {made.out}\n"; }
+            if made.ok() { sizes["{file} {flags}"] = Fs.info("{dir}/tuned/out")!.size; }
+        }
+    if sizes["busy --bare --small"] > sizes["busy --bare"] || sizes["busy --bare"] >= sizes["busy "] { bad += "FAIL the sizes are {sizes}\n"; }
+    // The C compiler calls some of these by itself. A program that does not link with the
+    // flag would only be built again without it, and nobody would see that.
+    Io.write("{dir}/tuned/mat.o5s", `con Io = @("std.io");
+con Mat = @("std.mat");
+fun all(x, y) => [Mat.sin(x), Mat.cos(x), Mat.tan(x), Mat.asin(x), Mat.acos(x), Mat.atan(x), Mat.atan2(x, y), Mat.fast_sin(x), Mat.fast_cos(x), Mat.fast_atan2(x, y),
+    Mat.sinh(x), Mat.cosh(x), Mat.tanh(x), Mat.sqrt(x), Mat.cbrt(x), Mat.hypot(x, y), Mat.floor(x), Mat.ceil(x), Mat.round(x), Mat.trunc(x), Mat.pow(x, y),
+    Mat.log(x), Mat.log2(x), Mat.log10(x), Mat.exp(x), Mat.fract(x), Mat.round_to(x, 2), Mat.smooth(x, y, x), Mat.turn(x, y), x % y];
+let n = Io.args().len;
+// The last digits may be others than those of the C library.
+Io.out(all(0.75 + n, 1.5).map(fun(x) => "{x:.4}"));
+Io.out(all(0.75f32 + n, 1.5f32).map(fun(x) => "{x:.4}"));
+Io.out("{Mat.isqrt(n + 99)} {Mat.dev([1.0, 2.0 + n])} {Mat.quantile([1.0, 4.0 + n], 0.5)}");
+`)!;
+    Io.write("{dir}/tuned/whole", "#!/bin/sh\ncase \"$*\" in *fwhole-program*) exec gcc \"$@\";; *_start*) echo \"built without the flag\" >&2; exit 1;; esac\nexec gcc \"$@\"\n")!;
+    Os.sh("chmod +x {dir}/tuned/whole");
+    lop |flags| ["", "--small"] {
+        let made = Os.sh("{at} build mat.o5s --bare {flags} --cc ./whole -o out 2>&1");
+        let got = made.ok() ? Os.sh("{dir}/tuned/out 2>&1") : made;
+        if got.out != Os.sh("{at} run mat.o5s 2>&1").out { bad += "FAIL all of `std.mat` with --bare {flags}: {got.out}\n"; }
+    }
+    let none = Os.sh("{at} build busy.o5s --hot nowhere.txt -o out 2>&1");
+    if none.code != 2 || !none.out.has("nowhere.txt") { bad += "FAIL a missing file for `--hot`: {none.out}\n"; }
+    ret bad.trim();
+}
 // Programs without a C library, see bare.o5s.
 fun without(o5s: str): str {
     let r = Os.sh("{o5s} run tests/bare.o5s {o5s} 2>&1");
@@ -678,7 +767,7 @@ let work = [asy formats(o5s, dir), asy examples(o5s), asy frames(o5s, dir), asy 
 if jit { work.push(asy lines(o5s, dir)); }
 if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir)]); }
 if jit && Os.name() != "windows" { work.append([asy profiles(o5s, dir), asy covers(o5s, dir)]); }
-if Os.name() == "linux" && Os.cpu() == "x86-64" { work.append([asy native_abi(o5s, dir), asy embeds(o5s, dir), asy without(o5s), asy packs(o5s)]); }
+if Os.name() == "linux" && Os.cpu() == "x86-64" { work.append([asy native_abi(o5s, dir), asy bare_fails(o5s, dir), asy tuned(o5s, dir), asy embeds(o5s, dir), asy without(o5s), asy packs(o5s)]); }
 lop |c, i| cases("tests/errors.txt") { work.push(asy judge(o5s, "{dir}/{i}.o5s", c)); }
 lop |c, i| huge() { work.push(asy judge(o5s, "{dir}/huge{i}.o5s", c)); }
 let bad = (wat work).keep(fun(s) => s != "");

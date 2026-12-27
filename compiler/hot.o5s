@@ -1,0 +1,50 @@
+// `--save` and `--hot`: a file with the functions in which a program spends its time.
+// The C compiler makes these fast and all others small. A function is known by the name of
+// its file and its own, so that the list stays right while the program changes: names
+// that are gone do nothing, and new functions are small until the next time.
+con Io = @("std.io");
+con Pth = @("std.pth");
+con Txt = @("std.txt");
+con Hir = @("hir.o5s");
+
+con Head = "# Where the time goes. `o5s run --profile --save <file>` writes this, and\n# `o5s build --hot <file>` makes these functions fast and all others small.\n";
+
+// How a function is called there. What stands outside of functions is `globals`.
+pub fun key(path: str, name: str): str => "{Pth.name(path)} {name}";
+// `took`: the time of each function, and `all` that of the program. One with less than half a
+// percent of it is not worth any space.
+pub fun text(took: {str: int}, all: int): str {
+    let list = took.keys().keep(fun(k) => took[k] * 200 >= all);
+    list.sort_by(fun(a, b) => took[a] != took[b] ? took[a] > took[b] : a < b);
+    let w = list.fold(0, fun(n, k) => n.max(k.len));
+    ret Head + list.map(fun(k) => "{Txt.left(k, w)}  # {took[k] * 100.0 / all:.1}%\n").join("");
+}
+pub fun read(text: str): []str => text.lines().map(fun(l) => l.split("#")[0].trim()).keep(fun(l) => l != "");
+// What the C code says about each function. Without a list it says nothing.
+pub fun marks(p: Hir.Program, list: []str): {int: str} {
+    let to: {int: str};
+    if list.len == 0 { ret to; }
+    let all = p.fns.keep(fun(f) => f.body != nul);
+    if !all.has(p.main) { all.push(p.main); }
+    let hot = all.keep(fun(f) => list.has(name(p, f)));
+    if hot.len == 0 {
+        Io.err("o5s: `--hot` changes nothing, as no function of its list is in the program; `o5s run --profile --save` makes a new one");
+        ret to;
+    }
+    // Where all calls come from cold functions the C compiler takes what they call for cold
+    // too. Nobody knows how much of the time the C files of the program take, so on the way
+    // to them no function may be cold.
+    let ways: {int: bool};
+    lop p.cs.len > 0 {
+        let more = all.keep(fun(f) => !ways.has(f.id) && (Hir.facts(f).leaves || Hir.facts(f).to.any(fun(g) => ways.has(g.id))));
+        if more.len == 0 { out; }
+        lop |f| more { ways[f.id] = tru; }
+    }
+    lop |f| all { to[f.id] = ways.has(f.id) ? "O5_LESS " : "O5_RARE "; }
+    lop |f| hot { lop |g| Hir.facts(f).to { to[g.id] = "O5_LESS "; } }
+    lop |f| hot { to[f.id] = "O5_HOT "; }
+    // What only passes arguments on is one with what it calls.
+    lop |f| all { if f.n == Hir.Way && Hir.facts(f).to.any(fun(g) => to[g.id] == "O5_HOT ") { to[f.id] = "O5_HOT "; } }
+    ret to;
+}
+pub fun name(p: Hir.Program, f: Hir.Fn): str => f == p.main ? "globals" : key(p.srcs[f.pos >> 32].path, f.n);

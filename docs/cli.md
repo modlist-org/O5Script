@@ -44,6 +44,7 @@ from the standard input; `o5s check -` does the same.
 | `-w`, `--watch` | Runs it again whenever one of its files changes, also those from `@str` and `ext`. Ctrl-c ends both |
 | `-t`, `--time` | Shows how long checking, compiling and running took, each one where it was on the way |
 | `-p`, `--profile` | Shows which functions and lines took the time |
+| `--save <file>` | With `--profile`: writes the functions that take the time, for [`o5s build --hot`](#fast-and-small) |
 | `--stacks <file>` | The same as a file with one line for each chain of calls, as programs for flame graphs read it |
 | `--native` | Goes through the C compiler: slower to start, faster to run |
 
@@ -89,6 +90,8 @@ belongs to the program is refused.
 | `--pack` | With `--bare`: a smaller file that unpacks itself when it starts, see [below](#programs-that-unpack-themselves) |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
+| `--hot <file>` | Fast where that file says, small elsewhere, see [below](#fast-and-small) |
+| `--small` | As small as possible, even where that makes it slower |
 | `--sizes` | Shows what the program is made of, and why, see [below](#what-a-program-is-made-of) |
 | `--max-size <size>` | Fails when the program is larger, as in `16K`. `max-size` in `o5s.ini` does the same, and `--max-size none` undoes that |
 | `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
@@ -136,6 +139,41 @@ costs:
 A packed file is trusted like any other program: there is no checksum in it. If it is
 damaged or cut off it crashes in nearly every case, before or right after the jump into the
 program, but that is no protection against somebody who changes it on purpose.
+
+#### Fast and small
+
+Without a flag the C compiler gets `-O2`, also with `--bare`, but there without what
+gains next to nothing. `--small` means `-Os`, as does `--bare` with `zig cc`, where that is
+just as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these.
+
+Most of a program hardly ever runs, and only the rest has to be fast:
+
+```sh
+o5s run --profile --save hot.txt game.o5s
+o5s build --bare --hot hot.txt game.o5s
+```
+
+The file has one line for each function that takes at least half a percent of the
+time: the name of its file and its own, or `globals` for what stands outside of functions.
+What comes after a `#` is a note.
+
+```text
+game.o5s update    # 61.0%
+std.core list.map  # 12.4%
+```
+
+The functions in it are made fast, all others small. Names that are no longer in the program
+do nothing, so an old file is never a mistake; only new functions are small until the
+next profile. `--profile` cannot look into programs with `asm fun` or C files. For these,
+write the list by hand. The C files themselves stay as fast as they are. With `--small`
+the runtime is small as well, and only the functions in the list are fast.
+
+#### What is not in the file
+
+So that they are small, programs for Linux have no table of their sections, which
+`objdump`, `readelf -S` and `patchelf` want (`--debug` and `--lib` keep it), and the
+addresses of the C library are not made read-only after the start (`-z norelro`). A C
+compiler, assembler or linker that does not take one of these flags does without it.
 
 `zig cc` can build for other systems:
 

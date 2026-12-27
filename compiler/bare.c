@@ -12,11 +12,25 @@ typedef uint8_t u8;
 
 // ---- Copying and comparing ----
 
-// The compiler turns loops into calls of these functions, but not inside of them.
+// The compiler turns loops into calls of these functions, but not inside of them. They
+// are in nearly every program, and as fast when they are small.
 #ifdef __clang__
 #define O5_LOOPS __attribute__((no_builtin))
 #else
-#define O5_LOOPS __attribute__((optimize("no-tree-loop-distribute-patterns")))
+#define O5_LOOPS __attribute__((optimize("Os", "no-tree-loop-distribute-patterns")))
+#endif
+// The C compiler also calls some functions without a word about it, and with
+// `-fwhole-program` it would have thrown them away before.
+#if defined __clang__ || defined O5_FIRM
+#define O5_SEEN
+#else
+#define O5_SEEN __attribute__((externally_visible))
+#endif
+// So much work that a few bytes less are worth more than a little speed.
+#ifdef __clang__
+#define O5_SLOW
+#else
+#define O5_SLOW __attribute__((cold))
 #endif
 // What one step copies, and whether it may start anywhere.
 #ifdef __x86_64__
@@ -113,22 +127,25 @@ static float coshf(float x);
 static float tanhf(float x);
 #endif
 
-O5_LOOPS void *memcpy(void *restrict to, const void *restrict from, size_t n) {
+O5_SEEN O5_LOOPS void *memcpy(void *restrict to, const void *restrict from, size_t n) {
     u8 *d = to;
     const u8 *s = from;
     if (O5_ANYWHERE && n >= O5_WIDE) {
-        // The last step may do some of it again.
-        size_t k = 0;
-        for (; k + O5_WIDE < n; k += O5_WIDE) *(O5Wide *)(d + k) = *(const O5Wide *)(s + k);
-        *(O5Wide *)(d + n - O5_WIDE) = *(const O5Wide *)(s + n - O5_WIDE);
+        // From the end; the last step may do some of it again.
+        do { n -= O5_WIDE; *(O5Wide *)(d + n) = *(const O5Wide *)(s + n); } while (n > O5_WIDE);
+        *(O5Wide *)d = *(const O5Wide *)s;
         return to;
     }
+#ifdef __x86_64__
+    typedef u64 __attribute__((may_alias, aligned(1))) Eight;
+    if (n >= 8) { *(Eight *)(d + n - 8) = *(const Eight *)(s + n - 8); *(Eight *)d = *(const Eight *)s; return to; }
+#endif
     if (!O5_ANYWHERE && !(((uintptr_t)d | (uintptr_t)s) & (O5_WIDE - 1)))
         for (; n >= O5_WIDE; n -= O5_WIDE, d += O5_WIDE, s += O5_WIDE) *(O5Wide *)d = *(const O5Wide *)s;
     while (n--) *d++ = *s++;
     return to;
 }
-O5_LOOPS void *memmove(void *to, const void *from, size_t n) {
+O5_SEEN O5_LOOPS void *memmove(void *to, const void *from, size_t n) {
     u8 *d = to;
     const u8 *s = from;
     int even = O5_ANYWHERE || !(((uintptr_t)d | (uintptr_t)s) & (O5_WIDE - 1));
@@ -142,7 +159,7 @@ O5_LOOPS void *memmove(void *to, const void *from, size_t n) {
     }
     return to;
 }
-O5_LOOPS void *memset(void *to, int c, size_t n) {
+O5_SEEN O5_LOOPS void *memset(void *to, int c, size_t n) {
     u8 *d = to;
 #ifdef __x86_64__
     void *a = d;
@@ -154,16 +171,23 @@ O5_LOOPS void *memset(void *to, int c, size_t n) {
 #endif
     return to;
 }
-int memcmp(const void *a, const void *b, size_t n) {
+O5_SEEN int memcmp(const void *a, const void *b, size_t n) {
     const u8 *x = a, *y = b;
     for (; n--; x++, y++) if (*x != *y) return *x - *y;
     return 0;
 }
 void *memchr(const void *s, int c, size_t n) {
-    for (const u8 *p = s; n--; p++) if (*p == (u8)c) return (void *)p;
+    const u8 *p = s;
+#ifdef __x86_64__
+    for (O5Wide all = (O5Wide){0} + (u8)c; n >= O5_WIDE; p += O5_WIDE, n -= O5_WIDE) {
+        int at = __builtin_ia32_pmovmskb128((__attribute__((vector_size(16))) char)(*(const O5Wide *)p == all));
+        if (at) return (void *)(p + __builtin_ctz(at));
+    }
+#endif
+    for (; n--; p++) if (*p == (u8)c) return (void *)p;
     return 0;
 }
-O5_LOOPS size_t strlen(const char *s) {
+O5_SEEN O5_LOOPS size_t strlen(const char *s) {
     const char *p = s;
     while (*p) p++;
     return p - s;
@@ -189,9 +213,14 @@ static uint32_t o5_last(u64 *v) {
 // half the size are much easier for small processors.
 static int o5_digits(char *end, u64 v) {
     char *p = end;
+#if defined __x86_64__ && !defined __OPTIMIZE_SIZE__
+    // To multiply does for this, which is as fast with 64 bits.
+    do *--p = '0' + v % 10; while (v /= 10);
+#else
     while (v >> 32) *--p = '0' + o5_last(&v);
     uint32_t u = (uint32_t)v;
     do *--p = '0' + u % 10; while (u /= 10);
+#endif
     return end - p;
 }
 static u64 o5_raw(double v) { union { double v; u64 u; } x = {v}; return x.u; }
@@ -233,7 +262,7 @@ static uint32_t o5_part(uint32_t *w, int n, uint32_t by) {
 enum { O5_FEW = sizeof(void *) < 8 ? 4 : 9, O5_TENS = sizeof(void *) < 8 ? 10000 : 1000000000 };
 // Puts m * 2^e * 10^tens there, and gives how many words are in front of the point.
 // `many`: it is worth it to take several of the tens at once.
-static int o5_scaled(uint32_t *b, u64 m, int e, int tens, int many) {
+O5_SLOW static int o5_scaled(uint32_t *b, u64 m, int e, int tens, int many) {
     memset(b, 0, O5_ALL * 4);
     uint32_t *w = b + O5_ONE + (e >> 5), by = 1u << (e & 31);
     w[0] = (uint32_t)m;
@@ -458,25 +487,25 @@ static double o5_read_num(const char *s, char **end, int small) {
 
 double fabs(double x) { return __builtin_fabs(x); }
 float fabsf(float x) { return __builtin_fabsf(x); }
-double trunc(double x) {
+O5_SEEN double trunc(double x) {
     u64 u = o5_raw(x);
     int e = (int)(u >> 52 & 2047) - 1023;
     return e >= 52 ? x : o5_unraw(e < 0 ? u & 1ull << 63 : u & ~((1ull << 52) - 1 >> e));
 }
-double floor(double x) { double t = trunc(x); return t > x ? t - 1 : t; }
-double ceil(double x) { double t = trunc(x); return t < x ? t + 1 : t; }
-double round(double x) { double t = trunc(x); return fabs(x - t) >= .5 ? t + (x < 0 ? -1 : 1) : t; }
-float truncf(float x) {
+O5_SEEN double floor(double x) { double t = trunc(x); return t > x ? t - 1 : t; }
+O5_SEEN double ceil(double x) { double t = trunc(x); return t < x ? t + 1 : t; }
+O5_SEEN double round(double x) { double t = trunc(x); return fabs(x - t) >= .5 ? t + (x < 0 ? -1 : 1) : t; }
+O5_SEEN float truncf(float x) {
     uint32_t u = o5_rawf(x);
     int e = (int)(u >> 23 & 255) - 127;
     return e >= 23 ? x : o5_unrawf(e < 0 ? u & 1u << 31 : u & ~((1u << 23) - 1 >> e));
 }
-float floorf(float x) { float t = truncf(x); return t > x ? t - 1 : t; }
-float ceilf(float x) { float t = truncf(x); return t < x ? t + 1 : t; }
-float roundf(float x) { float t = truncf(x); return fabsf(x - t) >= .5f ? t + (x < 0 ? -1 : 1) : t; }
+O5_SEEN float floorf(float x) { float t = truncf(x); return t > x ? t - 1 : t; }
+O5_SEEN float ceilf(float x) { float t = truncf(x); return t < x ? t + 1 : t; }
+O5_SEEN float roundf(float x) { float t = truncf(x); return fabsf(x - t) >= .5f ? t + (x < 0 ? -1 : 1) : t; }
 
 // The sign is that of `a`, and nothing is rounded.
-double fmod(double a, double b) {
+O5_SEEN double fmod(double a, double b) {
     u64 x = o5_raw(a), y = o5_raw(b) << 1 >> 1, sign = x & 1ull << 63;
     x ^= sign;
     if (!y || x >= 0x7FFull << 52 || y > 0x7FFull << 52) return 0.0 / 0.0;
@@ -493,10 +522,10 @@ double fmod(double a, double b) {
     e -= up;
     return o5_unraw(sign | (e > 0 ? (x - one) | (u64)e << 52 : x >> (1 - e)));
 }
-float fmodf(float a, float b) { return (float)fmod(a, b); }
+O5_SEEN float fmodf(float a, float b) { return (float)fmod(a, b); }
 
 // One bit after the other, for processors that cannot do it.
-double sqrt(double x) {
+O5_SEEN double sqrt(double x) {
     u64 u = o5_raw(x), q = 0, s = 0, one = 1ull << 52;
     if (x == 0 || u >= 0x7FFull << 52) return x == 0 || x > 0 ? x : 0.0 / 0.0;
     int e = u >> 52;
@@ -508,7 +537,7 @@ double sqrt(double x) {
     if (u) q += q & 1;
     return o5_unraw((q >> 1) + ((u64)((e >> 1) + 1022) << 52));
 }
-float sqrtf(float x) {
+O5_SEEN float sqrtf(float x) {
     uint32_t u = o5_rawf(x), q = 0, s = 0, one = 1u << 23;
     if (x == 0 || u >= 0x7F800000) return x == 0 || x > 0 ? x : 0.0f / 0.0f;
     int e = u >> 23;
