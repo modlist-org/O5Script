@@ -175,6 +175,9 @@ about as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these
 With `--bare --small` and gcc the instructions also stay in the order in which they were made,
 which `--pack` makes 2% less of, and values that a loop keeps over calls may wait on the
 stack: one program in `bench/` takes a third longer with that, and most are as fast as before.
+And on Linux such a program brings a stack of its own, always 8 MB: functions that get back to
+themselves then see by one comparison whether they are too deep, where others let the system
+tell. `ulimit -s` changes nothing for them.
 
 For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
 seven measured programs were 13 and 15 percent faster with

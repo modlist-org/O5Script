@@ -202,8 +202,10 @@ stu Gen {
     placed: {int: bool},
     // Whether somebody looks at what stands in front of an array.
     heads: bool,
-    // The functions that can get back to themselves, see `Hir.deep`.
+    // The functions that can get back to themselves, see `Hir.deep`, and those of them that
+    // are enough to see how deep it goes.
     deep: {int: bool},
+    gates: {int: bool},
     // By how many words they have.
     tables: {int: []Known},
     rg: Range.Ranges,
@@ -1516,7 +1518,7 @@ stu Gen {
         let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
         slf.w("{slf.sig(f)} \{ // {"{f.n}{place}".replace("\n", " ").replace("\\", "/")}\n");
         slf.about("f{f.id}");
-        if slf.deep.has(f.id) { slf.w("O5_STACK({Hir.facts(f).frame});\n"); }
+        if slf.deep.has(f.id) { slf.w("O5_STACK{slf.gates.has(f.id) ? "" : "_ON"}({Hir.facts(f).frame});\n"); }
         slf.st(body);
         if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
         slf.w("\}\n");
@@ -1551,7 +1553,10 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if firm != "" || opens { p.uses_mem = tru; }
     Flat.run(p);
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0, deep: Hir.deep(p) };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
+    let sure = Range.shallow(p, g.rg);
+    g.deep = Hir.deep(p, sure);
+    g.gates = Hir.gates(p, sure, g.deep);
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
@@ -1671,7 +1676,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         // One that writes only once needs no room to collect text in.
         if ways.writes > 1 { all.append("#define O5_OFTEN\n"); }
         // Only then the stack can be full.
-        if ways.again { all.append("#define O5_AGAIN\n"); }
+        if g.deep.len > 0 { all.append("#define O5_AGAIN\n"); }
         if sys { all.append("#define O5_BARE_SYS\n"); }
         if opens { all.append("#define O5_DOORS\n"); }
         if page && p.cs.len == 0 && Target.alone(p, has) { all.append("#define O5_PAGE\n"); }

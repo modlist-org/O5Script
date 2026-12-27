@@ -137,6 +137,42 @@ Io.out("{some} {again}");
 let k = Io.args().len + 3;
 Io.out(some[k]);
 `, ["PROGRAM", "PROGRAM x"]);
+// Calls inside of each other: how deep they can go is known, or looked at, or the system tells.
+let deep = `con Io = @("std.io");
+con Ter = @("std.ter");
+sta m: [64]int;
+fun part(a: int, b: int, deep: int) {
+    if deep == 0 { m[a & 63] = b; ret; }
+    let mid = (a + b) >> 1;
+    part(a, mid, deep - 1); part(mid, b, deep - 1);
+}
+fun up(i: u8): int => i < 40 ? up(u8(i + 2)) + i : 0;
+fun far(n: int): int => n == 0 ? 0 : 1 + far(n - 1);
+fun odd(n: int): int => n == 0 ? 0 : even(n - 1) + 1;
+fun even(n: int): int => n == 0 ? 0 : third(n - 1) - 1;
+fun third(n: int): int => n <= 0 ? 0 : odd(n - 1) + n;
+fun by(f: fun(int): int, n: int): int => n <= 0 ? 0 : f(n - 1);
+fun back(n: int): int => by(back, n) + 1;
+let how = Io.args().get(0) ?? "";
+let n = how == "" ? 5000 : 1000000000;
+Ter.at_end("[the end]");
+part(0, 64, 5); Io.out(m.fold(0, fun(a, x) => a *% 3 +% x)); Io.put("{up(1)} {[1, 2, 3].map(fun(x) => x + n)}");
+Io.out(jmp how { "even" => even(n), "back" => back(n), "far" => far(n), _ => far(n) + odd(n) + back(n) });
+`;
+both("deep", deep, ["PROGRAM", "PROGRAM far", "PROGRAM even", "PROGRAM back"]);
+{
+    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build deep.o5s {flags} -o deep > log 2>&1; for a in '' far even back; do ./deep $a 2>&1; echo \"code $?\"; done").out;
+    let want = run("--bare");
+    lop |f| ["--bare --small", "--bare --small --pack", "--bare --small --terse"] {
+        let got = run(f);
+        if got != (f.has("terse") ? want.replace(": stack overflow (too much recursion)", "") : want) { bad("`{f}` gives for calls inside of each other\n{Txt.diff(want, got)}"); }
+    }
+    // One that is known to end needs nothing, and of three that call each other one has to look.
+    let c = Os.sh("cd {dir} && {o5s} build deep.o5s --bare --emit c -o deep.c > log 2>&1; grep -c '^O5_STACK(' deep.c; grep -c '^O5_STACK_ON(' deep.c").out;
+    if c != "3\n4\n" { bad("calls that can go deep: {c}"); }
+    Io.write("{dir}/few.o5s", deep.split("fun far")[0] + "part(0, 64, 5); Io.out(\"\{m[6]\} \{up(1)\}\");")!;
+    if Os.sh("cd {dir} && {o5s} build few.o5s --bare --emit c -o few.c > log 2>&1; grep -c 'O5_AGAIN$' few.c; {o5s} build few.o5s --bare --small -o few > log 2>&1; ./few").out != "0\n8 400\n" { bad("calls that never go deep are looked at"); }
+}
 // Without anything on the heap there is none, and no word about a full one. A function that is
 // a value counts, wherever it is called.
 both("still", `// The heap is only asked for by a function that is a value.

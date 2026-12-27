@@ -158,7 +158,7 @@ shared value, are found by the processor and not by a check. That has limits:
 | | |
 | :--- | :--- |
 | Memory | As much as the machine has, at most 64 GB; 256 MB for a script in a host |
-| Depth of calls | What fits on the stack of the system: usually 8 MB, enough for 50,000 small calls inside of each other. The same for each task |
+| Depth of calls | What fits on the stack of the system: usually 8 MB, enough for 50,000 small calls inside of each other. The same for each task, and with `--bare --small` on Linux always 8 MB |
 | Number of tasks | What fits in memory, see below |
 | Fields of a struct | 60 |
 | Outer variables one function without a name can use | 60 |

@@ -512,8 +512,10 @@ fun gather(h: HE, f: Fn, to: Facts, looped: bool) {
 // not, so that nobody knows how deep the calls go: those that are left when all are gone
 // that nobody calls, and all that call nobody. A function that is a value may be called
 // wherever some value is, and by any C code when some of that has got one.
-pub fun deep(p: Program): {int: bool} {
-    let all = p.fns.keep(fun(f) => f.body != nul);
+// `sure`: functions that call themselves only so many times inside of each other, see
+// `shallow` in range.o5s. `without`: functions that are not looked at.
+pub fun deep(p: Program, sure: {int: bool} = {}, without: {int: bool} = {}): {int: bool} {
+    let all = p.fns.keep(fun(f) => f.body != nul && !without.has(f.id));
     let values = all.keep(fun(f) => f.ref);
     let lent = p.fns.any(fun(f) => f.body == nul && f.ps.any(fun(v) => jmp v.ty.k { .Fun => tru, _ => fls }));
     let is: {int: bool};
@@ -522,7 +524,7 @@ pub fun deep(p: Program): {int: bool} {
     lop |f| all {
         is[f.id] = tru;
         let x = facts(f);
-        let list = x.to.keep(fun(g) => g.body != nul);
+        let list = x.to.keep(fun(g) => g.body != nul && !(g == f && sure.has(f.id)));
         if x.by_value || lent && x.out_ { list.append(values); }
         to[f.id] = list;
         lop |g| list { from.get_or_set(g.id, []).push(f); }
@@ -538,4 +540,20 @@ pub fun deep(p: Program): {int: bool} {
         }
     }
     ret is;
+}
+// Some of those in `is`, which `deep` gave, so that each way back to a function goes over one
+// of them: it is enough when these look at how deep the calls are.
+pub fun gates(p: Program, sure: {int: bool}, is: {int: bool}): {int: bool} {
+    let to: {int: bool};
+    lop |f| p.fns { if is.has(f.id) && !sure.has(f.id) && facts(f).again { to[f.id] = tru; } }
+    lop {
+        let left = deep(p, sure, to);
+        if left.len == 0 { ret to; }
+        // The one that most of the others call.
+        let calls: {int: int};
+        lop |f| p.fns { if left.has(f.id) { lop |g| facts(f).to { if left.has(g.id) { calls.add(g.id, 1); } } } }
+        let most = left.keys()[0];
+        lop |id, n| calls { if n > calls.get(most) ?? 0 { most = id; } }
+        to[most] = tru;
+    }
 }

@@ -546,16 +546,32 @@ O5_FAILS o5_badu64(O5 *c, uint32_t pos, double v) {
 }
 
 // Calls that go too deep: elsewhere the end of the stack is seen without
-// looking. Here each function that calls others says how many bytes it takes, see
-// `frame` in hir.o5s. Browsers and node have a million of them.
+// looking. Here each function that can get back to itself says how many bytes it takes, see
+// `frame` in hir.o5s. Browsers and node have a million of them. `O5_STACK_ON` stands in
+// those that always come to one with `O5_STACK` before they are back.
 #ifdef __wasm__
 #define O5_STACK_MOST 860000
 static int o5_depth;
 COLD static void o5_stack_end(void) { o5_trap(C, 0, "stack overflow (too much recursion)"); }
 UNUSED INL void o5_up(int *size) { o5_depth -= *size; }
 #define O5_STACK(size) __attribute__((cleanup(o5_up))) int o5_size = size; if (UNLIKELY((o5_depth += o5_size) > O5_STACK_MOST)) o5_stack_end()
+#define O5_STACK_ON O5_STACK
+#else
+#ifdef O5_STACK_FULL
+COLD __attribute__((noreturn)) static void o5_stack_end(void) {
+#ifdef O5_TERSE
+    o5_stop();
+#else
+    o5_at_end(C);
+    O5_PUT_FEW(2, "runtime error: stack overflow (too much recursion)\n", 51);
+    _exit(1);
+#endif
+}
+#define O5_STACK(size) if (UNLIKELY(O5_STACK_FULL())) o5_stack_end()
 #else
 #define O5_STACK(size)
+#endif
+#define O5_STACK_ON(size)
 #endif
 
 // Ends the program with a message of its own: no "runtime error" prefix.

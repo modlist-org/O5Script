@@ -179,12 +179,9 @@ pub fun ways(p: Hir.Program): Ways {
 pub stu Ways {
     // How often it writes something: 0, 1, or more for any number.
     writes: int,
-    // Whether functions may call themselves.
-    again: bool,
     // The writes of each function; -1 while that is being found out, and -2 when it has
     // called itself meanwhile.
     fns: {int: int},
-    deep: int,
 
     of(h: ?HE): int {
         let e = h ?? ret 0;
@@ -193,7 +190,7 @@ pub stu Ways {
         sum += jmp e.k {
             .Call(f) => slf.fun_(f),
             // It could be any, also the one that this is in.
-            .CallRef => { if slf.deep > 0 { slf.again = tru; } 2 }
+            .CallRef => 2,
             .If(_, a, b) => slf.of(a).max(slf.of(b)),
             .Switch(_, arms, other) => arms.map(fun(a) => slf.of(a.body)).fold(slf.of(other), fun(a, b) => a.max(b)),
             .Loop => sum * 2,
@@ -206,13 +203,10 @@ pub stu Ways {
         if |n| slf.fns.get(f.id) {
             if n >= 0 { ret n; }
             slf.fns[f.id] = -2;
-            slf.again = tru;
             ret 0;
         }
         slf.fns[f.id] = -1;
-        slf.deep += 1;
         let n = slf.of(f.body);
-        slf.deep -= 1;
         if slf.fns[f.id] == -2 { n = (n * 2).min(2); }
         slf.fns[f.id] = n;
         ret n;

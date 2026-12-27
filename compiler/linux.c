@@ -4,7 +4,8 @@
 //     _exit(code)             the end
 //     o5_put(fd, text, n)     writes, and gives whether all of it went out
 //     O5_WATCHED()            whether somebody looks at the output, if that can be told
-//     O5_WATCH(f)             has `f` called when the stack is full, if that can be told
+//     O5_WATCH(f)             has `f` called when the stack is full, if that can be told, or
+//     O5_STACK_FULL()         tells it when a function asks
 //     o5_ground(&size)        the memory for all objects
 //     o5_seconds()            a clock that never goes back
 // but chips also these, where -1 says that `errno` knows why not:
@@ -124,8 +125,17 @@ static u8 *o5_ground(u64 *size) {
     return (u8 *)r;
 }
 static double o5_seconds(void) { i64 t[2]; o5_call(SYS_CLOCK_GETTIME, 1, (i64)t, 0, 0); return t[0] + t[1] * 1e-9; }
-// Has `f` called, on a stack of its own, when a program uses a wrong address: 11 is the
-// signal for that. It gets the address, and where the stack was.
+// Calls that go too deep. With `--small` the program has a stack of its own, as large as the
+// usual one: then it is known where that ends, and each function that gets back to itself
+// compares with a number. What it calls may take a megabyte more.
+#if defined O5_AGAIN && defined __OPTIMIZE_SIZE__ && !defined __clang__
+#define O5_OWN_STACK "9 << 20"
+static __attribute__((used, aligned(16))) u8 o5_stack[9 << 20];
+register uint32_t o5_sp __asm__("esp");
+#define O5_STACK_FULL() (o5_sp < (uint32_t)(up)(o5_stack + (1 << 20)))
+#else
+// Otherwise the system says so. This has `f` called, on a stack of its own, when a program
+// uses a wrong address: 11 is the signal for that. It gets the address, and where the stack was.
 static void (*o5_wrong)(u64, u64);
 static void o5_on_wrong(int sig, u64 *info, u64 *at) { (void)sig; o5_wrong(info[2], at[20]); }
 #define O5_WATCH(f) o5_watch(f)
@@ -136,6 +146,7 @@ __attribute__((unused)) static void o5_watch(void (*f)(u64, u64)) {
     // With both of these, and on that stack. Nothing ever comes back from there.
     o5_call(13, 11, (i64)(u64[]){(u64)o5_on_wrong, 0x0C000004, 0, 0}, 0, 8);
 }
+#endif
 static char **o5_environ;
 static const char *getenv(const char *name) {
     size_t n = strlen(name);
@@ -151,10 +162,16 @@ static inline __attribute__((always_inline)) int main(int argc, char **argv);
 __attribute__((no_callee_saved_registers))
 #endif
 #endif
+#ifdef O5_OWN_STACK
+#define O5_ENTER "mov %rsp, %rdi\nmov $o5_stack + (" O5_OWN_STACK "), %esp\n"
+__attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
+#else
+#define O5_ENTER ""
 __attribute__((noreturn, used)) static void o5_enter(void) {
     // Where the stack was before the call, and there Linux has put all of this.
     i64 *sp = __builtin_dwarf_cfa();
+#endif
     o5_environ = (char **)sp + *sp + 2;
     _exit(main((int)*sp, (char **)sp + 1));
 }
-__asm__(".text\n.globl _start\n.type _start, @function\n_start:\ncall o5_enter\n.size _start, .-_start\n");
+__asm__(".text\n.globl _start\n.type _start, @function\n_start:\n" O5_ENTER "call o5_enter\n.size _start, .-_start\n");

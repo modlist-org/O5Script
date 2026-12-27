@@ -119,6 +119,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   them in place. What stays the same for many calls belongs into a field.
 - **Make things while starting instead of storing them:** a level from a number, noise, a
   gradient, a sound. `Rng.gen(7)` gives the same numbers on each machine.
+- **Recursion that ends for sure costs nothing.** When a function calls itself with
+  `deep - 1`, and the compiler sees that `deep` only goes from 5 to 0, nobody looks at how deep
+  the calls are. All others do that for some 100 bytes, and 10 more for each such function.
 - **Failures are cheap.** Checked indexes, overflow and messages with a line together cost about
   1 KB, once, and most of that are the messages: with `--terse` the checks stay and the words go. A
   check that is never needed takes some 10 bytes then, so there is no reason to write `+%` or a
