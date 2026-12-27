@@ -712,6 +712,15 @@ stu Gen {
         slf.head.append("static const O5Cell {n}[] = \{{k.cells[from..].map(fun(c) => c.starts("O5_INSIDE") ? "\{.p = {place(c)}\}" : c).join(", ")}\};\n");
         ret place(top);
     }
+    // And for a function that keeps nothing: what is made of it says where its code is.
+    code(h: HE): ?str {
+        let f = jmp h.k { .Seq(sts, val) if sts.len == 0 && val != nul => { ret slf.code(val!); } .New(vals) if vals.len == 1 => jmp vals[0].k { .FunRef(f) => f, _ => ret nul }, _ => ret nul };
+        slf.ids += 1;
+        let n = "k{slf.ids}";
+        // C knows an address only as a number of its own size.
+        slf.head.append("{slf.sig(f)};\nstatic const struct \{ {slf.alone ? "" : "u64 h; "}O5_WORD up f; \} {n} = \{{slf.alone ? "" : "MKHDR(T_RAW, 8), "}(up)f{f.id}\};\n");
+        ret "(void *)&{n}.f";
+    }
     cells(k: Table): str {
         slf.ids += 1;
         let n = "k{slf.ids}";
@@ -1596,7 +1605,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         let r = Reach.look(p);
         lop |h| p.init {
             jmp h.k {
-                .Set(v, e) => { if |x| g.known(e) ?? (r.still(v) ? g.rests(e) : nul) { ready[v.id] = "{r.still(v) && !g.shared.has(v.id) ? "const " : ""}v{v.id} = {x}"; } }
+                .Set(v, e) => { if |x| g.known(e) ?? (v.fixed ? g.code(e) : r.still(v) ? g.rests(e) : nul) { ready[v.id] = "{(v.fixed || r.still(v)) && !g.shared.has(v.id) ? "const " : ""}v{v.id} = {x}"; } }
                 _ => {}
             }
         }

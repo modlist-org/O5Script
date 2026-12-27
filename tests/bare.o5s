@@ -206,6 +206,25 @@ lop |(t, n, want)| [
     ("mov r10, 36\nmov eax, 44\nsyscall\nret", 4, "r10 r11 rax rcx rdi rdx rsi / r10 r11 rax rcx"),
     ("xor eax, eax\nsyscall\ntest rax, rax\nmov [rdi], rax\n1: mov eax, 0x3\nsyscall\nret", 2, "r11 rax rcx rdi rsi / r11 rax rcx"),
 ] { if regs(t, n) != want { bad("`{t}` has the registers {regs(t, n)}"); } }
+// Functions that keep nothing lie where the program is, and do what those on the heap do.
+both("functions", `con Io = @("std.io");
+stu Act { n: int, f: fun(int): int }
+fun twice(x: int): int => x * 2;
+let acts = [Act { Io.args().len, twice }, Act { 2, fun(x) => x + 1 }];
+let b = |acts|;
+b[0].f = fun(x) => x - b.len;
+let list: []fun(int): int = [twice, fun(x) => x - 1];
+mem { let k = |acts[1]|; k.f = fun(x) => x * 3; list.push(k.f); }
+Io.out("{acts[0].f(4)} {acts[1].f(4)} {b[0].f(4)} {b[1].f(4)} {list.map(fun(f) => f(7))}");
+fun round(n: int, f: fun(int): int): int => n == 0 ? 0 : f(n) + round(n - 1, f);
+Io.out(round(9, twice));
+sta deep: fun(int): int = twice;
+fun down(n: int): int => n < 0 ? 0 : deep(n - 1) + 1;
+deep = down;
+Io.out(deep(1000));
+Io.out(deep(1000000000));
+`, ["PROGRAM", "PROGRAM a b"]);
+
 // The stack, registers that have to stay, what is not known, names, a second end.
 lop |t| ["mov rax, [rsp]\nret", "xor ebx, ebx\nret", "cpuid\nret", "lea rax, [rip+x]\nret", "test edi, edi\njz 1f\nret\n1: mov eax, 1\nret", "ret 8",
     "mov eax, 1", "push rdi\npop rax\nret", "pop rax\nret", "x: ret", "mov eax, 1 # one\nret", "jmp x\nret", "1: ret", "mov rax, fs:0\nret", "mov rax, 'a'\nret", ".byte 144\nret",
