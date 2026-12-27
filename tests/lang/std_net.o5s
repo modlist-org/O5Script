@@ -226,3 +226,34 @@ tst "web sockets" {
     t.stop();
     s.close();
 }
+// Tasks share nothing but such things.
+con Hits = Tsk.Count { };
+fun answer(r: Web.Request): Web.Reply {
+    Hits.add(1);
+    if r.path().starts("/files/") { ret Web.file("tests", r.path()[7..]); }
+    ret jmp r.path() {
+        "/" => Web.page("<h1>Hello</h1>"),
+        "/echo" => Web.text("{r.method} {r.body.len} {r.query()} {r.headers.get("x-a")}"),
+        "/form" => Web.json(r.form()),
+        "/go" => Web.go("/echo?gone=1"),
+        "/loop" => Web.go("/loop"),
+        "/far" => Web.go("ftp://x/"),
+        "/host" => Web.text(r.headers["host"]),
+        "/inject" => Web.text("x").with("X-Q", r.query()["v"]).cookie("a", "b"),
+        "/hits" => Web.json({ "hits": Hits.get() }),
+        "/broken" => Web.text("{r.headers["not there"]}"),
+        "/slow" => { Tim.sleep(0.05); Web.text("slow") }
+        _ => Web.fail(404),
+    };
+}
+tst "a web server and its visitor" {
+    let s = Web.listen("localhost", 0)!;
+    let t = asy s.run(answer);
+    let p = Os.start([Io.env("O5S") ?? "bin/o5s", "run", "tests/web_client.o5s", str(s.port)])!;
+    asr p.wait() == 0 && Hits.get() > 115;
+    t.stop();
+    s.close();
+    // Without a directory it is the current one, not the root of all files.
+    asr Web.file("", Fs.full("tests/web_client.o5s")!).status == 404 && Web.file("", "tests/web_client.o5s").ok();
+    asr Web.type_of("a/B.PNG") == "image/png" && Web.type_of("x") == "application/octet-stream" && Web.fail(404).body == "404 Not Found\n";
+}

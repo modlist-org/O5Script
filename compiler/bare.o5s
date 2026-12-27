@@ -1,0 +1,195 @@
+// What `o5s build --bare` finds out about a program before it becomes C.
+con Io = @("std.io");
+con Hir = @("hir.o5s");
+con Lex = @("lex.o5s");
+con Diag = @("diag.o5s");
+con Fn = Hir.Fn;
+con HE = Hir.HE;
+
+// Functions of the runtime that begin like this, and what is wrong with them. Only the
+// first that fits counts, and of all that a function gets to, the first of these is named.
+stu Need { start: str, why: str }
+con Network = "needs the network, which `--bare` does not have";
+con Shell = "needs a shell, which `--bare` does not have";
+con Processes = "needs other programs, which `--bare` cannot start";
+con Sqlite = "needs the SQLite library, and `--bare` links none";
+con Threads = "needs threads, which `--bare` does not have";
+fun needs(os: str): []Need => jmp os {
+    "linux" => [
+        Need { "net_", Network }, Need { "con_", Network },
+        Need { "o5_system", Shell }, Need { "sys_sh", Shell }, Need { "sys_code", Shell },
+        Need { "sys_spawn", Processes }, Need { "sys_wait", Processes }, Need { "sys_kill", Processes },
+        Need { "sql_", Sqlite },
+        Need { "tsk_", Threads },
+    ],
+    "" => [Need { "o5_syscall", "is only in programs that `o5s build --bare` makes; `@bare` tells whether this is one" }],
+    _ => [],
+};
+
+// A mistake at a place, by that place. `first`: nothing before it had to go wrong, as
+// for a method of something that cannot be made either.
+stu Bad { pos: int, name: str, why: str, first: bool }
+stu Look {
+    p: Hir.Program,
+    list: []Need,
+    // Whether functions of C libraries are a mistake as well.
+    libs: bool,
+    // The functions that a part of the program gets to.
+    seen: {int: bool},
+    fns: []Fn,
+    bad: []Bad,
+
+    std(pos: int): bool => slf.p.srcs[Hir.file_of(pos)].path.starts("std."),
+    own(f: Fn): bool => !f.ext_ && !slf.std(f.pos),
+    // Which of `list` a function is, or -1.
+    need(f: Fn): int {
+        if !f.ext_ || f.cabi != "" || f.asm_ != nul { ret -1; }
+        lop |x, i| slf.list { if f.n.starts(x.start) { ret i; } }
+        ret -1;
+    }
+    // Everything that `h` gets to. `std`: but not by way of functions of the program
+    // itself, which are looked at on their own.
+    reach(h: HE, std: bool) {
+        jmp h.k { .Call(f) => { slf.reach_fn(f, std); } .FunRef(f) => { slf.reach_fn(f, std); } _ => {} }
+        lop |k| Hir.kids(h) { slf.reach(k, std); }
+    }
+    reach_fn(f: Fn, std: bool) {
+        if slf.seen.has(f.id) || std && slf.own(f) { ret; }
+        slf.seen[f.id] = tru;
+        slf.fns.push(f);
+        if |b| f.body { slf.reach(b, std); }
+    }
+    // Why there cannot be `f`, or nothing. The first in `list` says most about it.
+    lacks(f: Fn, std: bool): str {
+        slf.seen = {};
+        slf.fns = [];
+        slf.reach_fn(f, std);
+        let first = slf.list.len;
+        lop |g| slf.fns { let n = slf.need(g); if n >= 0 { first = first.min(n); } }
+        ret first < slf.list.len ? slf.list[first].why : "";
+    }
+    // Notes the calls in code of the program that do not work. What a struct of the library
+    // begins with is written there: then `at` is what was made of one, and its place.
+    find(h: HE, at: HE) {
+        let place = slf.std(h.pos) ? at : h;
+        jmp h.k { .Call(f) => { slf.call(f, h, place); } .FunRef(f) => { slf.call(f, h, place); } _ => {} }
+        lop |k| Hir.kids(h) { slf.find(k, place); }
+    }
+    call(f: Fn, h: HE, at: HE) {
+        // Each task gives something at its end, but it had to start.
+        if slf.own(f) || f.n == "tsk_give" { ret; }
+        let why = "comes from the C library `{f.cabi}`, and `--bare` links none";
+        if f.cabi == "" { why = slf.lacks(f, tru); } lf !slf.libs { ret; }
+        if why == "" { ret; }
+        let bad = h == at ? slf.named(f, h.pos) : Bad { at.pos, at.ty.name, "", tru };
+        bad.why = why;
+        // Once is enough for each.
+        if !slf.bad.any(fun(b) => b.name == bad.name && b.why == why) { slf.bad.push(bad); }
+    }
+    // What a function that is called at `pos` is called there.
+    named(f: Fn, pos: int): Bad {
+        let text = slf.p.srcs[Hir.file_of(pos)].text;
+        let from = pos & 0xFFFFFFFF;
+        let back = fun(at: int): int { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
+        if f.n == "tsk_go" { lop from > 0 && !text[from..].starts("asy") { from -= 1; } }
+        // `Tsk.chan[int](1)`
+        lf from < text.len && text[from] == '[' { from = back(from); if from > 0 && text[from - 1] == '.' { from -= 1; } }
+        let to = from;
+        let method = fls;
+        if from < text.len && text[from] == '.' {
+            to += 1;
+            // Only a module says more about it, and those begin with a capital letter.
+            from = back(from);
+            if text[from] < 'A' || text[from] > 'Z' { from = to; method = tru; }
+        }
+        lop to < text.len && Lex.is_word(text[to]) { to += 1; }
+        let calls = f.n == "tsk_go" || to < text.len && (text[to] == '(' || text[to] == '[') || text[from..to].has(".");
+        ret Bad { (pos >> 32 << 32) + from, to > from ? text[from..to] : f.n, "", !method && calls };
+    }
+}
+
+// Ends with a message for each function that the program uses and that there is not on `os`
+// without a C library: "linux", "windows" or "wasi". An empty `os` stands for programs that
+// have one. What nobody calls does not matter, and is gone after this.
+pub fun refuse(p: Hir.Program, os: str) {
+    let l = Look { p: p, list: needs(os), libs: os != "" };
+    let begin = [p.main.body ?? ret];
+    begin.append(p.init);
+    lop |t| p.tests { begin.push(t.f.body ?? skp); }
+    lop |h| begin { l.reach(h, fls); }
+    p.fns = p.fns.keep(fun(f) => l.seen.has(f.id) || p.tests.any(fun(t) => t.f == f));
+    let none = p.fns.keep(fun(f) => l.need(f) >= 0 || l.libs && f.cabi != "");
+    if none.len == 0 {
+        // Only something that is gone can have had tasks.
+        if os != "" { p.tasks = fls; }
+        ret;
+    }
+    lop |f| p.fns { if l.own(f) { let b = f.body ?? skp; l.find(b, b); } }
+    lop |h| begin { if !l.std(h.pos) { l.find(h, h); } }
+    // Only something that the library does on its own.
+    if l.bad.len == 0 { let f = none[0]; l.bad.push(Bad { f.pos, f.n, l.list[l.need(f)].why, tru }); }
+    let list = l.bad.keep(fun(b) => b.first || !l.bad.any(fun(x) => x.first && x.why == b.why));
+    list.sort_on(fun(b) => b.pos);
+    lop |b| list { Lex.note(p.srcs[Hir.file_of(b.pos)], b.pos & 0xFFFFFFFF, "`{b.name}` {b.why}", fls); }
+    let shown = Lex.diags.keep(fun(d) => !d.warn);
+    Diag.show(shown, fls);
+    Diag.summary(shown);
+    Io.exit(1);
+}
+
+// The same for one test, which can be left out: why it cannot run, or nothing.
+pub fun lacks(p: Hir.Program, os: str, f: Fn): str => Look { p: p, list: needs(os), libs: tru }.lacks(f, fls);
+
+// What a test gives at its end, so that `Io.exit(0)` is not taken for that.
+pub con Fine = 217;
+
+// What a program does, as far as that can be told before it runs.
+pub fun ways(p: Hir.Program): Ways {
+    let w = Ways { };
+    lop |h| p.init { w.writes += w.of(h); }
+    w.writes += w.of(p.main.body);
+    lop |t| p.tests { w.writes += w.of(t.f.body); }
+    ret w;
+}
+pub stu Ways {
+    // How often it writes something: 0, 1, or more for any number.
+    writes: int,
+    // Whether functions may call themselves.
+    again: bool,
+    // The writes of each function; -1 while that is being found out, and -2 when it has
+    // called itself meanwhile.
+    fns: {int: int},
+    deep: int,
+
+    of(h: ?HE): int {
+        let e = h ?? ret 0;
+        let sum = 0;
+        lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += slf.of(k); }
+        sum += jmp e.k {
+            .Call(f) => slf.fun_(f),
+            // It could be any, also the one that this is in.
+            .CallRef => { if slf.deep > 0 { slf.again = tru; } 2 }
+            .If(_, a, b) => slf.of(a).max(slf.of(b)),
+            .Switch(_, arms, other) => arms.map(fun(a) => slf.of(a.body)).fold(slf.of(other), fun(a, b) => a.max(b)),
+            .Loop => sum * 2,
+            _ => 0,
+        };
+        ret sum.min(2);
+    }
+    fun_(f: Fn): int {
+        if f.ext_ { ret f.n == "o5_write" ? 1 : 0; }
+        if |n| slf.fns.get(f.id) {
+            if n >= 0 { ret n; }
+            slf.fns[f.id] = -2;
+            slf.again = tru;
+            ret 0;
+        }
+        slf.fns[f.id] = -1;
+        slf.deep += 1;
+        let n = slf.of(f.body);
+        slf.deep -= 1;
+        if slf.fns[f.id] == -2 { n = (n * 2).min(2); }
+        slf.fns[f.id] = n;
+        ret n;
+    }
+}

@@ -129,9 +129,9 @@ At the top of a file, in any order:
   the same as gzip data. Paths are relative to the file. A `con` has to name a module
   before it is used.
 - `@type(x)` is the name of a type, or of that of a value, which is not worked out.
-- `@os`, `@cpu` and `@chip` are texts that say what the program is made for. Of an
-  `if`, `jmp`, `? :`, `&&` or `||` whose condition has one of these four, only the part that
-  is taken is looked at.
+- `@os`, `@cpu` and `@chip` are texts that say what the program is made for, and `@bare`
+  is a `bool`: whether it does without a C library. Of an `if`, `jmp`, `? :`, `&&` or `||`
+  whose condition has one of these five, only the part that is taken is looked at.
 - Globals are set before the main program starts, each after those it needs. A
   value that depends on itself is an error.
 - Parameters are variables of the function; with `con` in front they cannot
@@ -501,7 +501,7 @@ primary   = literal | name | "." name | "(" expr % "," ")" | block | if | jmp | 
           | "[" ( [ ".." ] expr ) % "," "]" | "[" range "]" | "[" expr "]" type "{" expr % "," "}"
           | "{" ( expr ":" expr ) % "," "}"
           | "fun" params [ ":" type ] ( block | "=>" expr )
-          | "@" "(" string ")" | "@str" "(" string ")" | "@gz" "(" string ")" | "@type" "(" expr ")" | "@os" | "@cpu" | "@chip"
+          | "@" "(" string ")" | "@str" "(" string ")" | "@gz" "(" string ")" | "@type" "(" expr ")" | "@os" | "@cpu" | "@chip" | "@bare"
           | "ret" [ expr ] | ( "out" | "skp" ) [ label ]
 if        = "if" [ "|" ( names | pattern ) "|" ] expr block
             { "lf" [ "|" ( names | pattern ) "|" ] expr block } [ "el" [ "|" name "|" ] block ]

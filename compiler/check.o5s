@@ -457,9 +457,9 @@ pub stu Found { home: str, file: str, bad: str }
 // what is imported. nul when that is no package. The command line sets this; a
 // host has no packages.
 pub sta packages: ?fun(str, str, str): ?Found;
-// What the program is made for: `@os`, `@cpu` and `@chip`. Without one it is this
-// machine.
-pub stu Target { os: str, cpu: str, chip: str = "" }
+// What the program is made for: `@os`, `@cpu`, `@chip` and `@bare`. Without one it is
+// this machine.
+pub stu Target { os: str, cpu: str, chip: str = "", bare: bool = fls }
 pub sta target: ?Target;
 fun made(what: str): str {
     let t = target ?? Target { Os.name(), Os.cpu() };
@@ -1677,6 +1677,10 @@ pub stu Checker {
             if !c_ok(f.ret_) { slf.fail(d.pos, "a C ABI function gives a number, `bool`, `str` or nothing, not `{f.ret_.name}`"); }
         }
         if d.ext_ {
+            if d.n == "o5_address" && d.m.src.path == "std.sys" {
+                let flat = fun(t: Type): bool => jmp t.k { .Str => tru, .List(e) | .Array(_, e) => is_numeric(e), _ => Hir.whole(t) };
+                if !flat(f.ps[0].ty) { slf.fail(d.pos, "the system takes whole numbers, texts, and lists and arrays of numbers, not `{f.ps[0].ty.name}`"); }
+            }
             // What that is in C differs from one system to the next.
             let apart = fun(t: Type): bool => jmp t.k { .Opt(e) => !Hir.is_ref(e) || Hir.val_words(e) > 0, _ => fls };
             lop |p| f.ps {
@@ -2472,7 +2476,10 @@ pub stu Checker {
             .Str(v) => { ret slf.node(Hir.Str, pos, HK.Str(v)); }
             .Bool(v) => { ret slf.node(Hir.Bool, pos, HK.Bool(v)); }
             .Nul => { ret slf.node(Hir.Nul, pos, HK.Nul); }
-            .Made(what) => { ret slf.node(Hir.Str, pos, HK.Str(made(what))); }
+            .Made(what) => {
+                if what == "bare" { ret slf.node(Hir.Bool, pos, HK.Bool(target != nul && target!.bare)); }
+                ret slf.node(Hir.Str, pos, HK.Str(made(what)));
+            }
             .TypeOf(x) => {
                 let t = jmp slf.entity(x) { .Ty(t) => t, _ => slf.value(x, nul).ty };
                 ret slf.node(Hir.Str, pos, HK.Str(t.name));

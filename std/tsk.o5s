@@ -136,15 +136,19 @@ pub fun first(tasks) {
 }
 // `list.map(f)`, with the work spread over all processors.
 pub fun map(list, f) {
-    let parts = (threads() * 4).min(list.len);
-    let tasks = [];
-    lop |i| parts {
-        let part = list[list.len * i ~/ parts..list.len * (i + 1) ~/ parts];
-        tasks.push(asy part.map(f));
+    // A program without tasks does it all by itself.
+    if @bare { ret list.map(f); }
+    el {
+        let parts = (threads() * 4).min(list.len);
+        let tasks = [];
+        lop |i| parts {
+            let part = list[list.len * i ~/ parts..list.len * (i + 1) ~/ parts];
+            tasks.push(asy part.map(f));
+        }
+        let to = [];
+        lop |t| tasks { to.append(t.wait()); }
+        ret to;
     }
-    let to = [];
-    lop |t| tasks { to.append(t.wait()); }
-    ret to;
 }
 // A copy that all tasks can read without another copy. It can never change and
 // stays until the program ends, so this is for a few large values.
@@ -152,4 +156,4 @@ pub fun share[T](x: T): T => tsk_share([x])[0];
 // Lets others go first, in long work.
 pub fun yield() { tsk_yield(); }
 // How many tasks can compute at the same time.
-pub fun threads(): int => tsk_threads();
+pub fun threads(): int => @bare ? 1 : tsk_threads();

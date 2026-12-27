@@ -1,0 +1,104 @@
+// Linux on x86-64, by its system calls: what stands between bare.c and rt.c with
+// `o5s build --bare`. Chips have chip.c in this place. Every system has these:
+//     errno, strerror, getenv
+//     _exit(code)             the end
+//     o5_put(fd, text, n)     writes, and gives whether all of it went out
+//     O5_WATCHED()            whether somebody looks at the output, if that can be told
+//     O5_WATCH(f)             has `f` called when the stack is full, if that can be told
+//     o5_ground(&size)        the memory for all objects
+//     o5_seconds()            a clock that never goes back
+// and an entry that calls `main`.
+static int errno;
+// The instruction itself, with all of its arguments. Below 0 it gives the number of a
+// failure.
+static inline __attribute__((always_inline, unused)) i64 o5_kernel(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+    register i64 r10 __asm__("r10") = d, r8 __asm__("r8") = e, r9 __asm__("r9") = f;
+    i64 r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return r;
+}
+// For `Sys.call`.
+#define o5_syscall(c, ...) o5_kernel(__VA_ARGS__)
+// These two note why it failed. Hardly any system call takes more than four.
+static i64 o5_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
+    register i64 r10 __asm__("r10") = d;
+    i64 r;
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10) : "rcx", "r11", "memory");
+    if (r < 0) errno = -(int)r;
+    return r;
+}
+__attribute__((unused)) static i64 o5_call6(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+    i64 r = o5_kernel(n, a, b, c, d, e, f);
+    if (r < 0) errno = -(int)r;
+    return r;
+}
+enum { SYS_READ = 0, SYS_WRITE = 1, SYS_CLOSE = 3, SYS_IOCTL = 16, SYS_CLOCK_GETTIME = 228, SYS_EXIT_GROUP = 231, SYS_OPENAT = 257, SYS_UNLINKAT = 263, SYS_READLINKAT = 267 };
+// Open files may hold back what was written to them, see posix.c.
+static void (*o5_files_out)(void);
+__attribute__((noreturn)) static void _exit(int code) {
+    if (o5_files_out) o5_files_out();
+    for (;;) o5_call(SYS_EXIT_GROUP, code, 0, 0, 0);
+}
+// 1 is the output, 2 the one for what goes wrong. Gives whether all of it went out.
+static int o5_put(int fd, const void *p, u64 n) {
+    for (i64 r; n; p = (const u8 *)p + r, n -= r) if ((r = o5_call(SYS_WRITE, fd, (i64)p, n, 0)) <= 0) return 0;
+    return 1;
+}
+// Whether a file is a terminal: only those have such settings.
+__attribute__((unused)) static int o5_tty(int fd) { i64 t[8]; return o5_call(SYS_IOCTL, fd, 0x5401, (i64)t, 0) >= 0; }
+#define O5_WATCHED() o5_tty(1)
+// The words of the C library, each behind its number. Only what can happen to files is
+// in here, and most of that only to those of `std.fs`.
+static const char *strerror(int e) {
+    const char *s =
+        "\1Operation not permitted\0\2No such file or directory\0\5Input/output error\0\15Permission denied\0"
+        "\21File exists\0\24Not a directory\0\25Is a directory\0\34No space left on device\0\36Read-only file system\0"
+        "\44File name too long\0\47Directory not empty\0"
+#ifdef O5_BARE_SYS
+        "\11Bad file descriptor\0\20Device or resource busy\0\22Invalid cross-device link\0\26Invalid argument\0"
+        "\30Too many open files\0\32Text file busy\0\33File too large\0\35Illegal seek\0\40Broken pipe\0"
+        "\50Too many levels of symbolic links\0\172Disk quota exceeded\0"
+#endif
+        ;
+    for (; *s; s += strlen(s) + 1) if (*s == e) return s + 1;
+    static char other[12];
+    memcpy(other, "error ", 6);
+    char *at = other + sizeof other - 1;
+    int n = o5_digits(at, e);
+    memmove(other + 6, at - n, n);
+    other[6 + n] = 0;
+    return other;
+}
+// The heap: addresses for 64 GB, of which only those that are used cost memory.
+static u8 *o5_ground(u64 *size) {
+    for (*size = 1ull << 36; *size > 1 << 16; *size >>= 1) {
+        i64 r = o5_kernel(9, 0, *size, 3, 0x4022, -1, 0);
+        if (r > 0) return (u8 *)r;
+    }
+    return 0;
+}
+static double o5_seconds(void) { i64 t[2]; o5_call(SYS_CLOCK_GETTIME, 1, (i64)t, 0, 0); return t[0] + t[1] * 1e-9; }
+// Has `f` called, on a stack of its own, when a program uses a wrong address: 11 is the
+// signal for that. It gets the address, and where the stack was.
+static void (*o5_wrong)(u64, u64);
+static void o5_on_wrong(int sig, u64 *info, u64 *at) { (void)sig; o5_wrong(info[2], at[20]); }
+#define O5_WATCH(f) o5_watch(f)
+__attribute__((unused)) static void o5_watch(void (*f)(u64, u64)) {
+    static u8 stack[65536];
+    o5_wrong = f;
+    o5_call(131, (i64)(u64[]){(u64)stack, 0, sizeof stack}, 0, 0, 0);
+    // With both of these, and on that stack. Nothing ever comes back from there.
+    o5_call(13, 11, (i64)(u64[]){(u64)o5_on_wrong, 0x0C000004, 0, 0}, 0, 8);
+}
+static char **o5_environ;
+static const char *getenv(const char *name) {
+    size_t n = strlen(name);
+    for (char **e = o5_environ; *e; e++) if (!memcmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
+    return 0;
+}
+int main(int argc, char **argv);
+__attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
+    o5_environ = (char **)sp + *sp + 2;
+    _exit(main((int)*sp, (char **)sp + 1));
+}
+__asm__(".text\n.globl _start\n.type _start, @function\n_start:\nxor %ebp, %ebp\nmov %rsp, %rdi\nand $-16, %rsp\ncall o5_enter\n.size _start, .-_start\n");

@@ -16,6 +16,7 @@ con Ui = @("ui.o5s");
 con Diag = @("diag.o5s");
 con Fmt = @("fmt.o5s");
 con Exec = @("exec.o5s");
+con Bare = @("bare.o5s");
 con Lib = @("lib.o5s");
 con Repl = @("repl.o5s");
 con Doc = @("doc.o5s");
@@ -67,6 +68,7 @@ con Commands = [
         Flag { "-c, --cover", "show which lines the tests never get to" },
         Flag { "-w, --watch", "again after every change" },
         Flag { "    --native", "go through the C compiler" },
+        Flag { "    --bare", "the same without a C library, as `o5s build --bare`" },
     ], ["o5s test", "o5s test tests/ -f parser"], "Work on it", "t" },
     Cmd { "doc", "[names]", "Show what modules and functions do", [
         Flag { "    --md", "Markdown, for one file or module" },
@@ -285,6 +287,7 @@ fun load(path: str, tests: bool, warn: bool): Hir.Program {
         Diag.show(Lex.diags.keep(fun(d) => !d.warn), fls);
         Io.exit(1);
     }
+    if (Check.target == nul || !Check.target!.bare) && p!.fns.any(fun(f) => f.ext_ && f.n == "o5_syscall") { Bare.refuse(p!, ""); }
     ret p!;
 }
 fun windows(): bool => Os.name() == "windows";
@@ -326,8 +329,8 @@ fun target(path: str): str {
     if Lex.files.any(fun(f) => Fs.full(f).opt() == full) { die("`{path}` belongs to the program itself", "name another place with `-o`"); }
     ret path;
 }
-// What bare.c has nothing for.
-fun needs_system(n: str): bool => n.starts("sys_") || n.starts("net_") || n.starts("con_") || n.starts("sql_") || n == "o5_system" || n == "o5_link_to";
+// What a chip has nothing for.
+fun needs_system(n: str): bool => n.starts("sys_") || n.starts("net_") || n.starts("con_") || n.starts("sql_") || ["o5_system", "o5_link_to", "o5_syscall"].has(n);
 fun needs_files(n: str): bool => ["o5_read_line", "o5_read_all", "o5_read_file", "o5_write_file", "o5_append_file", "o5_remove", "o5_arg", "o5_arg_count", "o5_env"].has(n);
 con Tight = "-std=gnu11 -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -static -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,max-page-size=4096";
 fun chips() {
@@ -536,6 +539,11 @@ fun called(dir: str): str {
     let name = Pth.name(Fs.full(dir) ?? "");
     ret name == "" ? "main" : name;
 }
+// What is loaded from now on becomes a program without a C library.
+fun for_bare() {
+    if Os.name() != "linux" || Os.cpu() != "x86-64" { die("`--bare` makes a Linux x86-64 program", "leave `--bare` out here"); }
+    Check.target = Check.Target { "linux", "x86-64", "", tru };
+}
 fun build(o: Opts) {
     if o.files.len > 1 { die("`o5s build` takes one file", "as in `o5s build game.o5s`"); }
     let whole = o.files.len == 0;
@@ -557,6 +565,9 @@ fun build(o: Opts) {
         chip = found;
         Check.target = found!.target();
         o.bare = tru;
+    } lf o.bare {
+        if o.lib { die("`--bare` makes a program, not a library", ""); }
+        for_bare();
     }
     let p = load(file, fls, tru);
     if whole && o.output == "" { Fs.make_dir("{dir}bin") ?? |why| die("cannot make the directory {why}", ""); }
@@ -569,16 +580,7 @@ fun build(o: Opts) {
             if !own { die("`{f.n}` comes from the library `{f.cabi}`, which is not on a chip", "a C file of the program can have it with `ext \"file.c\";`, or a library for the chip with `ext \"file.a\" fun`"); }
             if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[f.pos >> 32].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
         }
-    } lf o.bare {
-        if Os.name() != "linux" || Os.cpu() != "x86-64" { die("`--bare` makes a Linux x86-64 program", "leave `--bare` out here"); }
-        if o.lib { die("`--bare` makes a program, not a library", ""); }
-        if p.tasks { die("`--bare` has no tasks", "`asy`, `wat` and `std.tsk` need threads from the C library"); }
-        if p.fns.any(fun(f) => f.cabi != "") { die("`--bare` links no C libraries", "write system calls as `asm fun`, or leave `--bare` out"); }
-        lop |f| p.fns {
-            if f.ext_ && f.cabi == "" && f.asm_ == nul && needs_system(f.n) { die("`{p.srcs[f.pos >> 32].path}` needs the C library, which `--bare` leaves out", "`std.io`, and what only computes, work without it"); }
-        }
-        if p.tests.len > 0 { die("`--bare` has no tests", ""); }
-    }
+    } lf o.bare { Bare.refuse(p, "linux"); }
     if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t); ret; }
     let c = Cgen.emit(p, o.rt == "" ? Lib.text(Lib.Rt) : o.rt, o.lib, o.bare, chip == nul ? "" : Chip.defines(chip!)) + (chip == nul ? "" : Chip.extra(chip!));
     Ui.done("Checked", file, "", Io.clock() - t);
@@ -654,6 +656,7 @@ fun list.any_same(d: Lex.Diag): bool {
 
 fun test(o: Opts, args: []str) {
     if o.watch { watch("test", o, args); }
+    if o.bare { for_bare(); }
     let list = files(o.files, tru);
     let none = fun(): ! => die("there are no `tst` blocks {within(o)}", "a test is `tst \"name\" \{ asr 1 + 1 == 2; \}`");
     if list.len == 0 { none(); }
@@ -679,28 +682,30 @@ fun test(o: Opts, args: []str) {
         let from = Io.clock();
         if o.cover { needs_jit("--cover", o, p); }
         let lines = o.cover ? Cover.mark(p) : [];
-        let made = o.native || !Exec.jits(p) ? nul : Exec.make(p);
+        let made = o.native || o.bare || !Exec.jits(p) ? nul : Exec.make(p);
         if made == nul && o.cover { die("the system does not let o5s make code in memory, which `--cover` needs", ""); }
         if |l| made {
             tests_here(l, p, o.filter, brief ? name : "", sum);
             if o.cover { seen.add(l, lines); }
         }
+        lf o.bare { tests_bare(p, o, brief ? name : "", sum); }
         el { tests_native(p, all, o, brief ? name : "", sum); }
         if brief && sum.failed == was { Io.err("  {Ui.green("✓")} {Ui.pad(name, w)}  {Ui.dim("{all:>4}  {Ui.time(Io.clock() - from):>6}")}"); }
     }
-    if sum.passed + sum.failed == 0 {
+    if sum.passed + sum.failed + sum.without == 0 {
         if sum.skipped == 0 { none(); }
         die("no test has `{o.filter}` in its name", "there {sum.skipped == 1 ? "is one other" : "are {sum.skipped} others"}");
     }
     let parts = [Ui.green("{sum.passed} passed")];
     if sum.failed > 0 { parts.push(Ui.red("{sum.failed} failed")); }
-    if sum.skipped > 0 { parts.push(Ui.dim("{sum.skipped} skipped")); }
+    if sum.skipped + sum.without > 0 { parts.push(Ui.dim("{sum.skipped + sum.without} skipped")); }
     if Ui.rich { Io.err("\n  {share(sum)}\n  {parts.join(Ui.faint(" · "))}  {Ui.dim(Ui.time(Io.clock() - t))}\n"); }
     el { Io.err("\n  {parts.join(", ")}  {Ui.time(Io.clock() - t)}\n"); }
     if o.cover { seen.show(o.files.len == 1 ? o.files[0] : ""); }
     Io.exit(sum.failed > 0 ? 1 : 0);
 }
-stu Sum { passed: int, failed: int, skipped: int }
+// `without`: those that cannot run with `--bare`.
+stu Sum { passed: int, failed: int, skipped: int, without: int }
 // How many of all the tests are well, as a line.
 fun share(s: Sum): str {
     let n = 40;
@@ -728,12 +733,46 @@ fun tests_here(l: Exec.Loaded, p: Hir.Program, only: str, title: str, sum: Sum) 
         let left = Exec.finish(l, well);
         cli_testing("");
         let ok = well && left == 0;
-        let took = Io.clock() - from;
-        if ok { sum.passed += 1; } el { sum.failed += 1; }
-        if !ok && !titled { Io.err("  {Ui.red("✗")} {title}"); titled = tru; }
-        if !ok || title == "" { Io.err("    {ok ? Ui.green("✓") : Ui.red("✗")} {Ui.plain(x.n)}{took < 0.001 ? "" : "  {Ui.dim(Ui.time(took))}"}"); }
+        titled = told(x.n, ok, Io.clock() - from, title, titled, sum);
         if !well || left == 2 { Exec.crashed(l); }
     }
+}
+// Counts a test and says how it went. Gives whether the file has been named.
+fun told(name: str, ok: bool, took: num, title: str, titled: bool, sum: Sum): bool {
+    if ok { sum.passed += 1; } el { sum.failed += 1; }
+    if ok && title != "" { ret titled; }
+    if !titled { Io.err("  {Ui.red("✗")} {title}"); }
+    Io.err("    {ok ? Ui.green("✓") : Ui.red("✗")} {Ui.plain(name)}{took < 0.001 ? "" : "  {Ui.dim(Ui.time(took))}"}");
+    ret tru;
+}
+// One program without a C library for all of them, which starts again for each.
+fun tests_bare(p: Hir.Program, o: Opts, title: str, sum: Sum) {
+    let exe = temp();
+    let log = temp(".log");
+    // The program itself does not run, and what a test needs may not be there.
+    p.main.body!.k = Hir.HK.Seq([], nul);
+    p.tests = p.tests.keep(fun(x) {
+        if !x.n.has(o.filter) { ret fls; }
+        let why = Bare.lacks(p, "linux", x.f);
+        if why != "" { sum.without += 1; }
+        if why != "" && title == "" { Io.err("    {Ui.dim("-")} {Ui.plain(x.n)}  {Ui.dim(why)}"); }
+        ret why == "";
+    });
+    if p.tests.len == 0 { ret; }
+    Bare.refuse(p, "linux");
+    link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls, tru), exe, o);
+    let titled = title == "";
+    lop |x, i| p.tests {
+        let from = Io.clock();
+        let code = cli_run(direct("{Os.quote(exe)} {i} 2> {Os.quote(log)}"));
+        if code == 130 { Io.exit(code); }
+        titled = told(x.n, code == Bare.Fine, Io.clock() - from, title, titled, sum);
+        let text = Io.read(log) ?? "";
+        if code != Bare.Fine || title == "" { Io.err_put(text); }
+        if code != Bare.Fine && text == "" { Io.err("o5s: this test ended the program"); }
+    }
+    Io.remove(exe) ?? {};
+    Io.remove(log) ?? {};
 }
 // Makes an executable of them first.
 fun tests_native(p: Hir.Program, all: int, o: Opts, title: str, sum: Sum) {

@@ -1069,7 +1069,9 @@ Shop.cheap(tea);
   [`std.zip`](standard-library.md#stdzip) gives the text back.
 - `@os`, `@cpu` and `@chip` are texts that say what the program is made for. An `if`
   or `jmp` that asks for one only looks at the branch that fits, so the others may
-  use what is not there. `@chip` is empty but for [chips](chips.md).
+  use what is not there. `@chip` is empty but for [chips](chips.md). `@bare` is a `bool`
+  of the same kind: whether the program does without a C library, as with
+  [`--bare`](cli.md#build) and on chips.
 - `@type(x)` is the name of the type of a value, or of a type, and works in the same
   way: a function for any type can do something else for some of them, and nothing of
   the question is left in the program.
@@ -1106,7 +1108,8 @@ let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
 ```
 
 On Linux x86-64, `o5s build --bare` makes a program that links no C library at
-all and speaks to the system only through system calls. For a
+all and speaks to the system only through system calls, as
+[`Sys.call`](standard-library.md#stdsys) does too. For a
 [chip](chips.md) the text is in the language of its assembler.
 
 ## Tests

@@ -223,6 +223,7 @@ COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran
     X(o5_trail, o5_trail(c, x)) \
     X(o5_write, (o5_write(c, P(x)), 0)) \
     X(o5_write_err, (o5_write_err(c, P(x)), 0)) \
+    X(o5_flush, (o5_flush(c), 0)) \
     X(j_echo, (j_echo(c, P(x), P(y)), 0)) \
     X(o5_clock, o5_bits(o5_clock(c))) \
     X(o5_mem_used, o5_mem_used(c))

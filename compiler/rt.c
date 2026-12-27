@@ -338,8 +338,14 @@ COLD static void o5_err_num(u64 v, int neg) {
     if (neg) b[sizeof b - ++n] = '-';
     o5_put(2, b + sizeof b - n, n);
 }
+// What was printed before still counts, and the terminal is as it was again.
+static void o5_at_end(O5 *c) {
+    o5_flush(c);
+    if (o5_put_back) o5_put_back();
+}
 // The first part of a message about a failure: where it was.
 COLD static void o5_place(O5 *c, uint32_t pos) {
+    o5_at_end(c);
     if (pos) {
         int line;
         const char *file = o5_files[o5_file(o5_lines, pos, &line)];
@@ -504,7 +510,7 @@ UNUSED INL void o5_up(int *size) { o5_depth -= *size; }
 COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
     O5Str *s = msg;
 #ifdef O5_BARE
-    (void)c;
+    o5_at_end(c);
     o5_put(2, s->b, s->n);
     o5_put(2, "\n", 1);
     _exit(1);
@@ -1883,12 +1889,39 @@ UNUSED static void *o5_narrow(O5 *c, const wchar_t *w) {
 UNUSED static int o5_torn(void *text) { O5Str *s = text; return memchr(s->b, 0, s->n) != 0; }
 UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((O5Str *)text)->b; }
 #ifdef O5_BARE
+#if defined O5_OFTEN && defined O5_WATCHED
+// The same as below for other programs: text goes out when there is much of it, at the
+// end of a line if somebody looks, and before the program waits, fails or ends.
+static u8 o5_held[65536];
+static up o5_held_n;
+static __attribute__((noinline)) void o5_flush(O5 *c) {
+    (void)c;
+    up n = o5_held_n;
+    o5_held_n = 0;
+    if (n) o5_put(1, o5_held, n);
+}
+UNUSED static void o5_write(O5 *c, void *p) {
+    O5Str *s = p;
+    up n = s->n;
+    if (n > sizeof o5_held - o5_held_n) o5_flush(c);
+    if (n > sizeof o5_held) { o5_put(1, s->b, n); return; }
+    memcpy(o5_held + o5_held_n, s->b, n);
+    o5_held_n += n;
+    // 1 or 2 once it is known.
+    static u8 tty;
+    if (!tty) tty = 2 - O5_WATCHED();
+    if (tty == 1 && n && s->b[n - 1] == '\n') o5_flush(c);
+}
+#else
+// One that writes only once needs none of that.
 static void o5_flush(O5 *c) { (void)c; }
 UNUSED static void o5_write(O5 *c, void *p) { O5Str *s = p; (void)c; o5_put(1, s->b, s->n); }
-UNUSED static void o5_write_err(O5 *c, void *p) { O5Str *s = p; (void)c; o5_put(2, s->b, s->n); }
-UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) { (void)c; _exit((int)code); }
+#endif
+UNUSED static void o5_write_err(O5 *c, void *p) { O5Str *s = p; o5_flush(c); o5_put(2, s->b, s->n); }
+UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) { o5_at_end(c); _exit((int)code); }
 #ifndef O5_CHIP
 UNUSED static void *o5_line(O5 *c, i64 fd) {
+    o5_flush(c);
     O5Buf b = o5_fbegin(c);
     u8 *at = o5_room(c, &b, 1);
     if (o5_call(SYS_READ, fd, (i64)at, 1, 0) <= 0) return 0;
@@ -1903,7 +1936,7 @@ static void *o5_slurp(O5 *c, i64 fd) {
     for (i64 n; (n = o5_call(SYS_READ, fd, (i64)o5_room(c, &b, 65536), 65536, 0)); b.n += n) if (n < 0) return 0;
     return o5_fend(c, &b);
 }
-UNUSED static void *o5_read_all(O5 *c) { void *s = o5_slurp(c, 0); return s ? s : O5_EMPTY; }
+UNUSED static void *o5_read_all(O5 *c) { o5_flush(c); void *s = o5_slurp(c, 0); return s ? s : O5_EMPTY; }
 UNUSED static void *o5_read_file(O5 *c, void *path) {
     i64 fd = o5_call(SYS_OPENAT, -100, (i64)o5_name(path), 0, 0);
     void *s = fd < 0 ? 0 : o5_slurp(c, fd);
@@ -1921,7 +1954,19 @@ static int o5_put_file(O5 *c, void *path, void *text, i64 how) {
 }
 UNUSED static int o5_write_file(O5 *c, void *path, void *text) { return o5_put_file(c, path, text, 01 | 0100 | 01000); }
 UNUSED static int o5_append_file(O5 *c, void *path, void *text) { return o5_put_file(c, path, text, 01 | 0100 | 02000); }
-UNUSED static i64 o5_remove(O5 *c, void *path) { return o5_call(SYS_UNLINKAT, -100, (i64)o5_name(path), 0, 0) < 0 ? o5_fault(c) - 1 : 0; }
+UNUSED static i64 o5_remove(O5 *c, void *path) {
+    i64 r = o5_call(SYS_UNLINKAT, -100, (i64)o5_name(path), 0, 0);
+    // A directory: there is a flag for those.
+    if (r == -21) r = o5_call(SYS_UNLINKAT, -100, (i64)o5_name(path), 0x200, 0);
+    return r < 0 ? o5_fault(c) - 1 : 0;
+}
+UNUSED static void *o5_link_to(O5 *c, void *path) {
+    char s[4096];
+    i64 n = o5_call(SYS_READLINKAT, -100, (i64)((O5Str *)path)->b, (i64)s, sizeof s);
+    if (n >= 0) return o5_str(c, s, n);
+    o5_fault(c);
+    return 0;
+}
 UNUSED static i64 o5_arg_count(O5 *c) { return c->argc; }
 UNUSED static void *o5_arg(O5 *c, i64 i) { return i >= 0 && i < c->argc ? o5_str(c, c->argv[i], strlen(c->argv[i])) : O5_EMPTY; }
 UNUSED static void *o5_env(O5 *c, void *name) { const char *v = getenv(o5_name(name)); return v ? o5_str(c, v, strlen(v)) : 0; }
@@ -2206,10 +2251,23 @@ UNUSED INL i64 o5_lead(O5 *c, i64 x) { (void)c; return x ? __builtin_clzll((u64)
 UNUSED INL i64 o5_trail(O5 *c, i64 x) { (void)c; return x ? __builtin_ctzll((u64)x) : 64; }
 
 #ifdef O5_BARE
+#if defined O5_AGAIN && defined O5_WATCH
+// The guard page below a full stack is close to where the stack is. Another wrong address
+// comes from code that is not made here.
+static void o5_full(u64 at, u64 stack) {
+    o5_at_end(C);
+    if (at - stack + 4096 > 1 << 24) _exit(139);
+    o5_put(2, "runtime error: stack overflow (too much recursion)\n", 51);
+    _exit(1);
+}
+#endif
 UNUSED static void o5_start(int argc, char **argv) {
     O5 *c = C;
     c->argc = argc;
     c->argv = argv;
+#if defined O5_AGAIN && defined O5_WATCH
+    O5_WATCH(o5_full);
+#endif
     if (!o5_heap_open(c)) o5_no_room();
 }
 #else

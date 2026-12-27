@@ -4,6 +4,8 @@
 // Functions that can fail return null, 0 or -1 and leave the reason for `o5_why`.
 #ifndef O5_SYS
 #define O5_SYS
+// Without a C library, posix.c is in front of this.
+#ifndef O5_BARE
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -36,6 +38,7 @@ UNUSED static int sys_none(O5 *c) { errno = ENOSYS; return o5_fault(c); }
 #include <sys/syscall.h>
 #endif
 extern char **environ;
+#endif
 #endif
 
 #define TXT(p) o5_name(p)
@@ -441,7 +444,9 @@ UNUSED static void *sys_envs(O5 *c) {
 
 // ---- Other processes ----
 
-#ifdef __wasi__
+#ifdef O5_BARE
+// See bare.o5s.
+#elif defined __wasi__
 UNUSED static void *sys_sh(O5 *c, void *cmd) { (void)cmd; sys_none(c); return 0; }
 UNUSED static i64 sys_code(O5 *c) { return c->code; }
 UNUSED static i64 sys_spawn(O5 *c, void *args) { (void)args; return sys_none(c); }
@@ -606,6 +611,8 @@ UNUSED static i64 sys_zone(O5 *c, i64 seconds) {
     if (t < 0) seconds = t = t % 883612800 + 883612800;
     struct tm *l = localtime(&t);
     return l ? (i64)_mkgmtime(l) - seconds : 0;
+#elif defined O5_BARE
+    return o5_zone(t);
 #else
     struct tm l;
     return localtime_r(&t, &l) ? l.tm_gmtoff : 0;
@@ -819,7 +826,9 @@ UNUSED static i64 sys_key(O5 *c, i64 ms) {
 
 // ---- The network ----
 
-#ifdef __wasi__
+#ifdef O5_BARE
+// See bare.o5s.
+#elif defined __wasi__
 UNUSED static void *net_lookup(O5 *c, void *host) { (void)host; sys_none(c); return 0; }
 UNUSED static i64 net_dial(O5 *c, void *host, i64 port, double seconds) { (void)host; (void)port; (void)seconds; return sys_none(c) - 1; }
 UNUSED static i64 net_open(O5 *c, void *host, i64 port, i64 type) { (void)host; (void)port; (void)type; return sys_none(c) - 1; }

@@ -1,0 +1,39 @@
+// What differs in programs that `o5s build --bare` makes: `o5s test --bare` runs this too.
+con Io = @("std.io");
+con Sys = @("std.sys");
+con Tsk = @("std.tsk");
+con Fs = @("std.fs");
+
+tst "`@bare` is known while compiling" {
+    asr @bare == @bare && (@bare || !@bare);
+    // Only one of them has to make sense.
+    let there = @bare ? Sys.call(39) > 1 : fls;
+    asr there == @bare;
+    if !@bare { asr Tsk.threads() >= 1; } el { asr Tsk.threads() == 1; }
+}
+tst "a list is spread over one thread or many" {
+    asr Tsk.map([1, 2, 3], fun(x) => x * x).same([1, 4, 9]);
+}
+tst "`Io.flush` works in every program" {
+    Io.flush();
+    Io.flush();
+}
+tst "system calls" {
+    if @bare {
+        // open, write, seek, read and close.
+        let path = "{Fs.temp()}/o5s-sys-{Sys.call(39)}";
+        let f = Sys.call(2, path, 0o102, 0o600);
+        asr f > 2 && Sys.call(1, f, "hello\n", 6) == 6 && Sys.call(8, f) == 0;
+        let list: []u8;
+        list.resize(8, u8('.'));
+        asr Sys.call(0, f, list, 8) == 6 && str(list) == "hello\n..";
+        let words: [2]u16;
+        asr Sys.call(17, f, words, 4, 1) == 4 && words[0] == 'e' | 'l' << 8;
+        asr Sys.call(3, f) == 0 && Sys.call(87, path) == 0 && !Fs.exists(path);
+        // A failure is a number below 0: this is EBADF.
+        asr Sys.call(3, f) == -9;
+        // Six of them: mmap and munmap.
+        let at = Sys.call(9, 0, 4096, 3, 0x22, -1, 0);
+        asr at > 0 && Sys.call(11, at, 4096) == 0;
+    }
+}

@@ -52,7 +52,7 @@ syn match o5sPart "\%(\%(\k\|[])!]\)?\=\)\@5<=\.\d\+"
 
 syn match o5sLabel "\$\k\+"
 syn match o5sImport "@\%(str\|gz\|type\)\=\ze\s*("
-syn match o5sConstant "@\%(os\|cpu\|chip\)\>"
+syn match o5sConstant "@\%(os\|cpu\|chip\|bare\)\>"
 
 " The end of an outer bracket also ends one that somebody has yet to close.
 syn region o5sBlock start="{" end="}" transparent fold contains=@o5sCode

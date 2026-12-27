@@ -15,7 +15,7 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 
 | | |
 | :--- | :--- |
-| Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.tim`](#stdtim) |
+| Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.sys`](#stdsys) [`std.tim`](#stdtim) |
 | Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.tui`](#stdtui) [`std.log`](#stdlog) |
 | Tasks | [`std.tsk`](#stdtsk) |
 | Network | [`std.net`](#stdnet) [`std.web`](#stdweb) [`std.url`](#stdurl) |
@@ -248,6 +248,7 @@ The console, and the shortest way to files.
 | :--- | :--- |
 | `out(x)`, `put(x)` | Print any value, with and without a new line |
 | `err(x)`, `err_put(x)` | The same to the error output |
+| `flush()` | Sends what was printed at once. Otherwise it goes out in larger pieces: at the end of a line if someone looks, before the program waits, and when it ends or fails |
 | `line()`, `all()` | `?str`, the next line of input, `nul` at its end; everything that is left |
 | `ask(question)` | Shows it and reads the answer |
 | `read(path)` | `!str`, a whole file |
@@ -343,6 +344,29 @@ Io.put("{r.code} {r.out}"); // => 0 hello
 //     Os.sh("git commit -m {Os.quote(message)}")
 ```
 
+## std.sys
+
+System calls of Linux. Only programs that `o5s build --bare` makes have this, see
+[Command line](cli.md#build).
+
+| | |
+| :--- | :--- |
+| `call(n, a, b, c, d, e, f)` | Asks the system for number `n`, and gives what comes back, below 0 the number of a failure. What is left out is 0 |
+
+Whole numbers go to the system as they are. Of a `str`, and of a list or an array of
+numbers, it gets the address, which is good for this one call. It can write into lists
+and arrays, and nobody looks whether they are long enough: `resize` a list before.
+
+```o5s
+con Sys = @("std.sys");
+if @bare {
+    // `clock_gettime`: seconds and nanoseconds since 1970.
+    let now: [2]int;
+    asr Sys.call(228, 0, now) == 0;
+    Io.out(now[0]);
+}
+```
+
 ## std.tim
 
 A moment is the seconds since 1970 in UTC as a `num`. A `Date` is what a calendar
@@ -407,6 +431,7 @@ The terminal.
 | `size()` | `cols` and `rows` |
 | `Clear` `ClearLine` `Hide` `Show` `Enter` `Leave` `move(x, y)` `up(n)` | To be printed with `Io.put` |
 | `bar(part)`, `progress(done, all, what)` | |
+| `at_end(text)` | What the terminal gets when the program ends, also after a failure or ctrl-c, such as `Ter.Show + Ter.Leave`. `nul` sends it now |
 | `raw(yes)`, `key(seconds)` | Single keys as `?str`: `a`, `한`, `enter`, `up`, `f1`, `ctrl_c`, `alt_x`; `unknown` for those without a name |
 | `Mouse`, `NoMouse`, `mouse()` | To be printed: clicks and the wheel come as the keys `click`, `right_click`, `wheel_up` and `wheel_down`, or no more; where that was |
 | `yes(question, usual)` | Asks until the answer is yes or no |
@@ -531,7 +556,7 @@ has what `asy` gives, and what tasks need to work together.
 
 | | |
 | :--- | :--- |
-| `map(list, f)` | `list.map(f)`, spread over all processors |
+| `map(list, f)` | `list.map(f)`, spread over all processors; in one thread with `--bare` and on chips |
 | `any(list, seconds)` | `?int`, which task of a list is over, or which channel has something |
 | `first(tasks)` | What the first one gives; stops the others |
 | `share(x)` | A large value that all tasks read without a copy, and that never changes again |

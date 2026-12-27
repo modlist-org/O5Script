@@ -6,6 +6,7 @@ con Flat = @("flat.o5s");
 con Lex = @("lex.o5s");
 con Reach = @("reach.o5s");
 con Range = @("range.o5s");
+con Bare = @("bare.o5s");
 con Tok = @("lex.o5s").Tok;
 con Type = Hir.Type;
 con HE = Hir.HE;
@@ -760,6 +761,10 @@ stu Gen {
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
                 let a = slf.args(list);
+                // For `Sys.call`: where a text begins, or what is in a list or an array.
+                if f.ext_ && f.n == "o5_address" {
+                    ret jmp list[0].ty.k { .Str => "(i64)((O5Str *){a[0]})->b", .List => "(i64)((O5List *){a[0]})->d", _ => "(i64)({a[0]})" };
+                }
                 if f.cabi != "" || f.asm_ != nul {
                     let to: []str;
                     lop |p, i| f.ps { to.push(p.ty == Hir.Str ? "((char *){a[i]} + 8)" : a[i]); }
@@ -780,7 +785,7 @@ stu Gen {
                 if !f.ext_ { x = slf.full(t, slf.rtype(f), x); }
                 if at > 0 { x = "(C->at = {at}u, {x})"; }
                 // Those that may take a lock, see `tsk_room`.
-                if slf.tasks && f.ext_ && ["sys_", "net_", "tsk_", "o5_write", "o5_read"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
+                if slf.tasks && f.ext_ && ["sys_", "net_", "tsk_", "o5_write", "o5_read", "o5_flush"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
                 if f.ext_ { if |s| Flat.opt(t) { ret slf.opened(t, s, x); } }
                 ret slf.called(t, x);
             }
@@ -1322,7 +1327,12 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
     lf g.tasks { g.w("int main(int argc, char **argv) \{\nO5 *c = &o5_all.c;\ntsk_host.globals = sizeof(O5Sta);\ntsk_host.first = c;\no5_start_in(c, argc, argv, o5_types, o5_files);\nc->lines = o5_lines;\no5_init(c);\n"); }
     el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv{bare ? "" : ", o5_types, o5_files"});\n{bare ? "" : "C->lines = o5_lines;\n"}o5_init();\n"); }
-    if !lib && p.tests.len > 0 {
+    if bare && p.tests.len > 0 {
+        // A failure is the end of the program, so it runs only one: the one whose number it gets.
+        g.w("int i = 0;\nfor (const char *s = argc > 1 ? argv[1] : \"\"; *s; s++) i = i * 10 + *s - '0';\nswitch (i) \{\n");
+        lop |t, i| p.tests { g.w("case {i}: f{t.f.id}(); break;\n"); }
+        g.w("\}\no5_exit(C, {Bare.Fine});\n\}\n");
+    } lf !lib && p.tests.len > 0 {
         g.w("static const O5Test tests[] = \{");
         lop |t| p.tests { g.w("\{"); g.o.append(quote(t.n)); g.w(", f{t.f.id}\}, "); }
         g.w("\};\no5_exit(C, o5_test(C, tests, {p.tests.len}));\n\}\n");
@@ -1336,17 +1346,27 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if !p.uses_mem && p.cs.len == 0 && !has.has("mcu_on") { all.append("#define O5_NO_REGIONS\n"); }
     if g.tasks { all.append("#define O5_TASKS\n"); }
     all.append("#define O5_F {g.parts}\n");
+    let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     if bare { all.append("#define O5_BARE\n"); }
+    if bare && chip == "" {
+        let ways = Bare.ways(p);
+        // One that writes only once needs no room to collect text in.
+        if ways.writes > 1 { all.append("#define O5_OFTEN\n"); }
+        // Only then the stack can be full.
+        if ways.again { all.append("#define O5_AGAIN\n"); }
+    }
+    if bare && chip == "" && calls("sys_") { all.append("#define O5_BARE_SYS\n"); }
     if chip != "" { lop |n| has { all.append("#define O5_HAS_{n}\n"); } all.append(chip); }
     if bare { all.append(Lib.text(Lib.Bare)); }
     if chip != "" { all.append(Lib.text(firm != "" ? Lib.Firm : Lib.Chip)); }
+    lf bare { all.append(Lib.text(Lib.Linux)); }
     all.append(rt);
     if chip != "" { all.append(Lib.text(Lib.Mcu)); }
     if g.tasks { all.append(Lib.text(Lib.Tsk)); }
     // A program may bring these itself, as the compiler does.
     let add = fun(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
-    let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     let sql = p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
+    if bare && chip == "" && calls("sys_") { add(Lib.Posix); }
     if sql || calls("con_") || calls("sys_") || calls("net_") { add(Lib.Sys); }
     if sql { add(Lib.Sql); }
     if calls("con_") { add(Lib.Con); }

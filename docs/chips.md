@@ -96,6 +96,8 @@ fun light(on: bool) {
 light(tru); // => on
 ```
 
+`@bare` is `tru` there, as in every program without a C library.
+
 `@chip` is the last of the names in `o5s chips`, so `rp2040` for `pico`, or `cpu` for
 one that has none. It is an empty text on a computer. `@cpu` is `arm` or `riscv32`.
 

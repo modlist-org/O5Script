@@ -93,10 +93,19 @@ belongs to the program is refused.
 `--bare` links nothing but the program and its runtime, and that runtime makes
 Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. The smallest
 programs take less than a kilobyte. Tools like `nm` and `objdump` find nothing in them
-without `--debug`. It needs a C compiler; the core language, `std.io` and all that only
-computes work, while modules that bring the C runtime (`std.fs`, `std.net`,
-`std.tsk`, ...) and C ABI functions do not. `asm fun` is the way to add system
-calls of your own and works on bare builds.
+without `--debug`. Files, the terminal, time and chance work as in other programs, with
+the same messages; only what a program uses gets into it. There is no network, no shell,
+no other programs, no SQLite and no tasks, and no function of a C library: a program that
+calls one of these is refused, with the place of the call. `Tsk.map` does its work in one
+thread. `@bare` is `tru` in such a program, so it can go another way there:
+
+```o5s
+if @bare { Io.out("small"); } el { Io.out("with everything"); } // => with everything
+```
+
+[`std.sys`](standard-library.md#stdsys) has the system calls themselves. A C file of the
+program, as in `ext "file.c";`, can make them with `o5_call(n, a, b, c, d)` or
+`o5_call6(n, a, b, c, d, e, f)`, which give what comes back.
 
 `zig cc` can build for other systems:
 
@@ -128,6 +137,7 @@ file by itself, or a pipe, shows every test. A test that ends the program, as wi
 | `-c`, `--cover` | Shows how much of each file ran, and which lines did not. Not with `--native` |
 | `-w`, `--watch` | Again after every change, and when there is a new file |
 | `--native` | Goes through the C compiler, and shows the same |
+| `--bare` | The same for programs without a C library, as with `o5s build --bare`. Each test is a program that starts anew. Those that need something which is not there are left out and named |
 
 ### check
 

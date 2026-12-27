@@ -1,0 +1,139 @@
+// Programs that do without a C library: `bin/o5s run tests/bare.o5s bin/o5s`. They have to
+// do the same as others. Linux x86-64 only; tests/run.o5s runs this too.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Txt = @("std.txt");
+
+sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+sta dir = Fs.temp_dir("o5s-bare")!;
+fin Fs.remove_all(dir)!;
+sta failed = 0;
+fun bad(what: str) { Io.out("bare: {what}"); failed += 1; }
+
+// Builds a program in both ways, and gives what each one says to the same command.
+fun both(name: str, text: str, commands: []str) {
+    Io.write("{dir}/{name}.o5s", text)!;
+    let made = Os.sh("cd {dir} && {o5s} build {name}.o5s -o a 2>&1 && {o5s} build {name}.o5s --bare -o b 2>&1");
+    if !made.ok() { bad("`{name}` cannot be built: {made.out.trim()}"); ret; }
+    lop |c| commands {
+        let run = fun(n: str) => Os.sh("mkdir {dir}/in && cd {dir}/in && ({c.replace("PROGRAM", "../{n}")}) 2>&1; echo \"code $?\"; for f in *; do [ -f $f ] && cat $f; done; cd ..; rm -rf in").out;
+        let a = run("a");
+        let b = run("b");
+        if a != b { bad("`{name}` differs with `{c}`\n{Txt.diff(a, b)}"); }
+    }
+}
+
+// Every kind of call to the system, and how it fails.
+both("files", `con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Tim = @("std.tim");
+con Rng = @("std.rng");
+con Ter = @("std.ter");
+fun tell(x: !()) { Io.out(x.why()); }
+Io.out("{Os.name()} {Os.cpu()} {Os.cores()} {Os.machine()} {Os.pid() > 1} {Os.self().len} {Os.envs().len}");
+tell(Io.write("a", "one\ntwo\r\nthree"));
+tell(Io.append("a", "\nfour\n"));
+Io.out(Fs.lines("a")!);
+lop |p| ["nope", ".", "no/x", "", "a\0b", "x".times(300), "/etc/shadow"] { Io.out("{Io.read(p).why()} {Fs.exists(p)} {Fs.is_dir(p)} {Fs.info(p).why()} {Fs.list(p).why()}"); }
+lop |p| [".", "no/x", "/etc/passwd", "/dev/full"] { tell(Io.write(p, "x")); }
+tell(Fs.make_dir("d/e")); tell(Fs.make_dir("a")); tell(Io.remove("d")); tell(Io.remove("nope")); tell(Io.remove("d/e"));
+tell(Fs.rename("a", "d/b")); tell(Fs.rename("a", "b")); tell(Fs.rename("d", "d/x"));
+tell(Fs.copy("d/b", "c")); tell(Fs.copy("nope", "x")); tell(Fs.copy("c", "d")); tell(Fs.copy("d", "f"));
+tell(Fs.link("c", "l")); tell(Fs.link("c", "l")); Io.out(Fs.link_to("l")!); Io.out(Fs.link_to("c").why()); Io.out(Fs.link_info("l")!.kind);
+tell(Fs.link("m", "m")); Io.out(Io.read("m").why()); tell(Io.remove("m"));
+tell(Fs.chmod("c", "640")); Io.out(Fs.info("c")!.mode); tell(Fs.chmod("nope", "600"));
+let list = Fs.list(".")!; list.sort(); Io.out(list); Io.out(Fs.walk(".").len);
+Io.out(Fs.full("d/../c")! == "{Fs.cwd()}/c"); Io.out(Fs.full("nope/x").why()); tell(Fs.cd("nope")); tell(Fs.cd("d")); tell(Fs.cd(".."));
+let f = Fs.open("c")!;
+Io.out("{f.line()} {f.read(3)} {f.at()}"); f.seek(1)!; Io.out("{f.line()} {f.read(1000)} {f.line()} {f.write("x").why()}"); f.close()!;
+let w = Fs.create("w")!;
+lop |i| 3000 { w.write("line {i}\n")!; }
+Io.out(Fs.size("w")! < 28890); w.flush()!; Io.out(Fs.size("w")!); w.seek(0)!; w.write("LINE")!; w.write("0123456789".times(2000))!; w.write("end")!; w.close()!;
+let e = Fs.extend("w")!; e.write("more")!; e.close()!;
+let r = Fs.open("w")!; Io.out("{r.read(5000)!.len} {r.read(50000)!.len} {r.read(5)}"); r.close()!;
+let full = Fs.create("/dev/full")!; full.write("x")!; tell(full.flush());
+Io.out(Fs.open("nope").why()); Io.out(Fs.create("no/x").why()); Io.out(Fs.create("d").why());
+Io.out(Io.env("NOT_THERE")); Os.set_env("NOT_THERE", "1"); Io.out(Io.env("NOT_THERE")); Os.set_env("NOT_THERE", "22"); Io.out(Os.envs()["NOT_THERE"]); Os.set_env("NOT_THERE", nul); Io.out(Io.env("NOT_THERE"));
+Io.out("{Ter.is_tty()} {Ter.is_tty_in()} {Ter.has_colors()} {Ter.key(0.5)} {Ter.key()} {Ter.key()} {Ter.key(0)}");
+Rng.seed_any(); Io.out(Rng.bits() != Rng.bits() && Rng.secret(20) != Rng.secret(20));
+let t = Io.clock(); Tim.sleep(0.02); Tim.sleep(-1); Io.out("{Io.clock() - t >= 0.02} {Tim.now() > 1.7e9}");
+lop |x| [-2.0e9, 0.0, 1.0e9, 1.75e9, 1.783e9, 4.0e9, 4.015e9] { Io.out(Tim.local(x).text("%F %T %z")); }
+`, ["printf 'k\\033[A' | PROGRAM"]);
+
+both("zones", `con Io = @("std.io");
+con Tim = @("std.tim");
+lop |i| 2000 { Io.out(Tim.local(-2.5e9 + i * 3034567).text("%F %T %z")); }
+`, ["PROGRAM", "TZ= PROGRAM", "TZ=Europe/Berlin PROGRAM", "TZ=:America/New_York PROGRAM", "TZ=Not/There PROGRAM", "TZ=/etc PROGRAM",
+    "TZ=XXX-3:30 PROGRAM", "TZ='CET-1CEST,M3.5.0,M10.5.0/3' PROGRAM", "TZ='<-03>3<-02>,M3.5.0/-2,M10.5.0/-1' PROGRAM", "TZ='AAA5BBB,J60/2:15:10,300' PROGRAM", "TZ=XX4 PROGRAM"]);
+
+// Text comes in the same order, and none of it gets lost.
+let ends = ["none", "index", "panic", "exit", "deep", "gone"];
+both("text", `con Io = @("std.io");
+con Tim = @("std.tim");
+con Ter = @("std.ter");
+fun deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
+let how = Io.args()[0];
+Ter.at_end("[the end]\n");
+Io.out("a"); Io.put("b"); Io.err("error"); Io.put("c"); Tim.sleep(0.01); Io.put("d"); Io.flush(); Io.put("e");
+Io.out(Io.line()); Io.put("f"); Io.put(Io.all().len);
+lop |i| 5000 { Io.out("{i}"); }
+Io.put("x".times(70000));
+Io.put("last");
+jmp how {
+    "index" => { Io.out([1, 2][how.len]); }
+    "panic" => { panic("because"); }
+    "exit" => { Io.exit(7); }
+    "deep" => { Io.out(deep(1000000000)); }
+    "gone" => { Ter.at_end(nul); Io.put("later"); }
+    _ => {}
+}
+`, ends.map(fun(e) => "printf 'line\\nmore' | PROGRAM {e}"));
+both("signal", `con Io = @("std.io");
+con Os = @("std.os");
+con Tim = @("std.tim");
+con Ter = @("std.ter");
+Ter.at_end("[the end]");
+Io.put("begin");
+Io.write("ready", "")!;
+Tim.sleep(20);
+`, ["TERM", "HUP"].map(fun(s) => "PROGRAM & p=$!; while [ ! -e ready ]; do sleep 0.01; done; sleep 0.05; kill -{s} $p; wait $p"));
+
+// What there is not is refused by the names that the program has for it.
+stu Refused { text: str, want: []str }
+lop |r| [
+    Refused { "con Io = @(\"std.io\");\nlet code = Io.run(\"ls\");\nIo.out(code);\n", ["2:12: error: `Io.run` needs a shell, which `--bare` does not have"] },
+    Refused { "con Io = @(\"std.io\");\ncon Shell = @(\"std.os\");\nfun ask(): str => Shell.sh(\"ls\").out;\nIo.out(ask());\nIo.out(Shell.start([\"ls\"]).ok());\n", ["3:19: error: `Shell.sh` needs a shell", "5:8: error: `Shell.start` needs other programs"] },
+    Refused { "fun f(): int => 1;\nlet t = asy f();\nwat t;\n", ["2:9: error: `asy` needs threads"] },
+    Refused { "con Web = @(\"std.web\");\nlet r = Web.get(\"http://localhost\");\nr!;\n", ["2:9: error: `Web.get` needs the network"] },
+    Refused { "con Tsk = @(\"std.tsk\");\nlet c: Tsk.Chan[int];\nc.send(1);\nlet d = Tsk.chan[int](1);\nd.close();\n", ["2:1: error: `Chan[int]` needs threads", "4:9: error: `Tsk.chan` needs threads"] },
+    Refused { "ext \"m\" fun cos(x: num): num;\ncos(1.0);\n", ["2:1: error: `cos` comes from the C library `m`, and `--bare` links none"] },
+    // Nobody calls it, so it does no harm.
+    Refused { "con Io = @(\"std.io\");\npub fun unused(): int => Io.run(\"ls\");\npub fun later() \{ asy unused(); \}\nIo.out(1);\n", [] },
+] {
+    Io.write("{dir}/no.o5s", r.text)!;
+    let got = Os.sh("cd {dir} && {o5s} build no.o5s --bare -o no 2>&1");
+    let list = got.out.lines().keep(fun(l) => l.has("error: "));
+    let right = list.len == r.want.len && got.ok() == (r.want.len == 0);
+    lop |l, i| list { right = right && l.starts("no.o5s:{r.want[i]}"); }
+    if !right { bad("other mistakes than {r.want} in\n{r.text}{got.out}"); }
+}
+// `std.sys` is only there without a C library.
+Io.write("{dir}/sys.o5s", "con Io = @(\"std.io\");\ncon Sys = @(\"std.sys\");\nIo.out(Sys.call(39) > 1);\nif @bare \{ Io.out(\"bare\"); \} el \{ Io.out(\"not\"); \}\n")!;
+let raw = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1 && ./sys");
+if !raw.out.ends("tru\nbare\n") { bad("system calls gave {raw.out}"); }
+let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
+if not.ok() || !not.out.starts("sys.o5s:3:8: error: `Sys.call` is only in programs that `o5s build --bare` makes") { bad("system calls elsewhere: {not.out}"); }
+Io.write("{dir}/sys.o5s", "con Sys = @(\"std.sys\");\nSys.call(1, 1, [\"text\"], 1);\n")!;
+let odd = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1");
+if odd.ok() || !odd.out.has("not `[]str`") { bad("a list of texts for the system: {odd.out}"); }
+
+// All tests of the language that can run like this, and those of the examples.
+let all = Os.sh("{o5s} test --bare tests/lang examples 2>&1");
+if !all.ok() || !all.out.has("skipped") { bad("some tests fail\n{all.out}"); }
+Io.write("{dir}/t.o5s", "con Io = @(\"std.io\");\ntst \"well\" \{ asr 1 == 1; \}\ntst \"badly\" \{ asr 1 == 2; \}\ntst \"the end\" \{ Io.exit(0); \}\ntst \"last\" \{ \}\n")!;
+let some = Os.sh("cd {dir} && {o5s} test --bare t.o5s 2>&1");
+if some.ok() || !some.out.has("✓ well") || !some.out.has("✗ badly") || !some.out.has("\nt.o5s:3:15: runtime error: assertion failed: 1 == 2") || !some.out.has("✗ the end") || !some.out.has("2 passed, 2 failed") { bad("tests that fail: {some.out}"); }
+if failed > 0 { Io.exit(1); }
+Io.out("all is well");
