@@ -10,6 +10,8 @@ typedef int64_t i64;
 typedef uint64_t u64;
 typedef uint8_t u8;
 
+// ---- Copying and comparing ----
+
 // The compiler turns loops into calls of these functions, but not inside of them.
 #ifdef __clang__
 #define O5_LOOPS __attribute__((no_builtin))

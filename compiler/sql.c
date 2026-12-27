@@ -9,6 +9,9 @@
 // Functions that can fail return 0 or -1 and leave the reason for `o5_why`.
 #ifndef O5_SQL
 #define O5_SQL
+
+// ---- The library of SQLite ----
+
 #include <strings.h>
 #ifdef __wasi__
 // Nothing can be added to a program there.

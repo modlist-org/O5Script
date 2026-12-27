@@ -175,6 +175,9 @@ Every function gets the runtime `c` first. `int` and `bool` are `i64`, `num` is
 address of the code, and takes only the name of a function or one that uses
 nothing from around it.
 
+With `--debug`, gcc keeps a `static` function that nobody calls, and all that it
+needs. As `static inline` it goes there too.
+
 Several tasks may be in the same C function at once, on different threads, so what
 is `static` there needs a lock.
 

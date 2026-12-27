@@ -14,6 +14,8 @@ extern const uint32_t o5_data_from[];
 #define O5_SYNTAX ".syntax unified\n"
 #endif
 
+// ---- The chip ----
+
 static int errno;
 static const char *strerror(int e) { (void)e; return "not on a chip"; }
 static u8 *o5_ground(uint32_t *size) { *size = (u8 *)o5_heap_end - (u8 *)o5_heap; return (u8 *)o5_heap; }

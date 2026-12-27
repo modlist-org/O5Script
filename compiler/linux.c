@@ -8,6 +8,9 @@
 //     o5_ground(&size)        the memory for all objects
 //     o5_seconds()            a clock that never goes back
 // and an entry that calls `main`.
+
+// ---- The system ----
+
 static int errno;
 // The instruction itself, with all of its arguments. Below 0 it gives the number of a
 // failure.

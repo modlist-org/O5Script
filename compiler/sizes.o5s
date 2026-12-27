@@ -1,0 +1,575 @@
+// `o5s build --sizes`: what a program is made of, and what of it asked for each part.
+// How large something is says a second file: the same command makes it, without throwing
+// the names away. Its code is that of the program, which nobody touches. Who asked
+// for something says the C code: from what the program names there it goes on to what that
+// names, over the shortest way (see cread.o5s). Where the linker tells what refers to
+// what, only ways that are really in the program count.
+con Io = @("std.io");
+con Os = @("std.os");
+con Txt = @("std.txt");
+con Chr = @("std.chr");
+con Pth = @("std.pth");
+con Chip = @("chip.o5s");
+con Cread = @("cread.o5s");
+con Hir = @("hir.o5s");
+con Ui = @("ui.o5s");
+con le = Chip.le;
+
+// ---- The second file ----
+
+// Whether there are names in what this C compiler makes.
+pub fun can(path: str): bool => (Io.read(path) ?? "").starts("\x7FELF");
+// Runs `cmd`, which has made `path`, once more for a file with all names in it. Gives
+// where that is, or "" if there is none.
+pub fun again(cmd: str, path: str, to: str): str {
+    let zig = cmd.split(" -")[0].has("zig");
+    let i = 0;
+    let parts = cmd.replace(" -o {Os.quote(path)} ", " -o {Os.quote(to)} ").split("'");
+    // Between quotes is a path, which may have such a word in it.
+    lop i < parts.len { parts[i] = without(parts[i], ["-s", "-g0", "-Wl,-z,nosectionheader"]); i += 2; }
+    let line = parts.join("'");
+    // zig leaves names out unless there is something for a debugger, and its linker does
+    // not tell what refers to what.
+    lop |more| zig ? ["-g1"] : ["-Wl,--emit-relocs", ""] {
+        if Io.run("{line} {more} > {Os.name() == "windows" ? "NUL" : "/dev/null"} 2>&1") == 0 { ret to; }
+    }
+    ret "";
+}
+
+fun without(s: str, words: []str): str {
+    let to = " {s} ";
+    lop |w| words { to = to.replace(" {w} ", " "); }
+    ret to[1..to.len - 1];
+}
+
+// ---- What is in it ----
+
+stu Sec { n: str, kind: int, flags: int, at: int, off: int, size: int, link: int, info: int }
+stu Sym { n: str, at: int, size: int, sec: int }
+// A part of the file that is loaded: where it is in memory and in the file.
+stu Load { at: int, off: int, size: int }
+con Loaded = 2;
+con Code = 4;
+con NoBits = 8;
+
+stu Elf {
+    text: str, b: []u8, wide: bool, machine: int,
+    // Of the file: the headers in front, the table of sections, and all of it.
+    head: int, table: int,
+    secs: []Sec, syms: []Sym, loads: []Load,
+
+    // The text at `at`, up to the zero behind it.
+    name(at: int): str => slf.text[at..slf.text.find("\0", at) ?? at],
+    // Where in the file the address `at` is, or -1.
+    place(at: int): int {
+        lop |l| slf.loads { if at >= l.at && at < l.at + l.size { ret l.off + at - l.at; } }
+        ret -1;
+    }
+    // Pairs of where something refers to, and to what.
+    refs(): [](int, int) {
+        let to: [](int, int);
+        lop |s| slf.secs {
+            // With the number to add beside it, or in the place itself.
+            if s.kind != 4 && s.kind != 9 || s.info >= slf.secs.len || slf.secs[s.info].flags & Loaded == 0 { skp; }
+            let beside = s.kind == 4;
+            let w = slf.wide ? 8 : 4;
+            let each = w * (beside ? 3 : 2);
+            let syms = slf.secs[s.link].off;
+            lop |i| s.size ~/ each {
+                let at = s.off + i * each;
+                let from = le(slf.b, at, w);
+                let info = le(slf.b, at + w, w);
+                let kind = slf.wide ? info & 0xFFFFFFFF : info & 0xFF;
+                let sym = syms + (slf.wide ? (info >> 32) * 24 + 8 : (info >> 8) * 16 + 4);
+                let val = le(slf.b, sym, w);
+                if beside {
+                    let add = le(slf.b, at + 2 * w, w);
+                    val += slf.wide || add < 1 << 31 ? add : add - (1 << 32);
+                    // Counted from the end of the instruction, which is right behind.
+                    if slf.machine == 62 && [2, 4, 9, 41, 42].has(kind) { val += 4; }
+                }
+                // An address that ARM has among its code.
+                lf slf.machine == 40 && kind == 2 { let p = slf.place(from); if p >= 0 { val = le(slf.b, p, 4); } }
+                to.push((from, val));
+            }
+        }
+        ret to;
+    }
+    // The same out of the code of x86-64, where an assembler settles calls within a section
+    // on its own and tells nobody. Four bytes that lead right to the start of something in
+    // `starts` are not there by chance.
+    calls(starts: {int: bool}): [](int, int) {
+        let to: [](int, int);
+        if slf.machine != 62 { ret to; }
+        lop |s| slf.secs {
+            if s.flags & Loaded == 0 || s.flags & Code == 0 || s.kind == NoBits { skp; }
+            let i = 0;
+            lop i < s.size - 3 {
+                let far = le(slf.b, s.off + i, 4);
+                let val = s.at + i + 4 + (far < 1 << 31 ? far : far - (1 << 32));
+                if starts.has(val) { to.push((s.at + i, val)); }
+                i += 1;
+            }
+        }
+        ret to;
+    }
+}
+
+fun elf(path: str): ?Elf {
+    let text = Io.read(path) ?? ret nul;
+    let b = text.bytes();
+    // Only with the lowest byte first, as all processors here have it.
+    if b.len < 52 || !text.starts("\x7FELF") || b[5] != 1 { ret nul; }
+    let wide = b[4] == 2;
+    let e = Elf { text, b, wide, le(b, 18, 2) };
+    let w = wide ? 8 : 4;
+    let half = fun(at: int): int => le(b, at, 2);
+    let tail = wide ? 52 : 40;
+    let (ph, sh) = (le(b, wide ? 32 : 28, w), le(b, wide ? 40 : 32, w));
+    e.head = half(tail) + half(tail + 2) * half(tail + 4);
+    e.table = half(tail + 6) * half(tail + 8);
+    lop |i| half(tail + 4) {
+        let p = ph + i * half(tail + 2);
+        if le(b, p, 4) != 1 { skp; }
+        e.loads.push(wide ? Load { le(b, p + 16, 8), le(b, p + 8, 8), le(b, p + 32, 8) } : Load { le(b, p + 8, 4), le(b, p + 4, 4), le(b, p + 16, 4) });
+    }
+    let many = half(tail + 8);
+    let names = many == 0 ? 0 : le(b, sh + half(tail + 10) * half(tail + 6) + 8 + 2 * w, w);
+    lop |i| many {
+        let p = sh + i * half(tail + 6);
+        let at = p + 8 + 4 * w;
+        e.secs.push(Sec { e.name(names + le(b, p, 4)), le(b, p + 4, 4), le(b, p + 8, w), le(b, p + 8 + w, w), le(b, p + 8 + 2 * w, w), le(b, p + 8 + 3 * w, w), le(b, at, 4), le(b, at + 4, 4) });
+    }
+    lop |s| e.secs {
+        if s.kind != 2 { skp; }
+        let each = wide ? 24 : 16;
+        lop |i| s.size ~/ each {
+            let p = s.off + i * each;
+            let n = e.name(e.secs[s.link].off + le(b, p, 4));
+            let kind = b[p + (wide ? 4 : 12)] & 15;
+            // Places that only the assembler knows are no names, nor are the tables that a
+            // C compiler makes of a `switch`.
+            if n == "" || kind > 2 || n[0] == '$' || n.starts(".L") || n.starts("CSWTCH.") || n.starts("switch.table.") { skp; }
+            e.syms.push(Sym { n, le(b, p + (wide ? 8 : 4), w), le(b, p + (wide ? 16 : 8), w), half(p + (wide ? 6 : 14)) });
+        }
+    }
+    ret e;
+}
+
+// ---- What it is made of ----
+
+// A line of the report. `parts`: how large what is in there by its name in C.
+stu Row { n: str, size: int, why: str, parts: {str: int},
+    largest(): str { let list = slf.parts.pairs(); ret list.len == 0 ? "" : list.max_by(fun((_, n)) => n).0; }
+}
+stu Group { n: str, size: int, rows: {str: Row} }
+pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str,
+    add(g: str, n: str, size: int, sym: str = "") {
+        if size <= 0 { ret; }
+        let to = slf.groups.get_or_set(g, Group { n: g });
+        to.size += size;
+        let r = to.rows.get_or_set(n, Row { n });
+        r.size += size;
+        if sym != "" { r.parts.add(sym, size); }
+    }
+}
+con Mine = "the program";
+con Fixed = "constants of the program";
+con Runtime = "runtime";
+con Shell = "the file itself";
+con Files = "names of files, for failures";
+con Types = "types of objects";
+
+stu Look {
+    p: Hir.Program,
+    // What each function in C names, see `Cgen.why`.
+    notes: {str: {str: int}},
+    defs: {str: Cread.Def},
+    fns: {int: Hir.Fn},
+    e: Elf,
+    r: Report,
+    // What refers to what, by the names of functions and tables; empty when nobody tells.
+    links: {str: {str: bool}},
+    // Names that are in the program.
+    there: {str: bool},
+    // What the runtime needs for itself, and for the rest which place of the program asked.
+    always: {str: bool},
+    asked: {str: int},
+    // Where the first of the pieces that no name covers are used, and whether the linker
+    // has told of all of them.
+    users: {int: str},
+    told: bool,
+
+    // ---- Names ----
+
+    fn_of(n: str): ?Hir.Fn {
+        let d = n.starts("o5a_") ? n[4..] : n.starts("bare") ? n[4..] : n.starts("f") ? n[1..] : "";
+        ret d == "" ? nul : slf.fns.get(d.int() ?? ret nul);
+    }
+    own(pos: int): bool => Hir.file_of(pos) < slf.p.srcs.len && !slf.p.srcs[Hir.file_of(pos)].path.starts("std."),
+    // The program itself, and what stands outside of its functions.
+    mine(n: str): bool { if n == "main" || n == "o5_init" { ret tru; } let f = slf.fn_of(n) ?? ret fls; ret f.id == slf.p.main.id || slf.own(f.pos); }
+    line(pos: int): str { let s = slf.p.srcs[Hir.file_of(pos)]; ret "{s.path}:{s.line(pos & 0xFFFFFFFF)}"; }
+    // The group of something, and what its row there is called.
+    home(n: str): (str, str) {
+        if |f| slf.fn_of(n) {
+            if f.id == slf.p.main.id { ret (Mine, "outside of functions"); }
+            let name = f.n;
+            // The code that a function has as a value, which mostly has all of it inside.
+            if name == Hir.Way { name = (slf.p.fns.first_by(fun(g) => g.pos == f.pos && g.n != Hir.Way) ?? f).n; }
+            if name == Hir.Way { name = "asy"; }
+            ret slf.own(f.pos) ? (Mine, "{name}\t{slf.line(f.pos)}") : (Hir.file_of(f.pos) < slf.p.srcs.len ? slf.p.srcs[Hir.file_of(f.pos)].path : "std.core", name);
+        }
+        if slf.mine(n) { ret (Mine, "outside of functions"); }
+        let num = n.trim_of("abcdefghijklmnopqrstuvwxyz");
+        let kind = num != "" && num.bytes().all(fun(c) => Chr.is_digit(c) || c == '_') ? n[..n.len - num.len] : "";
+        jmp kind {
+            "s" => { ret (Fixed, "\"{slf.defs.has(n) ? Txt.short(slf.defs[n].text, 28) : ""}\""); }
+            "k" | "one" => { ret (Fixed, "tables"); }
+            "v" => { ret (Fixed, "globals"); }
+            "name" | "check" => { ret (Mine, "names and values of `enm`"); }
+            _ => {}
+        }
+        if n == "o5_files" || n == "o5_lines" { ret (Fixed, Files); }
+        if n == "o5_types" { ret (Fixed, Types); }
+        let d = slf.defs.get(n) ?? ret ("libraries of the C compiler", n);
+        if d.file != "" { ret (d.file, n); }
+        if d.part.starts("Numbers as text") || Numbers.has(n) { ret ("number text", n.strip_start("o5_")); }
+        if d.part == "Mathematics" { ret ("mathematics", n.strip_start("o5_")); }
+        let part = d.part.split(":")[0].split(",")[0];
+        ret (Runtime, part == "" ? "other" : part[..1].lower() + part[1..]);
+    }
+
+    // ---- Who asked ----
+
+    // The place in the program that `pos` came from: code of a function that has taken the
+    // place of its call counts for the call.
+    from(pos: int): int {
+        let at = pos;
+        lop !slf.own(at) { if at >> 48 == 0 || at >= 1 << 62 { ret pos; } at = slf.p.inlines[(at >> 48) - 1].pos; }
+        ret at;
+    }
+    // Everything that these functions of the program lead to, and from which place.
+    // `by`: only over names that start like this.
+    reach(from: []str, by: str = ""): {str: int} {
+        let to: {str: int};
+        let list: []str;
+        let add = fun(n: str, pos: int) { if !to.has(n) { to[n] = pos; list.push(n); } };
+        lop |f| from {
+            // A constant of the library stands where the program needs it, which is behind
+            // what was named last.
+            let last = 0;
+            lop |n, pos| slf.notes.get(f) ?? {} {
+                let at = slf.from(pos);
+                if slf.own(at) { last = at; } lf last > 0 && f != "o5_init" { at = last; }
+                if n.starts(by) { add(n, at); }
+            }
+        }
+        let i = 0;
+        lop i < list.len {
+            let n = list[i];
+            i += 1;
+            if |of| slf.notes.get(n) { let mine = slf.mine(n); lop |x, pos| of { add(x, mine ? slf.from(pos) : to[n]); } skp; }
+            lop |x| (slf.defs.get(n) ?? skp).to.keys() { if slf.leads(n, x) { add(x, to[n]); } }
+        }
+        ret to;
+    }
+    // Whether the C compiler has left the way from `a` to `b`, as far as somebody knows.
+    leads(a: str, b: str): bool => slf.links.len == 0 || !slf.there.has(a) || !slf.there.has(b) || slf.links.has(a) && slf.links[a].has(b),
+    ask() {
+        // The start and the end of a program, and what the processor calls.
+        let list = ["_start", "o5_begin", "o5_start_up", "o5_vectors", "o5_start", "o5_start_in", "o5_exit", "tsk_exit", "o5_lib"];
+        lop |n| list { slf.always[n] = tru; }
+        let i = 0;
+        lop i < list.len {
+            let n = list[i];
+            i += 1;
+            lop |x| (slf.defs.get(n) ?? skp).to.keys() { if x != "main" && !slf.always.has(x) && slf.leads(n, x) { slf.always[x] = tru; list.push(x); } }
+        }
+        // Where nobody tells what refers to what, the source has to do.
+        let own = slf.notes.keys().keep(fun(n) => slf.mine(n));
+        let all = slf.reach(own);
+        if slf.links.len == 0 { slf.asked = all; ret; }
+        // One function makes all texts, so only the source knows which part of a template
+        // needs what of it.
+        let parts = slf.reach(own, "F_");
+        // From the code that is there to what it refers to, and for the first step the
+        // place in the source.
+        let seen: {str: bool};
+        let near = slf.links.keys().keep(fun(n) => slf.mine(n));
+        lop |n| near { seen[n] = tru; }
+        // What the source names itself in some function goes before what is on a way from
+        // another one.
+        lop |n| near { if |of| slf.notes.get(n) { lop |x, pos| of { if !slf.mine(x) && !slf.asked.has(x) && slf.links[n].has(x) && slf.own(slf.from(pos)) { slf.asked[x] = slf.from(pos); } } } }
+        lop |n| near {
+            let to: ?{str: int};
+            lop |x| slf.links[n].keys() {
+                if slf.mine(x) || slf.asked.has(x) { skp; }
+                if to == nul { to = slf.reach(n == "main" ? ["f{slf.p.main.id}", "o5_init"] : [n]); }
+                if |pos| to!.get(x) { slf.asked[x] = pos; }
+            }
+        }
+        let next = slf.asked.keys();
+        i = 0;
+        lop i < next.len {
+            let n = next[i];
+            i += 1;
+            lop |x| (slf.links.get(n) ?? skp).keys() { if !slf.mine(x) && !slf.asked.has(x) { slf.asked[x] = parts.get(x) ?? slf.asked[n]; next.push(x); } }
+        }
+        lop |n, pos| all { if !slf.asked.has(n) { slf.asked[n] = pos; } }
+    }
+    // What stands in the source at `pos`, short enough for a line.
+    words(pos: int): str {
+        let s = slf.p.srcs[Hir.file_of(pos)];
+        let at = pos & 0xFFFFFFFF;
+        let l = s.line(at);
+        ret Txt.short(piece(s.text[s.start(l)..s.stop(l)], at - s.start(l)), 40);
+    }
+    why(sym: str): str {
+        if slf.always.has(sym) { ret "needed by the runtime itself"; }
+        let pos = slf.asked.get(sym) ?? ret "";
+        if Hir.file_of(pos) >= slf.p.srcs.len { ret ""; }
+        ret "because of `{slf.words(pos)}` at {slf.line(pos)}";
+    }
+
+    // ---- Counting ----
+
+    // The names in a section, one behind the other, without those that only stand for
+    // another one.
+    names(sec: int): []Sym {
+        let list = slf.e.syms.keep(fun(s) => s.sec == sec);
+        // Of several names the one that C code uses.
+        list.sort_by(fun(a, b) => a.at != b.at ? a.at < b.at : a.size != b.size ? a.size > b.size : !a.n.has(".") && b.n.has("."));
+        let to: []Sym;
+        lop |s, i| list {
+            if to.len > 0 && s.at < to.last().at + to.last().size { skp; }
+            // From an assembler, which does not say how large it is.
+            let size = s.size;
+            if size == 0 {
+                if i + 1 < list.len && list[i + 1].at == s.at { skp; }
+                let end = slf.e.secs[sec].at + slf.e.secs[sec].size;
+                size = (i + 1 < list.len ? list[i + 1].at : end) - s.at;
+                if slf.e.secs[sec].flags & Code == 0 { skp; }
+            }
+            to.push(Sym { Cread.base(s.n), s.at, size, sec });
+        }
+        ret to;
+    }
+    // Notes that `a` refers to `b`.
+    tie(a: str, b: str) { let none: {str: bool}; if a != b { slf.links.get_or_set(a, none)[b] = tru; } }
+    link() {
+        let all: []Sym;
+        lop |s, i| slf.e.secs { if s.flags & Loaded != 0 { all.append(slf.names(i)); } }
+        all.sort_on(fun(s) => s.at);
+        lop |s| all { slf.there[s.n] = tru; }
+        let find = fun(at: int): ?Sym {
+            let (lo, hi) = (0, all.len);
+            lop lo < hi { let mid = (lo + hi) ~/ 2; if all[mid].at <= at { lo = mid + 1; } el { hi = mid; } }
+            ret lo > 0 && at < all[lo - 1].at + all[lo - 1].size ? all[lo - 1] : nul;
+        };
+        let refs = slf.e.refs();
+        slf.told = refs.len > 0;
+        let starts: {int: bool};
+        lop |s| all { starts[s.at] = tru; }
+        refs.append(slf.e.calls(starts));
+        refs.sort_by(fun(a, b) => a.0 < b.0);
+        // What a table that nobody can name refers to counts for whoever uses the table.
+        let later: [](int, str);
+        lop |(from, to)| refs {
+            let b = find(to);
+            if |a| find(from) {
+                if |x| b { slf.tie(a.n, x.n); } lf !slf.users.has(to) { slf.users[to] = a.n; }
+            } lf b != nul { later.push((from, b!.n)); }
+        }
+        if later.len == 0 { ret; }
+        let users = slf.users.keys().sorted();
+        lop |(from, n)| later {
+            let i = 0;
+            lop i < users.len && users[i] <= from { i += 1; }
+            if i > 0 { slf.tie(slf.users[users[i - 1]], n); }
+        }
+    }
+    // Bytes from `a` to `b` in a section that no name covers.
+    gap(a: int, b: int, sec: Sec, starts: []int) {
+        let at = a;
+        let user = "";
+        lop |s| starts {
+            if s < a || s >= b { skp; }
+            slf.nameless(user, s - at, sec, at);
+            at = s;
+            user = slf.users[s];
+        }
+        slf.nameless(user, b - at, sec, at);
+    }
+    nameless(user: str, size: int, sec: Sec, at: int) {
+        // Nothing but zeros in front of what wants a round address.
+        let from = slf.e.place(at);
+        if user == "" && size < 64 && from >= 0 && slf.e.b[from..from + size].all(fun(c) => c == 0 || c == 0x90 || c == 0xCC) { slf.r.add(Shell, "gaps", size); ret; }
+        if user == "" { slf.r.add(sec.flags & Code != 0 ? "libraries of the C compiler" : Fixed, slf.told && sec.flags & Code == 0 ? "left over, nothing uses them" : "without a name", size); ret; }
+        let (g, n) = slf.home(user);
+        slf.r.add(g == Mine ? Fixed : g, g == Mine ? "numbers and tables of the code" : n, size, g == Mine ? "" : user);
+    }
+    count() {
+        slf.link();
+        slf.ask();
+        let starts = slf.users.keys().sorted();
+        lop |s, i| slf.e.secs {
+            if s.flags & Loaded == 0 || s.kind == NoBits || s.size == 0 { skp; }
+            let special = part_of(s.n);
+            if special != "" { slf.r.add(Shell, special, s.size); skp; }
+            let at = s.at;
+            lop |y| slf.names(i) {
+                slf.gap(at, y.at, s, starts);
+                let (g, n) = slf.home(y.n);
+                // Texts and tables that only the library uses are its own.
+                if g == Fixed { if |u| slf.user(y.n) { (g, n) = slf.home(u); if g == Mine { (g, n) = slf.home(y.n); } el { n = "texts and tables"; } } }
+                slf.r.add(g, n, y.size, y.n);
+                at = y.at + y.size;
+            }
+            slf.gap(at, s.at + s.size, s, starts);
+        }
+        lop |g| slf.r.groups.vals() {
+            if g.n == Mine || g.n == Shell { skp; }
+            lop |r| g.rows.vals() { r.why = slf.why(r.largest()); }
+            if g.n != Fixed && g.n != Runtime && !g.n.ends(".c") { g.rows = by_reason(g.rows.vals()); }
+        }
+    }
+    // The first function that uses a constant, one of the program if there is any.
+    user(n: str): ?str {
+        let to: ?str;
+        lop |f, of| slf.notes { if of.has(n) { if slf.mine(f) { ret f; } if to == nul { to = f; } } }
+        ret to;
+    }
+}
+// What is there for the same reason in one row.
+fun by_reason(rows: []Row): {str: Row} {
+    let to: {str: Row};
+    lop |r| rows {
+        let x = to.get_or_set(r.why, Row { why: r.why });
+        x.size += r.size;
+        x.parts.add(r.n, r.size);
+    }
+    ret to;
+}
+con Numbers = ["o5_any_text", "o5_num_text", "o5_fn", "o5_ff", "o5_fixed", "o5_parse_num", "o5_repoint"];
+// What the file has beside code and constants.
+fun part_of(sec: str): str {
+    if [".text", ".rodata", ".data", ".sdata", ".srodata", ".data.rel.ro", ".ctors"].any(fun(n) => sec == n || sec.starts("{n}.") && n != ".data") { ret ""; }
+    if sec.starts(".eh_frame") || sec.starts(".gcc_except") || sec.starts(".ARM.ex") { ret "tables for exceptions"; }
+    if [".init", ".fini", ".init_array", ".fini_array", ".preinit_array"].has(sec) { ret "the start of the C library"; }
+    if sec.starts(".note") { ret "notes"; }
+    ret "tables for dynamic linking";
+}
+
+// Looks into `path`, by way of the same program with names in `named`. `flash`: for a chip,
+// how much of that it takes.
+pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: str, named: str, flash: int): ?Report {
+    let dirs = p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => Pth.dir(s.path)).uniq();
+    let e = elf(named) ?? ret nul;
+    let real = elf(path) ?? ret nul;
+    let r = Report { path, flash > 0 ? flash : real.b.len };
+    let l = Look { p: p, notes: notes, defs: Cread.read(c, cs, dirs), e: e, r: r };
+    lop |f| p.fns { l.fns[f.id] = f; }
+    l.fns[p.main.id] = p.main;
+    l.count();
+    if flash == 0 {
+        r.add(Shell, "headers", real.head);
+        r.add(Shell, "table of sections", real.table);
+        lop |s| real.secs {
+            if s.flags & Loaded != 0 || s.kind == NoBits { skp; }
+            r.add(Shell, s.n.starts(".debug") || s.n == ".symtab" || s.n == ".strtab" ? "for debuggers" : "table of sections", s.size);
+        }
+    }
+    let sum = r.groups.vals().sum_by(fun(g) => g.size);
+    r.add(Shell, "gaps", r.total - sum);
+    if sum > r.total { r.notes.push("these are {Txt.commas(sum - r.total)} bytes too many, so some of it is wrong"); }
+    let loaded = fun(e: Elf): int => e.loads.sum_by(fun(l) => l.size);
+    // Some linkers end with other padding when they are asked for more.
+    if (loaded(real) - loaded(e)).abs() > 64 { r.notes.push("the C compiler has made other code the second time, so this is not quite the program"); }
+    ret r;
+}
+
+// The part of the line `s` that belongs to what is at `at`: of a template a part with its
+// form, of a call all of `a.b(c)[0].d`.
+fun piece(s: str, at: int): str {
+    let is = fun(i: int, set: str): bool => i >= 0 && i < s.len && set.has(s[i..i + 1]);
+    let open = at;
+    lop open > 0 && !is(open - 1, "\{\}\"`") { open -= 1; }
+    if |shut| s.find("\}", at) { if is(open - 1, "\{") && s[..open].has("\"") { ret s[open - 1..shut + 1]; } }
+    let (a, b, deep) = (at, at, 0);
+    if is(at, "\"") {
+        b += 1;
+        lop b < s.len && (deep > 0 || s[b] != '"') {
+            if s[b] == '\\' { b += 1; } lf s[b] == '\{' { deep += 1; } lf s[b] == '\}' { deep -= 1; }
+            b += 1;
+        }
+        ret s[a..(b + 1).min(s.len)];
+    }
+    if !is(at, ".([") && (at >= s.len || !Chr.is_word(s[at])) { ret s.trim(); }
+    lop a > 0 && (deep > 0 || Chr.is_word(s[a - 1]) || is(a - 1, ".)]")) {
+        a -= 1;
+        if is(a, ")]") { deep += 1; } lf is(a, "([") { deep -= 1; }
+    }
+    deep = 0;
+    lop b < s.len && (deep > 0 || Chr.is_word(s[b]) || is(b, ".([")) {
+        if is(b, "([") { deep += 1; } lf is(b, ")]") { deep -= 1; }
+        b += 1;
+        if deep == 0 && is(b - 1, ")") && !is(b, ".") { out; }
+    }
+    ret s[a..b];
+}
+
+// ---- Showing it ----
+
+fun percent(n: int, all: int): str => "{int(n * 100 / all + 0.5)}%";
+// Rows below each group that matters, until the rest matters little.
+pub fun Report.show() {
+    let all = slf.groups.vals();
+    all.sort_by(fun(a, b) => (a.n == Shell) != (b.n == Shell) ? b.n == Shell : a.size > b.size);
+    let total = "{Txt.commas(slf.total)} bytes";
+    Io.out(Ui.rich ? "\n  {Ui.shine("◆ sizes")}  {slf.title}  {Ui.bold(total)}\n" : "sizes: {slf.title}, {total}\n");
+    lop |g| all {
+        Io.out("  {Ui.bold("{Txt.commas(g.size):>9}")} {Ui.dim("{percent(g.size, slf.total):>4}")}  {Ui.bold(g.n)}");
+        if g.n != Mine && g.size * 100 < slf.total { skp; }
+        let rows = g.rows.vals();
+        rows.sort_by(fun(a, b) => a.size > b.size);
+        let n = 0;
+        let left = g.size;
+        lop n < rows.len && n < 12 && (n < 3 || rows[n].size * 100 >= slf.total) { left -= rows[n].size; n += 1; }
+        if n + 1 == rows.len { left -= rows[n].size; n += 1; }
+        lop |r| rows[..n] { row(r); }
+        if n < rows.len { Io.out("  {Ui.dim("{Txt.commas(left):>9}")}          {Ui.dim("{rows.len - n} more")}"); }
+    }
+    Io.out("");
+    lop |s| slf.notes { Io.out(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
+}
+fun row(r: Row) {
+    let (n, at) = called(r);
+    Io.out("  {Txt.commas(r.size):>9}          {Ui.pad(Txt.short(n, 34), at == "" ? 0 : 34)}{at == "" ? "" : "  {Ui.dim(at)}"}");
+}
+// What a row is about, and where in the program that is or who asked for it.
+fun called(r: Row): (str, str) {
+    let (n, at) = r.n.split_once("\t") ?? (r.n, r.why);
+    let list = r.parts.pairs();
+    list.sort_by(fun(a, b) => a.1 > b.1);
+    let names = list.map(fun((n, _)) => n.strip_start("o5_"));
+    if n == "" { ret (few(names, 32), at); }
+    let plain = names.len == 0 || r.n.has("\t") || r.why == "" || n == list[0].0 || n[0] == '"' || [Types, Files].has(n);
+    ret (plain ? n : "{n}: {few(names, 32 - Txt.width(n))}", at);
+}
+// As many of them as there is room for, and at least one.
+fun few(names: []str, room: int): str {
+    let to = names[0];
+    lop |n, i| names[1..] { if to.len + n.len + 2 + (i + 2 < names.len ? 5 : 0) > room { ret to.len + 5 > room ? to : "{to}, ..."; } to += ", {n}"; }
+    ret to;
+}
+// The largest rows of all that somebody can do something about.
+pub fun Report.most(n: int): []str {
+    let rows: [](Row, str);
+    lop |g| slf.groups.vals() { if g.n != Shell { lop |r| g.rows.vals() { rows.push((r, g.n)); } } }
+    rows.sort_by(fun(a, b) => a.0.size > b.0.size);
+    ret rows.take(n).map(fun((r, g)) {
+        let (name, at) = called(r);
+        ret "{Txt.commas(r.size):>9}  {name}{g == Mine && at != "" ? "" : " ({g})"}{at == "" ? "" : ", {at}"}";
+    });
+}

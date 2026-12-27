@@ -1,0 +1,130 @@
+// How large programs are, on Linux with x86-64: `bin/o5s run tests/sizes.o5s bin/o5s`.
+// With `--write` it measures those in sizes.txt again and writes the numbers there.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Txt = @("std.txt");
+
+con Table = "tests/sizes.txt";
+con Front = `sta n = 3;
+fun id(x: int): int { n += x; ret n; }
+`;
+stu Small { most: int, n: str, body: str }
+
+fun table(): (str, []Small) {
+    let parts = Fs.read(Table)!.split("\n=== ");
+    ret (parts[0], parts.drop(1).map(fun(s) {
+        let (head, body) = s.split_once("\n") ?? (s, "");
+        let (most, n) = head.split_once(" ")!;
+        ret Small { most.int()!, n, body.trim() };
+    }));
+}
+// How many bytes it takes, or what the compiler says.
+fun measure(o5s: str, path: str, s: Small): !int {
+    Fs.write("{path}.o5s", s.body.has("id(") ? Front + s.body : s.body)!;
+    let made = Os.sh("{o5s} build {path}.o5s --bare -o {path} 2>&1");
+    if !made.ok() { ret bad(made.out.trim()); }
+    ret Fs.size(path)!;
+}
+fun number(s: str): int => s.replace(",", "").int() ?? 0;
+// What is wrong with the parts that `--sizes` shows of a program, or "".
+fun parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str): str {
+    let to = "{file}{flags.replace(" ", "").replace("'", "")}.elf";
+    let plain = Os.sh("cd {dir} && {o5s} build {file}.o5s {flags} -o {to} 2>&1");
+    let before = Fs.read("{dir}/{to}") ?? "";
+    let r = Os.sh("cd {dir} && {o5s} build {file}.o5s {flags} --sizes -o {to} 2> {to}.err");
+    let size = Fs.size("{dir}/{to}") ?? 0;
+    let bad = "";
+    if !plain.ok() || !r.ok() { bad = "fails: {plain.out} {Fs.read("{dir}/{to}.err") ?? ""}"; }
+    lf Fs.read("{dir}/{to}") ?? "" != before { bad = "makes another program"; }
+    el {
+        // `  1,234  12%  name` is a group, and the lines below have no share.
+        let sum = r.out.lines().map(fun(l) => l.split(" ").keep(fun(w) => w != "")).keep(fun(w) => w.len > 2 && w[1].ends("%")).sum_by(fun(w) => number(w[0]));
+        // Of a chip it is what goes into its flash that counts.
+        let all = flags.has("--chip") ? number(r.out.split(" ")[2]) : size;
+        if sum != all || !r.out.starts("sizes: {to}, {Txt.commas(all)} bytes\n") { bad = "adds up to {sum} instead of {all}"; }
+        lop |w| wants { if !r.out.has(w) { bad += " lacks: {w}"; } }
+        lop |w| never { if r.out.has(w) { bad += " has: {w}"; } }
+    }
+    ret bad == "" ? "" : "FAIL `--sizes` of {file}.o5s {flags} {bad}\n{r.out}";
+}
+con Game = `con Io = @("std.io");
+stu P { x: num, y: num }
+sta n = 3;
+fun id(x: int): int { n += x; ret n; }
+let all: []P;
+lop |i| id(1) { all.push(P { i * 0.5, 1 }); }
+let k = id(1);
+all = all.keep(fun(p) => p.x < k);
+lop |p| all {
+    Io.out("at {p.x:.1}");
+}
+`;
+fun shows(o5s: str, dir: str): []str {
+    Fs.write("{dir}/game.o5s", Game)!;
+    Fs.write("{dir}/c.o5s", "con Io = @(\"std.io\");\next \"twice.c\";\next fun twice(x: int): int;\nIo.out(twice(Io.args().len));\n")!;
+    Fs.write("{dir}/twice.c", `#include <stdint.h>
+int64_t twice(void *c, int64_t x) { static volatile int64_t sum; for (int i = 0; i < 2; i++) sum += x; return sum; }
+`)!;
+    let why = "because of `\{p.x:.1\}` at game.o5s:10";
+    let odd = ["too many", "not quite"];
+    let work = [
+        asy parts(o5s, dir, "game", "--bare", [why, "number text", "the program", "headers"], odd),
+        asy parts(o5s, dir, "game", "", [why, "tables for dynamic linking"], odd),
+        asy parts(o5s, dir, "game", "--debug", ["for debuggers"], odd),
+        asy parts(o5s, dir, "c", "--bare", ["twice.c"], odd),
+    ];
+    if Os.sh("zig version 2>&1").ok() {
+        work.push(asy parts(o5s, dir, "game", "--bare --cc 'zig cc'", [why], odd));
+        work.push(asy parts(o5s, dir, "game", "--chip microbit2,out=semihosting", [why], odd));
+    }
+    ret wat work;
+}
+// `--max-size`, and `max-size` in `o5s.ini`.
+fun limits(o5s: str, dir: str): str {
+    Fs.make_dir("{dir}/most")!;
+    Fs.write("{dir}/most/game.o5s", Game)!;
+    let bad = "";
+    let tries = [
+        ("", "--max-size 1K", 1, "game.o5s:10"), ("", "--max-size 1K", 1, "bytes, and its `max-size` is 1,024"),
+        ("", "--max-size 1M", 0, ""), ("", "--max-size few", 2, "`few` is no size for a program"),
+        ("", "--max-size 1K --emit c", 2, "a program that is complete"),
+        ("1K", "", 1, "its `max-size` is 1,024"), ("1K", "--max-size none", 0, ""), ("1K", "--max-size 1M", 0, ""), ("1K", "--debug", 0, ""),
+    ];
+    lop |(ini, flags, code, want)| tries {
+        Fs.write("{dir}/most/o5s.ini", ini == "" ? "" : "[build]\nmax-size = {ini}\n")!;
+        let r = Os.sh("cd {dir}/most && {o5s} build game.o5s --bare {flags} -o game 2>&1");
+        if r.code != code || !r.out.has(want) { bad += "FAIL `build {flags}` with `max-size = {ini}` gives {r.code}: {r.out}\n"; }
+    }
+    ret bad.trim();
+}
+
+let args = Io.args();
+let o5s = Os.quote(Fs.full(args.get(0) ?? "bin/o5s")!);
+let dir = Fs.temp_dir("o5s-sizes")!;
+fin Fs.remove_all(dir)!;
+
+let (head, all) = table();
+sta count = 0;
+let sizes = wat all.map(fun(s) { count += 1; ret asy measure(o5s, "{dir}/{count}", s); });
+if args.get(1) == "--write" {
+    let to = head;
+    lop |s, i| all {
+        let size = sizes[i] ?? |why| panic("{s.n}: {why}");
+        // Round, so that not every byte is a change here.
+        to += "\n=== {(size * 5 ~/ 4 + 49) ~/ 50 * 50} {s.n}{s.body == "" ? "" : "\n"}{s.body}";
+        Io.out("{size:>7}  {s.n}");
+    }
+    Fs.write(Table, "{to}\n")!;
+} el {
+    let bad: []str;
+    lop |s, i| all {
+        let size = sizes[i] ?? |why| { bad.push("FAIL {s.n}: {why}"); skp; };
+        if size > s.most { bad.push("FAIL {s.n} takes {size} bytes with `--bare`, and {Table} allows {s.most}"); }
+    }
+    bad.append(shows(o5s, dir).keep(fun(s) => s != ""));
+    bad.append([limits(o5s, dir)].keep(fun(s) => s != ""));
+    lop |s| bad { Io.out(s); }
+    Io.out("sizes of programs: {bad.len == 0 ? "ok" : "{bad.len} failed"}");
+    if bad.len > 0 { Fs.remove_all(dir)!; Io.exit(1); }
+}

@@ -91,7 +91,12 @@ typedef uint32_t up;
 #define UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define COLD __attribute__((noinline, cold))
 #define INL static inline __attribute__((always_inline))
+#ifdef __OPTIMIZE__
 #define UNUSED __attribute__((unused))
+#else
+// Without that word gcc keeps what nobody calls, and all that this needs.
+#define UNUSED __attribute__((unused)) inline
+#endif
 
 typedef struct { u64 stride, refs; } O5Type;
 enum { T_RAW, T_STR, T_REFS, T_LIST, T_MAP, T_ENT, T_ENT_K, T_ENT_V, T_ENT_KV, T_USER };
@@ -732,7 +737,7 @@ INL void *o5_alloc_new(O5 *c, u64 type, up n) {
     return n < 0x10000 ? o5_new_half(O5_HALF(type, n)) : o5_new_one(MKHDR(type, n));
 }
 
-// ---- Objects that were laid out elsewhere ----
+// ---- Large constants, laid out elsewhere ----
 
 // Copies of objects, one behind the other as in a heap. References between them
 // count from where they start and have this bit set, which no address has.
@@ -771,6 +776,8 @@ static up o5_table_copy(O5 *c, const O5Cell *k, up skip, up size) {
 }
 // The first word refers to the value itself.
 UNUSED static void *o5_table(O5 *c, const O5Cell *k, up size) { return (void *)(up)o5_inside(k->u, o5_table_copy(c, k, 1, size)); }
+
+// ---- Regions: what `mem` gives back ----
 
 COLD static void o5_note_grow(O5 *c) {
     // Drop duplicates first: a loop often stores to the same few slots.
@@ -1856,7 +1863,7 @@ INL iw o5_map_next(void *p, iw i) {
     return -1;
 }
 
-// ---- Functions the standard library declares with `ext` ----
+// ---- Functions for the standard library, which declares them with `ext` ----
 
 // Notes why a function failed.
 #ifdef O5_BARE

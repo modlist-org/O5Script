@@ -52,6 +52,9 @@ fun quiet(s: str): bool {
     }
     ret tru;
 }
+// For `o5s build --sizes`: by the name of each function in C, what it names there and for
+// which place in the source first. Only when somebody has put a map here.
+pub sta why: ?{str: {str: int}};
 // The same as in rt.c.
 enm Part { End, Str, Int, Uint, Iw, Uw, Bool, Num, Flt, Fix, Hex, Bin, Pad }
 
@@ -120,6 +123,9 @@ stu Gen {
     // Which kinds of parts its texts have, a bit for each `Part`.
     parts: int,
     rg: Range.Ranges,
+    // What `why` gets of the function at work, and the place that code is made for.
+    notes: ?{str: int},
+    here: int,
 
     // ---- Types ----
 
@@ -211,7 +217,20 @@ stu Gen {
     w(s: str) {
         if slf.room >= 0 && !quiet(s) { slf.room = -1; }
         slf.o.append(s);
+        slf.note(s);
     }
+    // See `why`.
+    note(s: str) {
+        let to = slf.notes ?? ret;
+        let from = 0;
+        lop |i| s.len + 1 {
+            if i < s.len && Lex.is_word(s[i]) { skp; }
+            if i > from { to.get_or_set(s[from..i], slf.here); }
+            from = i + 1;
+        }
+    }
+    // Notes from here on are about the function `n`.
+    about(n: str) { let none: {str: int}; if |w| why { slf.notes = w.get_or_set(n, none); } }
     // What the names of functions of the runtime end with where they had better be calls:
     // neither in a loop nor in a function that calls itself.
     far(): str => slf.again || slf.loops.len > 0 ? "" : "_far",
@@ -605,6 +624,15 @@ stu Gen {
         ret n;
     }
     ex(h: HE): str {
+        if slf.notes == nul { ret slf.expr(h); }
+        let was = slf.here;
+        slf.here = h.pos;
+        let x = slf.expr(h);
+        slf.note(x);
+        slf.here = was;
+        ret x;
+    }
+    expr(h: HE): str {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { ret c_int(v); }
@@ -641,7 +669,11 @@ stu Gen {
             .BitNot(e) => { ret slf.thin && h.note & Range.Low != 0 ? "(i64)(~(iw)({slf.ex(e)}))" : "(~{slf.ex(e)})"; }
             .ToNum(e) => { ret "(double)({slf.lower(h.note, e.ty)}({slf.ex(e)}))"; }
             .ToF32(e) => { ret "(float)({slf.lower(h.note, e.ty)}({slf.ex(e)}))"; }
-            .ToInt(e) => { ret Hir.real(e.ty) ? "{t == Hir.U64 ? "o5_n2u" : "o5_n2i"}({slf.at(h)}{slf.ex(e)})" : slf.ex(e); }
+            .ToInt(e) => {
+                // Known here, so nothing can fail.
+                jmp e.k { .Num(v) => { if t != Hir.U64 && v.abs() < 1e15 { ret c_int(int(v)); } } _ => {} }
+                ret Hir.real(e.ty) ? "{t == Hir.U64 ? "o5_n2u" : "o5_n2i"}({slf.at(h)}{slf.ex(e)})" : slf.ex(e);
+            }
             .Fit(e, lo, hi, ty) => {
                 if h.note & Range.Sure != 0 { ret slf.ex(e); }
                 let what = "\"{ty.name[0] == 'i' ? "an" : "a"} {ty.name}\"";
@@ -986,6 +1018,7 @@ stu Gen {
     part(how: []u8, k: Part) {
         slf.parts |= 1 << int(k);
         how.push(int(k));
+        slf.note("F_{k}".upper());
     }
     fmt(parts: []Hir.FmtPart): str {
         if parts.len == 0 { ret slf.lit(""); }
@@ -999,7 +1032,9 @@ stu Gen {
         // See `o5_fmt` in rt.c.
         let how: []u8;
         let o: []u8;
+        let was = slf.here;
         lop |p, i| parts {
+            slf.here = p.e.pos;
             let x = a[i];
             let t = p.e.ty;
             let prec = p.spec == nul ? -1 : p.spec!.prec;
@@ -1046,6 +1081,7 @@ stu Gen {
             o.append(x);
             if |s| p.spec { if s.width > 0 { slf.part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); } }
         }
+        slf.here = was;
         ret slf.temp(Hir.Str, "o5_fmt(C, {str(quote(str(how)))}{str(o)})");
     }
 
@@ -1099,6 +1135,12 @@ stu Gen {
 
     // Runs `h` for what it does; a value is dropped.
     st(h: HE) {
+        let was = slf.here;
+        slf.here = h.pos;
+        slf.stat(h);
+        slf.here = was;
+    }
+    stat(h: HE) {
         jmp h.k {
             .Let(v, e) => {
                 let x = slf.ex(e);
@@ -1239,14 +1281,18 @@ stu Gen {
         // C compilers take one of those into itself when it is small, which saves many
         // calls. By themselves they would not, unless told to be generous everywhere.
         let how = Hir.facts(f).again ? "inline " : slf.rare.has(f.id) ? "O5_RARE " : "";
-        ret "{never}static {how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
+        ret "UNUSED {never}static {how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
     }
     fun_(f: Fn) {
         let body = f.body ?? ret;
+        slf.notes = nul;
         slf.void_ = f.ret_ == Hir.Void;
         slf.again = Hir.facts(f).again;
-        // A test is called whatever its author likes.
-        slf.w("{slf.sig(f)} \{ // {f.n.replace("\n", " ").replace("\\", "/")}\n");
+        // A test is called whatever its author likes, and a closure has no name at all.
+        let file = Hir.file_of(f.pos);
+        let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
+        slf.w("{slf.sig(f)} \{ // {"{f.n}{place}".replace("\n", " ").replace("\\", "/")}\n");
+        slf.about("f{f.id}");
         if Hir.facts(f).calls { slf.w("O5_STACK({Hir.facts(f).frame});\n"); }
         slf.st(body);
         if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
@@ -1314,14 +1360,17 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     lop |f| p.fns { g.fun_(f); }
     g.fun_(p.main);
     g.void_ = tru;
+    g.notes = nul;
     let c = g.tasks ? "c" : "";
     g.w("static void o5_init({g.tasks ? "O5 *c" : "void"}) \{\n");
+    g.about("o5_init");
     lop |h| p.init {
         if jmp h.k { .Set(v, e) => ready.has(v.id), _ => fls } { skp; }
         g.w("\{\n");
         g.st(h);
         g.w("\}\n");
     }
+    g.notes = nul;
     g.w("\}\n");
     if firm != "" { g.w("static void o5_lib(void) \{\no5_init();\nf{p.main.id}();\n\}\n{doors(p, firm)}"); }
     lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
@@ -1370,7 +1419,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if sql || calls("con_") || calls("sys_") || calls("net_") { add(Lib.Sys); }
     if sql { add(Lib.Sql); }
     if calls("con_") { add(Lib.Con); }
-    lop |x| p.cs { all.append(x); }
+    lop |x, i| p.cs { all.append("\n// ---- C file {i + 1} ----\n"); all.append(x); }
     let hid = bare ? "" : "static ";
     all.append("\n// ---- The program ----\n\n{hid}const char *const o5_files[] = \{");
     lop |s| p.srcs { all.append(quote(s.path)); all.append(", "); }

@@ -1,0 +1,325 @@
+// What stands in the C code of a program, for sizes.o5s: every function and every table,
+// the part of the runtime that it is in, and which others it names. It reads C as it is
+// written here, without a C compiler: macros count as functions, and of two sides of an
+// `#if` that nobody can tell from this text alone both are there.
+con Io = @("std.io");
+con Chr = @("std.chr");
+con Pth = @("std.pth");
+
+// `file`: the C file that the program brings, or nothing for the runtime.
+// `part`: the headline that it stands below. `text`: the first text in a constant.
+pub stu Def { n: str, part: str, file: str, to: {str: bool}, text: str = "" }
+// A macro with arguments: at the outermost level it makes functions.
+stu Mould { args: []str, body: str, part: str, file: str }
+// An `#if` that is open: whether one of its sides was the right one for certain, whether
+// this one counts, and how deep the braces were in front of it.
+stu Fork { done: bool, on: bool, depth: int }
+
+// `files`: the C files that the program brings, and `dirs`: where those may include others.
+pub fun read(text: str, files: []str = [], dirs: []str = []): {str: Def} {
+    let r = Reader { s: text, files: files, dirs: dirs };
+    r.run();
+    ret r.defs;
+}
+// Of `f12.constprop.0` and `o5_trap.isra.0.cold` what they come from.
+pub fun base(n: str): str => n[..n.find(".", 1) ?? n.len];
+
+stu Reader {
+    s: str,
+    i: int,
+    // The text of the last string.
+    text: str,
+    lines: int,
+    depth: int,
+    part: str,
+    file: str,
+    files: []str, dirs: []str,
+    defs: {str: Def},
+    moulds: {str: Mould},
+    // What this text itself defines.
+    known: {str: bool},
+    forks: []Fork,
+
+    def(n: str): Def => slf.defs.get_or_set(n, Def { n, slf.part, slf.file, {} }),
+    at(i: int): int => i < slf.s.len ? slf.s[i] : 0,
+    // The end of this line, or of all that go on behind a `\`.
+    line_end(from: int): int {
+        let i = from;
+        lop {
+            i = slf.s.find("\n", i) ?? ret slf.s.len;
+            if i == 0 || slf.s[i - 1] != '\\' { ret i; }
+            i += 1;
+        }
+    }
+
+    // ---- Words ----
+
+    // The next word: a name, `0` for a number, `"` for a text, `.` in front of a field,
+    // or a sign. Nothing at the end.
+    next(): str {
+        lop slf.i < slf.s.len {
+            let c = slf.s[slf.i];
+            if c == '\n' { slf.lines += 1; slf.i += 1; skp; }
+            if c <= ' ' || c == '\\' { slf.i += 1; skp; }
+            let two = slf.at(slf.i + 1);
+            if c == '/' && two == '/' {
+                let end = slf.s.find("\n", slf.i) ?? slf.s.len;
+                slf.headline(slf.s[slf.i..end]);
+                slf.i = end;
+                skp;
+            }
+            if c == '/' && two == '*' { slf.i = (slf.s.find("*/", slf.i + 2) ?? slf.s.len) + 2; skp; }
+            if c == '#' && slf.first() { slf.directive(); skp; }
+            out;
+        }
+        if slf.i >= slf.s.len { ret ""; }
+        let c = slf.s[slf.i];
+        let from = slf.i;
+        slf.i += 1;
+        if c == '"' || c == '\'' {
+            lop slf.i < slf.s.len && slf.s[slf.i] != c { slf.i += slf.s[slf.i] == '\\' ? 2 : 1; }
+            slf.i += 1;
+            if c == '"' { slf.text = slf.s[from + 1..slf.i - 1]; }
+            ret c == '"' ? "\"" : "0";
+        }
+        if Chr.is_word(c) {
+            lop Chr.is_word(slf.at(slf.i)) { slf.i += 1; }
+            ret c <= '9' ? "0" : slf.s[from..slf.i];
+        }
+        if c == '-' && slf.at(slf.i) == '>' { slf.i += 1; ret "."; }
+        ret slf.s[from..slf.i];
+    }
+    // Whether nothing but spaces is in front of here in its line.
+    first(): bool {
+        let i = slf.i;
+        lop i > 0 && slf.s[i - 1] != '\n' { i -= 1; if slf.s[i] > ' ' { ret fls; } }
+        ret tru;
+    }
+    // `// ---- Lists ----`
+    headline(l: str) {
+        if !l.starts("// ---- ") || !l.ends(" ----") { ret; }
+        let n = l[8..l.len - 5];
+        if n.starts("C file ") { slf.file = slf.files.get((n[7..].int() ?? 0) - 1) ?? ""; }
+        if n == "The program" { slf.file = ""; }
+        slf.part = n;
+    }
+
+    // ---- Lines with `#` ----
+
+    directive() {
+        let end = slf.line_end(slf.i);
+        let l = slf.s[slf.i + 1..end].replace("\\\n", "\n").trim();
+        slf.i = end;
+        let n = 0;
+        lop n < l.len && Chr.is_word(l[n]) { n += 1; }
+        let rest = l[n..].trim();
+        let is = jmp l[..n] {
+            "define" => { slf.define(rest); ret; }
+            "undef" => { slf.known.del(rest); ret; }
+            "include" => { if rest.starts("\"") { slf.include(rest.trim_of("\"")); } ret; }
+            "if" => slf.holds(rest),
+            "ifdef" => slf.is_known(rest),
+            "ifndef" => { let x = slf.is_known(rest); x == nul ? nul : !x! }
+            "elif" => slf.holds(rest),
+            "else" => tru,
+            "endif" => { slf.forks.pop(); ret; }
+            _ => { ret; }
+        };
+        if l.starts("if") { slf.forks.push(Fork { fls, tru, slf.depth }); }
+        let f = slf.forks.last();
+        slf.depth = f.depth;
+        f.on = !f.done && is != fls;
+        if is == tru { f.done = tru; }
+        if !f.on { slf.leave_out(); }
+    }
+    // Only a file of the program is of interest, and there it is beside something.
+    include(name: str) {
+        let all = [Pth.dir(slf.file)];
+        all.append(slf.dirs);
+        lop |d| all {
+            let path = Pth.join(d, name);
+            let text = Io.read(path) ?? skp;
+            if !slf.known.has("include {path}") { slf.known["include {path}"] = tru; slf.read(text, slf.part, path); }
+            ret;
+        }
+    }
+    read(text: str, part: str, file: str) {
+        let r = Reader { s: text, part: part, file: file, files: slf.files, dirs: slf.dirs, defs: slf.defs, moulds: slf.moulds, known: slf.known };
+        r.run();
+    }
+    // Goes on behind a side that does not count.
+    leave_out() {
+        let deep = 0;
+        lop slf.i < slf.s.len {
+            let at = slf.i + 1;
+            lop slf.at(at) == ' ' || slf.at(at) == '\t' { at += 1; }
+            if slf.at(at) == '#' {
+                let l = slf.s[at + 1..(at + 8).min(slf.s.len)].trim_start();
+                if deep == 0 && (l.starts("el") || l.starts("endif")) { slf.i = at; ret; }
+                if l.starts("if") { deep += 1; } lf l.starts("endif") { deep -= 1; }
+            }
+            slf.i = slf.s.find("\n", slf.i + 1) ?? slf.s.len;
+        }
+    }
+    // Names that begin with `O5_` are defined here or nowhere.
+    is_known(n: str): ?bool {
+        let w = n.words();
+        if w.len == 0 { ret nul; }
+        if slf.known.has(w[0]) { ret tru; }
+        ret w[0].starts("O5_") || w[0] == "__cplusplus" ? fls : nul;
+    }
+    // Whether a condition holds, as far as it is made of `defined`.
+    holds(x: str): ?bool {
+        let any: ?bool = fls;
+        lop |side| x.split("||") {
+            let all: ?bool = tru;
+            lop |p| side.split("&&") {
+                let t = p.trim();
+                let not = t.starts("!");
+                let name = t.strip_start("!").trim().strip_start("defined");
+                let is = name.len == t.strip_start("!").trim().len ? nul : slf.is_known(name.trim().trim_of("()"));
+                if is != nul && not { is = !is!; }
+                if is == fls { all = fls; } lf is == nul && all == tru { all = nul; }
+            }
+            if all == tru { any = tru; } lf all == nul && any == fls { any = nul; }
+        }
+        ret x.has("(") && !x.has("defined(") ? nul : any;
+    }
+    define(l: str) {
+        let n = 0;
+        lop n < l.len && Chr.is_word(l[n]) { n += 1; }
+        let name = l[..n];
+        slf.known[name] = tru;
+        let body = l[n..];
+        if body.starts("(") {
+            let end = body.find(")") ?? ret;
+            slf.moulds[name] = Mould { body[1..end].split(",").map(fun(a) => a.trim()), body[end + 1..], slf.part, slf.file };
+            body = body[end + 1..];
+        }
+        // Macros have no code of their own: nobody asks where they are.
+        let d = slf.def(name);
+        let r = Reader { s: body };
+        lop { let t = r.next(); if t == "" { out; } if Chr.is_word(t[0]) && t != "0" { d.to[t] = tru; } }
+    }
+
+    // ---- What is defined ----
+
+    run() {
+        let head: []str;
+        // The name in front of the last parentheses, and in front of a `=` or `[`.
+        let fun_ = "";
+        let var = "";
+        lop {
+            let t = slf.next();
+            if t == "" { out; }
+            if t == "(" {
+                let at = slf.i;
+                slf.over("(", ")");
+                let last = head.len > 0 ? head.last() : "";
+                if last == "__asm__" { slf.labels(at); }
+                lf Chr.is_word(last == "" ? 0 : last[0]) && !["__attribute__", "_Alignas", "__declspec"].has(last) { fun_ = last; }
+                // Nothing but the name of a macro.
+                if head.len == 1 && slf.moulds.has(last) { slf.cast(slf.moulds[last], slf.s[at..slf.i - 1]); head = []; skp; }
+                head.push(")");
+                skp;
+            }
+            if t == "[" { slf.over("[", "]"); skp; }
+            if t == "\{" {
+                if head.len > 0 && head.last() == ")" && fun_ != "" {
+                    let d = slf.def(fun_);
+                    d.part = slf.part;
+                    d.file = slf.file;
+                    slf.body(d);
+                    head = []; fun_ = ""; var = "";
+                    skp;
+                }
+                slf.over("\{", "\}");
+                skp;
+            }
+            if t == "=" { slf.value(slf.def(var)); head = []; var = ""; fun_ = ""; skp; }
+            if t == ";" { if fun_ == "" && var != "" && head[0] != "extern" { slf.def(var); } head = []; var = ""; fun_ = ""; skp; }
+            head.push(t);
+            if Chr.is_word(t[0]) && t != "0" { var = t; }
+        }
+    }
+    // Goes behind the end of what has just begun.
+    over(open: str, close: str) {
+        let deep = 1;
+        lop deep > 0 {
+            let t = slf.next();
+            if t == "" { ret; }
+            if t == open { deep += 1; } lf t == close { deep -= 1; }
+        }
+    }
+    // Assembly outside of functions: what it calls itself, and what it names.
+    labels(from: int) {
+        let r = Reader { s: slf.s[from..slf.i] };
+        let d = slf.def("__asm__");
+        lop {
+            let t = r.next();
+            if t == "" { out; }
+            if t != "\"" { skp; }
+            lop |l| r.text.split("\\n") {
+                if l.ends(":") { d = slf.def(l[..l.len - 1]); skp; }
+                lop |w| l.words() { d.to[w] = tru; }
+            }
+        }
+    }
+    // Makes what a macro stands for.
+    cast(m: Mould, given: str) {
+        let args = given.split(",").map(fun(a) => a.trim());
+        let to: []u8;
+        let from = 0;
+        let body = m.body.replace("##", "\u{1}");
+        lop |i| body.len + 1 {
+            if i < body.len && Chr.is_word(body[i]) { skp; }
+            let w = body[from..i];
+            let k = m.args.find(w) ?? -1;
+            to.append(k >= 0 && k < args.len ? args[k] : w);
+            if i < body.len && body[i] != 1 { to.push(body[i]); }
+            from = i + 1;
+        }
+        slf.read(str(to), m.part, m.file);
+    }
+    // The constant that something starts with.
+    value(d: Def) {
+        let deep = 0;
+        lop {
+            let t = slf.next();
+            if t == "" || t == ";" && deep == 0 { ret; }
+            if t == "\{" { deep += 1; } lf t == "\}" { deep -= 1; }
+            if t == "\"" && d.text == "" { d.text = slf.text; }
+            if Chr.is_word(t[0]) && t != "0" { d.to[t] = tru; }
+        }
+    }
+    body(d: Def) {
+        // What a template can have in it, `F_NUM` and so on, each has code of its own there.
+        let forms = d.n.starts("o5_fmt");
+        let line: []str;
+        let at = slf.lines;
+        let was = "";
+        // Behind `static`: a table that has the name of this function in front of its own
+        // only for people.
+        let own = fls;
+        slf.depth = 1;
+        lop slf.depth > 0 {
+            let t = slf.next();
+            if forms && slf.lines != at { slf.form(d, line); line = []; at = slf.lines; }
+            if t == "" { out; }
+            if t == "\{" { slf.depth += 1; } lf t == "\}" { slf.depth -= 1; }
+            if own && (t == "[" || t == "=" || t == ";") { own = fls; slf.def(was); }
+            if t == "static" { own = tru; }
+            // A short name is one of something else, unless it is called.
+            if Chr.is_word(t[0]) && t != "0" && was != "." && (t.has("_") || slf.at(slf.i) == '(') {
+                if forms { line.push(t); } el { d.to[t] = tru; }
+            }
+            was = t;
+        }
+        slf.depth = 0;
+    }
+    form(d: Def, line: []str) {
+        let of = line.keep(fun(t) => t.starts("F_") && t != "F_CASE" && t != "F_END");
+        let to = of.len == 0 ? [d] : of.map(fun(n) => slf.def(n));
+        lop |x| to { lop |t| line { if !t.starts("F_") { x.to[t] = tru; } } }
+    }
+}

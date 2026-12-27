@@ -6,6 +6,9 @@
 // instead of a stranger who got the same socket.
 #ifndef O5_CON
 #define O5_CON
+
+// ---- Connections ----
+
 #ifdef __wasi__
 // There is none, see sys.c.
 UNUSED static i64 con_new(O5 *c, i64 fd) { (void)c; (void)fd; return -1; }

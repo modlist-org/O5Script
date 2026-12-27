@@ -23,6 +23,7 @@ con Doc = @("doc.o5s");
 con Pkg = @("pkg.o5s");
 con Prof = @("prof.o5s");
 con Cover = @("cover.o5s");
+con Sizes = @("sizes.o5s");
 con Lsp = @("lsp.o5s");
 
 con Version = "0.6.0";
@@ -86,6 +87,8 @@ con Commands = [
         Flag { "    --bare", "Linux x86-64 only: no C library, system calls only" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
+        Flag { "    --sizes", "show what the program is made of, and why" },
+        Flag { "    --max-size <size>", "fail when it is larger, as in `16K`" },
         Flag { "    --debug", "no optimization, with symbols for a debugger" },
     ], ["o5s build", "o5s build game.o5s -o dist/game", "o5s build game.o5s --cc \"zig cc -target x86_64-windows-gnu\" -o game.exe", "o5s build blink.o5s --chip pico", "o5s build rules.o5s --chip esp32,heap=32K --lib"], "Ship it", "b" },
     Cmd { "chips", "", "Show the chips that `o5s build --chip` knows", [], ["o5s chips"], "Ship it" },
@@ -150,13 +153,13 @@ fun unknown(name: str): ! {
     let near = nearest(name, Commands.map(fun(c) => c.n));
     die("there is no command `{name}`", near == "" ? "`o5s help` lists all of them" : "did you mean `o5s {near}`?")
 }
-fun die(what: str, advice: str): ! {
+fun die(what: str, advice: str): ! { tell(what, advice); Io.exit(2) }
+fun tell(what: str, advice: str) {
     if Ui.rich {
         Diag.title(Ui.wrong("error"), what);
         if advice != "" { lop |l, i| Ui.lines(advice, Ui.cols() - 10) { Io.err("     {i == 0 ? Ui.faint("╰─") : "  "} {l}"); } }
         Io.err("");
     } el { Io.err(advice == "" ? "o5s: {what}" : "o5s: {what}; {advice}"); }
-    Io.exit(2)
 }
 
 fun colors(when: str) {
@@ -180,6 +183,9 @@ stu Opts {
     watch: bool, time: bool, profile: bool, stacks: str, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
+    sizes: bool, most: str,
+    // The same program with names in it, when somebody wants to look into that.
+    named: str,
 }
 
 fun options(cmd: Cmd, args: []str, from: int): Opts {
@@ -241,6 +247,8 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--output" => { o.output = val; }
             "--emit" => { o.emit = val; if val != "c" { die("`--emit` knows only `c`", ""); } }
             "--cc" => { o.cc = val; }
+            "--sizes" => { o.sizes = tru; }
+            "--max-size" => { o.most = val; }
             "--filter" => { o.filter = val; }
             "--rounds" => { o.rounds = val.int() ?? 0; if o.rounds < 1 { die("`{val}` is not a count", "as in `o5s bench -n 20`"); } }
             "--color" => { colors(val); }
@@ -342,6 +350,33 @@ fun chips() {
     Io.out("  {Ui.cyan("--chip pico,stack=4K,out=semihosting")} changes something about one of these.");
     Io.out("  {Ui.cyan("[chip]")} in {Ui.cyan("o5s.ini")} with {Ui.cyan("name = pico")} makes that the usual for {Ui.cyan("o5s build")}.");
 }
+// Runs the C compiler, which makes `to`, and once more when somebody wants to know what
+// that is made of.
+fun compile(o: Opts, to: str, cmd: str): int {
+    let code = quiet(cmd);
+    let large = o.most != "" && (Fs.size(to) ?? 0) > (Chip.size(o.most) ?? 0);
+    if code == 0 && (o.sizes || large) && Sizes.can(to) { o.named = Sizes.again(cmd, to, temp()); }
+    ret code;
+}
+// Shows what `--sizes` asks for. It is a failure when the program is larger than it may be.
+// `flash`: what it takes of a chip, or 0.
+fun weigh(p: Hir.Program, c: str, path: str, flash: int, o: Opts) {
+    let size = flash > 0 ? flash : Fs.size(path) ?? 0;
+    let most = o.most == "" ? size : Chip.size(o.most)!;
+    if !o.sizes && size <= most { ret; }
+    let cs = p.cs.map(fun(text) => Lex.files.first_by(fun(f) => Io.read(f).opt() == text) ?? "a C file");
+    let r = o.named == "" ? nul : Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash);
+    if o.sizes {
+        if r == nul { die("`--sizes` cannot look into `{path}`", "it knows programs for Linux and for chips"); }
+        Ui.to(1);
+        r!.show();
+        Ui.to(2);
+    }
+    if size <= most { ret; }
+    tell("`{path}` takes {Txt.commas(size)} bytes, and its `max-size` is {Txt.commas(most)}", r == nul || o.sizes ? "" : "these are its largest parts, and `--sizes` shows all of them");
+    if |x| r { if !o.sizes { lop |l| x.most(8) { Io.err("  {l}"); } } }
+    Io.exit(1);
+}
 // Compiles a program for a chip and makes the file that its tools take.
 fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     let t = Io.clock();
@@ -356,7 +391,7 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
     // Or zig brings a library that looks for undefined behavior, 170 KB of it.
     let how = !o.debug ? "-Os -g0" : cc.has("zig") ? "-Og -g -fno-sanitize=undefined" : "-Og -g";
-    let ok = quiet("{cc} {Chip.flags(c, cc)} {how} {Tight} -T {Os.quote(ld)} -o {Os.quote(elf)} {Os.quote(src)}{c_libs(p)}{cc.has("zig") ? "" : " -nostdlib -lgcc"}");
+    let ok = compile(o, elf, "{cc} {Chip.flags(c, cc)} {how} {Tight} -T {Os.quote(ld)} -o {Os.quote(elf)} {Os.quote(src)}{c_libs(p)}{cc.has("zig") ? "" : " -nostdlib -lgcc"}");
     Ui.rest();
     Io.remove(ld) ?? {};
     if ok != 0 { die("the C compiler failed", "`o5s build --emit c` shows what it got"); }
@@ -376,6 +411,7 @@ fun link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     let used = fun(n: int, of: int): str => "{size(n)} of {size(of)} ({n * 100 / of:.1}%)";
     if c.flash_size > 0 { Ui.note("flash {used(im.flash, c.flash_size)}"); }
     Ui.note("RAM   {used(im.ram, c.ram_size)}, with a stack of {size(c.stack)}; the rest is for objects");
+    weigh(p, code, elf, im.flash, o);
 }
 // A program as a part of a firmware that is there already: a C file for whatever builds
 // that, and its header.
@@ -443,8 +479,8 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let dirs = p.cs.len == 0 ? [] : p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => " -I{Os.quote(Pth.dir(s.path) == "" ? "." : Pth.dir(s.path))}").uniq();
     Ui.busy("{Ui.bold("Compiling")} with {Txt.short(Ui.plain(cc), Ui.cols() - 30)}");
     let code = o.bare
-        ? quiet("{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{spare_bare(cc, o.debug)}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
-        : quiet("{cc} {Flags} {o.debug ? "-O0 -g" : Small}{o.debug ? "" : spare(cc, win, elf)}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
+        ? compile(o, to, "{cc} -std=gnu11 {o.debug ? "-O0 -g" : "-Os"} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none{spare_bare(cc, o.debug)}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)} -lgcc{o.debug ? "" : " -s"}")
+        : compile(o, to, "{cc} {Flags} {o.debug ? "-O0 -g" : Small}{o.debug ? "" : spare(cc, win, elf)}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{libs}");
     Ui.rest();
     // The shell of Windows has no code of its own for this.
     if code == 127 || code < 0 || code != 0 && windows() && first_line("{cc} --version") == "" { die("there is no C compiler `{cc}`", "install gcc or clang, or name one with `--cc`; `o5s run` needs none"); }
@@ -569,6 +605,11 @@ fun build(o: Opts) {
         if o.lib { die("`--bare` makes a program, not a library", ""); }
         for_bare();
     }
+    if (o.sizes || o.most != "") && (o.emit != "" || o.lib && chip != nul) { die("`--sizes` and `--max-size` are about a program that is complete", "C code alone has no size yet"); }
+    if o.most == "" && !o.debug { o.most = Pkg.max_size(file); }
+    if o.most == "none" { o.most = ""; }
+    if o.most != "" && Chip.size(o.most) == nul { die("`{o.most}` is no size for a program", "`--max-size`, or `max-size` below `[build]` in `o5s.ini`, is like `16K` or `800`"); }
+    if o.sizes || o.most != "" { Cgen.why = {}; }
     let p = load(file, fls, tru);
     if whole && o.output == "" { Fs.make_dir("{dir}bin") ?? |why| die("cannot make the directory {why}", ""); }
     if o.lib && p.tasks { die("a library cannot have tasks or channels", "they belong to a program; its tasks may call a library"); }
@@ -594,6 +635,7 @@ fun build(o: Opts) {
     let to = target(o.output != "" ? o.output : "{base}{o.lib ? (windows() ? ".dll" : ".so") : windows() ? ".exe" : ""}");
     link(p, c, to, o);
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
+    weigh(p, c, to, 0, o);
 }
 
 // All `.o5s` files below the given places; whatever is hidden or made by
@@ -1026,7 +1068,7 @@ fun completions(o: Opts) {
   case "$last" in
     --color) words="auto always never" ;;
     --emit) words="c" ;;
-    -n|--rounds|-f|--filter|--cc) return ;;`);
+    -n|--rounds|-f|--filter|--cc|--max-size) return ;;`);
             Io.out("    help) words=\"{words}\" ;;\n    completions) words=\"bash zsh fish\" ;;");
             Io.out(`    *)
       if [[ $word == -* ]]; then words="$flags --help --version --color"
@@ -1054,7 +1096,7 @@ _o5s() {
   case $words[CURRENT-1] in
     --color) compadd auto always never; return ;;
     --emit) compadd c; return ;;
-    -n|--rounds|-f|--filter|--cc) return ;;
+    -n|--rounds|-f|--filter|--cc|--max-size) return ;;
   esac
   if (( CURRENT == 2 )) && [[ $PREFIX != -* ]]; then
     _describe command cmds

@@ -88,6 +88,8 @@ belongs to the program is refused.
 | `--bare` | Linux x86-64 only: a static program with no C library, system calls only |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
+| `--sizes` | Shows what the program is made of, and why, see [below](#what-a-program-is-made-of) |
+| `--max-size <size>` | Fails when the program is larger, as in `16K`. `max-size` in `o5s.ini` does the same, and `--max-size none` undoes that |
 | `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
 
 `--bare` links nothing but the program and its runtime, and that runtime makes
@@ -114,6 +116,44 @@ o5s build game.o5s --cc "zig cc -target x86_64-windows-gnu" -o game.exe
 ```
 
 With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md).
+
+#### What a program is made of
+
+`--sizes` tells for a program on Linux or a chip where its bytes go, and which place in
+the source asked for each part first:
+
+```text
+$ o5s build hud.o5s --bare --sizes
+sizes: hud, 6,032 bytes
+
+      2,158  36%  runtime
+        983          strings: fmt_one                    because of `"{far.len} stars, the first at {sky[0].…` at hud.o5s:7
+        246          lists: grow, list_none              because of `sky.push(Star { Rng.range(0.0, 80.0), R…` at hud.o5s:5
+        ...
+      1,679  28%  number text
+      1,609          digits_of, lay_out, big_shl, ...    because of `{sky[0].x:.1}` at hud.o5s:7
+         70          digits                              needed by the runtime itself
+        719  12%  the program
+        719          outside of functions
+        ...
+```
+
+What stands behind `because of` is the shortest way from your code to the largest thing
+in that row. Other places may need it too. All rows together are the size of the file; of a chip
+only what goes into its flash counts. The C compiler runs a second time, for a file
+with names in it, so this takes twice as long. The program is the same as without
+`--sizes`. With `zig cc` some constants have no name. Programs for Windows, macOS and
+WebAssembly are refused.
+
+`--max-size` is for a program that has to stay small, here or in CI. The file is made
+in any case, but the exit code is 1 when it is larger, and the largest parts are shown. `K` is 1,024
+bytes. `o5s.ini` can say it for all programs in its directory; builds with `--debug`
+do not care:
+
+```ini
+[build]
+max-size = 16K
+```
 
 ### chips
 
@@ -314,7 +354,7 @@ shapes.o5s:2:10: note: `w` of `area` has the type `num`
 | Code | |
 | :--- | :--- |
 | 0 | Everything went well |
-| 1 | A mistake in the source, a failed test, a program or a task that failed, or something to do for `fmt --check` |
+| 1 | A mistake in the source, a failed test, a program or a task that failed, a program larger than `--max-size`, or something to do for `fmt --check` |
 | 2 | `o5s` could not do what the command line says: a file is missing, the C compiler fails, or no test fits `--filter` |
 | 130 | Someone stopped it with ctrl-c |
 | other | What the program gave to `Io.exit(code)`, or 128 and the number of the signal that ended it |
