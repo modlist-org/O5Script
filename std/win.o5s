@@ -1,0 +1,315 @@
+// A window with a picture of dots, keys and the mouse, for games and small programs that
+// draw. `std.draw` paints in it, and `std.snd` sounds.
+//
+//     let win = Win.open(320, 200, "Stars", 3);
+//     lop win.frame() {
+//         if win.key("left") { x -= 90 * win.dt; }
+//         win.pixels[y * win.width + int(x)] = 0xFFFFFF;
+//     }
+con Io = @("std.io");
+ext fun win_open(w: int, h: int, scale: int, title: str): ?str;
+ext fun win_show(pixels: []u32, seconds: num): int;
+ext fun win_key(name: str, bits: int): bool;
+ext fun win_char(c: int): int;
+ext fun win_press(n: int, bits: int);
+ext fun win_wait(seconds: num);
+ext fun win_put(text: []u8);
+ext fun sys_tty(fd: int): bool;
+ext fun sys_size(): int;
+ext fun sys_raw(on: bool);
+ext fun sys_undo(text: ?str);
+ext fun sys_key(ms: int): int;
+
+// How many pictures there are in a second.
+con Rate = 60;
+// The keys of screen.c have their state in two bits.
+con Down = 1;
+con New = 2;
+
+pub stu Window {
+    width: int,
+    height: int,
+    // A dot is 0xRRGGBB. Row by row from the top left; always the same list, and as long.
+    pixels: []u32,
+    // Shows the pixels, waits for so many seconds and takes what happened: the place of the
+    // mouse and the wheel in one number, or -1 without a window. Less than 0 seconds close it.
+    turn: fun([]u32, num): int,
+    // Where the mouse is, always inside of the picture, and how far its wheel was turned
+    // since the last frame: up is more than 0.
+    mouse_x: int,
+    mouse_y: int,
+    wheel: int,
+    // The seconds since the last frame, at most 0.05, and since the window was opened.
+    dt: num,
+    time: num,
+    // How many frames the last second had.
+    fps: int = Rate,
+    begin: num = Io.clock(),
+    // When the next frame is due, those of this second, and when it is over.
+    due: num,
+    count: int,
+    second: num = 1,
+
+    // Whether a key is down, or was pressed since the last frame: "left", "space", "a",
+    // "mouse1". A name that there is not never is.
+    key(name: str): bool => win_key(name, Down),
+    hit(name: str): bool => win_key(name, New),
+    // Shows the picture and waits for the next frame. `fls` when the window is closed.
+    frame(): bool {
+        let now = Io.clock() - slf.begin;
+        // Not counted from now on, so that small delays do not add up. After a longer one
+        // nothing is made up for.
+        slf.due += 1 / Rate;
+        if slf.due < now - 1 / Rate { slf.due = now; }
+        let got = slf.turn(slf.pixels, (slf.due - now).max(0));
+        now = Io.clock() - slf.begin;
+        slf.dt = (now - slf.time).min(0.05);
+        slf.time = now;
+        slf.count += 1;
+        // Half a frame early, so that it is never one too many.
+        if now >= slf.second {
+            slf.fps = slf.count;
+            slf.count = 0;
+            slf.second = now + 1 - 0.5 / Rate;
+        }
+        if got == -1 { ret fls; }
+        slf.mouse_x = got & 0xFFFF;
+        slf.mouse_y = got >> 16 & 0xFFFF;
+        slf.wheel = got >> 32;
+        ret tru;
+    }
+    close() { slf.turn(slf.pixels, -1); }
+}
+
+// Opens a window for `w` times `h` dots, of which each is `scale` dots of the screen wide
+// and high. Without a screen the program ends with a message. There is one window at a time.
+pub fun open(w: int, h: int, title: str, scale: int = 1): Window => try_open(w, h, title, scale) ?? |why| fail(why);
+// The same, but gives the reason when there is no window to be had.
+pub fun try_open(w: int, h: int, title: str, scale: int = 1): !Window {
+    if !fits(w, scale) || !fits(h, scale) { ret bad(Size); }
+    if |why| win_open(w, h, scale, title) { ret bad(why); }
+    ret make(w, h, fun(pixels, seconds) => win_show(pixels, seconds));
+}
+// Piece by piece: a small program may have nothing else that puts texts together.
+fun fail(why: str): ! {
+    Io.err_put("there is no window: ");
+    Io.err_put(why);
+    Io.err_put("\n");
+    Io.exit(1);
+}
+con Most = 16384;
+con Size = "it can only be 1 to 16384 dots of the screen wide and high";
+fun fits(n: int, scale: int): bool => n > 0 && n <= Most && scale > 0 && scale <= Most && n * scale <= Most;
+fun make(w: int, h: int, turn: fun([]u32, num): int): Window {
+    let pixels: []u32;
+    pixels.resize(w * h, 0);
+    ret Window { w, h, pixels, turn };
+}
+
+// ---- In a terminal ----
+
+// The same in the terminal, where each letter shows two dots: what does not fit is not
+// seen. Few terminals tell when a key goes up. In the others `key` is true for a short
+// while after each press, which a held key repeats. ctrl-c closes it.
+pub fun term(w: int, h: int, title: str): Window {
+    if !fits(w, 1) || !fits(h, 1) { fail(Size); }
+    if !sys_tty(0) || !sys_tty(1) { fail("this is not a terminal"); }
+    let t = Tty { w: w, h: h };
+    t.old.resize(w * ((h + 1) ~/ 2), 0);
+    t.until.resize(256, 0);
+    sys_undo(End);
+    sys_raw(tru);
+    t.text(Begin);
+    // No command to the terminal can hide in there.
+    lop |c| title { if c >= ' ' { t.to.push(c); } }
+    t.to.push(7);
+    ret make(w, h, fun(pixels, seconds) => t.turn(pixels, seconds));
+}
+// The other screen without a cursor; all that the mouse does, and when the focus goes; keys
+// with their way up, where the terminal can do that, and the question whether it does; at
+// last the title, after keeping the one from before.
+con Begin = "\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[>11u\x1b[?u\x1b[22;2t\x1b]2;";
+con End = "\x1b[23;2t\x1b[<u\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[0m\x1b[?25h\x1b[?1049l";
+// For so long a key counts as down when nobody tells when it goes up.
+con Held = 0.12;
+con Forever = 1e18;
+
+stu Tty {
+    w: int,
+    h: int,
+    // What goes to the terminal, and what each letter there shows: two colors.
+    to: []u8,
+    old: []int,
+    size: int,
+    // Until when each key is down.
+    until: []num,
+    tells: bool,
+    x: int,
+    y: int,
+    wheel: int,
+
+    turn(pixels: []u32, seconds: num): int {
+        if slf.w == 0 { ret -1; }
+        if seconds >= 0 {
+            slf.paint(pixels);
+            win_put(slf.to);
+            slf.to.clear();
+            win_wait(seconds);
+            if slf.events() { ret slf.x | slf.y << 16 | slf.wheel << 32; }
+        }
+        slf.w = 0;
+        sys_undo(nul);
+        ret -1;
+    }
+
+    // ---- What it shows ----
+
+    text(s: str) { lop |c| s { slf.to.push(c); } }
+    number(n: int) {
+        if n > 9 { slf.number(n ~/ 10); }
+        slf.to.push('0' + n % 10);
+    }
+    // "38" is for the letter, and "48" for what is behind it.
+    color(what: str, c: int) {
+        slf.text(what);
+        lop |at| [16, 8, 0] { slf.to.push(';'); slf.number(c >> at & 255); }
+        slf.to.push('m');
+    }
+    paint(pixels: []u32) {
+        let size = sys_size();
+        if size == 0 { size = 80 << 32 | 24; }
+        if size != slf.size {
+            slf.size = size;
+            slf.old.fill(-1);
+            slf.text("\x1b[0m\x1b[2J");
+        }
+        // The colors that the terminal has now, and the letter that it is at.
+        let front = -1;
+        let back = -1;
+        let place = -1;
+        lop |row| ((slf.h + 1) ~/ 2).min(size & 0xFFFFFFFF) {
+            lop |col| slf.w.min(size >> 32) {
+                let i = row * slf.w + col;
+                let top = pixels[i + row * slf.w] & 0xFFFFFF;
+                let low = row * 2 + 1 < slf.h ? pixels[i + (row + 1) * slf.w] & 0xFFFFFF : 0;
+                let both = top << 32 | low;
+                if slf.old[i] == both { skp; }
+                slf.old[i] = both;
+                if i != place || col == 0 {
+                    slf.text("\x1b[");
+                    slf.number(row + 1);
+                    slf.to.push(';');
+                    slf.number(col + 1);
+                    slf.to.push('H');
+                }
+                place = i + 1;
+                if low != back { slf.color("\x1b[48;2", low); back = low; }
+                if top == low { slf.to.push(' '); skp; }
+                if top != front { slf.color("\x1b[38;2", top); front = top; }
+                slf.text("▀");
+            }
+        }
+    }
+
+    // ---- Keys and the mouse ----
+
+    // Takes what was typed. `fls` after ctrl-c, and when the terminal is gone.
+    events(): bool {
+        let now = Io.clock();
+        slf.wheel = 0;
+        lop |n| slf.until.len { win_press(n, slf.until[n] > now ? Down : 0); }
+        lop {
+            let c = sys_key(0);
+            if c < 0 { ret c == -2; }
+            if c == 27 { c = slf.escape(); }
+            if c == 3 { ret fls; }
+            let n = slf.named(c);
+            if n > 0 { slf.down(n); }
+        }
+    }
+    // The key with number `n` went down.
+    down(n: int) {
+        let now = Io.clock();
+        win_press(n, slf.until[n] > now ? Down : Down | New);
+        slf.until[n] = slf.tells || n <= 3 ? Forever : now + Held;
+    }
+    // The number that the key with this byte has in screen.c, as all of those below.
+    named(c: int): int => jmp c {
+        10 | 13 => 31,
+        9 => 18,
+        8 | 127 => 17,
+        27 => 4,
+        ' ' => 60,
+        1..27 => win_char(c + 96),
+        'A'..='Z' => win_char(c + 32),
+        0..127 => win_char(c),
+        _ => 0,
+    };
+    // What comes behind an escape. Gives a byte that has to be looked at like any other, or
+    // -1.
+    escape(): int {
+        let c = sys_key(30);
+        if c < 0 { ret 27; }
+        if c != '[' && c != 'O' { ret c; }
+        // Up to three numbers, and what is in front of them.
+        let v = [0, 0, 0];
+        let i = 0;
+        let kind = 0;
+        lop {
+            c = sys_key(30);
+            if c < 0 || c >= '@' { out; }
+            if c >= '0' && c <= '9' { v[i] = (v[i] * 10 + c - '0') & 0xFFFFF; } lf c == ';' || c == ':' { i = (i + 1).min(2); } el { kind = c; }
+        }
+        if kind == '<' { slf.mouse(v[0], v[1], v[2], c == 'M'); ret -1; }
+        if kind == '?' { slf.tells = v[0] > 0; ret -1; }
+        let n = jmp c {
+            'A' => 106,
+            'B' => 111,
+            'C' => 109,
+            'D' => 108,
+            'H' => 105,
+            'F' => 110,
+            'P'..='S' => c - 'P' + 62,
+            '~' => jmp v[0] {
+                1 | 7 => 105,
+                2 => 113,
+                3 => 114,
+                4 | 8 => 110,
+                5 => 107,
+                6 => 112,
+                11..16 => v[0] + 51,
+                17..22 => v[0] + 50,
+                23 | 24 => v[0] + 67,
+                _ => 0,
+            },
+            'u' => jmp v[0] {
+                57441 => 45,
+                57442 => 32,
+                57443 => 59,
+                57447 => 57,
+                57448 => 100,
+                57449 => 103,
+                57358 => 61,
+                // With ctrl.
+                'c' if v[2] < 3 && (v[1] - 1).max(0) & 4 != 0 => { ret 3; }
+                _ => slf.named(v[0]),
+            },
+            // The focus is gone, and with it all that could tell about keys.
+            'O' => { slf.until.fill(0); 0 }
+            _ => 0,
+        };
+        if n > 0 { if v[2] == 3 { slf.until[n] = 0; } lf v[2] < 2 { slf.down(n); } }
+        ret -1;
+    }
+    mouse(what: int, x: int, y: int, down: bool) {
+        slf.x = (x - 1).clamp(0, slf.w - 1);
+        slf.y = (y * 2 - 2).clamp(0, slf.h - 1);
+        // The bits that are left out are Shift, Alt and Ctrl.
+        let b = what & 0x63;
+        if b >= 64 { slf.wheel += b == 64 ? 1 : b == 65 ? -1 : 0; ret; }
+        if b > 2 { ret; }
+        // The second button is the one in the middle.
+        let n = [1, 3, 2][b];
+        if down { slf.down(n); } el { slf.until[n] = 0; }
+    }
+}

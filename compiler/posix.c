@@ -360,6 +360,18 @@ enum { ICANON = 2, ECHO = 8, ISIG = 1, IEXTEN = 0100000, IXON = 02000, ICRNL = 0
 #define tcflush(fd, what) ioctl(fd, 0x540B, 0)
 #define poll(p, n, ms) o5_call(7, (i64)(p), n, ms, 0)
 
+// ---- Sockets, for the window ----
+
+struct sockaddr_un { uint16_t sun_family; char sun_path[108]; };
+enum { AF_UNIX = 1, SOCK_STREAM = 1 };
+#define SOCK_CLOEXEC 02000000
+#define MSG_NOSIGNAL 0x4000
+#define socket(family, kind, how) (int)o5_call(41, family, kind, how, 0)
+#define connect(fd, to, n) o5_call(42, fd, (i64)(to), n, 0)
+#define send(fd, p, n, how) o5_call6(44, fd, (i64)(p), n, how, 0, 0)
+
+// ---- Signals ----
+
 enum { SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGTERM = 15 };
 typedef void (*O5Handler)(int);
 #define SIG_DFL (O5Handler)0

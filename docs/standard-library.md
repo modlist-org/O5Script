@@ -17,6 +17,7 @@ Io.out(Mat.sqrt(2)); // => 1.4142135623730951
 | :--- | :--- |
 | Console, files, system | [`std.io`](#stdio) [`std.fs`](#stdfs) [`std.pth`](#stdpth) [`std.os`](#stdos) [`std.sys`](#stdsys) [`std.tim`](#stdtim) |
 | Command lines | [`std.arg`](#stdarg) [`std.ter`](#stdter) [`std.tui`](#stdtui) [`std.log`](#stdlog) |
+| Games and pictures | [`std.win`](#stdwin) |
 | Tasks | [`std.tsk`](#stdtsk) |
 | Network | [`std.net`](#stdnet) [`std.web`](#stdweb) [`std.url`](#stdurl) |
 | Data formats | [`std.jsn`](#stdjsn) [`std.tom`](#stdtom) [`std.xml`](#stdxml) [`std.csv`](#stdcsv) [`std.ini`](#stdini) [`std.enc`](#stdenc) [`std.bin`](#stdbin) [`std.zip`](#stdzip) |
@@ -535,6 +536,63 @@ in each round with `chan.within(0)`, which does not wait. A program that runs fo
 hours puts the body of its loop into `mem { }`.
 [monitor.o5s](../examples/monitor.o5s) does both, and
 [snake.o5s](../examples/snake.o5s) is a game.
+
+## std.win
+
+A window with a picture of dots, keys and the mouse, for games and small programs that
+draw. It needs no library: on Linux, and on macOS with XQuartz, it speaks to the X
+server, or to XWayland. Windows and WebAssembly do not have it yet, and chips never will.
+
+```text
+con Win = @("std.win");
+let win = Win.open(320, 200, "Stars", 3);
+let x = 160.0;
+lop win.frame() {
+    if win.hit("escape") { out; }
+    if win.key("left") { x = (x - 90 * win.dt).max(0); }
+    win.pixels.fill(0x101820);
+    win.pixels[100 * win.width + int(x)] = 0xFFFFFF;
+}
+```
+
+| | |
+| :--- | :--- |
+| `open(w, h, title, scale = 1)` | A window for `w` times `h` dots, each `scale` dots of the screen wide and high. Without a screen the program ends with a message and the code 1 |
+| `try_open(w, h, title, scale = 1)` | The same as a `!Window`, with the reason if there is none |
+| `term(w, h, title)` | The same in the terminal, see below |
+| `win.frame()` | Shows the picture, waits for the next frame, and takes what was pressed meanwhile. `fls` once the window is closed |
+| `win.pixels`, `win.width`, `win.height` | `[]u32`, row by row from the top left: `0xRRGGBB`. The upper 8 bits mean nothing. It is always the same list, and keeps what was painted |
+| `win.key(name)` | Whether a key is down |
+| `win.hit(name)` | Whether it went down since the last frame. A key that is held does that once |
+| `win.mouse_x`, `win.mouse_y`, `win.wheel` | Where the mouse is, always inside of the picture; how far the wheel was turned since the last frame, up is more than 0 |
+| `win.dt`, `win.time`, `win.fps` | The seconds since the last frame, at most 0.05; those since `open`; how many frames the last second had |
+| `win.close()` | |
+
+There are 60 frames in a second. One that takes too long does not make those behind it
+faster or slower, apart from making up for less than one frame.
+
+A program has one window at a time, which belongs to the main program and not to its
+tasks. Memory that each frame uses can go back at once with `mem`:
+`lop win.frame() { mem { ... } }`.
+
+**Keys** go by their place on a US keyboard, whatever the letters on it are: `a` to `z`,
+`0` to `9`, `-` `=` `[` `]` `;` `'` `` ` `` `\` `,` `.` `/`, `space`, `enter`, `tab`,
+`backspace`, `escape`, `left`, `right`, `up`, `down`, `home`, `end`, `page_up`,
+`page_down`, `insert`, `delete`, `f1` to `f12`, `caps_lock`, and `lshift`, `rshift`,
+`lctrl`, `rctrl`, `lalt`, `ralt`. The buttons of the mouse are `mouse1` (left), `mouse2`
+(right) and `mouse3` (the one in the middle). Any other name is never down.
+
+**In a terminal** each letter shows two dots, one above the other, in 24-bit colors, and
+only what has changed is sent. What does not fit is not shown: 80 columns and 24 rows have
+room for 80 x 48 dots. ctrl-c closes it, and the terminal is as before at the end, also
+after a failure. Most terminals tell only that a key was pressed, not when it goes up.
+There `key` is true for 0.12 seconds after each press, and a held key counts as pressed
+again each time the terminal repeats it. Those with the keyboard protocol of kitty tell
+both, and there keys work as in a window. Letters go by what is on the keyboard.
+
+```text
+let win = Win.try_open(80, 48, "Snake", 8) ?? Win.term(80, 48, "Snake");
+```
 
 ## std.log
 

@@ -1,0 +1,264 @@
+// The window of `std.win`: `bin/o5s run tests/win.o5s bin/o5s`. On a screen that nobody
+// sees, where there is Xvfb, and in a terminal, where there is `script`; tests/run.o5s runs
+// this too, with `--native` where there is no JIT. A small client of the same X server looks at the window, and presses keys.
+con Io = @("std.io");
+con Fs = @("std.fs");
+con Os = @("std.os");
+con Net = @("std.net");
+con Tim = @("std.tim");
+
+sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+sta dir = Fs.temp_dir("o5s-win")!;
+fin Fs.remove_all(dir)!;
+sta bare = Os.name() == "linux" && Os.cpu() == "x86-64";
+sta failed = 0;
+fun bad(what: str) { Io.out("win: {what}"); failed += 1; }
+fun same(what: str, got: str, want: str) { if got != want { bad("{what}: `{got}` instead of `{want}`"); } }
+fun has(tool: str): bool => Os.sh("command -v {tool}").ok();
+fun until(seconds: num, f: fun(): bool): bool {
+    let end = Io.clock() + seconds;
+    lop !f() { if Io.clock() > end { ret fls; } Tim.sleep(0.01); }
+    ret tru;
+}
+
+// ---- What talks to the X server ----
+
+fun le(n: int, size: int): str {
+    let to: []u8;
+    lop |i| size { to.push(n >> i * 8 & 255); }
+    ret str(to);
+}
+fun words(list: []int): str => list.map(fun(n) => le(n, 4)).join("");
+fun word(s: str, at: int): int => s[at] | s[at + 1] << 8 | s[at + 2] << 16 | s[at + 3] << 24;
+con Key = "0123456789abcdef";
+// An entry of ~/.Xauthority for every server.
+fun entry(key: str): str => "\xFF\xFF\0\0\0\0\0\x12MIT-MAGIC-COOKIE-1\0\x10{key}";
+stu X {
+    num: int,
+    c: Net.Conn,
+    root: int,
+    // The number of the extension that presses keys.
+    test: int,
+
+    ask(op: int, detail: int, body: str) {
+        let all = body + "\0".times(-body.len & 3);
+        slf.c.write(le(op, 1) + le(detail, 1) + le(1 + all.len ~/ 4, 2) + all)!;
+    }
+    answer(): str {
+        lop {
+            let head = slf.c.take(32)!;
+            if head[0] == 0 { panic("the X server says {head[1]} to request {head[10]}"); }
+            if head[0] == 1 { let n = word(head, 4) * 4; ret n > 0 ? head + slf.c.take(n)! : head; }
+        }
+    }
+    atom(name: str): int { slf.ask(16, 0, le(name.len, 4) + name); ret word(slf.answer(), 8); }
+    prop(win: int, name: str): str {
+        slf.ask(20, 0, words([win, slf.atom(name), 0, 0, 1000]));
+        let s = slf.answer();
+        ret s[32..32 + word(s, 16) * s[1] ~/ 8];
+    }
+    // The window that came last, if there is one.
+    window(): ?int {
+        slf.ask(15, 0, words([slf.root]));
+        let s = slf.answer();
+        let n = s[16] | s[17] << 8;
+        ret n > 0 ? word(s, 28 + n * 4) : nul;
+    }
+    image(win: int, w: int, h: int): str { slf.ask(73, 2, words([win, 0, w | h << 16, -1])); ret slf.answer()[32..]; }
+    send(win: int, event: str) { slf.ask(25, 0, words([win, 0]) + event); }
+    // A key or a button, at a time and a place.
+    event(win: int, kind: int, code: int, time: int, x: int = 0, y: int = 0) {
+        slf.send(win, words([kind | code << 8, time, slf.root, win, 0, 0, x & 0xFFFF | y << 16, 1 << 16]));
+        Tim.sleep(0.08);
+    }
+    // The same as if it came from a keyboard or a mouse.
+    real(kind: int, code: int, x: int = 0, y: int = 0) { slf.ask(slf.test, 2, words([kind | code << 8, 0, 0, 0, 0, x | y << 16, 0, 0])); }
+    close(win: int) { slf.send(win, words([33 | 32 << 8, win, slf.atom("WM_PROTOCOLS"), slf.atom("WM_DELETE_WINDOW"), 0, 0, 0, 0])); }
+}
+// Starts a server, which ends with its last client.
+fun server(bits: int): X {
+    let num = "{dir}/num{bits}";
+    Io.write("{dir}/server", entry(Key))!;
+    Os.sh("Xvfb -displayfd 3 -screen 0 1280x1024x{bits} -listen tcp -terminate -auth {dir}/server 3> {num} > {num}.log 2>&1 &");
+    if !until(20, fun() => (Io.read(num) ?? "").has("\n")) { panic("Xvfb does not start: {Io.read("{num}.log")}"); }
+    let n = Io.read(num)!.trim().int()!;
+    let c = Net.dial("localhost", 6000 + n)!;
+    c.write("l\0" + le(11, 2) + le(0, 2) + le(18, 2) + le(16, 2) + "\0\0MIT-MAGIC-COOKIE-1\0\0" + Key)!;
+    let head = c.take(8)!;
+    let s = c.take((head[6] | head[7] << 8) * 4)!;
+    if head[0] != 1 { panic("the X server says no: {s}"); }
+    let x = X { n, c, word(s, 32 + ((s[16] | s[17] << 8) + 3 & ~3) + 8 * s[21]) };
+    x.ask(98, 0, le(5, 4) + "XTEST");
+    x.test = x.answer()[9];
+    ret x;
+}
+
+// ---- The window ----
+
+let look = `con Win = @("std.win");
+con Io = @("std.io");
+con Keys = ["a", "left", "space", "mouse1", "mouse2", "mouse3", "delete", "f12", "", "nothing", "escape"];
+let win = Win.open(320, 200, "Größe ★", 3);
+Io.out("{win.key("a")} {win.hit("a")} {win.mouse_x} {win.wheel} {win.pixels.len} {Win.try_open(1, 1, "").why()}");
+lop |i| win.pixels.len { win.pixels[i] = i * 77 & 0xFFFFFF | 5 << 24; }
+let frames = 0;
+let wheel = 0;
+let held = 0;
+lop win.frame() {
+    frames += 1;
+    lop |k| Keys { if win.hit(k) { Io.out("{k} {win.key(k)} {win.mouse_x} {win.mouse_y}"); } }
+    wheel += win.wheel;
+    if win.key("b") { held += 1; }
+    if win.hit("b") { Io.out("b"); }
+}
+Io.out("{win.frame()} {win.hit("a")} {wheel} {held > 15} {frames / win.time < 62} {win.fps > 20}");
+win.close();
+let next = Win.open(10, 10, "Next");
+next.pixels.clear();
+Io.out(next.frame());
+next.close();
+Io.out(next.frame());
+`;
+sta said = `fls fls 0 0 64000 there is one already
+a tru 213 170
+left tru 213 170
+mouse1 tru 10 20
+mouse2 tru 319 199
+mouse3 tru 1 1
+delete tru 0 0
+b
+b
+fls fls 1 tru tru tru
+tru
+fls
+`;
+fun window(x: X, how: str, run: str) {
+    Io.write("{dir}/home/.Xauthority", entry("not the real one") + "\x01\x00\0\x03abc\0\x0212\0\x12MIT-MAGIC-COOKIE-1\0\x10" + "?".times(16) + entry(Key))!;
+    let out_ = "{dir}/{how}.txt";
+    x.real(6, 0, 640, 512);
+    let p = asy Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u XAUTHORITY HOME={dir}/home DISPLAY=:{x.num}.0 {run} > {out_} 2>&1");
+    let win = 0;
+    let there = until(20, fun() => x.window() != nul);
+    if !there { bad("{how}: no window comes: {Io.read(out_)}"); ret; }
+    win = x.window()!;
+    // The title is the last thing before it can be seen.
+    if !until(5, fun() => x.prop(win, "_NET_WM_NAME") == "Größe ★") { bad("{how}: the title is `{x.prop(win, "_NET_WM_NAME")}`"); }
+    x.ask(14, 0, words([win]));
+    let s = x.answer();
+    same("{how}: the size", "{s[16] | s[17] << 8} {s[18] | s[19] << 8} {word(x.prop(win, "WM_NORMAL_HINTS"), 20)}", "960 600 960");
+    let wrong = 0;
+    let right = until(5, fun() => shows(x.image(win, 960, 600)) == 0);
+    if !right { wrong = shows(x.image(win, 960, 600)); bad("{how}: {wrong} dots are wrong"); }
+    // It goes up and down at the same time while it is held.
+    x.event(win, 2, 38, 1000); x.event(win, 3, 38, 1500); x.event(win, 2, 38, 1500); x.event(win, 3, 38, 1600);
+    x.event(win, 2, 113, 1700); x.event(win, 3, 113, 1701);
+    x.event(win, 4, 1, 1800, 30, 60); x.event(win, 5, 1, 1810); x.event(win, 4, 3, 1820, 3000, 599); x.event(win, 5, 3, 1821); x.event(win, 4, 2, 1830, 3, 3); x.event(win, 5, 2, 1831, -9, -9);
+    x.event(win, 4, 4, 1900); x.event(win, 4, 4, 1901); x.event(win, 4, 5, 1902);
+    x.event(win, 2, 119, 2000);
+    // A real one, long enough to come again and again.
+    x.real(6, 0, 100, 100); x.real(2, 56); Tim.sleep(1.0); x.real(3, 56); Tim.sleep(0.1);
+    // Whoever has the focus next gets to know when this goes up.
+    x.event(win, 2, 56, 9000); x.send(win, words([10, 0, 0, 0, 0, 0, 0, 0])); Tim.sleep(0.05);
+    x.close(win);
+    wat p;
+    same("{how}: what it says", Io.read(out_) ?? "", said);
+}
+// How many dots of the picture are not what the program has painted.
+fun shows(s: str): int {
+    let n = 0;
+    lop |i| 960 * 600 { if word(s, i * 4) & 0xFFFFFF != (i ~/ 2880 * 320 + i % 960 ~/ 3) * 77 & 0xFFFFFF { n += 1; } }
+    ret n;
+}
+Fs.make_dir("{dir}/home")!;
+Io.write("{dir}/look.o5s", look)!;
+let ways = [("build", "./look", "./term")];
+if !Io.args().has("--native") { ways.push(("run", "{o5s} run look.o5s", "{o5s} run term.o5s")); }
+if bare { ways.push(("bare", "./look.bare", "./term.bare")); }
+fun build(name: str) {
+    let r = Os.sh("cd {dir} && {o5s} build {name}.o5s -o {name} 2>&1");
+    if bare && r.ok() { r = Os.sh("cd {dir} && {o5s} build {name}.o5s --bare -o {name}.bare 2>&1"); }
+    if !r.ok() { bad("`{name}` cannot be built: {r.out}"); }
+}
+if has("Xvfb") {
+    build("look");
+    let x = server(24);
+    lop |(how, run, _)| ways { window(x, how, run); }
+    let small = server(16);
+    let say = fun(env: str) => Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u DISPLAY {env} ./look 2>&1; echo $?").out;
+    same("16 bits", say("XAUTHORITY={dir}/server DISPLAY=:{small.num}"), "there is no window: the screen does not have 24 bits for each dot\n1\n");
+    same("no key", say("XAUTHORITY=/dev/null DISPLAY=:{x.num}"), "there is no window: Authorization required, but no authorization protocol specified\n1\n");
+    same("nothing", say("A=1"), "there is no window: DISPLAY is not set\n1\n");
+    same("no server", say("DISPLAY=:98765"), "there is no window: no X server answers where DISPLAY says\n1\n");
+    same("far away", say("DISPLAY=example.com:0"), "there is no window: the X server that DISPLAY names is not on this machine\n1\n");
+}
+
+// ---- In a terminal ----
+
+let term = `con Win = @("std.win");
+con Io = @("std.io");
+let win = Win.term(50, 31, "A\\x1b title");
+let seen: []str;
+lop |i| win.pixels.len { win.pixels[i] = i % 3 == 0 ? 0x102030 : i * 7919 & 0xFFFFFF; }
+lop win.frame() {
+    lop |k| ["left", "a", "space", "mouse1", "mouse2", "up", "lshift", "escape", "enter", "f5", "delete", "f1"] { if win.hit(k) { seen.push("{k} {win.mouse_x} {win.mouse_y}"); } }
+    if win.wheel != 0 { seen.push("wheel {win.wheel}"); }
+    if win.hit("p") { panic("the end"); }
+}
+Io.out("{win.frame()} {seen.join(", ")}");
+`;
+con Ends = "\x1b[?25h\x1b[?1049l";
+// What comes out when `keys` are pressed one after the other.
+fun typed(run: str, keys: []str): str {
+    let press = keys.map(fun(k) => "printf '{k}'; sleep 0.1; ").join("");
+    // Not before the program has begun.
+    let begin = "n=0; until grep -q 1049h seen 2> /dev/null || [ $n = 200 ]; do sleep 0.05; n=$((n + 1)); done; sleep 0.1";
+    ret Os.sh("cd {dir} && rm -f seen && ({begin}; {press} sleep 0.1) | TERM=xterm script -qefc 'stty cols 40 rows 12; exec {run}' seen").out;
+}
+// The dots of a terminal with 40 columns and 12 rows after all of this.
+fun screen(s: str): []int {
+    let dots: []int;
+    dots.resize(40 * 24, -1);
+    let at = 0;
+    let front = 0;
+    let back = 0;
+    let i = 0;
+    lop i < s.len {
+        if s[i] == 27 && s[i + 1] == '[' {
+            let end = i + 2;
+            lop s[end] < '@' { end += 1; }
+            let n = s[i + 2..end].split(";").map(fun(x) => x.int() ?? 0);
+            if s[end] == 'H' { at = (n[0] - 1) * 80 + n[1] - 1; }
+            if s[end] == 'm' && n.len == 5 { let c = n[2] << 16 | n[3] << 8 | n[4]; if n[0] == 38 { front = c; } el { back = c; } }
+            i = end + 1;
+        } lf s[i] == 27 { i = s.find("\x07", i)! + 1; } el {
+            let both = s[i] != ' ';
+            if at < dots.len { dots[at] = both ? front : back; dots[at + 40] = back; }
+            at += 1;
+            i += both ? 3 : 1;
+        }
+    }
+    ret dots;
+}
+if has("script") && Os.name() == "linux" {
+    Io.write("{dir}/term.o5s", term)!;
+    build("term");
+    lop |(how, _, run)| ways {
+        let s = typed(run, [`\033[D`, "a", " ", `\033[<0;11;3M`, `\033[<0;11;3m`, `\033[<2;200;300M`, `\033[<64;1;1M`, `\033`, `\r`, `\033[15~`, `\033[3~`, `\003`]);
+        let end = s.find(Ends) ?? 0;
+        same("{how}, in a terminal", s[end + Ends.len..].trim(), "fls left 0 0, a 0 0, space 0 0, mouse1 10 4, mouse2 49 30, wheel 1, escape 0 0, enter 0 0, f5 0 0, delete 0 0");
+        let begin = s.find("\x1b[?1049h") ?? 0;
+        let dots = screen(s[begin..end]);
+        let wrong = 0;
+        lop |i| dots.len { let k = i ~/ 40 * 50 + i % 40; if dots[i] != (k % 3 == 0 ? 0x102030 : k * 7919 & 0xFFFFFF) { wrong += 1; } }
+        if wrong > 0 { bad("{how}, in a terminal: {wrong} dots are wrong"); }
+        if !s.has("\x1b]2;A title\x07") { bad("{how}, in a terminal: no title"); }
+        // Keys that tell when they go up, as in kitty.
+        s = typed(run, [`\033[?11u`, `\033[97u`, `\033[97;1:2u`, `\033[97;1:3u`, `\033[97;1:1u`, `\033[1;1:1A`, `\033[1;1:3A`, `\033[57441;2u`, `\033[27u`, `\033[P`, `\033[99;5u`]);
+        same("{how}, in another terminal", s[(s.find(Ends) ?? 0) + Ends.len..].trim(), "fls a 0 0, a 0 0, up 0 0, lshift 0 0, escape 0 0, f1 0 0");
+        s = typed(run, ["p"]);
+        same("{how}, after a failure", s[(s.find(Ends) ?? 0) + Ends.len..].trim(), "term.o5s:9:23: runtime error: the end");
+    }
+    same("no terminal", Os.sh("cd {dir} && ./term < /dev/null 2>&1; echo $?").out, "there is no window: this is not a terminal\n1\n");
+}
+if failed > 0 { Io.exit(1); }
+Io.out("all is well");

@@ -866,7 +866,7 @@ stu Gen {
                 if !f.ext_ { x = slf.full(t, slf.rtype(f), x); }
                 if at > 0 { x = "(C->at = {at}u, {x})"; }
                 // Those that may take a lock, see `tsk_room`.
-                if slf.tasks && f.ext_ && ["sys_", "net_", "tsk_", "o5_write", "o5_read", "o5_flush"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
+                if slf.tasks && f.ext_ && ["sys_", "win_", "net_", "tsk_", "o5_write", "o5_read", "o5_flush"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
                 if f.ext_ { if |s| Flat.opt(t) { ret slf.opened(t, s, x); } }
                 ret slf.called(t, x);
             }
@@ -1470,7 +1470,8 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         // Only then the stack can be full.
         if ways.again { all.append("#define O5_AGAIN\n"); }
     }
-    if bare && chip == "" && calls("sys_") { all.append("#define O5_BARE_SYS\n"); }
+    let sys = calls("sys_") || calls("win_");
+    if bare && chip == "" && sys { all.append("#define O5_BARE_SYS\n"); }
     if chip != "" { lop |n| has { all.append("#define O5_HAS_{n}\n"); } all.append(chip); }
     if bare { all.append(Lib.text(Lib.Bare)); }
     if chip != "" { all.append(Lib.text(firm != "" ? Lib.Firm : Lib.Chip)); }
@@ -1481,8 +1482,9 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     // A program may bring these itself, as the compiler does.
     let add = fun(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
     let sql = p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
-    if bare && chip == "" && calls("sys_") { add(Lib.Posix); }
-    if sql || calls("con_") || calls("sys_") || calls("net_") { add(Lib.Sys); }
+    if bare && chip == "" && sys { add(Lib.Posix); }
+    if sql || calls("con_") || sys || calls("net_") { add(Lib.Sys); }
+    if calls("win_") { add(Lib.Screen); }
     if sql { add(Lib.Sql); }
     if calls("con_") { add(Lib.Con); }
     lop |x, i| p.cs { all.append("\n// ---- C file {i + 1} ----\n"); all.append(x); }

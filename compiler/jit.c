@@ -301,6 +301,13 @@ COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran
     X(sys_raw, (sys_raw(c, x), 0)) \
     X(sys_undo, (sys_undo(c, P(x)), 0)) \
     X(sys_key, sys_key(c, x)) \
+    X(win_open, win_open(c, x, y, z, P(v))) \
+    X(win_show, win_show(c, P(x), N(y))) \
+    X(win_key, win_key(c, P(x), y)) \
+    X(win_press, (win_press(c, x, y), 0)) \
+    X(win_wait, (win_wait(c, N(x)), 0)) \
+    X(win_char, win_char(c, x)) \
+    X(win_put, (win_put(c, P(x)), 0)) \
     X(net_lookup, net_lookup(c, P(x))) \
     X(net_dial, net_dial(c, P(x), y, N(z))) \
     X(net_open, net_open(c, P(x), y, z)) \
