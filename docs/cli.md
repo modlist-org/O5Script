@@ -139,8 +139,8 @@ With `-target wasm32-wasi` it makes [WebAssembly](webassembly.md), and a page wi
 two thirds or three quarters with 3 to 5 KB. If it would get larger, as with a "Hello,
 world!", the plain program stays there, and the command says so. The packed program does
 the same as the plain one and is as fast once it runs. Nothing has to be installed for it,
-and it writes no file. No memory is ever open for writing and execution at once. What it
-costs:
+and it writes no file. No memory is ever open for writing and execution at once, if Linux is
+5.8 or newer. What it costs:
 
 - The start takes longer, by about 0.4 ms for each KB of the plain program: 1.5 ms with
   4 KB, some 20 ms with 50 KB. A program that starts a thousand times in a loop is better
@@ -148,6 +148,8 @@ costs:
 - While it unpacks it needs 1.5 to 9 MB more memory, which it gives back.
 - Copies that run at the same time do not share the memory of their code, and that memory
   cannot be dropped and read again from the file.
+- The file has no header for the stack, which saves 16 bytes. Linux before 5.8 takes that for
+  an old program, and lets it execute whatever it can read, also the stack and the heap.
 - `perf`, `gdb`, `objdump` and similar tools see only the part that unpacks. `--debug` is
   refused for that reason.
 - The code is written first and may be executed afterwards. Where the system forbids that

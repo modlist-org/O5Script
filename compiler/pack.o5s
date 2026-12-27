@@ -68,9 +68,9 @@ con Page = 4096;
 fun down(x: int): int => x & ~(Page - 1);
 fun up(x: int): int => down(x + Page - 1);
 
-// All of the code in front of the input, the first 48 bytes of which go into the header.
-// `left`: what the coder has left of its input at the end.
-fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool): []u8 {
+// All of the code in front of the input. `left`: what the coder has left of its input at the
+// end, and `front` how much is in the file before this.
+fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool, front: int): []u8 {
     let full = list.keep(fun(s) => s.b.len > 0);
     let names = {
         "BASE": base(list), "SPAN": r.end() - base(list), "FIRST": full[0].at & 0xFFFF,
@@ -104,7 +104,7 @@ fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool): []u8 {
     }
     add(Leave);
     // The input is right behind this.
-    names["INPUT"] = (r.end() + Front + to.len - Hole) * 8;
+    names["INPUT"] = (r.end() + front + to.len) * 8;
     let head = fill(Head, names);
     lop |x, i| head { to[i] = x; }
     ret to;
@@ -245,11 +245,14 @@ fun le(b: str, at: int, n: int): int {
 fun put(to: []u8, x: int, n: int) { lop |i| n { to.push(x >> i * 8); } }
 con Load = 1;
 con Stack = 0x6474E551;
-// The two headers in front, and what of the second one is free.
-con Front = 176;
-con Hole = 48;
 
-stu Program { list: []Segment, entry: int, stack: int = 6 }
+// `runs`: it wants a stack with code in it.
+stu Program { list: []Segment, entry: int, runs: bool,
+    // The headers in front. The one for what is loaded begins in the last 8 bytes of that of the
+    // file: these count headers, and sections that nobody looks for. There is one for the stack
+    // only when code runs there. Without it nothing on it can be executed from Linux 5.8 on.
+    front(): int => slf.runs ? 64 + 2 * 56 : 56 + 56,
+}
 fun read(elf: str): !Program {
     let no = "this is no program for Linux on x86-64 with a fixed address";
     if elf.len < 64 || !elf.starts("\x7FELF\x02\x01") || le(elf, 16, 2) != 2 || le(elf, 18, 2) != 62 || le(elf, 54, 2) != 56 { ret bad(no); }
@@ -259,7 +262,7 @@ fun read(elf: str): !Program {
     lop |i| n {
         let h = from + i * 56;
         let (kind, rights) = (le(elf, h, 4), le(elf, h + 4, 4) & 7);
-        if kind == Stack { p.stack = rights; }
+        if kind == Stack { p.runs = rights & 1 != 0; }
         // It would have to be loaded by another program.
         if kind == 2 || kind == 3 { ret bad(no); }
         if kind != Load || le(elf, h + 40, 8) == 0 { skp; }
@@ -291,9 +294,9 @@ pub fun pack(elf: str, ways: []bool = [tru, fls]): !str => mem {
             let last = p.list.last();
             let r = Room { up(last.at + last.all), bits_for(n) };
             let (bits, left) = try code(p.list.keep(fun(s) => s.b.len > 0), r);
-            let front = stub(p.list, r, p.entry, left, filter);
+            let front = stub(p.list, r, p.entry, left, filter, p.front());
             // The input is read by its number of bits from the start of all memory.
-            if r.end() + Front + front.len + bits.len ~/ 8 >= 1 << 28 { ret bad("it takes more than 200 MB of memory"); }
+            if r.end() + p.front() + front.len + bits.len ~/ 8 >= 1 << 28 { ret bad("it takes more than 200 MB of memory"); }
             let made = str(file(p, r, front, bits));
             if best == "" || made.len < best.len { best = |made|; }
         }
@@ -303,9 +306,11 @@ pub fun pack(elf: str, ways: []bool = [tru, fls]): !str => mem {
 fun file(p: Program, r: Room, front: []u8, bits: []u8): []u8 {
     let to: []u8;
     to.append("\x7FELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
-    lop |(x, n)| [(2, 2), (62, 2), (1, 4), (r.end() + Front - Hole, 8), (64, 8), (0, 8), (0, 4), (64, 2), (56, 2), (2, 2), (0, 6)] { put(to, x, n); }
+    lop |(x, n)| [(2, 2), (62, 2), (1, 4), (r.end() + p.front(), 8), (p.runs ? 64 : 56, 8), (0, 8), (0, 4), (64, 2), (56, 2)] { put(to, x, n); }
+    if p.runs { put(to, 2, 8); }
     let size = to.len + 32;
-    lop |(x, n)| [(Load, 4), (5, 4), (0, 8), (r.end(), 8), (r.end(), 8), (0, 8), (0, 8), (Page, 8), (Stack, 4), (p.stack, 4)] { put(to, x, n); }
+    lop |(x, n)| [(Load, 4), (5, 4), (0, 8), (r.end(), 8), (r.end(), 8), (0, 8), (0, 8), (Page, 8)] { put(to, x, n); }
+    if p.runs { lop |(x, n)| [(Stack, 4), (7, 4), (0, 48)] { put(to, x, n); } }
     to.append(front);
     let from = to.len;
     lop |i| 0..bits.len by 8 {

@@ -20,8 +20,6 @@
 .intel_syntax noprefix
 .text
 
-# These 48 bytes lie in the header that asks for a stack without execution, where Linux
-# reads nothing but the flags.
 start:
     mov   edi, BASE             # mmap: all of the program and room to work
     mov   esi, SPAN
