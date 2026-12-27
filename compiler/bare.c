@@ -174,20 +174,22 @@ O5_LOOPS size_t strlen(const char *s) {
 
 // ---- Numbers as text and back, without any mistake ----
 
+// Takes the last digit away from `v` and gives it.
+static uint32_t o5_last(u64 *v) {
+    uint32_t r = 0;
+    if (sizeof(void *) == 8) { r = *v % 10; *v /= 10; return r; }
+    // On paper, 16 bits at a time: chips cannot divide such numbers, and the function
+    // that does it for them is slower and has 800 bytes.
+    u64 q = 0;
+    for (int at = 48; at >= 0; at -= 16) { r = r << 16 | (*v >> at & 0xFFFF); q |= (u64)(r / 10) << at; r %= 10; }
+    *v = q;
+    return r;
+}
 // Puts the digits of `v` in front of `end` and gives how many there are. Numbers of
 // half the size are much easier for small processors.
 static int o5_digits(char *end, u64 v) {
     char *p = end;
-    // On paper, 16 bits at a time: chips cannot divide such numbers, and the function
-    // that does it for them is slower and has 800 bytes.
-    if (sizeof(void *) < 8) while (v >> 32) {
-        u64 q = 0;
-        uint32_t r = 0;
-        for (int at = 48; at >= 0; at -= 16) { r = r << 16 | (v >> at & 0xFFFF); q |= (u64)(r / 10) << at; r %= 10; }
-        *--p = '0' + r;
-        v = q;
-    }
-    for (; v >> 32; v /= 10) *--p = '0' + v % 10;
+    while (v >> 32) *--p = '0' + o5_last(&v);
     uint32_t u = (uint32_t)v;
     do *--p = '0' + u % 10; while (u /= 10);
     return end - p;
@@ -196,6 +198,146 @@ static u64 o5_raw(double v) { union { double v; u64 u; } x = {v}; return x.u; }
 static double o5_unraw(u64 u) { union { u64 u; double v; } x = {u}; return x.v; }
 static uint32_t o5_rawf(float v) { union { float v; uint32_t u; } x = {v}; return x.u; }
 static float o5_unrawf(uint32_t u) { union { uint32_t u; float v; } x = {u}; return x.v; }
+
+// A number times a power of ten has far more bits than any type of C. Here they are in
+// words, the lowest first, and the point is in front of word `O5_ONE`: no `double` has
+// more behind it. There is room for the largest one with 100 more digits.
+enum { O5_ONE = 34, O5_ALL = O5_ONE + 48 };
+// `n` words times `by`, and `add` more. Gives how many there are then.
+static int o5_times(uint32_t *w, int n, uint32_t by, uint32_t add) {
+    u64 c = add;
+    for (int i = 0; i < n; i++, c >>= 32) w[i] = (uint32_t)(c += (u64)w[i] * by);
+    if (c) w[n++] = (uint32_t)c;
+    return n;
+}
+// `n` words divided by `by`: gives what is left. In two steps for each of them where a
+// processor cannot divide 64 bits; then `by` has at most 16.
+static uint32_t o5_part(uint32_t *w, int n, uint32_t by) {
+    uint32_t r = 0;
+    while (n--) {
+        if (sizeof(void *) < 8) {
+            r = r << 16 | w[n] >> 16;
+            uint32_t q = r / by << 16;
+            r = r % by << 16 | (w[n] & 0xFFFF);
+            w[n] = q | r / by;
+            r %= by;
+        } else {
+            u64 v = (u64)r << 32 | w[n];
+            w[n] = (uint32_t)(v / by);
+            r = v % by;
+        }
+    }
+    return r;
+}
+// Several powers of ten at once, as many as `o5_part` can take.
+enum { O5_FEW = sizeof(void *) < 8 ? 4 : 9, O5_TENS = sizeof(void *) < 8 ? 10000 : 1000000000 };
+// Puts m * 2^e * 10^tens there, and gives how many words are in front of the point.
+// `many`: it is worth it to take several of the tens at once.
+static int o5_scaled(uint32_t *b, u64 m, int e, int tens, int many) {
+    memset(b, 0, O5_ALL * 4);
+    uint32_t *w = b + O5_ONE + (e >> 5), by = 1u << (e & 31);
+    w[0] = (uint32_t)m;
+    w[1] = (uint32_t)(m >> 32);
+    int n = o5_times(w, 2, by, 0);
+    if (many) for (; tens >= O5_FEW; tens -= O5_FEW) n = o5_times(w, n, O5_TENS, 0);
+    while (tens-- > 0) n = o5_times(w, n, 10, 0);
+    n += e >> 5;
+    return n < 0 ? 0 : n;
+}
+// v = m * 2^e: gives e.
+static int o5_parts(double v, int small, u64 *m) {
+    u64 u = small ? o5_rawf((float)v) : o5_raw(v);
+    int bits = small ? 23 : 52, e = u >> bits & (small ? 255 : 2047);
+    *m = u & ((1ull << bits) - 1);
+    if (e) *m |= 1ull << bits; else e = 1;
+    return e - (small ? 150 : 1075);
+}
+// The fewest digits that are read as `v` > 0 again (as a `float`, if it is `small`), as a
+// whole number that is to be taken times 10^`exp`. For that `v` and both ends of what
+// is read as `v` become whole numbers of 18 or 19 digits.
+static u64 o5_shortest(double v, int small, int *exp) {
+    u64 m, x[3], best = 0, unit = 1;
+    uint32_t b[O5_ALL], *q = b + O5_ONE, rest[3];
+    int e = o5_parts(v, small, &m), odd = m & 1;
+    int tens = 17 - ((63 - __builtin_clzll(m) + e) * 78913 >> 18);
+    // Below a power of two the numbers are twice as close.
+    int to[3] = {0, 2, m == 1ull << (small ? 23 : 52) ? -1 : -2};
+    for (int i = 3; i--;) {
+        u64 at = m * 4 + to[i];
+        int n = o5_scaled(b, at, e - 2, tens, 1);
+        // Whether there is more behind the point.
+        rest[i] = __builtin_ctzll(at) + e - 2 + tens < 0;
+        for (int k = tens, far; k < 0; k += far ? O5_FEW : 1) { far = k <= -O5_FEW; rest[i] |= o5_part(q, n, far ? O5_TENS : 10); }
+        x[i] = q[0] | (u64)q[1] << 32;
+    }
+    // An end itself belongs to it if the last bit of `v` is 0.
+    x[1] -= !rest[1] & odd;
+    x[2] -= !(rest[2] | odd);
+    for (int k = 1; k < 20; k++) {
+        uint32_t d = o5_last(&x[0]);
+        u64 near = x[0] + (d + (rest[0] || x[0] & 1) > 5);
+        rest[0] |= d;
+        unit *= 10;
+        if (near * unit > x[2] && near * unit <= x[1]) { best = near; *exp = k - tens; }
+    }
+    return best;
+}
+// The text of what is no number, or not a finite one; there is room for some more.
+static int o5_odd_text(char *out, double v) {
+    if (v < 0) *out++ = '-';
+    memcpy(out, v != v ? "NaN\0\0\0\0" : "Infinity", 8);
+    return v != v ? 3 : 8 + (v < 0);
+}
+// The shortest text that gives `v` again.
+static int o5_any_text(char *out, double v, int small) {
+    char d[20], *p = out;
+    int at = 0;
+    if (v - v != 0) return o5_odd_text(out, v);
+    if (v < 0) { *p++ = '-'; v = -v; }
+    int n = o5_digits(d + sizeof d, v < 1e15 && (double)(i64)v == v ? (u64)(i64)v : o5_shortest(v, small, &at));
+    // The power of ten of the first digit, and that of the first one in front of the point:
+    // very large and very small numbers have only one there, and say the rest behind.
+    int exp = at + n - 1, plain = at > 0 ? exp < 15 : at >= -6 || exp >= -4, up = plain ? exp : 0;
+    for (int i = up < 0 ? up : 0; i <= up || i < n; i++) {
+        if (i == up + 1) *p++ = '.';
+        *p++ = i >= 0 && i < n ? d[sizeof d - n + i] : '0';
+    }
+    if (!plain) {
+        *p++ = 'e';
+        *p++ = exp < 0 ? '-' : '+';
+        if (exp < 0) exp = -exp;
+        p += exp > 99 ? 3 : 2;
+        p[-2] = '0';
+        o5_digits(p, exp);
+    }
+    return p - out;
+}
+// With so many digits behind the point. `end` is where the room at `out` ends, which is
+// twice what `o5_fixed_room` gives: the text is made from its end, and then moved.
+// Where memory is short it matters how much of that a number needs.
+static int o5_fixed_room(double v, int places) {
+    int e = (int)(o5_raw(v) >> 52 & 2047) - 1023;
+    return sizeof(void *) < 8 ? (e > 0 && e < 1024 ? e * 5 / 16 : 0) + places + 9 : 420;
+}
+static int o5_fixed_text(char *out, char *end, double v, int places) {
+    uint32_t b[O5_ALL], *one = b + O5_ONE, some = 0;
+    u64 m;
+    int e = o5_parts(v, 0, &m), n = o5_scaled(b, m, e, places, 0);
+    // Exactly half of the last place goes to the even one.
+    if (one[-1] >> 31 && (one[0] & 1 || __builtin_ctzll(m) + e + places != -1)) n = o5_times(one, n, 1, 1);
+    char *p = end;
+    do {
+        uint32_t d = o5_part(one, n, 10);
+        some |= d;
+        *--p = '0' + d;
+        if (!--places) *--p = '.';
+        if (n && !one[n - 1]) n--;
+    } while (n || places >= 0);
+    // "-0.00" helps nobody.
+    if (v < 0 && some) *--p = '-';
+    memcpy(out, p, end - p);
+    return end - p;
+}
 
 // Large whole numbers, the lowest word first and none of them 0 at the end.
 typedef struct { uint32_t *w; int n; } O5Big;
@@ -230,128 +372,6 @@ static void o5_big_sub(O5Big *to, const O5Big *a, const O5Big *b) {
     while (to->n && !to->w[to->n - 1]) to->n--;
 }
 static int o5_big_len(const O5Big *b) { return b->n ? b->n * 32 - __builtin_clz(b->w[b->n - 1]) : 0; }
-
-// The digits of `v`, which is finite and above 0, and in `*exp` the power of ten of
-// the first: the fewest that are read as `v` again (as a `float`, if it is `small`),
-// or with `places` >= 0 as many as there are up to there behind the point. Then the
-// last one is rounded, and there may be none at all.
-static int o5_digits_of(double v, int small, int places, char *to, int *exp) {
-    u64 m;
-    int e;
-    if (small) { uint32_t u = o5_rawf((float)v); m = u & 0x7FFFFF; e = u >> 23; if (e) m |= 1 << 23; e -= 150; }
-    else { u64 u = o5_raw(v); m = u & ((1ull << 52) - 1); e = u >> 52; if (e) m |= 1ull << 52; e -= 1075; }
-    if (!(m & 1ull << (small ? 23 : 52))) e++;
-    // Ordinary numbers do not need much of the stack.
-    uint32_t space[4][((e < 0 ? -e : e) + 64) / 32 + 2];
-    O5Big r = {space[0]}, s = {space[1]}, gap = {space[2]}, up = {space[3]};
-    // Below a power of two the numbers are twice as close.
-    int even = !(m & 1), close = m == 1ull << (small ? 23 : 52);
-    // v = r / s, and `gap` / s is half of the way to the next smaller number.
-    o5_big(&r, m);
-    o5_big_shl(&r, (e > 0 ? e : 0) + 1 + close);
-    o5_big(&s, 1);
-    o5_big_shl(&s, (e < 0 ? -e : 0) + 1 + close);
-    o5_big(&gap, 1);
-    o5_big_shl(&gap, e > 0 ? e : 0);
-    // Close to the power of ten, or one too low.
-    int at = ((63 - __builtin_clzll(m) + e) * 78913) >> 18;
-    if (at > 0) o5_big_tens(&s, at);
-    else { o5_big_tens(&r, -at); o5_big_tens(&gap, -at); }
-    if (o5_big_cmp(&r, &s) < 0) { at--; o5_big_mul(&r, 10, 0); o5_big_mul(&gap, 10, 0); }
-    o5_big_mul(&s, 10, 0);
-    if (o5_big_cmp(&r, &s) >= 0) at++;
-    else { o5_big_mul(&r, 10, 0); o5_big_mul(&gap, 10, 0); }
-
-    int n = 0, most = at + 1 + places;
-    *exp = at;
-    if (places >= 0 && most <= 0) {
-        // Only what is more than half of the last place becomes a 1.
-        if (most < 0) return 0;
-        o5_big_mul(&r, 2, 0);
-        o5_big_mul(&s, 10, 0);
-        if (o5_big_cmp(&r, &s) <= 0) return 0;
-        *exp = at + 1;
-        *to = '1';
-        return 1;
-    }
-    for (;;) {
-        int d = 0;
-        while (o5_big_cmp(&r, &s) >= 0) { o5_big_sub(&r, &r, &s); d++; }
-        to[n++] = '0' + d;
-        o5_big_sub(&up, &s, &r);
-        int more = o5_big_cmp(&r, &up);
-        more = more > 0 || (more == 0 && d & 1);
-        int done;
-        if (places >= 0) done = n == most || !r.n;
-        else {
-            // Is the closest number with so many digits close enough?
-            O5Big *off = more ? &up : &r;
-            if (more && close) { o5_big_mul(&gap, 2, 0); }
-            int c = o5_big_cmp(off, &gap);
-            done = c < 0 || (c == 0 && even);
-            if (more && close && !done) { for (int i = 0; i < gap.n; i++) gap.w[i] = gap.w[i] >> 1 | (i + 1 < gap.n ? gap.w[i + 1] << 31 : 0); if (!gap.w[gap.n - 1]) gap.n--; }
-        }
-        if (done) {
-            if (more) {
-                int i = n;
-                while (i && to[i - 1] == '9') i--;
-                // 9.99 becomes 10.0.
-                if (i) { to[i - 1]++; n = i; } else { to[0] = '1'; n = 1; ++*exp; }
-            }
-            return n;
-        }
-        o5_big_mul(&r, 10, 0);
-        o5_big_mul(&gap, 10, 0);
-    }
-}
-// `n` digits with the point behind the one for 10^0, and at least `places` behind it.
-static int o5_lay_out(char *out, const char *d, int n, int exp, int places) {
-    char *p = out;
-    for (int i = exp < 0 ? exp : 0; i <= exp || i < n || i - exp <= places; i++) {
-        if (i == exp + 1 && i > (exp < 0 ? exp : 0)) *p++ = '.';
-        *p++ = i >= 0 && i < n ? d[i] : '0';
-    }
-    return p - out;
-}
-// The shortest text that gives `v` again.
-static int o5_any_text(char *out, double v, int small) {
-    char d[20], *p = out;
-    if (v != v) { memcpy(out, "NaN", 3); return 3; }
-    if (v < 0) { *p++ = '-'; v = -v; }
-    if (v - v != 0) { memcpy(p, "Infinity", 8); return p + 8 - out; }
-    if (v < 1e15 && (double)(i64)v == v) {
-        int n = o5_digits(d + sizeof d, (i64)v);
-        memcpy(p, d + sizeof d - n, n);
-        return p + n - out;
-    }
-    int exp, n = o5_digits_of(v, small, -1, d, &exp), behind = n - 1 - exp;
-    int most = small ? 6 : 15;
-    if (v < (small ? 1.17549435e-38 : 2.2250738585072014e-308)) most = 1;
-    if (n > most) most = n;
-    if ((behind <= 6 && exp + 1 + (behind > 0 ? behind : 0) <= 15) || (exp >= -4 && exp < most)) return p + o5_lay_out(p, d, n, exp, 0) - out;
-    p += o5_lay_out(p, d, n, 0, 0);
-    *p++ = 'e';
-    *p++ = exp < 0 ? '-' : '+';
-    if (exp < 0) exp = -exp;
-    if (exp > 99) *p++ = '0' + exp / 100;
-    *p++ = '0' + exp / 10 % 10;
-    *p++ = '0' + exp % 10;
-    return p - out;
-}
-// With so many digits behind the point. `out` has twice the room that `o5_fixed_room`
-// gives: the digits wait in the second half until they are laid out.
-static int o5_fixed_room(double v, int places) {
-    int e = (int)(o5_raw(v) >> 52 & 2047) - 1023;
-    return (e > 0 ? e * 5 / 16 : 0) + places + 5;
-}
-static int o5_fixed_text(char *out, double v, int places) {
-    char *p = out, *d = out + o5_fixed_room(v, places);
-    int exp = 0, n = 0;
-    if (v < 0) { *p++ = '-'; v = -v; }
-    if (v != 0) n = o5_digits_of(v, 0, places, d, &exp);
-    if (!n) { exp = 0; p = out; }
-    return p + o5_lay_out(p, d, n, exp, places) - out;
-}
 
 // The closest `double`, or `float` for `small`, to a decimal number.
 static double o5_read_num(const char *s, char **end, int small) {
@@ -634,13 +654,28 @@ double hypot(double x, double y) {
     return r / by;
 }
 
-// 2/pi, enough of it for the largest number there is, behind two empty words.
-static const uint32_t o5_two_pi[] = {
-    0, 0, 0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041,
-    0xFE5163AB, 0xDEBBC561, 0xB7246E3A, 0x424DD2E0, 0x06492EEA, 0x09D1921C, 0xFE1DEB1C, 0xB129A73E,
-    0xE88235F5, 0x2EBB4484, 0xE99C7026, 0xB45F7E41, 0x3991D639, 0x835339F4, 0x9C845F8B, 0xBDF9283B,
-    0x1FF897FF, 0xDE05980F, 0xEF2F118B, 0x5A0A6D1F, 0x6D367ECF, 0x27CB09B7, 0x4F463F66, 0x9E5FEA2D,
-    0x7527BAC7, 0xEBE5F17B, 0x3D0739F7, 0x8A5292EA, 0x6BFB5FB1, 0x1F8D5D08, 0x56033046, 0xFC7B6BAB,
+// a * b + *more: gives the lower half, and the upper one in `more`.
+#if defined __SIZEOF_INT128__ && UINTPTR_MAX > 0xFFFFFFFF
+static u64 o5_wide(u64 a, u64 b, u64 *more) {
+    unsigned __int128 p = (unsigned __int128)a * b + *more;
+    *more = (u64)(p >> 64);
+    return (u64)p;
+}
+#else
+__attribute__((noinline)) static u64 o5_wide(u64 a, u64 b, u64 *more) {
+    u64 al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    u64 l = al * bl, m = ah * bl + (l >> 32), k = al * bh + (uint32_t)m, r = k << 32 | (uint32_t)l;
+    a = r + *more;
+    *more = ah * bh + (m >> 32) + (k >> 32) + (a < r);
+    return a;
+}
+#endif
+// 2/pi, enough of it for the largest number there is, behind an empty word.
+static const u64 o5_two_pi[] = {
+    0, 0xA2F9836E4E441529, 0xFC2757D1F534DDC0, 0xDB6295993C439041, 0xFE5163ABDEBBC561,
+    0xB7246E3A424DD2E0, 0x06492EEA09D1921C, 0xFE1DEB1CB129A73E, 0xE88235F52EBB4484, 0xE99C7026B45F7E41,
+    0x3991D639835339F4, 0x9C845F8BBDF9283B, 0x1FF897FFDE05980F, 0xEF2F118B5A0A6D1F, 0x6D367ECF27CB09B7,
+    0x4F463F669E5FEA2D, 0x7527BAC7EBE5F17B, 0x3D0739F78A5292EA, 0x6BFB5FB11F8D5D08, 0x56033046FC7B6BAB,
 };
 // `a` >= pi/4 without the quarters of a circle in it, whose count comes back, and
 // what is left as a sum of two.
@@ -655,30 +690,28 @@ static int o5_quarters(double a, O5Two *r) {
     }
     if (a - a != 0) { r->h = r->l = 0.0 / 0.0; return 0; }
     // Only 192 bits of 2/pi matter: those before give whole circles.
-    u64 m = (o5_raw(a) & ((1ull << 52) - 1)) | 1ull << 52, c = 0;
-    int at = (int)(o5_raw(a) >> 52) - 1075 + 61;
-    const uint32_t *w = o5_two_pi + at / 32;
-    uint32_t p[6], last = 0;
-    at %= 32;
-    for (int i = 5; i >= 0; i--) {
-        uint32_t part = at ? w[i] << at | w[i + 1] >> (32 - at) : w[i];
-        u64 t = (m & 0xFFFFFFFF) * part + (uint32_t)c;
-        c = (c >> 32) + (t >> 32);
-        t = (m >> 32) * last + (uint32_t)t;
-        p[i] = (uint32_t)t;
-        c += t >> 32;
-        last = part;
+    u64 u = o5_raw(a), m = (u & ((1ull << 52) - 1)) | 1ull << 52, c = 0, p[3];
+    int at = (int)(u >> 52) - 1075 + 62;
+    for (int i = 3; i--;) {
+        const u64 *t = o5_two_pi + at / 64 + i;
+        p[i] = o5_wide(m, t[0] << at % 64 | t[1] >> 1 >> (63 - at % 64), &c);
     }
-    // Three bits in front of the point are left of the count.
-    n = p[0] >> 29;
-    double sign = 1;
-    if (p[0] >> 28 & 1) { n++; sign = -1; for (int i = 0; i < 6; i++) p[i] = ~p[i]; }
-    O5Two f = o5_two_sum((p[0] & 0x1FFFFFFF) * 0x1p-29, p[1] * 0x1p-61), g = o5_two_sum(p[2] * 0x1p-93, p[3] * 0x1p-125);
-    f = o5_two_sum(f.h, g.h + f.l);
-    f.l += g.l + p[4] * 0x1p-157;
-    *r = o5_two_times(f, (O5Two){1.57079632679489655800, 6.12323399573676603587e-17});
-    r->h *= sign;
-    r->l *= sign;
+    // Two bits in front of the point are left of the count, and the rest goes from -1/2 to 1/2.
+    n = (int)((p[0] >> 61) + 1) >> 1;
+    u64 h = p[0] << 2 | p[1] >> 62, l = p[1] << 2, sign = h & 1ull << 63;
+    if (sign) { h = ~h; l = ~l; }
+    int z = __builtin_clzll(h);
+    h = h << z | l >> 1 >> (63 - z);
+    // Times pi/8, which gives 126 bits: a `double` for the upper ones, and what that
+    // leaves together with the next.
+    u64 x = 0, y = 0;
+    o5_wide(l << z, 0x6487ED5110B4611A, &x);
+    o5_wide(h, 0x62633145C06E0E69, &y);
+    x += y;
+    l = o5_wide(h, 0x6487ED5110B4611A, &x);
+    double by = o5_unraw((u64)(1023 - 62 - z) << 52 | sign), v = (double)(i64)(x | 1);
+    r->h = v * by;
+    r->l = (double)(i64)((x - (u64)(i64)v) << 53 | l >> 11) * 0x1p-53 * by;
     return n;
 }
 static double o5_sin_of(double x, double y) {

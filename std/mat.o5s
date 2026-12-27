@@ -88,6 +88,34 @@ pub fun asin(x) => x.as_number().by(o5_asin, o5_asinf);
 pub fun acos(x) => x.as_number().by(o5_acos, o5_acosf);
 pub fun atan(x) => x.as_number().by(o5_atan, o5_atanf);
 pub fun atan2(y, x) => kin(y, x).two(y, x, o5_atan2, o5_atan2f);
+// The same for what is only looked at, as in games: faster, and with little code. They
+// are at most 0.00001 beside the right value, `fast_atan2` 0.00002, and exact where a
+// circle meets the axes. This holds for angles up to a billion. An `f32` is less exact
+// further out, and so is this: 0.00002 up to 100, 0.0002 up to 1000, and of no use
+// beyond a million.
+pub fun fast_sin(x) { let a = x.as_number(); ret wave(a * a.like(1 / tau)); }
+pub fun fast_cos(x) { let a = x.as_number(); ret wave(a * a.like(1 / tau) + a.like(0.25)); }
+pub fun fast_atan2(y, x) {
+    let k = kin(y, x);
+    let (a, b) = (k.like(x).abs(), k.like(y).abs());
+    if a + b == 0 { ret a; }
+    let r = a < b ? a / b : b / a;
+    let q = r * r;
+    let v = r * (k.like(0.9998555158685967) + q * (k.like(-0.33012519657097245) + q * (k.like(0.17938829038656567) + q * (k.like(-0.08396620969815177) + q * k.like(0.020245763411410156)))));
+    if a < b { v = k.like(pi / 2) - v; }
+    if x < 0 { v = k.like(pi) - v; }
+    ret y < 0 ? -v : v;
+}
+// The sine for `t` whole turns.
+fun wave(t) {
+    // So large a number has no room for what is behind the point: this rounds.
+    let far = t.whole();
+    let r = t - (t + far - far);
+    let q = r * r;
+    ret r * (t.like(0.25) - q) * (t.like(25.132131584102392) + q * (t.like(-64.79523682533002) + q * (t.like(66.27732370165295) + q * t.like(-32.734187092011176))));
+}
+fun num.whole(): num => 6755399441055744;
+fun f32.whole(): f32 => 12582912;
 pub fun sinh(x) => x.as_number().by(o5_sinh, o5_sinhf);
 pub fun cosh(x) => x.as_number().by(o5_cosh, o5_coshf);
 pub fun tanh(x) => x.as_number().by(o5_tanh, o5_tanhf);

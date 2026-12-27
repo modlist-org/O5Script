@@ -131,3 +131,91 @@ tst "lists of ranges" {
     if [0..3].has(2) { ret; }
     asr fls;
 }
+// What `fill` and `copy` do, one by one.
+fun same_fill(l, x, from: int, to: int): bool {
+    let (a, b) = (l[..], l[..]);
+    a.fill(x, from, to);
+    lop |i| from..to { b[i] = x; }
+    ret a.same(b);
+}
+fun same_copy(l, at: int, from: int, to: int): bool {
+    let (a, b, c) = (l[..], l[..], l[..]);
+    a.copy(a, at, from, to);
+    b.copy(l, at, from, to);
+    lop |i| from..to { c[at + i - from] = l[i]; }
+    ret a.same(b) && a.same(c);
+}
+fun try_all(l, x) {
+    let rest = l[..];
+    l.fill(x);
+    asr l.all(fun(y) => y == x);
+    l.copy(rest);
+    asr l.same(rest);
+    lop |from| 0..20 { lop |to| from..=20 { asr same_fill(l, x, from, to); lop |at| 0..=20 - (to - from) { asr same_copy(l, at, from, to); } } }
+    // Both ways for many: above and below what goes in small steps.
+    lop |n| [250, 263, 264, 297] { asr same_fill(l, x, 1, 1 + n) && same_fill(l, x, 0, n) && same_copy(l, 3, 0, n) && same_copy(l, 0, 3, 3 + n); }
+}
+sta screen: [40 * 30]u32;
+tst "fill and copy" {
+    let ints: []int = [];
+    let nums: []num = [];
+    let bytes: []u8 = [];
+    let small: []i8 = [];
+    let words: []u16 = [];
+    let signed: []i32 = [];
+    let halves: []f32 = [];
+    let texts: []str = [];
+    let maybe: []?int = [];
+    let flags: []bool = [];
+    lop |i| 300 {
+        ints.push(i * 1234567891234); nums.push(i / 7); bytes.push(i & 255); small.push(i % 128 - 60); words.push(i * 200); signed.push(-i * 7000000); halves.push(i / 3);
+        texts.push(str(i)); maybe.push(i % 3 == 0 ? nul : i); flags.push(i % 5 == 0);
+    }
+    try_all(ints, -5);
+    try_all(nums, 0.1);
+    try_all(nums, 3);
+    // Only the lowest bits stay.
+    try_all(bytes, 200);
+    bytes.fill(0x1234, 7);
+    asr bytes[6] == 6 && bytes[7] == 0x34 && bytes.last() == 0x34;
+    try_all(small, -3);
+    try_all(words, 40000);
+    try_all(signed, -2000000000);
+    try_all(halves, 0.25);
+    try_all(texts, "all");
+    try_all(flags, tru);
+    let some = maybe[..];
+    some.fill(4, 2, 5);
+    some.copy(maybe, 5, 0, 3);
+    asr some[..8].same([nul, 1, 4, 4, 4, nul, 1, 2]);
+    // A list of lists gets the same one everywhere.
+    let rows = [[1], [2], [3]];
+    rows.fill([7], 1);
+    rows[1].push(8);
+    asr rows.same([[1], [7, 8], [7, 8]]);
+    // Arrays, and between arrays and lists.
+    screen.fill(0xFF336699);
+    lop |y| 5..9 { screen.fill(y, y * 40 + 3, y * 40 + 10); }
+    asr screen[0] == 0xFF336699 && screen[1199] == 0xFF336699 && screen[202] == 0xFF336699 && screen[203] == 5 && screen[329] == 8 && screen[330] == 0xFF336699;
+    // Everything one line up.
+    screen.copy(screen, from: 40);
+    asr screen[163] == 5 && screen[289] == 8 && screen[290] == 0xFF336699 && screen[1199] == 0xFF336699;
+    let row = [4]u32{ 1, 2, 3, 4 };
+    screen.copy(row, at: 1196);
+    let list: []u32 = [9, 8];
+    row.copy(list, 1);
+    asr screen[1195..].same([0xFF336699, 1, 2, 3, 4]) && row[..].same([1, 9, 8, 4]);
+    let none: []int = [];
+    none.fill(1);
+    none.copy(none);
+    asr none.len == 0;
+}
+tst "references that go into an older list outlive a `mem` block" {
+    let (texts, more) = (["", "", "", ""], ["", "", "", ""]);
+    mem {
+        texts.fill("n{texts.len}");
+        more.copy([0..4].map(fun(i) => "t{i}"));
+    }
+    let noise = [0..50].map(fun(i) => "noise {i}");
+    asr texts.join(" ") == "n4 n4 n4 n4" && more.join(" ") == "t0 t1 t2 t3" && noise.len == 50;
+}

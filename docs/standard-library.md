@@ -93,7 +93,22 @@ Io.out("7".pad_start(3, "0")); // => 007
 | :--- | :--- |
 | `l.sort()`, `l.sort_on(f)`, `l.sort_by(before)` | Smallest first; by `f(x)`; or as `before(a, b)` says. Equal elements keep their order |
 | `l.reverse()`, `l.rotate(n)` | `rotate` moves the first `n` to the end |
-| `l.swap(i, j)`, `l.fill(x)` | |
+| `l.swap(i, j)` | |
+| `l.fill(x)`, `l.fill(x, a, b)` | All of them, or those of `l[a..b]`, become `x` |
+| `l.copy(other)`, `l.copy(other, i, a, b)` | Puts all of `other`, or `other[a..b]`, over what starts at index `i`, or at 0. It has to fit, and `other` may be `l` |
+
+For numbers these two are many times as fast as a loop, so they are the way to clear
+or move a picture:
+
+```o5s
+con W = 320;
+sta frame: [W * 200]u32;
+frame.fill(0x336699);
+lop |y| 10..30 { frame.fill(0xFFFFFF, y * W + 5, y * W + 25); }
+// One line up.
+frame.copy(frame, from: W);
+Io.out("{frame[9 * W + 5]:x}"); // => ffffff
+```
 
 | Gives something new | |
 | :--- | :--- |
@@ -1105,6 +1120,7 @@ Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
 | :--- | :--- |
 | `pi` `tau` `e` `inf` `nan` `eps` `int_max` `int_min` `num_max` | Constants |
 | `sin` `cos` `tan` `asin` `acos` `atan` `atan2(y, x)` `sinh` `cosh` `tanh` | In radians |
+| `fast_sin` `fast_cos` `fast_atan2(y, x)` | For games: 3 to 5 times as fast, with little code, and at most 0.00001 beside the right value, `fast_atan2` 0.00002. An `f32` over 100 is less exact |
 | `rad(degrees)` `deg(radians)` `turn(a, b)` | The last one is the shortest way between two angles |
 | `sqrt` `cbrt` `hypot(x, y)` `pow(a, b)` `exp` `log` `log2` `log10` | |
 | `floor` `ceil` `trunc` `round` `round_to(x, n)` `fract` | `num` to `num`; `round` moves halves away from zero |

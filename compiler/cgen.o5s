@@ -20,7 +20,40 @@ stu LoopG { id: int, mems: int }
 // The words of a large constant, and what goes in there when the program runs:
 // each has the C type and the place in bytes.
 stu Table { cells: []str, holes: []HE, places: []str }
+// One that is in the program already.
+stu Known { n: str, cells: []str }
+// Where two tables of the same length are different, if it is worth it to store those
+// words. They have to be numbers or outside of the table: the others say where in it
+// something is.
+fun apart(a: []str, b: []str): ?[]int {
+    let free = fun(x: str): bool => !x.starts("O5_INSIDE") && !x.starts("MKHDR");
+    let list: []int = [];
+    lop |x, i| a {
+        if x == b[i] { skp; }
+        list.push(i);
+        if list.len * 6 > a.len || !free(x) || !free(b[i]) { ret nul; }
+    }
+    ret list;
+}
 
+// `Io.out("a {b}")`, and whatever else only puts something behind a text and hands it
+// on: the end becomes a part of the template, so the text is made once and not copied.
+fun passed_on(f: Hir.Fn, args: []HE): ?HE {
+    if args.len != 1 || f.ext_ || f.body == nul { ret nul; }
+    let parts = jmp args[0].k { .Fmt(ps) => ps[..], .Str => [Hir.FmtPart { args[0], nul }], _ => ret nul };
+    let b = f.body!;
+    lop { b = jmp b.k { .Seq(sts, val) => sts.len == 1 && val == nul ? sts[0] : ret nul, _ => out }; }
+    let (to, text) = jmp b.k { .Call(g, xs) => g.ext_ && xs.len == 1 ? (g, xs[0]) : ret nul, _ => ret nul };
+    let own = jmp text.k { .Fmt(ps) => ps, _ => ret nul };
+    if own.len == 0 || own[0].spec != nul || jmp own[0].e.k { .Var(v) => v != f.ps[0], _ => tru } { ret nul; }
+    lop |p| own[1..] {
+        let more = jmp p.e.k { .Str(x) => x, _ => ret nul };
+        let last = parts.len > 0 && parts.last().spec == nul ? jmp parts.last().e.k { .Str(x) => x, _ => nul } : nul;
+        if last != nul { parts.pop(); }
+        parts.push(Hir.FmtPart { HE { p.e.ty, p.e.pos, Hir.HK.Str((last ?? "") + more) }, nul });
+    }
+    ret HE { b.ty, b.pos, Hir.HK.Call(to, [HE { text.ty, args[0].pos, Hir.HK.Fmt(parts) }]) };
+}
 fun elem(t: Type): Type => jmp t.k {
     .List(e) => e,
     .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
@@ -122,6 +155,8 @@ stu Gen {
     again: bool,
     // Which kinds of parts its texts have, a bit for each `Part`.
     parts: int,
+    // By how many words they have.
+    tables: {int: []Known},
     rg: Range.Ranges,
     // What `why` gets of the function at work, and the place that code is made for.
     notes: ?{str: int},
@@ -547,9 +582,23 @@ stu Gen {
         if all < 32 || holes * 2 > all { ret nul; }
         let k = Table { ["0"], [], [] };
         slf.lay(k, 0, h);
-        let n = slf.temp(h.ty, "o5_table(C, {slf.cells(k)}, {k.cells.len * 8})");
+        let (from, other) = slf.like(k);
+        let n = slf.temp(h.ty, "o5_table(C, {from}, {k.cells.len * 8})");
+        lop |i| other {
+            let x = k.cells[i];
+            slf.w("*(O5Bits *)((u8 *){n} + {i * 8 - 16}) = {x.starts("\{.p = ") ? "(up){x[6..x.len - 1]}" : x};\n");
+        }
         lop |x, i| k.holes { let v = slf.ex(x); slf.w("{k.places[i].replace("@", n)} = {v};\n"); }
         ret n;
+    }
+    // The name of a table for `k`, and which words are different in it. What a program
+    // starts with and what it starts over with are often the same but for a few numbers.
+    like(k: Table): (str, []int) {
+        let all = slf.tables.get_or_set(k.cells.len, []);
+        lop |t| all[(all.len - 20).max(0)..] { if |other| apart(k.cells, t.cells) { ret (t.n, other); } }
+        let n = slf.cells(k);
+        all.push(Known { n, k.cells });
+        ret (n, []);
     }
     // What a global starts with, as C knows it before the program runs; nul when that
     // takes some code.
@@ -695,8 +744,7 @@ stu Gen {
                 let e = elem(o.ty);
                 jmp o.ty.k {
                     .Str => { ret "o5_str_slice({slf.at(h)}{a[0]}, {a[1]}, {a[2]})"; }
-                    .Array(n, x) => { ret "o5_list_slice({slf.at(h)}&(O5List)\{{a[0]}, {n}, {n}\}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
-                    _ => { ret "o5_list_slice({slf.at(h)}{a[0]}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
+                    _ => { ret "o5_list_slice({slf.at(h)}{slf.any_list(o.ty, a[0])}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
                 }
             }
             .Index(o, i) => {
@@ -792,6 +840,7 @@ stu Gen {
             }
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
+                if |x| passed_on(f, list) { ret slf.ex(x); }
                 let a = slf.args(list);
                 // For `Sys.call`: where a text begins, or what is in a list or an array.
                 if f.ext_ && f.n == "o5_address" {
@@ -1031,7 +1080,7 @@ stu Gen {
         }
         // See `o5_fmt` in rt.c.
         let how: []u8;
-        let o: []u8;
+        let xs: []str;
         let was = slf.here;
         lop |p, i| parts {
             slf.here = p.e.pos;
@@ -1077,13 +1126,22 @@ stu Gen {
                     }
                 }
             }
-            o.append(", ");
-            o.append(x);
+            xs.push(slf.thin ? x : t == Hir.Num || t == Hir.F32 || prec >= 0 ? "o5_bits({x})" : "(u64){jmp t.k { .Str | .Enm => "(up)", _ => "" }}({x})");
             if |s| p.spec { if s.width > 0 { slf.part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); } }
         }
         slf.here = was;
-        ret slf.temp(Hir.Str, "o5_fmt(C, {str(quote(str(how)))}{str(o)})");
+        if !slf.thin {
+            // Three in registers, and all others behind each other.
+            let more = xs.drop(3);
+            xs.cut(3);
+            lop 3 - xs.len { xs.push("0"); }
+            xs.push(more.len > 0 ? "(const u64[])\{{more.join(", ")}\}" : "0");
+        }
+        ret slf.temp(Hir.Str, "o5_fmt(C, {str(quote(str(how)))}{xs.map(fun(x) => ", {x}").join("")})");
     }
+
+    // What the runtime takes as a list, also for an array.
+    any_list(t: Type, x: str): str => jmp t.k { .Array(n) => "&(O5List)\{{x}, {n}, {n}\}", _ => x };
 
     op(h: HE, op: Rt, list: []HE): str {
         let a = slf.args(list);
@@ -1100,6 +1158,14 @@ stu Gen {
             .Clear => { slf.w("((O5List *){a[0]})->n = 0;\n"); ret "0"; }
             .Resize => {
                 slf.w("o5_resize{slf.suffix(e)}({slf.at(h)}{a[0]}, {a[1]}, {a[2]});\n");
+                ret "0";
+            }
+            .Fill => {
+                slf.w("o5_fill{slf.suffix(e)}({slf.at(h)}{slf.any_list(o, a[0])}, {a[1]}, {a[2]}, {a[3]});\n");
+                ret "0";
+            }
+            .Over => {
+                slf.w("o5_over({slf.at(h)}{slf.any_list(o, a[0])}, {a[1]}, {slf.any_list(list[2].ty, a[2])}, {a[3]}, {a[4]}, {slf.eclass(e)}, {slf.esize(e)});\n");
                 ret "0";
             }
             .Append => {
@@ -1394,7 +1460,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     // An interrupt handler has a heap like that of a region.
     if !p.uses_mem && p.cs.len == 0 && !has.has("mcu_on") { all.append("#define O5_NO_REGIONS\n"); }
     if g.tasks { all.append("#define O5_TASKS\n"); }
-    all.append("#define O5_F {g.parts}\n");
+    all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n"}");
     let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     if bare { all.append("#define O5_BARE\n"); }
     if bare && chip == "" {

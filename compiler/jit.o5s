@@ -136,6 +136,8 @@ fun class(t: Type): int => jmp t.k {
     .F32 => 8,
     _ => Hir.is_ref(t) ? 1 : 0,
 };
+// For a list or an array, which has its length above that. No array is empty.
+fun long_kind(t: Type): Opd => Opd.I(jmp t.k { .Array(n) => n << 4, _ => 0 } | class(elem(t)));
 // The same number for a type in a message.
 fun kind_of(t: Type): int => t == Hir.U64 ? 9 : class(t);
 fun map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
@@ -626,6 +628,12 @@ stu Jit {
     // A register for a result that depends on nothing any more.
     spot(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.take() : to; }
     spotx(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.takex() : to; }
+    // The same for any number of arguments: it gets them as an array.
+    rt_all(n: str, first: Opd, os: []Opd) {
+        lop |o, i| os { slf.put(Opd.M(Rsp, 64 + i * 8), o); slf.free(o); }
+        slf.room(8 + os.len);
+        slf.rt(n, [first, Opd.LM(Rsp, 64)]);
+    }
     rtv(n: str, os: []Opd, t: Type): Opd { slf.rt(n, os); ret slf.result(t); }
 
     call(h: HE, f: Fn, hs: []HE, goal: int): Opd {
@@ -643,9 +651,7 @@ stu Jit {
             slf.goal = goal;
             if f.host {
                 // One entry for all of them, which gets the arguments as an array.
-                lop |o, i| os { slf.put(Opd.M(Rsp, 64 + i * 8), o); slf.free(o); }
-                slf.room(8 + os.len);
-                slf.rt("j_host", [Opd.I(f.at), Opd.LM(Rsp, 64)]);
+                slf.rt_all("j_host", Opd.I(f.at), os);
             } el {
                 if f.n == "tsk_go" { os[1] = slf.set(hs[1]); }
                 slf.waits(h, f);
@@ -1548,6 +1554,8 @@ stu Jit {
             .Pop => { ret slf.rtv("j_pop", [at, a[0], c], t); }
             .Clear => { let r = slf.ireg(a[0]); slf.store_int(Opd.M(r, 8), 0); slf.give(r); ret nothing; }
             .Resize => { slf.rt("j_resize", [at, a[0], c, a[1], a[2]]); ret nothing; }
+            .Fill => { slf.rt_all("j_fill", at, [a[0], long_kind(o), a[1], a[2], a[3]]); ret nothing; }
+            .Over => { slf.rt_all("j_over", at, [a[0], long_kind(o), a[1], a[2], long_kind(list[2].ty), a[3], a[4]]); ret nothing; }
             .Append => {
                 if list[1].ty == Hir.Str { slf.rt("j_append_str", a); } el { slf.rt("j_append", [a[0], a[1], c]); }
                 ret nothing;

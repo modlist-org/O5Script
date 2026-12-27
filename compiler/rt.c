@@ -337,6 +337,7 @@ COLD UNUSED static int o5_file(const uint32_t *lines, uint32_t pos, int *line) {
 }
 
 #ifdef O5_BARE
+COLD static void o5_err(const char *text) { o5_put(2, text, strlen(text)); }
 COLD static void o5_err_num(u64 v, int neg) {
     char b[21];
     int n = o5_digits(b + sizeof b, v);
@@ -353,21 +354,20 @@ COLD static void o5_place(O5 *c, uint32_t pos) {
     o5_at_end(c);
     if (pos) {
         int line;
-        const char *file = o5_files[o5_file(o5_lines, pos, &line)];
-        o5_put(2, file, strlen(file));
-        o5_put(2, ":", 1);
+        o5_err(o5_files[o5_file(o5_lines, pos, &line)]);
+        o5_err(":");
         o5_err_num(line, 0);
-        o5_put(2, ":", 1);
+        o5_err(":");
         o5_err_num(pos & 1023, 0);
-        o5_put(2, ": ", 2);
+        o5_err(": ");
     }
-    o5_put(2, "runtime error: ", 15);
+    o5_err("runtime error: ");
 }
 // With a message that is complete, and one with values: %s, %lld and %llu.
 COLD __attribute__((noreturn)) static void o5_trap(O5 *c, uint32_t pos, const char *text) {
     o5_place(c, pos);
-    o5_put(2, text, strlen(text));
-    o5_put(2, "\n", 1);
+    o5_err(text);
+    o5_err("\n");
     _exit(1);
 }
 COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c, uint32_t pos, const char *fmt, ...) {
@@ -379,8 +379,7 @@ COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf
         o5_put(2, fmt, at - fmt);
         if (!*at) break;
         if (at[1] == 's') {
-            const char *s = va_arg(ap, const char *);
-            o5_put(2, s, strlen(s));
+            o5_err(va_arg(ap, const char *));
             fmt = at += 2;
         } else {
             u64 v = va_arg(ap, u64);
@@ -390,7 +389,7 @@ COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf
         }
         at--;
     }
-    o5_put(2, "\n", 1);
+    o5_err("\n");
     _exit(1);
 }
 #else
@@ -439,7 +438,18 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
 #define O5_RARE __attribute__((cold))
 #define O5_FAILS COLD UNUSED __attribute__((noreturn)) static void
 O5_FAILS o5_oob_in(O5 *c, uint32_t pos, i64 i, i64 n) {
+#ifdef O5_BARE
+    // Often the only message with values in it: without `o5_trapf` that is much less.
+    o5_place(c, pos);
+    o5_err("index ");
+    o5_err_num(i < 0 ? -(u64)i : (u64)i, i < 0);
+    o5_err(" is out of range for length ");
+    o5_err_num(n, 0);
+    o5_err("\n");
+    _exit(1);
+#else
     o5_trapf(c, pos, "index %lld is out of range for length %lld", (long long)i, (long long)n);
+#endif
 }
 O5_FAILS o5_ovf_in(O5 *c, uint32_t pos) { o5_trap(c, pos, "integer overflow"); }
 O5_FAILS o5_div0_in(O5 *c, uint32_t pos) { o5_trap(c, pos, "integer division by zero"); }
@@ -517,7 +527,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_fail(O5 *c, void *msg) {
 #ifdef O5_BARE
     o5_at_end(c);
     o5_put(2, s->b, s->n);
-    o5_put(2, "\n", 1);
+    o5_err("\n");
     _exit(1);
 #else
     if ((u64)s->n + 1 > c->msg_cap) { c->msg_cap = s->n + 4096; c->msg = o5_space(c->msg, c->msg_cap); }
@@ -1378,10 +1388,12 @@ UNUSED static void o5_pad(O5 *c, O5Buf *f, up from, i64 width, int left, int zer
     f->n += more;
 }
 UNUSED static void o5_fixed(O5 *c, O5Buf *f, double v, i64 prec) {
-    if (v - v != 0) { o5_fn(c, f, v); return; }
 #ifdef O5_BARE
-    int n = o5_fixed_text((char *)o5_room(c, f, o5_fixed_room(v, prec) * 2), v, prec);
+    up room = o5_fixed_room(v, prec) * 2;
+    char *p = (char *)o5_room(c, f, room);
+    int n = v - v != 0 ? o5_odd_text(p, v) : o5_fixed_text(p, p + room, v, prec);
 #else
+    if (v - v != 0) { o5_fn(c, f, v); return; }
     char *p = (char *)o5_room(c, f, 340 + prec);
     int n = o5_repoint(p, snprintf(p, 340 + prec, "%.*f", (int)prec, v));
     // "-0.00" helps nobody.
@@ -1401,30 +1413,49 @@ UNUSED static void o5_bin(O5 *c, O5Buf *f, i64 v) { o5_base2(c, f, v, 1); }
 
 // The text of a whole template. `how` says what it consists of: 0x80 and a length, with
 // that many bytes behind it, or one of `F_STR` and so on, for which there is an
-// argument.
+// argument. With O5_IN_WORDS the first three come as words in registers and the others in
+// `more`: with `...` every function like this starts with putting all registers away, and
+// takes much more code to get at one. A chip has too few registers for that.
 #define F_CASE(k) case k: if (!(O5_F >> k & 1)) __builtin_unreachable();
+#ifdef O5_IN_WORDS
+#define F_ARGS u64 x, u64 y, u64 z, const u64 *more
+#define F_OPEN const u64 few[] = {x, y, z}, *a = few
+#define F_NEXT if (a == few + 3) a = more
+#define F_ARG(T, of) of(*a++)
+#define F_REF(x) ((void *)(up)(x))
+#define F_SHUT
+#else
+#define F_ARGS ...
+#define F_OPEN va_list a; va_start(a, how)
+#define F_NEXT
+#define F_ARG(T, of) va_arg(a, T)
+#define F_SHUT va_end(a)
+#endif
 #ifdef O5_TASKS
-UNUSED static __attribute__((noinline)) void *o5_fmt(O5 *c, const char *how, ...) {
+UNUSED static __attribute__((noinline)) void *o5_fmt(O5 *c, const char *how, F_ARGS) {
 #else
 #define o5_fmt(c, ...) o5_fmt_one(__VA_ARGS__)
-UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, ...) {
+UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, F_ARGS) {
     O5 *c = C;
 #endif
     const u8 *h = (const u8 *)how;
     u8 *b = (u8 *)c->top + 16, *p = b, *from = b;
-    va_list a;
-    va_start(a, how);
+#ifdef O5_BARE
+    char digits[24];
+#endif
+    F_OPEN;
     for (;;) {
+        F_NEXT;
         int op = *h++;
         const u8 *text = h;
         up n = op & 0x7F;
         if (op & 0x80) h += n;
         else if (op == F_STR) {
-            O5Str *s = va_arg(a, void *);
+            O5Str *s = F_ARG(void *, F_REF);
             text = s->b;
             n = s->n;
         } else if (op == F_END) {
-            va_end(a);
+            F_SHUT;
             // The last piece has left enough room behind it.
             n = p - b;
             up size = STR_SIZE(n);
@@ -1434,28 +1465,33 @@ UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, ...) {
             c->top = (up)b - 8 + size;
             return b - 8;
         } else if (O5_F >> F_BOOL & 1 && op == F_BOOL) {
-            text = (const u8 *)(va_arg(a, int) ? "tru" : "fls");
+            text = (const u8 *)(F_ARG(int, (int)) ? "tru" : "fls");
             n = 3;
-#ifndef O5_BARE
         } else if (O5_F >> F_INT & 1 && op == F_INT) {
+#ifdef O5_BARE
+            i64 v = F_ARG(i64, (i64));
+            n = o5_digits(digits + sizeof digits, v < 0 ? -(u64)v : (u64)v);
+            if (v < 0) digits[sizeof digits - ++n] = '-';
+            text = (const u8 *)digits + sizeof digits - n;
+#else
             if (UNLIKELY((up)p + 40 > c->lim)) o5_more(c, p - b + 72);
             from = p;
-            p += o5_int_at(p, va_arg(a, i64));
+            p += o5_int_at(p, F_ARG(i64, (i64)));
             continue;
 #endif
         } else {
             O5Buf f = {b, p - b};
             switch (op) {
                 default: __builtin_unreachable();
-                F_CASE(F_INT) from = p; o5_fi(c, &f, va_arg(a, i64)); break;
-                F_CASE(F_UINT) from = p; o5_fu(c, &f, va_arg(a, i64)); break;
-                F_CASE(F_IW) from = p; o5_fi(c, &f, va_arg(a, iw)); break;
-                F_CASE(F_UW) from = p; o5_fi(c, &f, va_arg(a, uw)); break;
-                F_CASE(F_NUM) from = p; o5_fn(c, &f, va_arg(a, double)); break;
-                F_CASE(F_FLT) from = p; o5_ff(c, &f, (float)va_arg(a, double)); break;
-                F_CASE(F_FIX) from = p; o5_fixed(c, &f, va_arg(a, double), *h++ - 1); break;
-                F_CASE(F_HEX) from = p; o5_hex(c, &f, va_arg(a, i64)); break;
-                F_CASE(F_BIN) from = p; o5_bin(c, &f, va_arg(a, i64)); break;
+                F_CASE(F_INT) from = p; o5_fi(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_UINT) from = p; o5_fu(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_IW) from = p; o5_fi(c, &f, F_ARG(iw, (iw))); break;
+                F_CASE(F_UW) from = p; o5_fi(c, &f, F_ARG(uw, (uw))); break;
+                F_CASE(F_NUM) from = p; o5_fn(c, &f, F_ARG(double, o5_unbits)); break;
+                F_CASE(F_FLT) from = p; o5_ff(c, &f, (float)F_ARG(double, o5_unbits)); break;
+                F_CASE(F_FIX) from = p; o5_fixed(c, &f, F_ARG(double, o5_unbits), *h++ - 1); break;
+                F_CASE(F_HEX) from = p; o5_hex(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_BIN) from = p; o5_bin(c, &f, F_ARG(i64, (i64))); break;
                 // Behind what it is for: the side, and the width in two halves.
                 F_CASE(F_PAD) o5_pad(c, &f, from - b, (h[1] & 0x7F) << 7 | (h[2] & 0x7F), h[0] & 1, h[0] & 2); h += 3; break;
             }
@@ -1611,6 +1647,22 @@ O5_SPARE static void o5_grow(O5 *c, O5List *l, u64 type, iw elem, i64 want) {
     if (type == T_REFS) O5_NO_WORDS((u64 *)l->d + l->n, size / 8 - l->n);
     l->cap = cap;
 }
+// A part of a list: `b` may be its length.
+INL void o5_span(O5 *c, uint32_t pos, O5List *l, i64 a, i64 b) {
+    if (UNLIKELY((u64)b > LEN(l))) o5_oob(c, pos, b, l->n);
+    if (UNLIKELY((u64)a > (u64)b)) o5_oob(c, pos, a, b);
+}
+// Puts `by` into `n` words. Written out, as with few of them a call takes longer, and
+// for many of them x86-64 has something that is faster than any loop.
+INL void o5_same_words(u64 *to, up n, u64 by) {
+#ifdef __x86_64__
+    if (n > 32) __asm__ volatile("rep stosq" : "+D"(to), "+c"(n) : "a"(by) : "memory");
+    else for (; n; n--) { *to++ = by; __asm__("" : : : "memory"); }
+#else
+    for (; n > 1; n -= 2, to += 2) to[0] = to[1] = by;
+    if (n) *to = by;
+#endif
+}
 // For an index that fits in one word of a chip.
 #ifdef O5_CALM
 #ifdef O5_TASKS
@@ -1682,6 +1734,26 @@ INL void o5_grow_here(O5 *c, O5List *l, u64 type, iw elem) {
         if (n > l->cap) o5_grow(c, l, type, sizeof(T), n); \
         for (iw i = l->n; i < n; i++) store(((T *)l->d)[i].v, v); \
         l->n = n; \
+    } \
+    UNUSED static void o5_fill##x(O5 *c, uint32_t pos, void *p, i64 a, i64 b, V v) { \
+        O5List *l = p; \
+        o5_span(c, pos, l, a, b); \
+        T *to = (T *)l->d + a; \
+        up n = b - a, some = 8 / sizeof(T); \
+        union { u64 all; T one; } by = {0}; \
+        if (type == T_RAW && some) { \
+            /* As often as it fits in a word. */ \
+            by.one.v = v; \
+            by.all *= some > 1 ? ~0ull / ((1ull << 64 / (some | !some) % 64) - 1) : 1; \
+        } \
+        for (; n; n--, to++) { \
+            if (type == T_RAW && some && n >= some && (some == 1 || !((up)to & 7))) { \
+                o5_same_words((u64 *)to, n / some, by.all); \
+                to += n / some * some; \
+                if (!(n %= some)) break; \
+            } \
+            store(to->v, v); \
+        } \
     }
 #define STORE_RAW(slot, v) (slot) = (v)
 #define STORE_REF(slot, v) o5_set(c, &(slot), v)
@@ -1707,11 +1779,23 @@ UNUSED static void o5_append(O5 *c, void *p, u64 type, iw elem, const void *src,
 }
 UNUSED static void *o5_list_slice(O5 *c, uint32_t pos, void *p, u64 type, i64 elem, i64 a, i64 b) {
     O5List *l = p;
-    if (UNLIKELY((u64)b > LEN(l))) o5_oob(c, pos, b, l->n);
-    if (UNLIKELY((u64)a > (u64)b)) o5_oob(c, pos, a, b);
+    o5_span(c, pos, l, a, b);
     O5List *r = o5_list(c, type, elem, b - a, b - a);
     if (b > a) memcpy(r->d, (u8 *)l->d + a * elem, (b - a) * elem);
     return r;
+}
+// Elements `a` to `b` of a list over those of another one, or of itself, from `at` on.
+UNUSED static void o5_over(O5 *c, uint32_t pos, void *to, i64 at, void *from, i64 a, i64 b, u64 type, i64 elem) {
+    O5List *l = to, *s = from;
+    o5_span(c, pos, s, a, b);
+    up n = b - a;
+    o5_span(c, pos, l, at, (i64)((u64)at + n));
+    if (!n) return;
+    memmove((u8 *)l->d + at * elem, (u8 *)s->d + a * elem, n * elem);
+#ifndef O5_NO_REGIONS
+    if (type == T_REFS && (up)l->d < c->mark)
+        for (up i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[at + i].v);
+#endif
 }
 UNUSED static void *o5_bytes_str(O5 *c, void *p) { O5List *l = p; return o5_str(c, l->d, l->n); }
 UNUSED static void *o5_str_bytes(O5 *c, void *p) {

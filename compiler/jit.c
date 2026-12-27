@@ -69,6 +69,23 @@ static void j_resize(O5 *c, uint32_t pos, void *l, u64 k, i64 n, u64 v) {
     switch (k) { case 1: o5_resizer(c, pos, l, n, P(v)); break; case 8: o5_resizef(c, pos, l, n, o5_unfbits(v)); break; J_KINDS(J_ONE) }
 #undef J_ONE
 }
+// A list, or an array, which has its length above the kind of its elements.
+static O5List *j_any(O5List *l, u64 p, u64 n_k) {
+    if (n_k < 16) return P(p);
+    *l = (O5List){P(p), n_k >> 4, n_k >> 4};
+    return l;
+}
+static void j_fill(O5 *c, uint32_t pos, u64 *a) {
+    O5List own, *l = j_any(&own, a[0], a[1]);
+#define J_ONE(x) o5_fill##x(c, pos, l, a[2], a[3], a[4])
+    switch (a[1] & 15) { case 1: o5_fillr(c, pos, l, a[2], a[3], P(a[4])); break; case 8: o5_fillf(c, pos, l, a[2], a[3], o5_unfbits(a[4])); break; J_KINDS(J_ONE) }
+#undef J_ONE
+}
+static void j_over(O5 *c, uint32_t pos, u64 *a) {
+    O5List to, from;
+    u64 k = a[1] & 15;
+    o5_over(c, pos, j_any(&to, a[0], a[1]), a[2], j_any(&from, a[3], a[4]), a[5], a[6], ETYPE(k), ESIZE(k));
+}
 COLD static void j_unfit(O5 *c, uint32_t pos, i64 v, u64 k) {
     static const char *const names[] = {"an int", "", "a u8", "a u16", "a u32", "an i8", "an i16", "an i32", "", "a u64"};
     if (k & 16) o5_unfitu(c, pos, v, names[k & 15]); else o5_unfit(c, pos, v, names[k]);
@@ -152,6 +169,8 @@ COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran
     X(j_push, (j_push(c, P(x), y, z), 0)) \
     X(j_pop, j_pop(c, x, P(y), z)) \
     X(j_resize, (j_resize(c, x, P(y), z, v, w), 0)) \
+    X(j_fill, (j_fill(c, x, (u64 *)y), 0)) \
+    X(j_over, (j_over(c, x, (u64 *)y), 0)) \
     X(j_append, (j_append(c, P(x), P(y), z), 0)) \
     X(j_append_str, (o5_append(c, P(x), T_RAW, 1, ((O5Str *)y)->b, ((O5Str *)y)->n), 0)) \
     X(o5_bytes_str, o5_bytes_str(c, P(x))) \
