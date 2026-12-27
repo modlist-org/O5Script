@@ -5,6 +5,7 @@ con Fs = @("std.fs");
 con Os = @("std.os");
 con Txt = @("std.txt");
 con Tsk = @("std.tsk");
+con Asm = @("../compiler/asm.o5s");
 
 sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
 sta dir = Fs.temp_dir("o5s-bare")!;
@@ -151,6 +152,53 @@ Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfun f(n
 let none = Os.sh("cd {dir} && {o5s} build none.o5s --bare -o none > /dev/null 2>&1 && ./none; {o5s} build still.o5s --bare -o still > /dev/null 2>&1; grep -l 'out of memory' none still; [ $(stat -c %s none) -lt 1500 ] && echo small");
 if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {none.out}"); }
 
+// What can stand in the middle of a function, and what the C compiler has to know then.
+let reg_names = fun(of: {int: bool}): str => of.keys().map(fun(r) => Asm.Names[r][0]).sorted().join(" ");
+let regs = fun(t: str, n: int): str => if |x| Asm.inside(t, n) { "{reg_names(x.uses)} / {reg_names(x.sets)}" } el { "no" };
+lop |(t, n, want)| [
+    ("mov rax, rdi\nret", 1, "rax rdi / rax"),
+    ("mov [rdi], esi\nret", 2, "rdi rsi / "),
+    ("rdrand eax\ncdqe\nret", 0, "rax / rax"),
+    ("1: dec edi\njnz 1b\nmov eax, edi\nret", 1, "rax rdi / rax rdi"),
+    ("mov eax, edi\nimul rsi\nret", 2, "rax rdi rdx rsi / rax rdx"),
+    ("xchg [rdi], rsi; mov rax, rsi; ret", 2, "rax rdi rsi / rax rsi"),
+    ("mov r10, 36\nmov eax, ecx\nsyscall\nret", 4, "r10 r11 rax rcx rdi rdx rsi / r10 r11 rax rcx"),
+] { if regs(t, n) != want { bad("`{t}` has the registers {regs(t, n)}"); } }
+// The stack, registers that have to stay, what is not known, names, a second end.
+lop |t| ["mov rax, [rsp]\nret", "xor ebx, ebx\nret", "cpuid\nret", "lea rax, [rip+x]\nret", "test edi, edi\njz 1f\nret\n1: mov eax, 1\nret", "ret 8",
+    "mov eax, 1", "push rdi\npop rax\nret", "pop rax\nret", "x: ret", "mov eax, 1 # one\nret", "jmp x\nret", "1: ret", "mov rax, fs:0\nret", "mov rax, 'a'\nret", ".byte 144\nret"] {
+        if regs(t, 1) != "no" { bad("`{t}` has the registers {regs(t, 1)}"); }
+    }
+both("asm", `con Io = @("std.io");
+asm fun at(s: str): int => "mov rax, rdi\nret";
+asm fun peek(at: int, i: int): int => "movzx eax, byte ptr [rdi+rsi]\nret";
+asm fun poke(at: int, v: u8) => "mov [rdi], sil\nret";
+asm fun where(m: [9]u8): int => "mov rax, rdi\nret";
+asm fun mix(a: u8, b: i16, c: u32, d: i32, e: int, f: u64): int => "
+    movzx eax, dil
+    movsx rsi, si
+    add rax, rsi
+    mov edx, edx
+    imul rax, rdx
+    movsxd rcx, ecx
+    sub rax, rcx
+    xor rax, r8
+    add rax, r9
+    ret";
+asm fun bits(x: int): int => "xor eax, eax\n1: lea edx, [rax+1]\ntest rdi, rdi\ncmovnz eax, edx\nshr rdi, 1\njnz 1b\nret";
+asm fun swap(a: int, b: int): int => "xchg rdi, rsi\nmov rax, rdi\nsub rax, rsi\nret";
+asm fun yes(x: int): bool => "xor eax, eax\ntest rdi, rdi\nsetnz al\nret";
+asm fun half(x: int): i8 => "mov eax, edi\nshr eax, 1\nret";
+asm fun pid(): int => "mov eax, 39\nsyscall\nret";
+asm fun top(): int => "mov rax, rsp\nret";
+asm fun twice(x: num): num => "addsd xmm0, xmm0\nret";
+sta m: [9]u8;
+fun f(n: int): int { let k = where(m); poke(k + (n & 7), u8.wrap(n)); ret m[n & 7] + peek(k, 0); }
+let s = "text {Io.args().len}"; let sum = 0;
+lop |i| 0..300 { sum = sum * 3 +% mix(u8.wrap(i), i16.wrap(i * -7), u32.wrap(i * i), i32.wrap(-i), i << 33, u64.wrap(i)) +% f(i) +% swap(i, sum) +% bits(sum); }
+Io.out("{sum} {peek(at(s), 0)} {peek(at("abc"), 2)} {m} {bits(1000)} {yes(sum)} {yes(sum - sum)} {half(-2)} {half(300)} {pid() == pid()} {top() & 7} {twice(1.5)}");
+`, ["PROGRAM", "PROGRAM x"]);
+
 // What there is not is refused by the names that the program has for it.
 stu Refused { text: str, want: []str }
 lop |r| [
@@ -217,6 +265,26 @@ terse();
 Io.write("{dir}/sys.o5s", "con Io = @(\"std.io\");\ncon Sys = @(\"std.sys\");\nIo.out(Sys.call(39) > 1);\nif @bare \{ Io.out(\"bare\"); \} el \{ Io.out(\"not\"); \}\n")!;
 let raw = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1 && ./sys");
 if !raw.out.ends("tru\nbare\n") { bad("system calls gave {raw.out}"); }
+// Where things are, and system calls that get only what they look at: number 9 looks at all six.
+Io.write("{dir}/at.o5s", `con Io = @("std.io");
+con Sys = @("std.sys");
+con T = "one two three\n";
+sta m: [4]int;
+let l = [1, 2, 3];
+let s = "made {l.len}\n";
+Sys.call(1, 1, Sys.at(T) + 4, 4);
+Sys.call(1, 1, Sys.at(s), s.len);
+let t: [2]int;
+asr Sys.call(228, 0, m) == 0 && Sys.call(228, 0, Sys.at(t)) == 0;
+let n = 39 + Io.args().len;
+let at = Sys.call(9, 0, 4096, 3, 34, -1);
+Io.out("{m[0] > 1700000000} {t[0] - m[0] < 5} {at > 0 && Sys.call(11, at, 4096) == 0} {Sys.call(3, 77)} {Sys.call(n) == Sys.call(39)}");
+Io.out("{Sys.at(m) == Sys.at(m)} {Sys.at(m) & 7} {Sys.at(l) & 7} {Sys.at(T) == Sys.at("one two three\n")} {Sys.call(1, 77, Sys.at(l), 8, 5, 6, 7)}");
+`)!;
+let where = Os.sh("cd {dir} && for f in '' --small '--small --terse --pack'; do {o5s} build at.o5s --bare $f -o at > log 2>&1 && ./at || cat log; done").out;
+if where != "two made 3\ntru tru tru -9 tru\ntru 0 0 tru -9\n".times(3) { bad("places in memory: {where}"); }
+let few = Os.sh("cd {dir} && {o5s} build at.o5s --bare --emit c -o at.c > log 2>&1; grep -c 'o5_kernel3(1, ' at.c; grep -c 'o5_kernel1(3, ' at.c; grep -c 'o5_syscall(C, 9, ' at.c").out;
+if few != "2\n1\n1\n" { bad("system calls with other arguments: {few}"); }
 let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
 if not.ok() || !not.out.starts("sys.o5s:3:8: error: `Sys.call` is only in programs that `o5s build --bare` makes") { bad("system calls elsewhere: {not.out}"); }
 Io.write("{dir}/sys.o5s", "con Sys = @(\"std.sys\");\nSys.call(1, 1, [\"text\"], 1);\n")!;

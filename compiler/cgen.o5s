@@ -10,6 +10,7 @@ con Range = @("range.o5s");
 con Target = @("target.o5s");
 con Bare = @("bare.o5s");
 con Cread = @("cread.o5s");
+con Asm = @("asm.o5s");
 con Tok = @("lex.o5s").Tok;
 con Type = Hir.Type;
 con HE = Hir.HE;
@@ -17,6 +18,10 @@ con Rt = Hir.Rt;
 con Var = Hir.Var;
 con Fn = Hir.Fn;
 
+// How many arguments the system calls of Linux on x86-64 take, by their numbers: it never
+// looks at more. 6 for those that are not here.
+con Takes = "3331222336321440344332150533333312022130433366332323345550031421666666663211223211221221232233312";
+fun takes(n: int): int => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
 // Statements, and the expression that is left after them.
 stu Piece { code: []u8, x: str }
 stu LoopG { id: int, mems: int }
@@ -75,6 +80,8 @@ fun mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir
 fun by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
 // Whether a new array needs nothing for this.
 fun zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
+// The same for what a system call gets.
+fun is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext_ && f.n == "o5_address" && is_zero(args[0]), _ => fls };
 // Every node of the program.
 fun each(p: Hir.Program, f: fun(HE)) {
     let left = p.init[..];
@@ -173,6 +180,11 @@ stu Gen {
     page: bool,
     // `--terse`: a failure says no more than that there was one.
     terse: bool,
+    // Without a C library, and no chip.
+    bare: bool,
+    // And without C files, which could look at anything.
+    alone: bool,
+    texts: {str: int},
     // The arrays that lie where the program is, by the global that has one, see `settle`.
     placed: {int: bool},
     // Whether somebody looks at what stands in front of an array.
@@ -339,6 +351,19 @@ stu Gen {
             id
         };
         ret "((void *)&s{id}.n)";
+    }
+    // Only the bytes of a text, for functions that are not made here. Whether it is also
+    // there as an object says the end.
+    bare_text(s: str): str { ret "q{slf.texts.get_or_set(s, slf.texts.len)}"; }
+    // What the names from there stand for.
+    bare_texts(): []u8 {
+        let to: []u8;
+        lop |s, id| slf.texts {
+            to.append("#define q{id} ((char *)");
+            if |of| slf.strs.get(s) { to.append("&s{of}.n + 8"); } el { to.append(quote(s)); }
+            to.append(")\n");
+        }
+        ret to;
     }
     // The runtime type of an object with `n` words, of which those in `refs`
     // are references.
@@ -659,10 +684,12 @@ stu Gen {
         slf.lay(k, 0, h);
         slf.ids += 1;
         let n = "k{slf.ids}";
-        let place = fun(c: str): str => "(void *)((char *){n} + {c["O5_INSIDE | ".len..].int()! - 8})";
+        // Nobody asks how large one is that cannot change.
+        let from = slf.alone && k.cells.len > 2 && k.cells[1].starts("MKHDR") ? 2 : 1;
+        let place = fun(c: str): str => "(void *)((char *){n} + {c["O5_INSIDE | ".len..].int()! - from * 8})";
         let top = k.cells[0];
         if !top.starts("O5_INSIDE") { ret nul; }
-        slf.head.append("static const O5Cell {n}[] = \{{k.cells[1..].map(fun(c) => c.starts("O5_INSIDE") ? "\{.p = {place(c)}\}" : c).join(", ")}\};\n");
+        slf.head.append("static const O5Cell {n}[] = \{{k.cells[from..].map(fun(c) => c.starts("O5_INSIDE") ? "\{.p = {place(c)}\}" : c).join(", ")}\};\n");
         ret place(top);
     }
     cells(k: Table): str {
@@ -703,6 +730,29 @@ stu Gen {
         let i = slf.tmp();
         slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
         slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n");
+    }
+    // `Sys.call` with these: what it does, so that one can see what is left out.
+    asked(f: Fn, args: []HE): ?HE {
+        if f.n != "call" || f.body == nul || slf.p.srcs[Hir.file_of(f.pos)].path != "std.sys" { ret nul; }
+        let b = jmp f.body!.k { .Ret(e) => e!, _ => ret nul };
+        let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
+        let to = [args[0]];
+        lop |x, i| xs[1..] { to.push(HE { x.ty, x.pos, jmp x.k { .Call(at) => Hir.HK.Call(at, [args[i + 1]]), _ => ret nul } }); }
+        ret HE { b.ty, b.pos, Hir.HK.Call(g, to) };
+    }
+    // An `asm fun` as a part of the functions that call it, `ps` are the types of what it takes
+    // in C: under which condition, and how. That is worth it when it is hardly longer than a
+    // call, or when there is only one. nul if it has to stay by itself.
+    in_line(f: Fn, ps: []str, calls: int): ?(str, str) {
+        if ps.len > 6 || f.ps.any(fun(p) => Hir.real(p.ty)) || Hir.real(f.ret_) || f.ret_ == Hir.Never { ret nul; }
+        let x = Asm.inside(f.asm_!, ps.len) ?? ret nul;
+        if x.steps > 2 && calls != 1 { ret nul; }
+        let gives = slf.abi(f.ret_);
+        let list: []str;
+        lop |t, i| ps { list.push("{t} a{i}"); }
+        let sig = "{gives} o5a_{f.id}({ps.len == 0 ? "void" : list.join(", ")})";
+        let text = Asm.c_text(x, sig, ps, f.ret_ == Hir.Void ? "" : gives, fun(s) => str(quote(s))) ?? ret nul;
+        ret ("defined(__x86_64__) && defined(__ELF__)", text);
     }
     // An array of numbers that a global gets when the program starts, and keeps for good,
     // needs no heap: it lies where the program is. Gives what C has to know of it, and says
@@ -909,14 +959,29 @@ stu Gen {
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
                 if |x| passed_on(f, list) { ret slf.ex(x); }
-                let a = slf.args(list);
+                if |x| slf.bare ? slf.asked(f, list) : nul { ret slf.ex(x); }
+                // What a system call has no use for need not be there.
+                if slf.bare && f.ext_ && f.n == "o5_syscall" {
+                    let most = jmp list[0].k { .Int(n) => takes(n), _ => 6 };
+                    lop most < list.len - 1 && !list[most + 1..].all(fun(x) => is_zero(x)) { most += 1; }
+                    if most < 5 {
+                        ret slf.called(t, "o5_kernel{most}({slf.args(list[..most + 1]).join(", ")})");
+                    }
+                }
+                // A page looks for the length in front of a text; nobody else does.
+                let far = f.asm_ != nul || f.cabi != "" || f.ext_ && f.n == "o5_address";
+                let known = list.map(fun(x) => far && slf.alone && !slf.page ? jmp x.k { .Str(s) => slf.bare_text(s), _ => "" } : "");
+                let given = list[..];
+                lop |s, i| known { if s != "" { given[i] = HE { Hir.Int, h.pos, Hir.HK.Int(0) }; } }
+                let a = slf.args(given);
                 // For `Sys.call`: where a text begins, or what is in a list or an array.
                 if f.ext_ && f.n == "o5_address" {
+                    if known[0] != "" { ret "(i64){known[0]}"; }
                     ret jmp list[0].ty.k { .Str => "(i64)((O5Str *){a[0]})->b", .List => "(i64)((O5List *){a[0]})->d", _ => "(i64)({a[0]})" };
                 }
                 if f.cabi != "" || f.asm_ != nul {
                     let to: []str;
-                    lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
+                    lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => known[i] != "" ? known[i] : "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
                     let x = "{f.cabi != "" ? "o5c" : "o5a"}_{f.id}({to.join(", ")})";
                     if slf.page { x = Target.inside(f.ret_, x); } lf f.ret_ == Hir.Str { x = "o5_cstr(C, (char *){x})"; }
                     ret slf.called(t, x);
@@ -1420,7 +1485,7 @@ stu Gen {
         let never = f.ret_ == Hir.Never ? "__attribute__((noreturn)) " : "";
         // C compilers take one of those into itself when it is small, which saves many
         // calls. By themselves they would not, unless told to be generous everywhere.
-        let how = Hir.facts(f).again ? "inline " : "";
+        let how = Hir.facts(f).again ? "inline " : slf.bare && f == slf.p.main ? "inline __attribute__((always_inline)) " : "";
         ret "UNUSED {never}static {slf.marks.get(f.id) ?? ""}{how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
     }
     fun_(f: Fn) {
@@ -1468,10 +1533,12 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if firm != "" || opens { p.uses_mem = tru; }
     Flat.run(p);
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, deep: Hir.deep(p) };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0, deep: Hir.deep(p) };
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
+    let calls: {int: int};
+    if g.bare && p.fns.any(fun(f) => f.asm_ != nul) { each(p, fun(h) { jmp h.k { .Call(f) => { calls.add(f.id, 1); } _ => {} } }); }
     lop |f| p.fns {
         if page && f.cabi != "" { protos.append(Target.taken(f)); }
         lf f.cabi != "" {
@@ -1481,7 +1548,10 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         } lf f.asm_ != nul {
             let ps: []str;
             lop |x| f.ps { ps.push(g.abi(x.ty)); }
-            protos.append("extern {g.abi(f.ret_)} o5a_{f.id}({ps.len == 0 ? "void" : ps.join(", ")});\n");
+            let extern_ = "extern {g.abi(f.ret_)} o5a_{f.id}({ps.len == 0 ? "void" : ps.join(", ")});\n";
+            // Where the C compiler gives it a call or two bytes of its own, it needs none.
+            let here = g.bare && os == "linux" ? g.in_line(f, ps, calls.get(f.id) ?? 0) : nul;
+            protos.append(here == nul ? extern_ : "#if {here!.0}\n{here!.1}#else\n{extern_}#endif\n");
             let head = ".text\n";
             let body = ".intel_syntax noprefix\n{f.asm_!}\n.att_syntax prefix\n";
             let elf = "{head}.globl o5a_{f.id}\n.hidden o5a_{f.id}\n.type o5a_{f.id}, @function\no5a_{f.id}:\n{body}.size o5a_{f.id}, .-o5a_{f.id}\n";
@@ -1490,7 +1560,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
             // On a chip in the language of its assembler, and with a type for the linker.
             let own = "{head}.globl o5a_{f.id}\n.type o5a_{f.id}, %function\no5a_{f.id}:\n{f.asm_!}\n.size o5a_{f.id}, .-o5a_{f.id}\n";
             if chip != "" { asms.append("__asm__(O5_SYNTAX {str(quote(own))});\n"); skp; }
-            asms.append("#if defined(__APPLE__)\n__asm__({str(quote(mac))});\n#elif defined(_WIN32)\n__asm__({str(quote(win))});\n#else\n__asm__({str(quote(elf))});\n#endif\n");
+            asms.append("#if {here == nul ? "" : "{here!.0}\n#elif "}defined(__APPLE__)\n__asm__({str(quote(mac))});\n#elif defined(_WIN32)\n__asm__({str(quote(win))});\n#else\n__asm__({str(quote(elf))});\n#endif\n");
         } lf !f.ext_ {
             protos.append("{g.sig(f)};\n");
         }
@@ -1615,6 +1685,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     all.append(g.rt_text);
     all.append("\};\n");
     all.append(g.lits);
+    all.append(g.bare_texts());
     // The structs that the globals and signatures need come before those.
     all.append(g.head);
     all.append(protos);

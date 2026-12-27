@@ -2470,8 +2470,10 @@ static void o5_full(u64 at, u64 stack) {
 #endif
 UNUSED static void o5_start(int argc, char **argv) {
     O5 *c = C;
+#if defined O5_HAS_o5_arg || defined O5_HAS_o5_arg_count || defined O5_BARE_SYS
     c->argc = argc;
     c->argv = argv;
+#endif
 #if defined O5_AGAIN && defined O5_WATCH
     O5_WATCH(o5_full);
 #endif

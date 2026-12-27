@@ -368,10 +368,16 @@ System calls of Linux. Only programs that `o5s build --bare` makes for it have t
 | | |
 | :--- | :--- |
 | `call(n, a, b, c, d, e, f)` | Asks the system for number `n`, and gives what comes back, below 0 the number of a failure. What is left out is 0 |
+| `at(x)` | Where the bytes of a text begin, or what a list or an array of numbers has in it |
 
 Whole numbers go to the system as they are. Of a `str`, and of a list or an array of
 numbers, it gets the address, which is good for this one call. It can write into lists
 and arrays, and nobody looks whether they are long enough: `resize` a list before.
+
+`at` gives that address as an `int`, for a part of something, as in `Sys.at(text) + 14`, and
+for what the system wants to find in memory. It is good until the list grows or a `mem`
+around it ends. A text that stands in the program, and an array in a `sta` that never gets
+another one, stay where they are.
 
 ```o5s
 con Sys = @("std.sys");

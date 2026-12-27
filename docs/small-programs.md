@@ -111,6 +111,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   instead of on the heap, and so do those with numbers to begin with. When there are no other
   objects either, no lists, no closures and no text that is made while it runs, the heap goes as
   well, and that is another 100 to 200 bytes.
+- **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
+  the compiler knows how many arguments the system looks at, and leaves out the rest.
 - **Few arguments for functions that are called in many places.** Each call has to put all of
   them in place. What stays the same for many calls belongs into a field.
 - **Make things while starting instead of storing them:** a level from a number, noise, a

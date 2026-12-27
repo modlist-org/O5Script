@@ -1,0 +1,118 @@
+// `asm fun` without a call. Its text is that of a whole function: it finds its arguments in
+// certain registers, may use some more, and ends with `ret`. When that is all, it can stand
+// in the middle of a C function, if the C compiler knows which registers it needs and
+// changes. That is read from the text, and only from instructions that are known here: for
+// any other text, and for one that has to do with the stack, the function stays a function. For
+// x86-64 with the calls of Linux.
+con Chr = @("std.chr");
+
+// What one register is called, the whole and its parts. The first six are for arguments.
+pub con Names = ["rdi edi di dil", "rsi esi si sil", "rdx edx dx dl dh", "rcx ecx cx cl ch", "r8 r8d r8w r8b", "r9 r9d r9w r9b",
+    "rax eax ax al ah", "r10 r10d r10w r10b", "r11 r11d r11w r11b"].map(fun(l) => l.words());
+con Dx = 2;
+con Cx = 3;
+con Ax = 6;
+con R11 = 8;
+// By what they do to the first thing behind them, or to what they do not name.
+con Changes = "mov movzx movsx movsxd movabs movbe lea bsf bsr popcnt lzcnt tzcnt rdrand rdseed bswap add sub and or xor adc sbb inc dec neg not shl sal shr sar rol ror rcl rcr shld shrd bts btr btc".words();
+con Looks = "cmp test bt".words();
+con Both = "xchg xadd".words();
+con Alone = {"nop": [Ax][..0], "pause": [], "lfence": [], "mfence": [], "sfence": [], "cdqe": [Ax], "cwde": [Ax], "cdq": [Ax, Dx], "cqo": [Ax, Dx], "rdtsc": [Ax, Dx], "syscall": [Ax, Cx, R11]};
+con Wide = "mul div idiv imul".words();
+con Ends = "o no b nae c nb ae nc z e nz ne be na nbe a s ns p pe np po l nge nl ge le ng nle g".words();
+con Sizes = "byte word dword qword ptr".words();
+
+// `body`: the text without its `ret`. `steps`: how many instructions that are. `uses` and
+// `sets`: which registers it looks at or changes, by their places in `Names`.
+pub stu Inside { body: str, steps: int, uses: {int: bool}, sets: {int: bool} }
+
+fun reg(w: str): int => Names.find_by(fun(l) => l.has(w)) ?? -1;
+
+// `params`: how many registers have an argument in them. nul: it has to stay a function.
+pub fun inside(text: str, params: int): ?Inside {
+    let to = Inside { "", 0, {}, {} };
+    let out_: []str;
+    let done = fls;
+    lop |line| text.replace(";", "\n").lines() {
+        let l = line.trim();
+        if l == "" { skp; }
+        // Somebody could still jump behind the end.
+        if done { ret nul; }
+        lop |c| l { if !(Chr.is_word(c) && c < 128 || " \t,[]+-*:".bytes().has(c)) { ret nul; } }
+        out_.push(l);
+        // Labels that are only numbers may be there more than once.
+        if l.find(":") != nul {
+            let (n, rest) = l.split_once(":")!;
+            if !n.bytes().all(Chr.is_digit) || rest.has(":") { ret nul; }
+            l = rest.trim();
+            if l == "" { skp; }
+        }
+        let w = l.words()[0].lower();
+        let ops = l[w.len..].trim() == "" ? [] : l[w.len..].split(",").map(fun(o) => o.trim());
+        if w == "ret" { if ops.len > 0 { ret nul; } done = tru; out_.pop(); if l.len != line.trim().len { ret nul; } skp; }
+        to.steps += 1;
+        // What is behind a jump is a number with a direction, and no name.
+        if w == "jmp" || w[0] == 'j' && Ends.has(w[1..]) {
+            if ops.len != 1 || ops[0].len < 2 || !ops[0][..ops[0].len - 1].bytes().all(Chr.is_digit) || !["b", "f"].has(ops[0][ops[0].len - 1..]) { ret nul; }
+            skp;
+        }
+        lop |o| ops {
+            lop |x| words(o) {
+                if Chr.is_digit(x[0]) || Sizes.has(x) { skp; }
+                let r = reg(x);
+                if r < 0 { ret nul; }
+                to.uses[r] = tru;
+            }
+        }
+        // Only what stands there without brackets is the register itself.
+        let set = fun(i: int) { let r = i < ops.len ? reg(ops[i].lower()) : -1; if r >= 0 { to.sets[r] = tru; } };
+        if Changes.has(w) || w.starts("set") && Ends.has(w[3..]) || w.starts("cmov") && Ends.has(w[4..]) || w == "imul" && ops.len > 1 { set(0); }
+        lf Looks.has(w) {}
+        lf Both.has(w) { set(0); set(1); }
+        lf Wide.has(w) && ops.len == 1 { to.sets[Ax] = tru; to.sets[Dx] = tru; }
+        lf Alone.has(w) && ops.len == 0 {
+            lop |r| Alone[w] { to.sets[r] = tru; }
+            // The system gets all of them.
+            if w == "syscall" { lop |r| params { to.uses[r] = tru; } }
+        } el { ret nul; }
+    }
+    if !done { ret nul; }
+    lop |r| to.sets.keys() { to.uses[r] = tru; }
+    to.body = out_.join("\n");
+    ret to;
+}
+fun words(o: str): []str {
+    let to: []str;
+    let from = 0;
+    lop |i| o.len + 1 {
+        if i < o.len && Chr.is_word(o[i]) { skp; }
+        if i > from { to.push(o[from..i].lower()); }
+        from = i + 1;
+    }
+    ret to;
+}
+
+// Such a function in C: `sig` is what stands in front of its body, `types` those of its
+// arguments `a0`, `a1` and so on, and `gives` that of its result, or nothing.
+pub fun c_text(f: Inside, sig: str, types: []str, gives: str, quote: fun(str): str): ?str {
+    if gives != "" && !f.sets.has(Ax) { ret nul; }
+    let o = "static inline __attribute__((always_inline)) {sig} \{\n";
+    // Where something is, as a number: no instruction at all.
+    lop |i| types.len.min(Ax) { if gives != "" && f.body == "mov rax, {Names[i][0]}" { ret "{o}return ({gives})a{i};\n\}\n"; } }
+    let outs: []str;
+    let ins: []str;
+    let gone: []str;
+    if gives != "" { o += "{gives} r;\n"; outs.push("\"=a\"(r)"); }
+    lop |l, i| Names {
+        if !f.uses.has(i) { skp; }
+        if i >= types.len || i >= Ax { if f.sets.has(i) && !(i == Ax && gives != "") { gone.push("\"{l[0]}\""); } skp; }
+        // Short ones come with 32 bits, as in a call.
+        let t = types[i].starts("int") || types[i].starts("uint") ? "int" : types[i];
+        o += "{i > 3 ? "register " : ""}{t} p{i}{i > 3 ? " __asm__(\"{l[0]}\")" : ""} = a{i};\n";
+        let how = ["D", "S", "d", "c", "r", "r"][i];
+        if f.sets.has(i) { outs.push("\"+{how}\"(p{i})"); } el { ins.push("\"{how}\"(p{i})"); }
+    }
+    gone.push("\"memory\"");
+    gone.push("\"cc\"");
+    ret "{o}__asm__ __volatile__({quote(".intel_syntax noprefix\n{f.body}\n.att_syntax prefix")} : {outs.join(", ")} : {ins.join(", ")} : {gone.join(", ")});\n{gives == "" ? "" : "return r;\n"}\}\n";
+}

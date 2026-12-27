@@ -26,8 +26,20 @@ static inline __attribute__((always_inline, unused)) i64 o5_kernel(i64 n, i64 a,
     __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
     return r;
 }
-// For `Sys.call`.
+// For `Sys.call`, and with only as many arguments as one takes: the others may be anything.
 #define o5_syscall(c, ...) o5_kernel(__VA_ARGS__)
+#define O5_KERNEL(name, takes, before, ...) \
+static inline __attribute__((always_inline, unused)) i64 name takes { \
+    i64 r; \
+    before \
+    __asm__ volatile("syscall" : "=a"(r) : "a"(n) __VA_ARGS__ : "rcx", "r11", "memory"); \
+    return r; \
+}
+O5_KERNEL(o5_kernel0, (i64 n),)
+O5_KERNEL(o5_kernel1, (i64 n, i64 a), , , "D"(a))
+O5_KERNEL(o5_kernel2, (i64 n, i64 a, i64 b), , , "D"(a), "S"(b))
+O5_KERNEL(o5_kernel3, (i64 n, i64 a, i64 b, i64 c), , , "D"(a), "S"(b), "d"(c))
+O5_KERNEL(o5_kernel4, (i64 n, i64 a, i64 b, i64 c, i64 d), register i64 r10 __asm__("r10") = d;, , "D"(a), "S"(b), "d"(c), "r"(r10))
 // These two note why it failed. Hardly any system call takes more than four.
 static i64 o5_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
     register i64 r10 __asm__("r10") = d;
@@ -122,9 +134,19 @@ static const char *getenv(const char *name) {
     for (char **e = o5_environ; *e; e++) if (!memcmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
     return 0;
 }
-int main(int argc, char **argv);
-__attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
+// With another name it can become a part of `o5_enter`. Nobody waits for that to end, so
+// there are no registers to save.
+#define main o5_main_of
+static inline __attribute__((always_inline)) int main(int argc, char **argv);
+#ifdef __has_attribute
+#if __has_attribute(no_callee_saved_registers)
+__attribute__((no_callee_saved_registers))
+#endif
+#endif
+__attribute__((noreturn, used)) static void o5_enter(void) {
+    // Where the stack was before the call, and there Linux has put all of this.
+    i64 *sp = __builtin_dwarf_cfa();
     o5_environ = (char **)sp + *sp + 2;
     _exit(main((int)*sp, (char **)sp + 1));
 }
-__asm__(".text\n.globl _start\n.type _start, @function\n_start:\nxor %ebp, %ebp\nmov %rsp, %rdi\nand $-16, %rsp\ncall o5_enter\n.size _start, .-_start\n");
+__asm__(".text\n.globl _start\n.type _start, @function\n_start:\ncall o5_enter\n.size _start, .-_start\n");
