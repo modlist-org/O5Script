@@ -2477,7 +2477,11 @@ UNUSED static void o5_start(int argc, char **argv) {
 #if defined O5_AGAIN && defined O5_WATCH
     O5_WATCH(o5_full);
 #endif
+#ifdef O5_HEAP_ENDS
 #ifndef O5_NO_HEAP
+    o5_heap_open(c);
+#endif
+#elif !defined O5_NO_HEAP
     if (!o5_heap_open(c)) o5_no_room();
 #endif
 }

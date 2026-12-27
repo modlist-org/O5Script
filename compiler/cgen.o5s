@@ -107,6 +107,19 @@ fun quiet(s: str): bool {
 // For `o5s build --sizes`: by the name of each function in C, what it names there and for
 // which place in the source first. Only when somebody has put a map here.
 pub sta why: ?{str: {str: int}};
+// And what is still checked while the program runs: where, what stands for that place in the
+// program, and for what.
+pub stu Left { pos: int, note: int, kind: str }
+pub sta checks: []Left;
+fun kind(h: HE): str => jmp h.k {
+    .Bin(op) => op == Tok.IDiv || op == Tok.Percent ? "division by 0" : "overflow",
+    .Neg => "overflow",
+    .ToInt | .Fit => "too large for its type",
+    .Slice | .Index | .Check | .SetIndex => "index",
+    .Unwrap => "nul",
+    .Op(op) => jmp op { .Pop => "empty list", .MapAt => "no such key", .Steps => "step of 0", .ToEnum => "no such value", .Fill | .Over => "index", _ => "" },
+    _ => "",
+};
 // The same as in rt.c.
 enm Part { End, Str, Int, Uint, Iw, Uw, Bool, Num, Flt, Fix, Hex, Bin, Pad }
 
@@ -337,7 +350,11 @@ stu Gen {
         if file >= slf.p.srcs.len { ret "0"; }
         ret "{Hir.short(slf.p, file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF))}u";
     }
-    at(h: HE): str => "C, {slf.pos(h)}, ";
+    at(h: HE): str {
+        let at = slf.pos(h);
+        if why != nul && kind(h) != "" && !checks.any(fun(x) => x.pos == h.pos && x.kind == kind(h)) { checks.push(Left { h.pos, at.strip_end("u").int() ?? 0, kind(h) }); }
+        ret "C, {at}, ";
+    }
 
     lit(s: str): str {
         if s == "" { ret "O5_EMPTY"; }
@@ -359,9 +376,10 @@ stu Gen {
     bare_texts(): []u8 {
         let to: []u8;
         lop |s, id| slf.texts {
-            to.append("#define q{id} ((char *)");
-            if |of| slf.strs.get(s) { to.append("&s{of}.n + 8"); } el { to.append(quote(s)); }
-            to.append(")\n");
+            if |of| slf.strs.get(s) { to.append("#define q{id} ((char *)&s{of}.n + 8)\n"); skp; }
+            to.append("static const char q{id}[] __attribute__((aligned(1))) = ");
+            to.append(quote(s));
+            to.append(";\n");
         }
         ret to;
     }
@@ -981,7 +999,7 @@ stu Gen {
                 }
                 if f.cabi != "" || f.asm_ != nul {
                     let to: []str;
-                    lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => known[i] != "" ? known[i] : "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
+                    lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => known[i] != "" ? "(char *){known[i]}" : "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
                     let x = "{f.cabi != "" ? "o5c" : "o5a"}_{f.id}({to.join(", ")})";
                     if slf.page { x = Target.inside(f.ret_, x); } lf f.ret_ == Hir.Str { x = "o5_cstr(C, (char *){x})"; }
                     ret slf.called(t, x);

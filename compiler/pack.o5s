@@ -6,6 +6,7 @@
 // For small programs this beats LZMA by far: the bytes are 10 to 15% fewer, and what
 // unpacks them is smaller too. The price is time, some 0.4 ms at each start for each KB.
 con Chr = @("std.chr");
+con Mat = @("std.mat");
 ext fun o5_small_bits(x: num): int;
 ext fun o5_bits_small(x: int): num;
 
@@ -141,9 +142,19 @@ con Contexts = 0x80004050A0C08820;
 con Hash = 0x9E3779B1;
 con Max = 0xFFFFFFFF;
 
+// What the packed program is made of: for each byte of the plain one, from the address `at`
+// on, how many bits it takes, and `front` bytes that unpack it and tell the system about it.
+pub stu Costs { at: int, bits: []f32, front: int }
+pub fun Costs.of(at: int, n: int): num {
+    let sum = 0.0;
+    lop |i| (at - slf.at).max(0)..(at - slf.at + n).min(slf.bits.len) { sum += slf.bits[i]; }
+    ret sum;
+}
+
 // The bits that stand for the program, one in each byte, and what is left of them in the
 // coder at the end. Each step here is one in unpack.s, so both know the same at each bit.
-fun code(list: []Segment, r: Room): !([]u8, int) {
+// `costs`: how much each byte takes, if somebody asks.
+fun code(list: []Segment, r: Room, costs: ?Costs = nul): !([]u8, int) {
     let from = base(list);
     let end = list.last().at + list.last().b.len;
     // The memory as the program will find it.
@@ -170,6 +181,7 @@ fun code(list: []Segment, r: Room): !([]u8, int) {
     let to: []u8;
     let low = 0;
     let range = 1;
+    if |x| costs { x.at = from; x.bits.resize(end - from, 0); }
     lop |s| list { lop |byte, k| s.b {
         let at = s.at - from + k;
         let one = mem_[at - 1] << 8;
@@ -198,6 +210,7 @@ fun code(list: []Segment, r: Room): !([]u8, int) {
             }
             let bound = chance *% range >> 32 & Max;
             let bit = byte >> i & 1;
+            if |x| costs { x.bits[at] += -Mat.log2(bit == 1 ? chance / (Max + 1.0) : 1 - chance / (Max + 1.0)); }
             if bit == 1 { range = bound; } el {
                 range -= bound;
                 low += bound;
@@ -283,8 +296,8 @@ fun read(elf: str): !Program {
 fun bits_for(n: int): int => n < 4000 ? 19 : n < 8000 ? 20 : n < 32000 ? 21 : 22;
 
 // The same program as one that unpacks itself, or why there is none. `ways`: with
-// `absolute`, and without.
-pub fun pack(elf: str, ways: []bool = [tru, fls]): !str => mem {
+// `absolute`, and without. `costs`: gets those of the one that it gives.
+pub fun pack(elf: str, ways: []bool = [tru, fls], costs: ?Costs = nul): !str => mem {
     let best = "";
     lop |filter| ways {
         mem {
@@ -293,12 +306,16 @@ pub fun pack(elf: str, ways: []bool = [tru, fls]): !str => mem {
             lop |s| p.list { n += s.b.len; if filter && filtered(s) { absolute(s); } }
             let last = p.list.last();
             let r = Room { up(last.at + last.all), bits_for(n) };
-            let (bits, left) = try code(p.list.keep(fun(s) => s.b.len > 0), r);
+            let own: ?Costs = costs == nul ? nul : Costs { 0, [], 0 };
+            let (bits, left) = try code(p.list.keep(fun(s) => s.b.len > 0), r, own);
             let front = stub(p.list, r, p.entry, left, filter, p.front());
             // The input is read by its number of bits from the start of all memory.
             if r.end() + p.front() + front.len + bits.len ~/ 8 >= 1 << 28 { ret bad("it takes more than 200 MB of memory"); }
             let made = str(file(p, r, front, bits));
-            if best == "" || made.len < best.len { best = |made|; }
+            if best == "" || made.len < best.len {
+                best = |made|;
+                if |x| costs { x.at = own!.at; x.bits = own!.bits; x.front = made.len - (bits.len + 7) ~/ 8; }
+            }
         }
     }
     best

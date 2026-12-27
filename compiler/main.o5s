@@ -389,10 +389,12 @@ fun compile(o: Opts, to: str, cmd: str, say: bool = tru): int {
 }
 // What a program is made of, when somebody wants to know. `flash`: what it takes of a
 // chip, or 0.
-fun look(p: Hir.Program, c: str, path: str, flash: int, o: Opts): ?Sizes.Report {
+// `packed`: how large it is as a program that unpacks itself, or 0, and `costs` what of that
+// is for what.
+fun look(p: Hir.Program, c: str, path: str, flash: int, o: Opts, packed: int = 0, costs: ?Pack.Costs = nul): ?Sizes.Report {
     if o.named == "" { ret nul; }
     let cs = p.cs.map(fun(text) => Lex.files.first_by(fun(f) => Io.read(f).opt() == text) ?? "a C file");
-    ret Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash);
+    ret Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash, packed, costs, Cgen.checks, !o.terse);
 }
 // Shows what `--sizes` asks for. It is a failure when the program is larger than it may be.
 fun weigh(r: ?Sizes.Report, path: str, flash: int, o: Opts) {
@@ -405,7 +407,7 @@ fun weigh(r: ?Sizes.Report, path: str, flash: int, o: Opts) {
         Ui.to(2);
     }
     if size <= most { ret; }
-    tell("`{path}` takes {Txt.commas(size)} bytes, and its `max-size` is {Txt.commas(most)}", r == nul || o.sizes ? "" : "these are its largest parts{o.pack ? " before it was packed" : ""}, and `--sizes` shows all of them");
+    tell("`{path}` takes {Txt.commas(size)} bytes, and its `max-size` is {Txt.commas(most)}", r == nul || o.sizes ? "" : "these are its largest parts, and `--sizes` shows all of them");
     if |x| r { if !o.sizes { lop |l| x.most(8) { Io.err("  {l}"); } } }
     Io.exit(1);
 }
@@ -671,13 +673,13 @@ fun for_pack(o: Opts) {
     let t = Target.of(cc);
     if t.os != "linux" || t.cpu != "x86-64" { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
 }
-// Puts a program that unpacks itself in the place of `path`, if that is smaller.
-fun packed(path: str): str {
+// The program at `path` as one that unpacks itself, or "" if that is not smaller, and what to
+// say about it. `costs`: see `Pack.pack`.
+fun packed(path: str, costs: ?Pack.Costs): (str, str) {
     let old = Io.read(path) ?? |why| die("cannot read {why}", "");
-    let new = Pack.pack(old) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
-    if new.len >= old.len { ret "packed it would take {new.len} bytes instead of {old.len}, so it stays as it is"; }
-    save(path, new);
-    ret "packed, from {Ui.size(old.len)}";
+    let new = Pack.pack(old, costs: costs) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
+    if new.len >= old.len { ret ("", "packed it would take {new.len} bytes instead of {old.len}, so it stays as it is"); }
+    ret (new, "packed, from {Ui.size(old.len)}");
 }
 fun build(o: Opts) {
     if o.files.len > 1 { die("`o5s build` takes one file", "as in `o5s build game.o5s`"); }
@@ -739,9 +741,11 @@ fun build(o: Opts) {
     if |x| chip { link_chip(p, x, c, base, o); ret; }
     let to = target(o.output != "" ? o.output : "{base}{Target.ending(Check.target!, o.lib)}");
     link(p, c, to, o);
+    let costs = o.pack && o.named != "" ? Pack.Costs { 0, [], 0 } : nul;
+    let (small, how) = o.pack ? packed(to, costs) : ("", "");
     // Nobody can look into it once it is packed.
-    let r = look(p, c, to, 0, o);
-    let how = o.pack ? packed(to) : "";
+    let r = look(p, c, to, 0, o, small.len, small == "" ? nul : costs);
+    if small != "" { save(to, small); }
     if page { save(to, Lib.text(Lib.Page).replace("@TITLE", Enc.html(Pth.stem(to))).replace("@PROGRAM", Enc.base64(Zip.gzip(Io.read(to)!)))); }
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
     if how != "" { Ui.note(how); }

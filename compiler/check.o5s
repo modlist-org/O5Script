@@ -402,6 +402,15 @@ fun digits(v: int, t: Type): str {
 }
 // The name of a type with an article.
 fun a(t: Type): str => "{t.name[0] == 'i' ? "an" : "a"} `{t.name}`";
+// The last value of `a..b by k`, or of `a..=b by k`; nul when there is none, and when it is so
+// far out that one more step would not fit in an `int`.
+fun last(a: int, b: int, k: int, incl: bool): ?int {
+    let far = 1 << 61;
+    if k == 0 || [a, b, k].any(fun(x) => x < -far || x > far) { ret nul; }
+    let way = k > 0 ? b - a : a - b;
+    if way < 0 || way == 0 && !incl { ret nul; }
+    ret a + (way - int(!incl)) ~/ (k > 0 ? k : -k) * k;
+}
 fun is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
 
 // `a.same(b)` for an enum with fields, as if written by hand: the same variant,
@@ -2299,6 +2308,15 @@ pub stu Checker {
             let v = slf.local(l.v, Hir.Int);
             v.con_ = tru;
             if by == 1 { ret slf.count(v, from, to, sts, l, c, [], pos); }
+            let ends = jmp from.k { .Int(a) => jmp to.k { .Int(b) => last(a, b, by, incl), _ => nul }, _ => nul };
+            if |z| ends {
+                // All of it is known, and with it the last value: `i` needs no count beside it.
+                let i = node(Hir.Int, from.pos, HK.Var(v));
+                sts.push(node(Hir.Void, from.pos, HK.Let(v, from)));
+                let test = node(Hir.Bool, to.pos, HK.Bin(by > 0 ? Tok.Le : Tok.Ge, i, slf.int_node(z, to.pos)));
+                let body = slf.round(l, c, []);
+                ret slf.node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, step.pos, HK.Set(v, node(Hir.Int, step.pos, HK.Bin(Tok.PlusW, i, step))))));
+            }
             // Other steps count the rounds, so `i` never passes the end.
             step = slf.keep(step, sts);
             let left = slf.var("n", Hir.Int);

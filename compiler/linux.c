@@ -105,15 +105,23 @@ static const char *strerror(int e) {
     other[6 + n] = 0;
     return other;
 }
-// The heap: addresses for 64 GB, of which only those that are used cost memory. All
-// of them are there from the start, so `o5_more` can only fail, see `o5_more_here`.
+// The heap: addresses for 64 GB, or half of that as often as it takes, of which only those
+// that are used cost memory. All of them are there from the start, so `o5_more` can only
+// fail, see `o5_more_here`. Without any that is what the first object does.
 #define O5_HEAP_ENDS
 static u8 *o5_ground(u64 *size) {
-    for (*size = 1ull << 36; *size > 1 << 16; *size >>= 1) {
-        i64 r = o5_kernel(9, 0, *size, 3, 0x4022, -1, 0);
-        if (r > 0) return (u8 *)r;
-    }
-    return 0;
+    // `mmap` looks for no file when there is none, so nothing says that.
+    register i64 r10 __asm__("r10") = 0x4022, r9 __asm__("r9") = 0;
+    u64 n = 1ull << 36;
+    i64 r;
+    do __asm__ volatile("syscall" : "=a"(r) : "a"(9), "D"(0), "S"(n), "d"(3), "r"(r10), "r"(r9) : "rcx", "r11", "memory");
+    while (r < 0 && (n >>= 1) >> 16);
+    if (r < 0) return (u8 *)(*size = 0);
+    // When a signal ends the program, Linux would look at every page of it for a core dump,
+    // which takes a quarter of a minute: `MADV_DONTDUMP`.
+    o5_kernel3(28, r, n, 16);
+    *size = n;
+    return (u8 *)r;
 }
 static double o5_seconds(void) { i64 t[2]; o5_call(SYS_CLOCK_GETTIME, 1, (i64)t, 0, 0); return t[0] + t[1] * 1e-9; }
 // Has `f` called, on a stack of its own, when a program uses a wrong address: 11 is the

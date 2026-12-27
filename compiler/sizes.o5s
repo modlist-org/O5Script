@@ -11,7 +11,9 @@ con Chr = @("std.chr");
 con Pth = @("std.pth");
 con Chip = @("chip.o5s");
 con Cread = @("cread.o5s");
+con Cgen = @("cgen.o5s");
 con Hir = @("hir.o5s");
+con Pack = @("pack.o5s");
 con Ui = @("ui.o5s");
 con le = Chip.le;
 
@@ -158,19 +160,24 @@ fun elf(path: str): ?Elf {
 
 // ---- What it is made of ----
 
-// A line of the report. `parts`: how large what is in there by its name in C.
-stu Row { n: str, size: int, why: str, parts: {str: int},
+// A line of the report. `parts`: how large what is in there by its name in C. `bits`: what
+// is left of it when it is packed.
+stu Row { n: str, size: int, why: str, parts: {str: int}, bits: num,
     largest(): str { let list = slf.parts.pairs(); ret list.len == 0 ? "" : list.max_by(fun((_, n)) => n).0; }
 }
-stu Group { n: str, size: int, rows: {str: Row} }
-pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str,
-    add(g: str, n: str, size: int, sym: str = "") {
+stu Group { n: str, size: int, rows: {str: Row}, bits: num }
+// `packed`: how many bytes the file has that unpacks itself, or 0, and `costs` how they came
+// about. `left`: what is still checked while it runs, and in which lines.
+pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str, packed: int, costs: ?Pack.Costs, left: []str,
+    // `at`: where in memory it is.
+    add(g: str, n: str, size: int, sym: str = "", at: int = 0) {
         if size <= 0 { ret; }
         let to = slf.groups.get_or_set(g, Group { n: g });
         to.size += size;
         let r = to.rows.get_or_set(n, Row { n });
         r.size += size;
         if sym != "" { r.parts.add(sym, size); }
+        if |c| slf.costs { let bits = at > 0 ? c.of(at, size) : 0.0; to.bits += bits; r.bits += bits; }
     }
 }
 con Mine = "the program";
@@ -178,6 +185,7 @@ con Fixed = "constants of the program";
 con Runtime = "runtime";
 con Shell = "the file itself";
 con Files = "names of files, for failures";
+con Starts = ["main", "o5_enter"];
 con Types = "types of objects";
 
 stu Look {
@@ -207,8 +215,9 @@ stu Look {
         ret d == "" ? nul : slf.fns.get(d.int() ?? ret nul);
     }
     own(pos: int): bool => Hir.file_of(pos) < slf.p.srcs.len && !slf.p.srcs[Hir.file_of(pos)].path.starts("std."),
-    // The program itself, and what stands outside of its functions.
-    mine(n: str): bool { if n == "main" || n == "o5_init" { ret tru; } let f = slf.fn_of(n) ?? ret fls; ret f.id == slf.p.main.id || slf.own(f.pos); }
+    // The program itself, and what stands outside of its functions. Without a C library that is
+    // in what the system calls.
+    mine(n: str): bool { if Starts.has(n) || n == "o5_init" { ret tru; } let f = slf.fn_of(n) ?? ret fls; ret f.id == slf.p.main.id || slf.own(f.pos); }
     line(pos: int): str { let s = slf.p.srcs[Hir.file_of(pos)]; ret "{s.path}:{s.line(pos & 0xFFFFFFFF)}"; }
     // The group of something, and what its row there is called.
     home(n: str): (str, str) {
@@ -224,7 +233,7 @@ stu Look {
         let num = n.trim_of("abcdefghijklmnopqrstuvwxyz");
         let kind = num != "" && num.bytes().all(fun(c) => Chr.is_digit(c) || c == '_') ? n[..n.len - num.len] : "";
         jmp kind {
-            "s" => { ret (Fixed, "\"{slf.defs.has(n) ? Txt.short(slf.defs[n].text, 28) : ""}\""); }
+            "s" | "q" => { ret (Fixed, "\"{slf.defs.has(n) ? Txt.short(slf.defs[n].text, 28) : ""}\""); }
             "k" | "one" => { ret (Fixed, "tables"); }
             "v" => { ret (Fixed, "globals"); }
             "name" | "check" => { ret (Mine, "names and values of `enm`"); }
@@ -284,7 +293,7 @@ stu Look {
         lop i < list.len {
             let n = list[i];
             i += 1;
-            lop |x| (slf.defs.get(n) ?? skp).to.keys() { if x != "main" && !slf.always.has(x) && slf.leads(n, x) { slf.always[x] = tru; list.push(x); } }
+            lop |x| (slf.defs.get(n) ?? skp).to.keys() { if !Starts.has(x) && !slf.always.has(x) && slf.leads(n, x) { slf.always[x] = tru; list.push(x); } }
         }
         // Where nobody tells what refers to what, the source has to do.
         let own = slf.notes.keys().keep(fun(n) => slf.mine(n));
@@ -305,7 +314,7 @@ stu Look {
             let to: ?{str: int};
             lop |x| slf.links[n].keys() {
                 if slf.mine(x) || slf.asked.has(x) { skp; }
-                if to == nul { to = slf.reach(n == "main" ? ["f{slf.p.main.id}", "o5_init"] : [n]); }
+                if to == nul { to = slf.reach(Starts.has(n) ? ["f{slf.p.main.id}", "o5_init"] : [n]); }
                 if |pos| to!.get(x) { slf.asked[x] = pos; }
             }
         }
@@ -404,10 +413,10 @@ stu Look {
     nameless(user: str, size: int, sec: Sec, at: int) {
         // Nothing but zeros in front of what wants a round address.
         let from = slf.e.place(at);
-        if user == "" && size < 64 && from >= 0 && slf.e.b[from..from + size].all(fun(c) => c == 0 || c == 0x90 || c == 0xCC) { slf.r.add(Shell, "gaps", size); ret; }
-        if user == "" { slf.r.add(sec.flags & Code != 0 ? "libraries of the C compiler" : Fixed, slf.told && sec.flags & Code == 0 ? "left over, nothing uses them" : "without a name", size); ret; }
+        if user == "" && size < 64 && from >= 0 && slf.e.b[from..from + size].all(fun(c) => c == 0 || c == 0x90 || c == 0xCC) { slf.r.add(Shell, "gaps", size, "", at); ret; }
+        if user == "" { slf.r.add(sec.flags & Code != 0 ? "libraries of the C compiler" : Fixed, slf.told && sec.flags & Code == 0 ? "left over, nothing uses them" : "without a name", size, "", at); ret; }
         let (g, n) = slf.home(user);
-        slf.r.add(g == Mine ? Fixed : g, g == Mine ? "numbers and tables of the code" : n, size, g == Mine ? "" : user);
+        slf.r.add(g == Mine ? Fixed : g, g == Mine ? "numbers and tables of the code" : n, size, g == Mine ? "" : user, at);
     }
     count() {
         slf.link();
@@ -416,14 +425,14 @@ stu Look {
         lop |s, i| slf.e.secs {
             if s.flags & Loaded == 0 || s.kind == NoBits || s.size == 0 { skp; }
             let special = part_of(s.n);
-            if special != "" { slf.r.add(Shell, special, s.size); skp; }
+            if special != "" { slf.r.add(Shell, special, s.size, "", s.at); skp; }
             let at = s.at;
             lop |y| slf.names(i) {
                 slf.gap(at, y.at, s, starts);
                 let (g, n) = slf.home(y.n);
                 // Texts and tables that only the library uses are its own.
                 if g == Fixed { if |u| slf.user(y.n) { (g, n) = slf.home(u); if g == Mine { (g, n) = slf.home(y.n); } el { n = "texts and tables"; } } }
-                slf.r.add(g, n, y.size, y.n);
+                slf.r.add(g, n, y.size, y.n, y.at);
                 at = y.at + y.size;
             }
             slf.gap(at, s.at + s.size, s, starts);
@@ -447,6 +456,7 @@ fun by_reason(rows: []Row): {str: Row} {
     lop |r| rows {
         let x = to.get_or_set(r.why, Row { why: r.why });
         x.size += r.size;
+        x.bits += r.bits;
         x.parts.add(r.n, r.size);
     }
     ret to;
@@ -462,12 +472,13 @@ fun part_of(sec: str): str {
 }
 
 // Looks into `path`, by way of the same program with names in `named`. `flash`: for a chip,
-// how much of that it takes.
-pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: str, named: str, flash: int): ?Report {
+// how much of that it takes. `packed` and `costs`: see `Report`. `checks`: what is checked in
+// the C code, and `tells`: whether a failure says where it was.
+pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: str, named: str, flash: int, packed: int, costs: ?Pack.Costs, checks: []Cgen.Left, tells: bool): ?Report {
     let dirs = p.srcs.keep(fun(s) => !s.path.starts("std.")).map(fun(s) => Pth.dir(s.path)).uniq();
     let e = elf(named) ?? ret nul;
     let real = elf(path) ?? ret nul;
-    let r = Report { path, flash > 0 ? flash : real.b.len };
+    let r = Report { path, flash > 0 ? flash : real.b.len, packed: packed, costs: costs };
     let l = Look { p: p, notes: notes, defs: Cread.read(c, cs, dirs), e: e, r: r };
     lop |f| p.fns { l.fns[f.id] = f; }
     l.fns[p.main.id] = p.main;
@@ -482,11 +493,47 @@ pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: 
     }
     let sum = r.groups.vals().sum_by(fun(g) => g.size);
     r.add(Shell, "gaps", r.total - sum);
+    if |x| costs {
+        // Between the parts there are only zeros, which hardly take anything.
+        r.add(Shell, "what unpacks it", 1);
+        let g = r.groups[Shell];
+        g.size -= 1;
+        g.rows["what unpacks it"].size = 0;
+        g.rows["what unpacks it"].bits = x.front * 8.0;
+        g.bits += x.front * 8.0;
+    }
+    r.left = left(p, checks, e, tells);
     if sum > r.total { r.notes.push("these are {Txt.commas(sum - r.total)} bytes too many, so some of it is wrong"); }
     let loaded = fun(e: Elf): int => e.loads.sum_by(fun(l) => l.size);
     // Some linkers end with other padding when they are asked for more.
     if (loaded(real) - loaded(e)).abs() > 64 { r.notes.push("the C compiler has made other code the second time, so this is not quite the program"); }
     ret r;
+}
+
+// What is still checked, by what for, and in which lines. The C compiler has left some of it
+// out: what it left in x86-64 says in one instruction where it is.
+fun left(p: Hir.Program, checks: []Cgen.Left, e: Elf, tells: bool): []str {
+    let there = checks;
+    if e.machine == 62 && tells {
+        let code = e.secs.keep(fun(s) => s.flags & Loaded != 0 && s.flags & Code != 0 && s.kind != NoBits).map(fun(s) => e.text[s.off..s.off + s.size]);
+        there = checks.keep(fun(x) { let n: []u8 = [x.note & 255, x.note >> 8 & 255, x.note >> 16 & 255, x.note >> 24]; ret code.any(fun(s) => s.has(str(n))); });
+    }
+    let kinds: {str: {str: []int}};
+    let far = 0;
+    lop |x| there {
+        let f = Hir.file_of(x.pos);
+        if f >= p.srcs.len || p.srcs[f].path.starts("std.") { far += 1; skp; }
+        let none: {str: []int};
+        kinds.get_or_set(x.kind, none).get_or_set(p.srcs[f].path, []).push(p.srcs[f].line(x.pos & 0xFFFFFFFF));
+    }
+    let rows: [](int, str);
+    lop |k, files| kinds {
+        let list = files.pairs().map(fun((f, lines)) => "{f}:{lines.sorted().uniq().join(", ")}");
+        rows.push((files.vals().sum_by(fun(l) => l.len), "{k}\t{list.join("  ")}"));
+    }
+    rows.sort_by(fun(a, b) => a.0 > b.0);
+    if far > 0 { rows.push((far, "in the standard library\t")); }
+    ret rows.map(fun((n, s)) => "{n}\t{s}");
 }
 
 // The part of the line `s` that belongs to what is at `at`: of a template a part with its
@@ -525,27 +572,39 @@ fun percent(n: int, all: int): str => "{int(n * 100 / all + 0.5)}%";
 // Rows below each group that matters, until the rest matters little.
 pub fun Report.show() {
     let all = slf.groups.vals();
-    all.sort_by(fun(a, b) => (a.n == Shell) != (b.n == Shell) ? b.n == Shell : a.size > b.size);
-    let total = "{Txt.commas(slf.total)} bytes";
+    // How much of the file something is.
+    let of = fun(size: int, bits: num): int => slf.packed > 0 ? int(bits / 8 + 0.5) : size;
+    let whole = of(slf.total, slf.packed * 8.0);
+    all.sort_by(fun(a, b) => (a.n == Shell) != (b.n == Shell) ? b.n == Shell : of(a.size, a.bits) > of(b.size, b.bits));
+    // What is rounded comes together again in the last one.
+    if slf.packed > 0 && all.len > 0 { all.last().bits += (slf.packed - all.sum_by(fun(g) => of(g.size, g.bits))) * 8.0; }
+    let total = "{Txt.commas(whole)} bytes{slf.packed > 0 ? ", {Txt.commas(slf.total)} before it was packed" : ""}";
+    let first = fun(size: int, bits: num): str => slf.packed > 0 ? "{Txt.commas(of(size, bits)):>9}" : "{Txt.commas(size):>9}";
+    let second = fun(size: int): str => slf.packed > 0 ? "{Txt.commas(size):>9}" : "";
     Io.out(Ui.rich ? "\n  {Ui.shine("◆ sizes")}  {slf.title}  {Ui.bold(total)}\n" : "sizes: {slf.title}, {total}\n");
     lop |g| all {
-        Io.out("  {Ui.bold("{Txt.commas(g.size):>9}")} {Ui.dim("{percent(g.size, slf.total):>4}")}  {Ui.bold(g.n)}");
-        if g.n != Mine && g.size * 100 < slf.total { skp; }
+        let size = of(g.size, g.bits);
+        Io.out("  {Ui.bold(first(g.size, g.bits))} {Ui.dim("{percent(size, whole):>4}")}{Ui.dim(second(g.size))}  {Ui.bold(g.n)}");
+        if g.n != Mine && size * 100 < whole { skp; }
         let rows = g.rows.vals();
-        rows.sort_by(fun(a, b) => a.size > b.size);
+        rows.sort_by(fun(a, b) => of(a.size, a.bits) > of(b.size, b.bits));
         let n = 0;
-        let left = g.size;
-        lop n < rows.len && n < 12 && (n < 3 || rows[n].size * 100 >= slf.total) { left -= rows[n].size; n += 1; }
-        if n + 1 == rows.len { left -= rows[n].size; n += 1; }
-        lop |r| rows[..n] { row(r); }
-        if n < rows.len { Io.out("  {Ui.dim("{Txt.commas(left):>9}")}          {Ui.dim("{rows.len - n} more")}"); }
+        lop n < rows.len && n < 12 && (n < 3 || of(rows[n].size, rows[n].bits) * 100 >= whole) { n += 1; }
+        if n + 1 == rows.len { n += 1; }
+        lop |r| rows[..n] { row(r, first(r.size, r.bits) + "     " + second(r.size)); }
+        if n < rows.len { let left = rows[n..]; Io.out("  {Ui.dim(first(left.sum_by(fun(r) => r.size), left.sum_by(fun(r) => r.bits)))}     {Ui.dim(second(left.sum_by(fun(r) => r.size)))}     {Ui.dim("{rows.len - n} more")}"); }
     }
     Io.out("");
+    if slf.left.len == 0 { Io.out("  Nothing is checked while it runs.\n"); } el {
+        Io.out("  {Ui.bold("checks that are left")}");
+        lop |l| slf.left { let w = l.split("\t"); Io.out("  {w[0]:>9}          {Ui.pad(w[1], w[2] == "" ? 0 : 24)}{Ui.dim(w[2])}"); }
+        Io.out("");
+    }
     lop |s| slf.notes { Io.out(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
 }
-fun row(r: Row) {
+fun row(r: Row, size: str) {
     let (n, at) = called(r);
-    Io.out("  {Txt.commas(r.size):>9}          {Ui.pad(Txt.short(n, 34), at == "" ? 0 : 34)}{at == "" ? "" : "  {Ui.dim(at)}"}");
+    Io.out("  {size}     {Ui.pad(Txt.short(n, 34), at == "" ? 0 : 34)}{at == "" ? "" : "  {Ui.dim(at)}"}");
 }
 // What a row is about, and where in the program that is or who asked for it.
 fun called(r: Row): (str, str) {
@@ -567,9 +626,10 @@ fun few(names: []str, room: int): str {
 pub fun Report.most(n: int): []str {
     let rows: [](Row, str);
     lop |g| slf.groups.vals() { if g.n != Shell { lop |r| g.rows.vals() { rows.push((r, g.n)); } } }
-    rows.sort_by(fun(a, b) => a.0.size > b.0.size);
+    let size = fun(r: Row): int => slf.packed > 0 ? int(r.bits / 8 + 0.5) : r.size;
+    rows.sort_by(fun(a, b) => size(a.0) > size(b.0));
     ret rows.take(n).map(fun((r, g)) {
         let (name, at) = called(r);
-        ret "{Txt.commas(r.size):>9}  {name}{g == Mine && at != "" ? "" : " ({g})"}{at == "" ? "" : ", {at}"}";
+        ret "{Txt.commas(size(r)):>9}  {name}{g == Mine && at != "" ? "" : " ({g})"}{at == "" ? "" : ", {at}"}";
     });
 }

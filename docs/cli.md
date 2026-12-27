@@ -112,7 +112,9 @@ if @bare { Io.out("small"); } el { Io.out("with everything"); } // => with every
 
 On Linux [`std.sys`](standard-library.md#stdsys) has the system calls themselves. A C file of the
 program, as in `ext "file.c";`, can make them with `o5_call(n, a, b, c, d)` or
-`o5_call6(n, a, b, c, d, e, f)`, which give what comes back.
+`o5_call6(n, a, b, c, d, e, f)`, which give what comes back. When a signal ends the program, a
+core dump has the stack and its variables, but not the heap: Linux would look at every page of the
+64 GB it may grow to, for a quarter of a minute.
 
 For Windows such a program takes everything from `kernel32.dll`, which is always there,
 and has 2 KB at least. Text goes to the console and comes from there in Unicode,
@@ -156,7 +158,8 @@ and it writes no file. No memory is ever open for writing and execution at once,
 - The code is written first and may be executed afterwards. Where the system forbids that
   too, as `MemoryDenyWriteExecute` of systemd does, the program crashes at its start.
 - Virus scanners distrust packed programs, whatever is in them.
-- `--sizes` shows the parts of the plain program. `--max-size` is about the packed one.
+- `--sizes` shows the parts of the plain program, and of each what is left of it here.
+  `--max-size` is about the packed one.
 - `/proc/self/exe` is the packed file.
 
 A packed file is trusted like any other program: there is no checksum in it. If it is
@@ -234,18 +237,20 @@ the source asked for each part first:
 
 ```text
 $ o5s build hud.o5s --bare --sizes
-sizes: hud, 6,032 bytes
+sizes: hud, 3,536 bytes
 
-      2,158  36%  runtime
-        983          strings: fmt_one                    because of `"{far.len} stars, the first at {sky[0].…` at hud.o5s:7
-        246          lists: grow, list_none              because of `sky.push(Star { Rng.range(0.0, 80.0), R…` at hud.o5s:5
+      2,365  67%  runtime
+      1,338          strings: fmt_one                    because of `"{far.len} stars, the first at {sky[0].…` at hud.o5s:7
+        451          failures: place, oob_in, ...        needed by the runtime itself
+        293          lists: grow, list_none              because of `sky.push(Star { Rng.range(0.0, 80.0), R…` at hud.o5s:5
         ...
-      1,679  28%  number text
-      1,609          digits_of, lay_out, big_shl, ...    because of `{sky[0].x:.1}` at hud.o5s:7
-         70          digits                              needed by the runtime itself
-        719  12%  the program
-        719          outside of functions
+        556  16%  the program
+        556          outside of functions
         ...
+
+  checks that are left
+          1          index                   hud.o5s:7
+          1          in the standard library
 ```
 
 What stands behind `because of` is the shortest way from your code to the largest thing
@@ -254,6 +259,32 @@ only what goes into its flash counts. The C compiler runs a second time, for a f
 with names in it, so this takes twice as long. The program is the same as without
 `--sizes`. With `zig cc` some constants have no name. Programs for Windows, macOS and
 WebAssembly are refused.
+
+At the end stands what the program still checks while it runs, and in which lines. An index or
+a sum that cannot go wrong is not among them: what the compiler knows of the numbers in a
+program is enough for many, as in `lop |i| 16..2144 by 16 { m[i] = 0; }`, and the C compiler finds
+some more. Where that cannot be told, with `--terse` and on chips, these are all that the C compiler
+got. A check that surprises can show a mistake, or that a `& 1023` or a `min` is missing.
+
+With `--pack` the first column is what each part takes in the packed file, and the last one before the
+names what it takes in memory:
+
+```text
+$ o5s build hud.o5s --bare --pack --sizes
+sizes: hud, 2,522 bytes, 3,536 before it was packed
+
+      1,503  60%    2,365  runtime
+        876         1,338     strings: fmt_one                    because of `"{far.len} stars, the first at {sky[0].…` at hud.o5s:7
+        271           451     failures: place, oob_in, ...        needed by the runtime itself
+        ...
+        517  20%      273  the file itself
+        510             0     what unpacks it
+        ...
+```
+
+Code that looks like other code gets much smaller than a table of numbers that have
+nothing to do with each other, so the smaller of two plain programs is not always the
+smaller one when it is packed.
 
 `--max-size` is for a program that has to stay small, here or in CI. The file is made
 in any case, but the exit code is 1 when it is larger, and the largest parts are shown. `K` is 1,024

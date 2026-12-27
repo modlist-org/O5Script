@@ -111,6 +111,42 @@ tst "loops" {
     asr seen.same([-2, -1, 0, 1, 1, 0, -1, -2, 0, 3]);
 }
 
+tst "steps between two known numbers" {
+    con Step = 8 * 2;
+    let got: []int;
+    let add = fun(i: int) { got.push(i); };
+    lop |i| 0..10 by 3 { add(i); }
+    lop |i| 0..9 by 3 { add(i); }
+    lop |i| 0..=9 by 3 { add(i); }
+    asr got.same([0, 3, 6, 9, 0, 3, 6, 0, 3, 6, 9]);
+    got.clear();
+    lop |i| 9..0 by -3 { add(i); }
+    lop |i| 9..=0 by -3 { if i == 3 { skp; } add(i); }
+    lop |i| 100..0 by -Step { if i < 60 { out; } add(i); }
+    asr got.same([9, 6, 3, 9, 6, 0, 100, 84, 68]);
+    got.clear();
+    // One round, and none.
+    lop |i| 5..=5 by 2 { add(i); }
+    lop |i| 7..=7 by -1 { add(i); }
+    lop |i| 0..=1 by 100 { add(i); }
+    asr got.same([5, 7, 0]);
+    lop |i| 5..5 by 2 { add(i); }
+    lop |i| 5..4 by 2 { add(i); }
+    lop |i| 4..5 by -2 { add(i); }
+    asr got.len == 3;
+    got.clear();
+    // One more step does not fit in an `int`.
+    lop |i| 9223372036854775800..=9223372036854775807 by 3 { add(i & 255); }
+    asr got.same([248, 251, 254]);
+    // Each round has its own `i`.
+    let later: []fun(): int;
+    lop |i| 0..10 by 4 { later.push(fun() => i); }
+    asr later.map(fun(f) => f()).same([0, 4, 8]);
+    let m: [64]int;
+    lop |i| Step..64 by Step { m[i] = i; m[i + 15] = 1; }
+    asr m.fold(0, fun(a, x) => a + x) == 99;
+}
+
 tst "out, skp and labels" {
     let sum = 0;
     lop |i| 1..=10 {

@@ -285,6 +285,16 @@ let where = Os.sh("cd {dir} && for f in '' --small '--small --terse --pack'; do 
 if where != "two made 3\ntru tru tru -9 tru\ntru 0 0 tru -9\n".times(3) { bad("places in memory: {where}"); }
 let few = Os.sh("cd {dir} && {o5s} build at.o5s --bare --emit c -o at.c > log 2>&1; grep -c 'o5_kernel3(1, ' at.c; grep -c 'o5_kernel1(3, ' at.c; grep -c 'o5_syscall(C, 9, ' at.c").out;
 if few != "2\n1\n1\n" { bad("system calls with other arguments: {few}"); }
+// Linux leaves the heap out when it writes down what was in memory as a signal ended the
+// program: looking at all 64 GB of it takes a quarter of a minute.
+Io.write("{dir}/maps.o5s", `con Io = @("std.io");
+let l: []int;
+lop |i| 10 { l.push(i + Io.args().len); }
+let kept = Io.read("/proc/self/smaps")!.split("\nVmFlags:").map(fun(s) => s.lines()[0]).count(fun(s) => s.has(" wr") && s.has(" dd"));
+Io.out("{l.len} {kept}");
+`)!;
+let maps = Os.sh("cd {dir} && {o5s} build maps.o5s --bare -o maps > log 2>&1 && ./maps && (ulimit -v 5000; ./maps) && (ulimit -v 160; ./maps 2>&1)").out;
+if !maps.starts("10 1\n10 1\nruntime error: ") || !maps.has("out of memory") { bad("the heap in core dumps: {maps}"); }
 let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
 if not.ok() || !not.out.starts("sys.o5s:3:8: error: `Sys.call` is only in programs that `o5s build --bare` makes") { bad("system calls elsewhere: {not.out}"); }
 Io.write("{dir}/sys.o5s", "con Sys = @(\"std.sys\");\nSys.call(1, 1, [\"text\"], 1);\n")!;

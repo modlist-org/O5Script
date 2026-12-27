@@ -59,7 +59,7 @@ fun parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str)
         let sum = r.out.lines().map(fun(l) => l.split(" ").keep(fun(w) => w != "")).keep(fun(w) => w.len > 2 && w[1].ends("%")).sum_by(fun(w) => number(w[0]));
         // Of a chip it is what goes into its flash that counts.
         let all = flags.has("--chip") ? number(r.out.split(" ")[2]) : size;
-        if sum != all || !r.out.starts("sizes: {to}, {Txt.commas(all)} bytes\n") { bad = "adds up to {sum} instead of {all}"; }
+        if sum != all || !r.out.starts("sizes: {to}, {Txt.commas(all)} bytes{flags.has("--pack") ? ", " : "\n"}") { bad = "adds up to {sum} instead of {all}"; }
         lop |w| wants { if !r.out.has(w) { bad += " lacks: {w}"; } }
         lop |w| never { if r.out.has(w) { bad += " has: {w}"; } }
     }
@@ -77,7 +77,31 @@ lop |p| all {
     Io.out("at {p.x:.1}");
 }
 `;
+// What is still checked: something in each of the lines from 14 on, and nothing before.
+con Checks = `con Io = @("std.io");
+con Step = 16;
+sta m: [2144]i32;
+fun fill() {
+    lop |i| 16..2144 by Step { m[i] = i32.wrap(i); }
+    lop |i| 2143..=0 by -3 { m[i] = m[i] ^ 1; }
+    lop |i| 0..=2140 by 4 { m[i + 3] = 0; }
+}
+fun even(n: int): int => m[n & 1023] + (n >> 1);
+let n = Io.args().len;
+fill();
+if even(n) == 7 { Io.out("seven"); }
+fun odd(a: int, b: int, c: int): int {
+    let k = m[a];
+    let d = b * 3 + k;
+    m[c - 1] = 5;
+    ret d ~/ (c ^ b);
+}
+let (a, b) = ((Io.args().get(0) ?? "").int() ?? 1, (Io.args().get(1) ?? "").int() ?? 2);
+Io.out(odd(a, b, a ^ b));
+`;
 fun shows(o5s: str, dir: str): []str {
+    Fs.write("{dir}/checks.o5s", Checks)!;
+    Fs.write("{dir}/calm.o5s", "con Io = @(\"std.io\");\nsta m: [2144]i32;\nlop |i| 16..2144 by 16 \{ m[i] = i32.wrap(i); \}\nif m[32] == 32 \{ Io.out(\"right\"); \}\n")!;
     Fs.write("{dir}/game.o5s", Game)!;
     Fs.write("{dir}/c.o5s", "con Io = @(\"std.io\");\next \"twice.c\";\next fun twice(x: int): int;\nIo.out(twice(Io.args().len));\n")!;
     Fs.write("{dir}/twice.c", `#include <stdint.h>
@@ -91,6 +115,9 @@ __attribute__((noinline)) int64_t twice(void *c, int64_t x) { static volatile in
         asy parts(o5s, dir, "game", "", [why, line, "tables for dynamic linking"], odd),
         asy parts(o5s, dir, "game", "--debug", ["for debuggers"], odd),
         asy parts(o5s, dir, "c", "--bare", ["twice.c"], odd),
+        asy parts(o5s, dir, "game", "--bare --small --pack", [why, line, "outside of functions", "what unpacks it", " before it was packed\n"], odd),
+        asy parts(o5s, dir, "checks", "--bare", ["outside of functions", "checks that are left\n", "  index                   checks.o5s:14, 16\n", "  overflow                checks.o5s:15, 16\n", "  division by 0           checks.o5s:17\n"], ["Nothing is checked"]),
+        asy parts(o5s, dir, "calm", "--bare --small", ["  Nothing is checked while it runs.\n"], ["checks that are left"]),
     ];
     if Os.sh("zig version 2>&1").ok() {
         work.push(asy parts(o5s, dir, "game", "--bare --cc 'zig cc'", [why, line], odd));

@@ -111,6 +111,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   instead of on the heap, and so do those with numbers to begin with. When there are no other
   objects either, no lists, no closures and no text that is made while it runs, the heap goes as
   well, and that is another 100 to 200 bytes.
+- **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
+  the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest.
 - **Few arguments for functions that are called in many places.** Each call has to put all of
@@ -122,7 +124,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   check that is never needed takes some 10 bytes then, so there is no reason to write `+%` or a
   mask only to get rid of it.
 - **Look before you change something.** `--sizes` names the line that brought the largest part in.
-  It is often a single one.
+  It is often a single one. It also lists the checks that are left with their lines, and together
+  with `--pack` it says what each part takes in the packed file.
 
 ## Games
 
