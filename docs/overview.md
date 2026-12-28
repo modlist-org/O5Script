@@ -59,7 +59,8 @@ source ─ lexer ─ parser ─ checker ─┬─ optimizer ─ x86-64 code in m
   10 KB, one with a web server 85 KB.
 
 Both have to do the same, down to the text of a failure. `tests/fuzz.o5s` makes
-random programs and compares them.
+random programs and compares them. `tests/ranges.o5s` does that with numbers, indexes and
+loops right at their limits, for the checks that C is not given.
 
 ## What costs nothing
 

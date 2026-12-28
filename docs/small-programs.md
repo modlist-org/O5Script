@@ -115,6 +115,13 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   well, and that is another 100 to 200 bytes.
 - **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
+- **Compare with the length itself.** `lop |i| text.len`, `lop i < list.len`, `if i + 2 < s.len`, the
+  same with a `let n = s.len`, and `lop |x, i| list { list[i] = x + 1; }`: what stands there is
+  not checked again for `s[i]`, `s[i + 2]` or `s[i - 1]` when `i` starts at 1. A text can be
+  passed around in between. After a call a list may be shorter, and a field another one, so they
+  are checked.
+- **Say how often.** After `lop 40 { x += 7; }` it is known how large `x` can be, so neither the sum
+  nor `m[x]` needs a check. With `lop n` it does, unless something says how large `n` is.
 - **Names of keys only for asking.** `win.key("left a")` is a number or two in the program, and
   lists of such names are lists of numbers. A single one that the program also shows, or that it
   reads from somewhere, brings all names and the search for them: some 300 bytes. What a program never asks a window
