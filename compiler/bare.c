@@ -224,20 +224,22 @@ O5_APART static uint32_t o5_last(u64 *v) {
     *v = q;
     return r;
 }
-// Puts the digits of `v` in front of `end` and gives how many there are. Numbers of
-// half the size are much easier for small processors.
-static int o5_digits(char *end, u64 v) {
-    char *p = end;
-#if defined __x86_64__ && (!defined __OPTIMIZE_SIZE__ || defined O5_LEAN)
-    // To multiply does for this, which is as fast with 64 bits.
+// Puts the digits of `v` in front of `p` and gives where they begin. Numbers of half the
+// size are much easier for small processors.
+static char *o5_figures(char *p, u64 v) {
+#ifdef __x86_64__
+    // To multiply does for this, which is as fast with 64 bits, and with `-Os` it is half as
+    // much code to divide them.
     do *--p = '0' + v % 10; while (v /= 10);
 #else
     while (v >> 32) *--p = '0' + o5_last(&v);
     uint32_t u = (uint32_t)v;
     do *--p = '0' + u % 10; while (u /= 10);
 #endif
-    return end - p;
+    return p;
 }
+// The same, and gives how many there are.
+static int o5_digits(char *end, u64 v) { return end - o5_figures(end, v); }
 #ifdef O5_LEAN
 // The same with a sign, and it gives where the text begins. In front of that it may write one
 // byte more.

@@ -174,11 +174,21 @@ pub fun ways(p: Hir.Program): Ways {
     lop |h| p.init { w.writes += w.of(h); }
     w.writes += w.of(p.main.body);
     lop |t| p.tests { w.writes += w.of(t.f.body); }
+    w.writes = (w.writes + w.last).min(Many);
     ret w;
 }
+pub con Many = 1000;
+// Whether these are statements that all run, and then the program is over.
+fun ends(h: HE): bool {
+    let last = jmp h.k { .Seq(sts, val) => val ?? (sts.len > 0 ? sts.last() : ret fls), _ => ret fls };
+    ret jmp last.k { .Call(f) => f.ret_ == Hir.Never, .Trap => tru, _ => fls } && !Hir.kids(h).any(leaves);
+}
+fun leaves(h: HE): bool => jmp h.k { .Out | .Skp | .Ret => tru, _ => Hir.kids(h).any(leaves) };
 pub stu Ways {
-    // How often it writes something: 0, 1, or more for any number.
+    // How often it writes something at most, and `Many` for any number.
     writes: int,
+    // The same for what ends the program afterwards: only one of these ever runs.
+    last: int,
     // The functions that a call of a value can get to.
     values: []Fn,
     // The writes of each function; -1 while that is being found out, and -2 when it has
@@ -189,15 +199,16 @@ pub stu Ways {
         let e = h ?? ret 0;
         let sum = 0;
         lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += slf.of(k); }
+        if sum > 0 && ends(e) { slf.last = slf.last.max(sum); ret 0; }
         sum += jmp e.k {
             .Call(f) => slf.fun_(f),
-            .CallRef => slf.values.any(fun(f) => slf.fun_(f) > 0) ? 2 : 0,
+            .CallRef => slf.values.any(fun(f) => slf.fun_(f) > 0) ? Many : 0,
             .If(_, a, b) => slf.of(a).max(slf.of(b)),
             .Switch(_, arms, other) => arms.map(fun(a) => slf.of(a.body)).fold(slf.of(other), fun(a, b) => a.max(b)),
-            .Loop => sum * 2,
+            .Loop => sum * Many,
             _ => 0,
         };
-        ret sum.min(2);
+        ret sum.min(Many);
     }
     fun_(f: Fn): int {
         if f.ext_ { ret f.n == "o5_write" ? 1 : 0; }
@@ -208,7 +219,7 @@ pub stu Ways {
         }
         slf.fns[f.id] = -1;
         let n = slf.of(f.body);
-        if slf.fns[f.id] == -2 { n = (n * 2).min(2); }
+        if slf.fns[f.id] == -2 { n = (n * Many).min(Many); }
         slf.fns[f.id] = n;
         ret n;
     }

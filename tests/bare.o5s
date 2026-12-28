@@ -262,6 +262,54 @@ Io.out("{some} {again}");
 let k = Io.args().len + 3;
 Io.out(some[k]);
 `, ["PROGRAM", "PROGRAM x"]);
+// Texts that are only written are never made: each part goes to where text waits.
+let parts = `con Io = @("std.io");
+enm K { Red, Green }
+fun k(n: int): K => n > 0 ? .Red : .Green;
+fun loud(n: int): int { Io.put("[{n}]"); ret n; }
+fun tell(s: str) { Io.out("- {s}"); }
+let a = Io.args();
+let n = a.len - 1;
+let s = n > 0 ? "häh" : "text with more";
+let x = n * 0.37;
+let f: f32 = x;
+let inf = -1.0 / (n + 1);
+let u = u64.wrap(n);
+Io.out("n {n} {n:5}|{n:<5}|{n:05}|{n:x} {n:08b}|{n:.1}|{n:<9.2}|");
+Io.out("u {u} {u:3}|{u:<30}|{u:030}|{u:x}|");
+Io.out("x {x} {x:9}|{x:<9}|{x:09}|{x:.2} {x:09.2}|{x:.0}|{x:<9.1}|");
+Io.out("i {inf} {inf:12}|{inf:<12}|{inf:012}|{inf:.2}|{inf - inf:09}|{f} {f:12}|{f:.3}");
+Io.out("s {s} {s:16}|{s:<16}|{"ab":5}|{s:3}|{k(n)} {k(n):8}|{n > 0} {n > 0:5}|");
+Io.out(n); Io.out(u); Io.out(x); Io.out(f); Io.out(n > 0); Io.out(k(n)); Io.out(s); Io.out("");
+Io.put(n); Io.put(s); Io.put("a" + s); Io.put(""); Io.err("e {n} {s}"); Io.err(n); Io.err("const"); Io.err_put(s); Io.put("last {n}\n");
+Io.out("%d \0 \x01 {n} \u{1F600} \" \\ {s}"); tell("one"); tell("two {n}"); tell(s);
+Io.out("a {loud(1)} b {n} c {loud(2)} {loud(3) + loud(4)}"); Io.err("e {loud(5)}");
+if n > 0 { lop |i| 9000 { Io.out("line {i} of {i * 3}"); if i % 5000 == 0 { Io.err("at {i}"); } } Io.out("{n}{"y".times(70000)}|"); }
+Io.out("before {n} and {[1, 2][n]}");
+`;
+both("parts", parts, ["PROGRAM", "PROGRAM 1", "PROGRAM 1 2 2>/dev/null", "PROGRAM 1 2 3 >/dev/null", "PROGRAM >/dev/full"]);
+// Few enough of them to need no room for what waits, and with only the error output.
+both("few", `con Io = @("std.io");
+let n = Io.args().len;
+Io.out("{n} of {n + 1}"); Io.err("no {n}"); Io.out(n);
+if n > 1 { panic("{n} is too many"); }
+`, ["PROGRAM", "PROGRAM 1 2", "PROGRAM >/dev/null"]);
+both("only", `con Io = @("std.io");
+lop |i| Io.args().len + 9 { Io.err("no {i}"); Io.err_put("."); Io.err_put("{i:3}"); }
+`, ["PROGRAM", "PROGRAM 2>/dev/null"]);
+{
+    let run = fun(name: str, flags: str) => Os.sh("cd {dir} && {o5s} build {name}.o5s {flags} -o it > log 2>&1; for a in '' 1 '1 2'; do ./it $a 2>&1; echo \"code $?\"; done").out;
+    lop |name| ["parts", "few", "only"] {
+        let want = run(name, "--bare");
+        lop |f| ["--bare --small", "--bare --small --pack"] {
+            let got = run(name, f);
+            if got != want { bad("`{name}` with `{f}` writes something else\n{Txt.diff(want, got)}"); }
+        }
+    }
+    // What only goes to the error output does not wait.
+    let n = Os.sh("cd {dir} && {o5s} build only.o5s --bare --emit c -o only.c > log 2>&1; grep -c '^#define O5_TOLD$' only.c; grep -c '^#define O5_OFTEN$' only.c").out;
+    if n != "1\n0\n" { bad("texts that are only written: {n}"); }
+}
 // Calls inside of each other: how deep they can go is known, or looked at, or the system tells.
 let deep = `con Io = @("std.io");
 con Ter = @("std.ter");

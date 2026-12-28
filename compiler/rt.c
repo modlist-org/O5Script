@@ -1836,9 +1836,24 @@ UNUSED static void o5_bin(O5 *c, O5Buf *f, i64 v) { o5_base2(c, f, v, 1); }
 // takes much more code to get at one. A chip has too few registers for that.
 #define F_CASE(k) case k: if (!(O5_F >> k & 1)) __builtin_unreachable();
 #ifdef O5_IN_WORDS
+// `O5_ARGS`: as many as any template of the program has, or 4 for more than three.
+#if O5_ARGS == 1
+#define F_ARGS u64 x
+#define F_OPEN const u64 *a = &x
+#define F_NEXT
+#elif O5_ARGS == 2
+#define F_ARGS u64 x, u64 y
+#define F_OPEN const u64 few[] = {x, y}, *a = few
+#define F_NEXT
+#elif O5_ARGS == 3
+#define F_ARGS u64 x, u64 y, u64 z
+#define F_OPEN const u64 few[] = {x, y, z}, *a = few
+#define F_NEXT
+#else
 #define F_ARGS u64 x, u64 y, u64 z, const u64 *more
 #define F_OPEN const u64 few[] = {x, y, z}, *a = few
 #define F_NEXT if (a == few + 3) a = more
+#endif
 #define F_ARG(T, of) of(*a++)
 #define F_REF(x) ((void *)(up)(x))
 #define F_SHUT
@@ -1849,6 +1864,7 @@ UNUSED static void o5_bin(O5 *c, O5Buf *f, i64 v) { o5_base2(c, f, v, 1); }
 #define F_ARG(T, of) va_arg(a, T)
 #define F_SHUT va_end(a)
 #endif
+#ifndef O5_TOLD
 #ifdef O5_TASKS
 UNUSED static __attribute__((noinline)) void *o5_fmt(O5 *c, const char *how, F_ARGS) {
 #else
@@ -1967,6 +1983,7 @@ UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, F_ARGS
     }
 #endif
 }
+#endif
 
 // Null unless the whole text is a number.
 UNUSED static void *o5_parse_num(O5 *c, void *p) {
@@ -2575,34 +2592,121 @@ UNUSED static int o5_torn(void *text) { O5Str *s = text; return memchr(s->b, 0, 
 UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((O5Str *)text)->b; }
 #ifdef O5_BARE
 #if defined O5_OFTEN && defined O5_WATCHED
-// The same as below for other programs: text goes out when there is much of it, at the
-// end of a line if somebody looks, and before the program waits, fails or ends.
+#define O5_WAITS
+#endif
+#if defined O5_WAITS || defined O5_TOLD
 static u8 o5_held[65536];
 static up o5_held_n;
-static __attribute__((noinline)) void o5_flush(O5 *c) {
-    (void)c;
+// Whether what is held now is for the error output, which keeps nothing.
+#ifndef O5_HAS_o5_write_err
+#define o5_to_err 0
+#elif !defined O5_HAS_o5_write
+enum { o5_to_err = 1 };
+#else
+static u8 o5_to_err;
+#endif
+// Sends what is there, and puts more behind it.
+static __attribute__((noinline)) void o5_send_held(void) {
     up n = o5_held_n;
     o5_held_n = 0;
-    if (n) o5_put(1, o5_held, n);
+    if (n) o5_put(1 + o5_to_err, o5_held, n);
 }
-UNUSED static void o5_write(O5 *c, void *p) {
-    O5Str *s = p;
-    up n = s->n;
-    if (n > sizeof o5_held - o5_held_n) o5_flush(c);
-    if (n > sizeof o5_held) { o5_put(1, s->b, n); return; }
-    memcpy(o5_held + o5_held_n, s->b, n);
-    o5_held_n += n;
-    // 1 or 2 once it is known.
-    static u8 tty;
-    if (!tty) tty = 2 - O5_WATCHED();
-    if (tty == 1 && n && s->b[n - 1] == '\n') o5_flush(c);
-}
+static void o5_queue(const void *text, up n) {
+    const u8 *p = text;
+#ifdef __OPTIMIZE_SIZE__
+    for (; n; n--) {
+        o5_held[o5_held_n++] = *p++;
+        if (o5_held_n == sizeof o5_held) o5_send_held();
+    }
 #else
-// One that writes only once needs none of that.
-static void o5_flush(O5 *c) { (void)c; }
-UNUSED static void o5_write(O5 *c, void *p) { O5Str *s = p; (void)c; o5_put(1, s->b, s->n); }
+    if (n > sizeof o5_held - o5_held_n) o5_send_held();
+    if (n > sizeof o5_held) { o5_put(1 + o5_to_err, p, n); return; }
+    o5_lay(o5_held + o5_held_n, p, n);
+    o5_held_n += n;
 #endif
+}
+#endif
+#ifdef O5_WAITS
+// The same as below for other programs: text goes out when there is much of it, at the
+// end of a line if somebody looks, and before the program waits, fails or ends.
+static u8 o5_looked_at;
+static void o5_flush(O5 *c) { (void)c; o5_send_held(); }
+static void o5_queued(void) { if (o5_looked_at && o5_held_n && o5_held[o5_held_n - 1] == '\n') o5_send_held(); }
+UNUSED static __attribute__((noinline)) void o5_write_text(const void *p, up n) { o5_queue(p, n); o5_queued(); }
+#else
+// One that writes only a few times needs none of that.
+static void o5_flush(O5 *c) { (void)c; }
+#define o5_queued() o5_send_held()
+#define o5_write_text(p, n) o5_put(1, p, n)
+#endif
+UNUSED INL void o5_write(O5 *c, void *p) { O5Str *s = p; (void)c; o5_write_text(s->b, s->n); }
+#define o5_write_err_text(p, n) (o5_flush(C), o5_put(2, p, n))
 UNUSED static void o5_write_err(O5 *c, void *p) { O5Str *s = p; o5_flush(c); o5_put(2, s->b, s->n); }
+#ifdef O5_TOLD
+// `o5_fmt` for a program in which every template is only written: what one consists of goes
+// where text waits for the output, one behind the other, and needs no object.
+#if defined O5_HAS_o5_write && defined O5_HAS_o5_write_err
+UNUSED static void o5_tell_err(void) { o5_flush(C); o5_to_err = 1; }
+UNUSED static void o5_told_err(void) { o5_send_held(); o5_to_err = 0; }
+#else
+#define o5_tell_err() (void)0
+#define o5_told_err() o5_send_held()
+#endif
+typedef struct { const void *p; up n; } O5Part;
+UNUSED INL void o5_queue_part(O5Part t) { o5_queue(t.p, t.n); }
+UNUSED INL O5Part o5_str_part(u64 v) { O5Str *s = (void *)(up)v; return (O5Part){s->b, s->n}; }
+UNUSED INL O5Part o5_bool_part(int v) { return (O5Part){v ? "tru" : "fls", 3}; }
+// The others stay in here until the next one.
+static char o5_room_for[O5_F >> F_FIX & 1 ? 840 : 72];
+#define O5_ROOM_END (o5_room_for + sizeof o5_room_for)
+UNUSED INL O5Part o5_whole_part(u64 v, int neg) {
+    char *p = o5_figures(O5_ROOM_END, neg ? -v : v);
+    if (neg) *--p = '-';
+    return (O5Part){p, O5_ROOM_END - p};
+}
+UNUSED static O5Part o5_int_part(i64 v) { return o5_whole_part(v, v < 0); }
+UNUSED static O5Part o5_uint_part(i64 v) { return o5_whole_part(v, 0); }
+UNUSED static O5Part o5_num_part(u64 v) { return (O5Part){o5_room_for, o5_any_text(o5_room_for, o5_unbits(v), 0)}; }
+UNUSED static O5Part o5_flt_part(u64 v) { return (O5Part){o5_room_for, o5_any_text(o5_room_for, o5_unbits(v), 1)}; }
+UNUSED static O5Part o5_fix_part(u64 u, int prec) {
+    double v = o5_unbits(u);
+    return (O5Part){o5_room_for, v - v != 0 ? o5_odd_text(o5_room_for, v) : o5_fixed_text(o5_room_for, O5_ROOM_END, v, prec)};
+}
+// `bits` are those of one digit.
+UNUSED static O5Part o5_bits_part(u64 v, int bits) {
+    char *p = O5_ROOM_END;
+    do *--p = "0123456789abcdef"[v & ((1 << bits) - 1)]; while (v >>= bits);
+    return (O5Part){p, O5_ROOM_END - p};
+}
+#define o5_hex_part(v) o5_bits_part(v, 4)
+#define o5_bin_part(v) o5_bits_part(v, 1)
+// As wide as that at least, in characters and not in bytes. `side`: 1 when what is missing
+// comes behind it, and 2 for zeros.
+UNUSED static void o5_queue_wide(O5Part t, int side, i64 more) {
+    const char *p = t.p, *end = p + t.n;
+    int zero = side == 2 && p < end;
+    for (const char *s = p; s < end; s++) more -= (*s & 0xC0) != 0x80;
+    if (zero) {
+        int neg = *p == '-';
+        // No zeros in front of `NaN` and `Infinity`.
+        if (p[neg] == 'N' || p[neg] == 'I') zero = 0;
+        else if (neg) { o5_queue("-", 1); p++; }
+    }
+    if (side & 1) o5_queue(p, end - p);
+    for (; more > 0; more--) o5_queue(zero ? "0" : " ", 1);
+    if (!(side & 1)) o5_queue(p, end - p);
+}
+// The last piece is mostly a text that is known.
+#ifdef O5_WAITS
+#define o5_queue_last o5_write_text
+#else
+UNUSED static __attribute__((noinline)) void o5_queue_last(const void *p, up n) { o5_queue(p, n); o5_queued(); }
+#endif
+// One of these for each kind, so that many calls of it are short.
+#define O5_QUEUES(kind, T) UNUSED static __attribute__((noinline)) void o5_queue_##kind(T v) { o5_queue_part(o5_##kind##_part(v)); }
+O5_QUEUES(str, u64) O5_QUEUES(bool, int) O5_QUEUES(int, i64) O5_QUEUES(uint, i64) O5_QUEUES(num, u64) O5_QUEUES(flt, u64) O5_QUEUES(hex, u64) O5_QUEUES(bin, u64)
+UNUSED static __attribute__((noinline)) void o5_queue_fix(u64 v, int prec) { o5_queue_part(o5_fix_part(v, prec)); }
+#endif
 UNUSED __attribute__((noreturn)) static void o5_exit(O5 *c, i64 code) { o5_at_end(c); _exit((int)code); }
 #ifndef O5_CHIP
 UNUSED static void *o5_line(O5 *c, i64 fd) {
@@ -2954,6 +3058,9 @@ UNUSED static void o5_start(int argc, char **argv) {
 #endif
 #if defined O5_AGAIN && defined O5_WATCH
     O5_WATCH(o5_full);
+#endif
+#ifdef O5_WAITS
+    o5_looked_at = O5_WATCHED();
 #endif
 #ifdef O5_HEAP_ENDS
 #ifndef O5_NO_HEAP

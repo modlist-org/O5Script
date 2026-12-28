@@ -64,7 +64,8 @@ fun passed_on(f: Hir.Fn, args: []HE): ?HE {
         if last != nul { parts.pop(); }
         parts.push(Hir.FmtPart { HE { p.e.ty, p.e.pos, Hir.HK.Str((last ?? "") + more) }, nul });
     }
-    ret HE { b.ty, b.pos, Hir.HK.Call(to, [HE { text.ty, args[0].pos, Hir.HK.Fmt(parts) }]) };
+    let all = parts.len == 1 && parts[0].spec == nul ? jmp parts[0].e.k { .Str(x) => Hir.HK.Str(x), _ => Hir.HK.Fmt(parts) } : Hir.HK.Fmt(parts);
+    ret HE { b.ty, b.pos, Hir.HK.Call(to, [HE { text.ty, args[0].pos, all }]) };
 }
 // `Snd.tone(...)` and others that only hand on what they get: the runtime gets it at once, and
 // sees which of it is known.
@@ -95,6 +96,54 @@ fun by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
 fun zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, _ => fls };
 // The same for what a system call gets.
 fun is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext_ && f.n == "o5_address" && is_zero(args[0]), _ => fls };
+fun writes(f: Fn): bool => f.ext_ && (f.n == "o5_write" || f.n == "o5_write_err");
+// How many arguments a template has.
+fun args_of(ps: []Hir.FmtPart): int => ps.count(fun(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
+fun wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el { nul };
+// Of all templates: the most arguments that one has, how many are for something else than to be
+// written, and how many parts those have that are, with one more for the end of each.
+fun templates(p: Hir.Program): (int, int, int) {
+    let most = 1;
+    let others = 0;
+    let parts = 0;
+    let left = p.init[..];
+    if |b| p.main.body { left.push(b); }
+    lop |x| p.fns { if |b| x.body { left.push(b); } }
+    lop left.len > 0 {
+        let h = left.pop();
+        left.append(Hir.kids(h));
+        jmp h.k {
+            .Fmt(ps) => { others += 1; most = most.max(args_of(ps)).min(4); }
+            .Call(f, xs) => {
+                let (g, ys) = jmp (passed_on(f, xs) ?? h).k { .Call(g, ys) => (g, ys), _ => skp };
+                if !writes(g) { skp; }
+                jmp xs[0].k { .Fmt => { others -= 1; } _ => {} }
+                jmp ys[0].k { .Fmt(ps) => { parts += ps.len + 1; } _ => {} }
+            }
+            _ => {}
+        }
+    }
+    ret (most, others, parts);
+}
+// The functions that the program gets to, when `passed_on` has done its work.
+fun live(p: Hir.Program, more: []Fn): {int: bool} {
+    let to: {int: bool};
+    let left = p.init[..];
+    let add = fun(f: Fn) { if !to.has(f.id) { to[f.id] = tru; if |b| f.body { left.push(b); } } };
+    add(p.main);
+    lop |t| p.tests { add(t.f); }
+    lop |f| more { add(f); }
+    lop left.len > 0 {
+        let h = left.pop();
+        jmp h.k {
+            .Call(f, xs) => { if |x| passed_on(f, xs) { left.push(x); skp; } add(f); }
+            .FunRef(f) => { add(f); }
+            _ => {}
+        }
+        left.append(Hir.kids(h));
+    }
+    ret to;
+}
 // Every node of the program.
 fun each(p: Hir.Program, f: fun(HE)) {
     let left = p.init[..];
@@ -200,8 +249,12 @@ stu Gen {
     marks: {int: str},
     // The function calls itself.
     again: bool,
-    // Which kinds of parts its texts have, a bit for each `Part`.
+    // Which kinds of parts its texts have, a bit for each `Part`, and how many arguments the
+    // one with the most.
     parts: int,
+    most: int,
+    // Each of them is only written, see `o5_queue_part` in rt.c.
+    told: bool,
     // For WebAssembly without a C library: functions of others are those of a page.
     page: bool,
     // `--terse`: a failure says no more than that there was one.
@@ -1040,6 +1093,13 @@ stu Gen {
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
                 if |x| passed_on(f, list) { ret slf.ex(x); }
+                if writes(f) && slf.alone {
+                    jmp list[0].k {
+                        .Fmt(ps) => { if slf.told { slf.tell(ps, f.n == "o5_write_err"); ret "0"; } }
+                        .Str(s) => { ret slf.called(t, "{f.n}_text({slf.bare_text(s)}, {s.len})"); }
+                        _ => {}
+                    }
+                }
                 if |x| slf.bare ? slf.asked(f, list) ?? handed_on(f, list) : nul { ret slf.ex(x); }
                 // What a system call has no use for need not be there.
                 if slf.bare && f.ext_ && f.n == "o5_syscall" {
@@ -1292,66 +1352,87 @@ stu Gen {
         if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty == Hir.Str && list[1].ty == Hir.Str {
             ret slf.temp(Hir.Str, "o5_cat(C, {a[0]}, {a[1]})");
         }
-        // See `o5_fmt` in rt.c.
+        ret slf.temp(Hir.Str, "o5_fmt(C, {slf.recipe(parts, a)})");
+    }
+    // Writes a text without making it.
+    tell(parts: []Hir.FmtPart, err: bool) {
+        let known = parts.map(fun(p) => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul);
+        let list: []HE;
+        lop |p, i| parts { if known[i] == nul { list.push(p.e); } }
+        let a = slf.args(list);
+        // Nothing of it is written before all is there: one may fail, or write something itself.
+        lop |x, i| list { a[i] = slf.temp(x.ty, a[i]); }
+        if err { slf.w("o5_tell_err();\n"); }
+        let at = 0;
+        lop |p, i| parts {
+            if |s| known[i] {
+                // What comes last also ends it.
+                slf.w("o5_queue{!err && i == parts.len - 1 ? "_last" : ""}({slf.bare_text(s)}, {s.len});\n");
+                skp;
+            }
+            let (k, x, prec) = slf.kind(p, a[at]);
+            at += 1;
+            slf.parts |= 1 << int(k);
+            let n = "{k}".lower();
+            if prec >= 0 { x += ", {prec}"; }
+            slf.w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {int(c.left) + 2 * int(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
+        }
+        if err { slf.w("o5_told_err();\n"); } lf known.last() == nul { slf.w("o5_queued();\n"); }
+    }
+    // What a part with the value `x` is for `o5_fmt` in rt.c, what that gets for it, and how
+    // many digits it shall have behind the point, or -1.
+    kind(p: Hir.FmtPart, x: str): (Part, str, int) {
+        let t = p.e.ty;
+        let prec = p.spec == nul ? -1 : p.spec!.prec;
+        let bits = p.spec == nul ? 0 : p.spec!.bits;
+        let low = slf.thin ? p.e.note & (Range.Low | Range.LowU) : 0;
+        let whole = fls;
+        let (k, v) = jmp t.k {
+            .Str => (Part.Str, x),
+            .Bool => (Part.Bool, "(int)({x})"),
+            .Enm => (Part.Str, "{slf.enm_fun(t, "name")}({x})"),
+            .Num | .F32 => (prec >= 0 ? Part.Fix : t == Hir.F32 ? Part.Flt : Part.Num, x),
+            _ => { whole = tru; prec >= 0 ? (Part.Fix, "(double){t == Hir.U64 ? "(u64)" : ""}({x})")
+                : (bits == 4 ? Part.Hex : bits == 1 ? Part.Bin : low & Range.Low != 0 ? Part.Iw : low != 0 ? Part.Uw : t == Hir.U64 ? Part.Uint : Part.Int,
+                    "({bits > 0 || low == 0 ? "i64" : low & Range.Low != 0 ? "iw" : "uw"})({x})") }
+        };
+        ret (k, slf.thin ? v : !whole && Hir.real(t) || prec >= 0 ? "o5_bits({v})" : "(u64){jmp t.k { .Str | .Enm => "(up)", _ => "" }}({v})", whole || Hir.real(t) ? prec : -1);
+    }
+    // What `o5_fmt` in rt.c gets for these, of which `a` has the values.
+    recipe(parts: []Hir.FmtPart, a: []str): str {
         let how: []u8;
         let xs: []str;
         let was = slf.here;
         lop |p, i| parts {
             slf.here = p.e.pos;
-            let x = a[i];
-            let t = p.e.ty;
-            let prec = p.spec == nul ? -1 : p.spec!.prec;
-            jmp t.k {
-                .Str => {
-                    jmp p.e.k {
-                        .Str(s) => {
-                            // Without an argument, unless it has a width.
-                            if p.spec == nul {
-                                let at = 0;
-                                lop at < s.len {
-                                    let n = (s.len - at).min(127);
-                                    how.push(128 + n);
-                                    how.append(s[at..at + n]);
-                                    at += n;
-                                }
-                                skp;
-                            }
-                        }
-                        _ => {}
+            // A constant needs no argument, unless it has a width.
+            if p.spec == nul {
+                if |s| jmp p.e.k { .Str(s) => s, _ => nul } {
+                    let at = 0;
+                    lop at < s.len {
+                        let n = (s.len - at).min(127);
+                        how.push(128 + n);
+                        how.append(s[at..at + n]);
+                        at += n;
                     }
-                    slf.part(how, Part.Str);
-                }
-                .Bool => { slf.part(how, Part.Bool); x = "(int)({x})"; }
-                .Enm => { slf.part(how, Part.Str); x = "{slf.enm_fun(t, "name")}({x})"; }
-                .Num | .F32 => {
-                    slf.part(how, prec >= 0 ? Part.Fix : t == Hir.F32 ? Part.Flt : Part.Num);
-                    if prec >= 0 { how.push(prec + 1); }
-                }
-                _ => {
-                    let bits = p.spec == nul ? 0 : p.spec!.bits;
-                    let low = slf.thin ? p.e.note & (Range.Low | Range.LowU) : 0;
-                    if prec >= 0 {
-                        slf.part(how, Part.Fix);
-                        how.push(prec + 1);
-                        x = "(double){t == Hir.U64 ? "(u64)" : ""}({x})";
-                    } el {
-                        slf.part(how, bits == 4 ? Part.Hex : bits == 1 ? Part.Bin : low & Range.Low != 0 ? Part.Iw : low != 0 ? Part.Uw : t == Hir.U64 ? Part.Uint : Part.Int);
-                        x = "({bits > 0 || low == 0 ? "i64" : low & Range.Low != 0 ? "iw" : "uw"})({x})";
-                    }
+                    skp;
                 }
             }
-            xs.push(slf.thin ? x : t == Hir.Num || t == Hir.F32 || prec >= 0 ? "o5_bits({x})" : "(u64){jmp t.k { .Str | .Enm => "(up)", _ => "" }}({x})");
-            if |s| p.spec { if s.width > 0 { slf.part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); } }
+            let (k, x, prec) = slf.kind(p, a[i]);
+            slf.part(how, k);
+            if prec >= 0 { how.push(prec + 1); }
+            xs.push(x);
+            if |s| wide(p) { slf.part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); }
         }
         slf.here = was;
         if !slf.thin {
             // Three in registers, and all others behind each other.
             let more = xs.drop(3);
             xs.cut(3);
-            lop 3 - xs.len { xs.push("0"); }
-            xs.push(more.len > 0 ? "(const u64[])\{{more.join(", ")}\}" : "0");
+            lop slf.most.min(3) - xs.len { xs.push("0"); }
+            if slf.most > 3 { xs.push(more.len > 0 ? "(const u64[])\{{more.join(", ")}\}" : "0"); }
         }
-        ret slf.temp(Hir.Str, "o5_fmt(C, {str(quote(str(how)))}{xs.map(fun(x) => ", {x}").join("")})");
+        ret "{str(quote(str(how)))}{xs.map(fun(x) => ", {x}").join("")}";
     }
 
     // What the runtime takes as a list, also for an array.
@@ -1658,6 +1739,14 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     let sure = Range.shallow(p, g.rg);
     g.deep = Hir.deep(p, sure);
     g.gates = Hir.gates(p, sure, g.deep);
+    if g.alone {
+        let used = live(p, page ? p.exports : []);
+        p.fns = p.fns.keep(fun(f) => used.has(f.id));
+    }
+    let (most, others, parts) = templates(p);
+    g.most = most;
+    // Every part is a call then. For many of them what reads a line for `o5_fmt` is less.
+    g.told = g.alone && others == 0 && parts < 400;
     if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
@@ -1766,7 +1855,8 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     // An interrupt handler has a heap like that of a region.
     if !p.uses_mem && p.cs.len == 0 && !has.has("mcu_on") { all.append("#define O5_NO_REGIONS\n"); }
     if g.tasks { all.append("#define O5_TASKS\n"); }
-    all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n"}");
+    all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n#define O5_ARGS {g.most}\n"}");
+    if g.told { all.append("#define O5_TOLD\n"); }
     let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }
@@ -1783,8 +1873,8 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     }
     if bare && chip == "" {
         let ways = Bare.ways(p);
-        // One that writes only once needs no room to collect text in.
-        if ways.writes > 1 { all.append("#define O5_OFTEN\n"); }
+        // One that writes only a few times needs no room to collect text in.
+        if ways.writes > 8 && has.has("o5_write") { all.append("#define O5_OFTEN\n"); }
         // Only then the stack can be full.
         if g.deep.len > 0 { all.append("#define O5_AGAIN\n"); }
         if sys { all.append("#define O5_BARE_SYS\n"); }
