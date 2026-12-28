@@ -125,6 +125,9 @@ let red: u8 = 200;
 red += 100; // error: 300 does not fit in a u8
 ```
 
+Only an element of a list or an array takes the lowest bits of what it gets, without
+a word: `bytes[i] = x` needs no `u8.wrap(x)`, see [Arrays](#arrays).
+
 To cut off what does not fit, say so. `+%`, `-%` and `*%` wrap around in the type
 that both sides have, and `wrap` keeps the lowest bits of any number:
 

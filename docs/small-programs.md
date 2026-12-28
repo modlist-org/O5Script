@@ -112,7 +112,14 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   long it is, if the program never puts another array in its place: it lies beside the program
   instead of on the heap, and so do those with numbers to begin with. When there are no other
   objects either, no lists, no closures and no text that is made while it runs, the heap goes as
-  well, and that is another 100 to 200 bytes.
+  well, and that is another 100 to 200 bytes. A struct with nothing but numbers in a `sta` is the
+  same, and so `std.rng` needs no heap.
+- **Write a text where you make it.** `Io.out("{n} points")`, `panic("no {n}")` and `Io.err` put
+  each part where it goes, and there never is an object. `let s = "{n} points";` makes one. When
+  every template of the program is only written, what makes texts is not there at all.
+- **`Sys.at(Io.env("DISPLAY") ?? "")`** gives the place where the system has put that text already.
+  With `Io.env("DISPLAY")` for anything else it is copied first. `Io.args().len` makes no list.
+- **`m[i] = x` instead of `m[i] = i32.wrap(x)`.** An element keeps the lowest bits by itself.
 - **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
 - **Compare with the length itself.** `lop |i| text.len`, `lop i < list.len`, `if i + 2 < s.len`, the
@@ -128,7 +135,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   for is not in it either: `win.hit`, the buttons of the mouse, its place and its wheel cost 20 to
   100 bytes each.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
-  the compiler knows how many arguments the system looks at, and leaves out the rest.
+  the compiler knows how many arguments the system looks at, and leaves out the rest. An
+  `asm fun` that takes an `int` is enough for texts and arrays too: `f(Sys.at(text))`.
 - **Fields may stay that only some programs need.** With `--bare` one that nobody reads takes no
   room, and what is worked out only for it is not there: `win.fps` and the mouse of a window cost
   something once a program asks for them.
