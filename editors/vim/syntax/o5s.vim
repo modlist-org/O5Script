@@ -39,7 +39,7 @@ syn match o5sRepeat "\%(\%(\k\|[])!}"'`]\)\s\)\@4<=\%(\<\%(asr\|asy\|con\|fin\|f
 syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|fin\|fn\|if\|itf\|jmp\|let\|lf\|lop\|mem\|out\|panic\|pub\|ret\|skp\|sta\|stu\|try\|tst\|wat\)\ze\s*:"
 
 syn match o5sOperator "[-+*/%&|^~=!<>?]"
-syn match o5sOperator "=>\|??\|\~/\|\.\.=\="
+syn match o5sOperator "=>\|??\|\.\.=\="
 syn match o5sNumber "\<\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\)\|f32\|f64\)\>\)\="
 syn match o5sNumber "\<0[xX][0-9A-Fa-f_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
 syn match o5sNumber "\<0[bB][01_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="

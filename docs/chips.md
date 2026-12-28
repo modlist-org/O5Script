@@ -77,7 +77,7 @@ with its registers, can be tested without the chip:
 ```o5s
 con Mcu = @("std.mcu");
 con Duty = Mcu.Reg { 0x4005_0014 };
-fn dim(percent: i64) { Duty.put(percent * 65535 ~/ 100); }
+fn dim(percent: i64) { Duty.put(percent * 65535 / 100); }
 
 tst "dim" { dim(50); asr Duty.get() == 32767; }
 dim(100);

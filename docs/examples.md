@@ -354,7 +354,7 @@ fn next(old: []bool, new: []bool) {
         lop |dy| -1..=1 {
             lop |dx| -1..=1 {
                 let x = (i + dx).mod(W);
-                let y = (i ~/ W + dy).mod(H);
+                let y = (i / W + dy).mod(H);
                 if (dx != 0 || dy != 0) && old[y * W + x] { near += 1; }
             }
         }

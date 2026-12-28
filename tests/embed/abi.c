@@ -186,7 +186,7 @@ static void failures(void) {
     CHECK(o5s_call(p, 99, 0, 0, 0) == O5S_MISUSE && strstr(o5s_failure(p, 0, 0), "no such function"));
     o5s_free(p);
     // First values that fail half way start from nothing the next time.
-    p = make("ext D: i64;\nsta a = up();\nsta b = 6 ~/ D;\nsta n = 0;\nfn up(): i64 { n += 1; ret n; }\npub fn A(): i64 => a;");
+    p = make("ext D: i64;\nsta a = up();\nsta b = 6 / D;\nsta n = 0;\nfn up(): i64 { n += 1; ret n; }\npub fn A(): i64 => a;");
     CHECK(fails(p, 1, O5S_FAILED, "division by zero", 3) && fails(p, 1, O5S_FAILED, "division by zero", 3));
     o5s_input_values(p)[0].i = 2;
     CHECK(o5s_call(p, 1, 0, 0, &v) == O5S_OK && v.i == 1);

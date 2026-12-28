@@ -52,7 +52,7 @@ function! s:starts(line) abort
     return 1
   endif
   let l:last = s:last(a:line)
-  return l:last ==# '}' ? l:text !~# '^\%([+*/%&^<>=?:]\|\~/\|!=\|-[%=]\||[|=]\)' : l:last =~# '[;,{]'
+  return l:last ==# '}' ? l:text !~# '^\%([+*/%&^<>=?:]\|!=\|-[%=]\||[|=]\)' : l:last =~# '[;,{]'
 endfunction
 " The brackets of a line that are code, the last one first.
 function! s:brackets(line) abort

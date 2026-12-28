@@ -83,9 +83,10 @@ in an `i64` and becomes one by itself, so arithmetic with them has the results o
 
 `T.min` and `T.max` are the ends of a number type, for `f32` and `f64` the lowest and
 the highest finite number. `T.fit(n)` is a `?T`: `nul` for a whole number that does not fit.
-Every type of integer has the methods of `int`, `f32` and `f64` those of `num`, and a method of
-its own can be declared for each: `fn u8.hex(): str`. Where such a method says `slf`
-as a type, that is the exact type.
+Every type of integer has the methods of `int`, `f32` and `f64` those of `num`, as in
+`fn int.twice() => slf * 2;`. These two names stand only in front of a method; the type of
+a value is always an exact one. A small integer, `u64` and `f32` can have a method of their
+own as well: `fn u8.hex(): str`. Where a method says `slf` as a type, that is the exact type.
 
 **Values and references.** Numbers, `bool`, `str`, plain enums and functions
 behave as values. Lists, arrays, maps, structs, tuples and enums with fields are
@@ -226,7 +227,7 @@ From the loosest to the tightest:
 | `&` | |
 | `<<` `>>` | |
 | `+` `-` `+%` `-%` | |
-| `*` `/` `~/` `%` `*%` | |
+| `*` `/` `%` `*%` | |
 | `-e` `!e` `~e` `\|e\|` `asy e` `wat e` `try e` | |
 | `e.name` `e?.name` `e(...)` `e[i]` `e[a..b]` `e!` | |
 
@@ -489,7 +490,7 @@ stmt      = ( "let" | "con" | "sta" ) name [ ":" type ] [ "=" expr ] ";"
           | if | jmp | "mem" block | block | ";"
 head      = expr | range
 range     = expr ( ".." | "..=" ) expr [ "by" expr ]
-assignop  = "=" | "+=" | "-=" | "*=" | "/=" | "~/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+assignop  = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 
 expr      = binary [ "?" expr ":" expr ]
 binary    = unary { operator unary | "??" "|" name "|" unary }

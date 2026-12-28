@@ -229,7 +229,7 @@ lop |x, i| ["a", "b"] { Io.put("{x}{i} "); }
 let ages = { "Ada": 36 };
 lop |k, v| ages { Io.put("{k}={v} "); }
 let n = 100;
-lop n > 1 { n ~/= 10; }
+lop n > 1 { n /= 10; }
 Io.out(n); // => hi hi 0 1 2 1 2 3 10 5 a b a0 b1 Ada=36 1
 ```
 
@@ -654,7 +654,7 @@ stu Money {
     op *(k: i64): Money => Money { $cents * k },
     op cmp(o: Money): i64 => $cents - o.cents,
     op ==(o: Money): bool => $cents == o.cents,
-    op show(): str => "${$cents ~/ 100}.{$cents % 100:02}",
+    op show(): str => "${$cents / 100}.{$cents % 100:02}",
 }
 let price = Money { 250 };
 Io.out(price * 2 + Money { 5 }); // => $5.05
@@ -674,12 +674,15 @@ b[2, 1] += "!";
 Io.out("{b[1, 1]} {b[2, 1]}"); // => x .!
 ```
 
-Methods can be added to built-in types from outside:
+Methods can be added to built-in types from outside. There, and only there, `int` stands
+for all whole numbers and `num` for those with a fraction:
 
 ```o5s
 fn str.shout(): str => $upper() + "!";
 fn list.second() => slf[1];
+fn int.twice() => slf * 2;
 Io.out("hey".shout() + ["a", "b"].second()); // => HEY!b
+Io.out(21.twice()); // => 42
 ```
 
 Inside of `if`, `lop` and `jmp` heads, a struct needs parentheses, because `{`
@@ -790,7 +793,7 @@ made like this.
 `?i64` is an `i64` or `nul`. Every other type is never `nul`.
 
 ```o5s
-fn half(n: i64): ?i64 => n % 2 == 0 ? n ~/ 2 : nul;
+fn half(n: i64): ?i64 => n % 2 == 0 ? n / 2 : nul;
 
 Io.out(half(8) ?? 0); // => 4
 if |h| half(6) { Io.out("half is {h}"); } // => half is 3
