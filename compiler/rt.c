@@ -449,13 +449,7 @@ COLD UNUSED __attribute__((noreturn)) static void o5_trap_num(uint32_t pos, cons
     }
     o5_err("runtime error: ");
 }
-// With a message that is there to its end, one without that, and one with values: %s, %lld
-// and %llu.
-COLD UNUSED __attribute__((noreturn)) static void o5_stop_at(O5 *c, uint32_t pos, const char *text, up n) {
-    o5_place(c, pos);
-    o5_put(2, text, n);
-    _exit(1);
-}
+// With a message that is complete, and one with values: %s, %lld and %llu.
 COLD __attribute__((noreturn)) static void o5_trap(O5 *c, uint32_t pos, const char *text) {
     o5_place(c, pos);
     o5_err(text);
@@ -2616,6 +2610,11 @@ enum { o5_to_err = 1 };
 #else
 static u8 o5_to_err;
 #endif
+#if defined O5_LEAN && !defined O5_WAITS
+// With only a few texts each part goes out at once, as those of a failure do.
+#define o5_send_held() (void)0
+static void o5_queue(const void *p, up n) { o5_put(1 + o5_to_err, p, n); }
+#else
 // Sends what is there, and puts more behind it.
 static __attribute__((noinline)) void o5_send_held(void) {
     up n = o5_held_n;
@@ -2624,8 +2623,7 @@ static __attribute__((noinline)) void o5_send_held(void) {
 }
 static void o5_queue(const void *text, up n) {
     const u8 *p = text;
-#ifdef __OPTIMIZE_SIZE__
-    // The parts of a failure go out one by one too.
+#ifdef O5_LEAN
     if (o5_to_err) { o5_put(2, p, n); return; }
     for (; n; n--) {
         o5_held[o5_held_n++] = *p++;
@@ -2638,6 +2636,7 @@ static void o5_queue(const void *text, up n) {
     o5_held_n += n;
 #endif
 }
+#endif
 #endif
 #ifdef O5_WAITS
 // The same as below for other programs: text goes out when there is much of it, at the
@@ -2663,7 +2662,7 @@ UNUSED static void o5_tell_err(void) { o5_flush(C); o5_to_err = 1; }
 UNUSED static void o5_told_err(void) { o5_send_held(); o5_to_err = 0; }
 #else
 #define o5_tell_err() (void)0
-#ifdef __OPTIMIZE_SIZE__
+#ifdef O5_LEAN
 #define o5_told_err() (void)0
 #else
 #define o5_told_err() o5_send_held()
@@ -2681,7 +2680,11 @@ UNUSED INL O5Part o5_whole_part(u64 v, int neg) {
     if (neg) *--p = '-';
     return (O5Part){p, O5_ROOM_END - p};
 }
+#ifdef O5_LEAN
+UNUSED static O5Part o5_int_part(i64 v) { char *p = o5_signed(O5_ROOM_END, v); return (O5Part){p, O5_ROOM_END - p}; }
+#else
 UNUSED static O5Part o5_int_part(i64 v) { return o5_whole_part(v, v < 0); }
+#endif
 UNUSED static O5Part o5_uint_part(i64 v) { return o5_whole_part(v, 0); }
 UNUSED static O5Part o5_num_part(u64 v) { return (O5Part){o5_room_for, o5_any_text(o5_room_for, o5_unbits(v), 0)}; }
 UNUSED static O5Part o5_flt_part(u64 v) { return (O5Part){o5_room_for, o5_any_text(o5_room_for, o5_unbits(v), 1)}; }
