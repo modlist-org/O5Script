@@ -215,6 +215,12 @@ Snd.tone(3000, 200, 0.5, 0.4, "noise");              // something bursts
 Snd.play("c5 e g c6:3", 600, 0.25, "square");        // done
 ```
 
+With `--bare` a program gets only those waves that it names, and only what it calls of `std.snd`.
+With `--small --pack` the first tone of a game takes about 650 bytes, each further one 25 to 40, a
+second wave some 130 and tunes 450. That holds for names, tunes and numbers that stand in the
+program, also in a variable or behind a `?:`. One wave whose name only shows while it runs brings
+all five, and a tune that is made while it runs is copied, which takes 100 bytes more.
+
 **Files.** `@str("level.txt")` puts a file into the program as text and `@gz("level.txt")` puts it there
 packed, which `Zip.gunzip` of [`std.zip`](standard-library.md#stdzip) turns back. What unpacks it takes
 about 11 KB, so with `--bare` that is worth it for more than some 25 KB of text. For less, and with
