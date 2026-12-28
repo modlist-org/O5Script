@@ -43,59 +43,59 @@ than ``prints an `int` `` is about what the feature costs. Several of them toget
 their sum, as they share parts.
 
 <!-- sizes -->
-Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-28.
+Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 
 | Feature | `--bare` | `--bare --small` |
 | :--- | ---: | ---: |
-| empty | 563 | 540 |
-| prints "Hello, world!" | 624 | 600 |
-| fails with `panic` | 1,064 | 1,048 |
-| prints an `int` | 1,760 | 1,456 |
-| prints a `bool` | 1,664 | 1,424 |
-| prints a list | 3,104 | 2,576 |
-| prints a struct | 1,920 | 1,616 |
-| template with an `int` | 1,776 | 1,456 |
-| template with `{n:06}` | 2,776 | 1,872 |
-| template with a `str` | 1,584 | 1,440 |
-| template with a `num` | 3,600 | 2,640 |
-| template with `{x:.0}` | 2,384 | 2,064 |
-| template with `{x:.1}` | 2,384 | 2,064 |
-| `num` to `int` | 1,856 | 1,504 |
-| `num` to `f32` | 1,744 | 1,488 |
-| `int` to `u8` | 2,176 | 1,824 |
-| array with a checked index | 2,064 | 1,728 |
-| list of `int` | 2,240 | 1,792 |
-| list of structs | 2,336 | 1,856 |
-| `keep` with a function | 2,544 | 2,080 |
-| `sort` | 3,440 | 2,672 |
-| map of `int` | 2,976 | 2,384 |
-| map of `str` | 3,112 | 2,400 |
-| joins text in a loop | 1,488 | 1,328 |
-| bytes of a text | 2,016 | 1,680 |
-| closure | 1,824 | 1,472 |
-| `jmp` over an enum | 1,360 | 1,280 |
-| `mem` | 3,440 | 2,976 |
-| reads a line | 1,168 | 1,008 |
-| `Io.env` | 1,336 | 1,096 |
-| `Io.clock` | 2,032 | 1,664 |
-| `Rng.between` | 2,056 | 1,752 |
-| `Rng.next` | 1,928 | 1,688 |
-| `Mat.sqrt` | 1,744 | 1,520 |
-| `Mat.sin` | 3,144 | 2,856 |
-| `Mat.sin` and `Mat.cos` | 3,224 | 2,904 |
-| `Mat.atan2` | 2,488 | 2,136 |
-| `Mat.exp` | 2,160 | 1,920 |
-| `Mat.pow` | 4,008 | 3,464 |
-| rest of a `num` | 2,216 | 1,816 |
-| `std.jsn`, reads and prints | 19,384 | 14,632 |
-| a window, with keys | 7,880 | 6,536 |
-| the same in a terminal | 12,496 | 8,688 |
-| plays a tone | 4,160 | 3,168 |
-| plays a tune | 4,960 | 3,840 |
-| `std.draw`, a box | 3,112 | 2,440 |
-| `std.draw`, a disc | 3,864 | 3,088 |
-| `std.draw`, text | 3,592 | 3,144 |
-| `std.draw`, a sprite | 4,264 | 3,672 |
+| empty | 191 | 191 |
+| prints "Hello, world!" | 242 | 242 |
+| fails with `panic` | 720 | 680 |
+| prints an `int` | 1,224 | 720 |
+| prints a `bool` | 872 | 720 |
+| prints a list | 2,624 | 1,704 |
+| prints a struct | 1,640 | 1,224 |
+| template with an `int` | 1,248 | 752 |
+| template with `{n:06}` | 1,888 | 904 |
+| template with a `str` | 1,144 | 768 |
+| template with a `num` | 3,024 | 1,976 |
+| template with `{x:.0}` | 1,680 | 1,288 |
+| template with `{x:.1}` | 1,720 | 1,320 |
+| `num` to `int` | 1,288 | 776 |
+| `num` to `f32` | 944 | 792 |
+| `int` to `u8` | 1,640 | 832 |
+| array with a checked index | 1,512 | 904 |
+| list of `int` | 1,888 | 1,192 |
+| list of structs | 1,968 | 1,256 |
+| `keep` with a function | 2,072 | 1,416 |
+| `sort` | 3,176 | 2,056 |
+| map of `int` | 2,744 | 1,544 |
+| map of `str` | 2,824 | 1,776 |
+| joins text in a loop | 1,264 | 1,128 |
+| bytes of a text | 1,728 | 1,144 |
+| closure | 1,320 | 776 |
+| `jmp` over an enum | 1,152 | 792 |
+| `mem` | 3,352 | 2,232 |
+| reads a line | 1,232 | 856 |
+| `Io.env` | 1,352 | 920 |
+| `Io.clock` | 1,496 | 944 |
+| `Rng.between` | 1,328 | 896 |
+| `Rng.next` | 1,024 | 880 |
+| `Mat.sqrt` | 928 | 776 |
+| `Mat.sin` | 2,328 | 2,104 |
+| `Mat.sin` and `Mat.cos` | 2,408 | 2,184 |
+| `Mat.atan2` | 1,672 | 1,400 |
+| `Mat.exp` | 1,344 | 1,184 |
+| `Mat.pow` | 3,208 | 2,760 |
+| rest of a `num` | 1,448 | 1,112 |
+| `std.jsn`, reads and prints | 18,824 | 11,824 |
+| a window, with keys | 4,568 | 3,608 |
+| the same in a terminal | 10,608 | 5,576 |
+| plays a tone | 2,272 | 1,544 |
+| plays a tune | 3,040 | 2,212 |
+| `std.draw`, a box | 3,080 | 1,944 |
+| `std.draw`, a disc | 3,880 | 2,552 |
+| `std.draw`, text | 3,608 | 2,632 |
+| `std.draw`, a sprite | 3,864 | 2,696 |
 <!-- end -->
 
 The programs are in [tests/sizes.txt](../tests/sizes.txt).
@@ -187,12 +187,12 @@ o5s build main.o5s --bare --cc x86_64-w64-mingw32-gcc -o game.exe         # Wind
 o5s build main.o5s --bare --cc "zig cc -target wasm32-wasi" -o game.html  # a page, to open or to upload
 ```
 
-Bytes with `--bare`, 2026-12-28. The compiler for WebAssembly gets `-Os`, the others `-O2`.
+Bytes with `--bare`, 2026-12-29. The compiler for WebAssembly gets `-Os`, the others `-O2`.
 
 | Program | Linux, gcc | Windows, MinGW | Windows, zig | `.wasm` | page |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `o5s new --game` | 15,320 | 16,896 | 15,872 | 10,696 | 17,533 |
-| [dig](../examples/dig.o5s) | 37,736 | 40,960 | 35,328 | 23,838 | 25,549 |
+| `o5s new --game` | 11,312 | 13,312 | 12,800 | 8,575 | 15,969 |
+| [dig](../examples/dig.o5s) | 32,560 | 36,352 | 31,744 | 21,480 | 24,017 |
 
 **The loop.** [`std.win`](standard-library.md#stdwin) opens a window with a picture of dots. `win.frame()`
 shows it and waits for the next 1/60 of a second:

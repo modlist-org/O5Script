@@ -202,9 +202,9 @@ tell. `ulimit -s` changes nothing for them.
 What makes texts, lists and maps, and what ends a `mem` block, is written differently then: there
 is one way for each thing instead of a fast one for the usual case. What costs the most is `find`
 and `has` in texts of many KB, which can take almost twice as long.
-Programs do the same with all of this. Of the eleven in `bench/` seven take at most 9% more time
-than with `--bare` alone, and the others 17 to 47%: those that do little else than call themselves,
-make objects or put texts together.
+Programs do the same with all of this. Of the eleven in `bench/` six take at most 7% more time
+than with `--bare` alone, and the others 20 to 60%: those that do little else than call themselves,
+make objects, put texts together or go through lists.
 
 For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
 seven measured programs were 13 and 15 percent faster with
