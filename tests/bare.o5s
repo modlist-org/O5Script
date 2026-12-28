@@ -677,6 +677,65 @@ jmp n {
 `)!;
 let full = Os.sh("cd {dir} && for f in '' --small; do {o5s} build full.o5s --bare $f -o full > log 2>&1 || cat log; for i in 0 1 2 3 4 5 6 7 8 9; do (ulimit -v 200000; ./full $i 2>&1; echo $?); done; done").out;
 if full != "runtime error: out of memory (a mem \{ \} block frees what it allocated)\n1\n".times(20) { bad("nothing left: {full}"); }
+// What was printed before that still comes out, and once.
+Io.write("{dir}/said.o5s", `con Io = @("std.io");
+let l: []int;
+lop |i| 3 { Io.out("line {i}"); }
+Io.put("no end");
+lop { l.push(l.len); }
+`)!;
+let said = Os.sh("cd {dir} && for f in '' --small '--small --pack'; do {o5s} build said.o5s --bare $f -o said > log 2>&1 || cat log; (ulimit -v 200000; ./said 2> err; echo \" $?\"; cat err); done").out;
+if said != "line 0\nline 1\nline 2\nno end 1\nruntime error: out of memory (a mem \{ \} block frees what it allocated)\n".times(3) { bad("printed before nothing is left: {said}"); }
+
+// What makes objects is a call with `--small`, in loops as well, and stands there where a function
+// calls itself or `--hot` names it. Texts of the program have no size as objects, and
+// go through everything that copies and moves objects.
+let made = `con Io = @("std.io");
+stu Dot { x: int, name: str, next: ?Dot }
+stu Few { a: str, b: []str }
+con Names = ["zero", "one", "two", "three"];
+fun row(n: int): []Dot {
+    let l: []Dot;
+    lop |i| n { l.push(Dot { x: i, name: i % 2 == 0 ? "even" : "odd {i}", next: l.len > 0 ? l[i - 1] : nul }); }
+    ret l;
+}
+fun tree(n: int, to: []Dot): Dot {
+    if n == 0 { ret Dot { x: 1, name: "leaf", next: nul }; }
+    let d = Dot { x: n, name: "node", next: nul };
+    lop |i| 2 { let k = tree(n - 1, to); d.x += k.x; if i == 1 { d.next = k; d.name = k.name + "+"; } to.push(k); }
+    ret d;
+}
+fun word(n: int): str => jmp n { 0 => "nothing", 1 => "single", 2 => "pair", 3 => "few", 4 => "some", 5 => "hand", 6 => "half", 7 => "week", 8 => "byte", 9 => "nine", _ => "many" };
+let kept: []str;
+let few = Few { a: "start", b: [] };
+let ways: {str: str};
+lop |i| 200 {
+    mem {
+        let l = row(i % 7 + 1);
+        lop |d| l { d.name = d.x == 3 ? "three" : d.name; }
+        few.a = Names[i % 4];
+        few.b = [word(i % 12), "constant", l[l.len - 1].name];
+        ways[word(i % 11)] = i % 3 == 0 ? "fizz" : "{i}";
+        if i % 40 == 0 { kept.push("constant"); kept.push(few.b[2]); kept.push(l[0].name + "!"); }
+    }
+}
+let to: []Dot;
+let top = mem { tree(6, to) };
+let copy = mem { let l = row(4); l[2].name = "changed"; l };
+let sum = 0;
+lop |d| to { sum += d.x * d.name.len; }
+Io.out("{few} {kept} {ways}");
+Io.out("{top.x} {top.name} {to.len} {sum} {copy[3].name} {copy[3].next!.name} {copy[1].next!.name == "even"} {copy[2].next == copy[1]}");
+let at = Io.args().get(0) ?? "0";
+Io.out("{Names[at.int()!]} {kept[at.int()!]}");
+`;
+both("made", made, ["./PROGRAM", "./PROGRAM 3", "./PROGRAM 4", "./PROGRAM 99", "./PROGRAM -1", "./PROGRAM x"]);
+Io.write("{dir}/hot.txt", "made.o5s row\n")!;
+let hot = Os.sh("cd {dir} && {o5s} build made.o5s --bare -o made > log 2>&1 && ./made 3; for f in '' --pack '--terse --pack'; do {o5s} build made.o5s --bare --small --hot hot.txt $f -o made > log 2>&1 && ./made 3 || cat log; done").out.trim().lines();
+let each = hot.len ~/ 4;
+if hot.len != 12 || [1, 2, 3].any(fun(i) => !hot[i * each..(i + 1) * each].same(hot[0..each])) { bad("other results with `--hot`: {hot}"); }
+let calls = Os.sh("cd {dir} && for f in '' '--hot hot.txt'; do {o5s} build made.o5s --bare --small $f --emit c -o made.c > log 2>&1 || cat log; for n in row tree; do sed -n \"/\{ .. $n, made.o5s:/,/ f[0-9]*(.*\{ .. /p\" made.c | grep -o 'o5_pushr[a-z_]*'; done; grep -c '= .MKHDR(T_STR' made.c; done").out;
+if calls != "o5_pushr_far\no5_pushr\n1\no5_pushr\no5_pushr\n1\n" { bad("what makes objects in loops: {calls}"); }
 let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
 if not.ok() || !not.out.starts("sys.o5s:3:8: error: `Sys.call` is only in programs that `o5s build --bare` makes") { bad("system calls elsewhere: {not.out}"); }
 Io.write("{dir}/sys.o5s", "con Sys = @(\"std.sys\");\nSys.call(1, 1, [\"text\"], 1);\n")!;
