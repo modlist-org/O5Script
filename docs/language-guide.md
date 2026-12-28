@@ -75,15 +75,17 @@ Io.out("{score} {next_id()}"); // => 7 2
 | `bool` | `tru` or `fls` |
 
 ```o5s
+Io.out(7 / 2); // => 3
 Io.out(7 / 2.0); // => 3.5
-Io.out(7 ~/ 2); // => 3
 Io.out(-7 % 3); // => -1
 Io.out(0xFF + 0b11 + 1_000); // => 1258
 Io.out(6 & 3 | 8); // => 10
 Io.out(1 << 10); // => 1024
 ```
 
-- `/` always gives an `f64`. `~/` divides whole numbers and drops the rest.
+- `/` of two whole numbers gives a whole number, rounded towards zero. For a fraction
+  one of them has to be an `f64`: `f64(a) / b` or `a / 2.0`. What the result is for
+  changes nothing: `let x: f64 = 7 / 2` is `3`.
 - An `i64` turns into an `f64` where one is needed. The other way round is written
   down: `i64(x)` drops the fraction.
 - Overflow, division by zero and `i64(1e300)` stop the program. `+%`, `-%` and

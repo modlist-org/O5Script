@@ -1434,7 +1434,7 @@ pub stu Checker {
             .Void => { ret ""; }
             _ => {}
         }
-        if Hir.real(from) && Hir.whole(want) { ret "; `{want.name}(x)` drops the fraction, and `~/` divides whole numbers"; }
+        if Hir.real(from) && Hir.whole(want) { ret "; `{want.name}(x)` drops the fraction"; }
         if want === Hir.Str { ret "; write \"\{x}\"{Hir.whole(from) ? ", or `x.char()` for a character" : jmp from.k { .List(x) => x === Hir.U8, _ => fls } ? ", or `x.str()` for the text in it" : ""}"; }
         if want === Hir.Bool && res(from) != nul { ret "; `.ok()` tells whether it worked"; }
         if want === Hir.Bool && is_numeric(from) { ret "; compare it, as in `x != 0`"; }
@@ -3117,7 +3117,7 @@ pub stu Checker {
                             .Plus => { if small { ret $int_node(a + b, pos); } }
                             .Minus => { if small { ret $int_node(a - b, pos); } }
                             .Star => { if small { ret $int_node(a * b, pos); } }
-                            .IDiv => { if small && b != 0 { ret $int_node(a ~/ b, pos); } }
+                            .Slash => { if small && b != 0 { ret $int_node(a ~/ b, pos); } }
                             .Percent => { if small && b != 0 { ret $int_node(a % b, pos); } }
                             .Amp => { ret $int_node(a & b, pos); }
                             .Pipe => { ret $int_node(a | b, pos); }
@@ -3260,7 +3260,7 @@ pub stu Checker {
                 let nums = a === b && jmp a.k { .Enm(d) => !d.sum, _ => fls };
                 if nums { ret $node(Hir.Bool, pos, HK.Bin(op, node(Hir.Int, l.pos, HK.ToInt(l)), node(Hir.Int, r.pos, HK.ToInt(r)))); }
             }
-            .Plus | .Minus | .Star | .Percent => {
+            .Plus | .Minus | .Star | .Slash | .Percent => {
                 if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op, l, r, pos); }
                 if is_numeric(a) && is_numeric(b) { let two = $pair(op, l, r, pos); ret $fold_num(op, two[0], two[1], pos); }
                 if op == Tok.Plus && a === Hir.Str && b === Hir.Str {
@@ -3271,12 +3271,8 @@ pub stu Checker {
                 }
                 if op == Tok.Plus && (a === Hir.Str || b === Hir.Str) { $fail(pos, "`+` joins two texts, but one side is `{a === Hir.Str ? b.name : a.name}`; write \"\{a}\{b}\"{Hir.whole(a) || Hir.whole(b) ? ", or `c.char()` for the character `c`" : ""}"); }
             }
-            .Slash => {
-                if Hir.whole(a) && Hir.whole(b) { ret $fold_num(op, $to(l, Hir.Num), $to(r, Hir.Num), pos); }
-                if is_numeric(a) && is_numeric(b) { let two = $pair(op, l, r, pos); ret $fold_num(op, two[0], two[1], pos); }
-            }
             .IDiv | .PlusW | .MinusW | .StarW => {
-                if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op, l, r, pos); }
+                if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op == Tok.IDiv ? Tok.Slash : op, l, r, pos); }
                 if is_numeric(a) && is_numeric(b) { $fail(pos, "`{op}` works on whole numbers; `i64(x)` makes one"); }
             }
             _ => {

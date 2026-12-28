@@ -27,10 +27,20 @@ let hits = 3;
 if hits { Io.out("some"); } // error: compare it, as in `x != 0`
 ```
 
-`/` gives an `f64`:
+`/` of two whole numbers drops the fraction. One of them has to have one to keep it:
 
 ```o5s
-let half: i64 = 7 / 2.0; // error: `~/` divides whole numbers
+let won = 3;
+let all = 4;
+let part: f64 = won / all;
+Io.out(part); // => 0
+Io.out(f64(won) / all); // => 0.75
+```
+
+A number with a fraction does not become a whole one by itself:
+
+```o5s
+let half: i64 = 7 / 2.0; // error: `i64(x)` drops the fraction
 ```
 
 Text and numbers do not add up. Use braces:

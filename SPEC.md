@@ -238,9 +238,10 @@ what they need.
   `+% -% *%` work on integers and wrap around: in the small type of one side if
   everything on the other has room there, like a constant, a number of a smaller
   type, or what is read from a `[]u8` or a text; else in `i64`.
-- **`/`** gives an `f64`, or an `f32` as in [2](#2-types). **`~/`** divides integers and
-  rounds towards zero. **`%`** has the sign of its left side. For integers, `~/` and
-  `%` by zero fail.
+- **`/`** of two integers rounds towards zero and gives an `i64`, or a `u64` if one of
+  them is. With an `f64` or `f32` involved it gives one of those, as in [2](#2-types).
+  What the result is for changes nothing: `let x: f64 = 7 / 2` is `3`. **`%`** has the
+  sign of its left side. For integers, `/` and `%` by zero fail.
 - **`& | ^ ~ << >>`** work on integers. `& | ^` have a type by the
   same rule, `~` and `>>` that of their left side, and `<<` gives an `i64` or
   `u64`. `>>` keeps the sign. Shifting by 64 or more, or by less than 0, moves every
