@@ -23,12 +23,12 @@ enum { SND_RATE = 44100, SND_VOICES = 32, SND_MOST = SND_RATE / 2 };
 #if !defined O5_BARE || defined O5_HAS_snd_playing
 #define SND_ASKS
 #endif
-// The waves of tones and tunes, one bit for each. The compiler knows which ones a program
-// names, see `waves` in bare.o5s; 0 if it makes neither.
-enum { SND_SINE = 1, SND_SQUARE = 2, SND_TRIANGLE = 4, SND_SAW = 8, SND_NOISE = 16 };
 #if !defined O5_BARE || defined O5_HAS_snd_volume
 #define SND_LOUDER
 #endif
+// The waves of tones and tunes, one bit for each. The compiler knows which ones a program
+// names, see `waves` in bare.o5s; 0 if it makes neither.
+enum { SND_SINE = 1, SND_SQUARE = 2, SND_TRIANGLE = 4, SND_SAW = 8, SND_NOISE = 16 };
 #ifndef O5_WAVES
 #define O5_WAVES 31
 #endif
@@ -91,6 +91,12 @@ typedef double SndLeft;
 typedef i64 SndLeft;
 #define SND_OWN(v) 0
 #endif
+// The same for a tone, where a whole number is shorter.
+#ifdef SND_TIGHT
+typedef i64 SndLong;
+#else
+typedef SndLeft SndLong;
+#endif
 #ifdef SND_STOPS
 #define SND_OUT(v) (v)->out
 #else
@@ -102,8 +108,8 @@ typedef struct SndVoice {
     // The place in the wave or in the list.
     double at;
     // How loud it is for each sample that is left, and what each adds to `at`: `by`, and
-    // `bend` for each that is left.
-    SndReal fall, by, bend;
+    // `bend` for each that is left. Behind it the same as whole numbers, see SND_BITS.
+    union { struct { SndReal fall, by, bend; }; struct { SndBits fall, by, bend; } bits; };
     // How far it has come in, up to SND_SOFT.
     int in;
 #if O5_WAVES & 16
@@ -520,8 +526,8 @@ static SND_FPU void snd_mix(SndSample *to, i64 n) {
 #endif
 }
 
-// One round of all that goes on: 0 if there is nobody any more who plays it. `more` has to
-// be ready than SND_AHEAD.
+// One round of all that goes on: 0 if there is nobody any more who plays it. So many samples
+// `more` than SND_AHEAD have to be ready.
 INL int snd_round(Snd *a, uint32_t now, int gap, int more) {
     if (a->on) {
         if (!snd_hear(a)) return 0;
@@ -571,7 +577,7 @@ UNUSED static void snd_update(O5 *c) {
     o5_let_go(&snd_all.busy);
 }
 // A voice that nobody uses, or 0 if so many are too much to be heard anyway.
-INL SndVoice *snd_voice(Snd *a) {
+static SndVoice *snd_voice(Snd *a) {
     SndVoice *v = a->voices;
     while (v->left > 0 || SND_OWN(v)) if (++v == a->voices + SND_VOICES) return 0;
 #ifndef SND_TIGHT
@@ -589,35 +595,26 @@ INL SndVoice *snd_voice(Snd *a) {
 #endif
 #endif
     a->left |= SND_NEW;
+    a->ids++;
 #if defined SND_STOPS || defined SND_ASKS
-    v->id = ++a->ids;
+    v->id = a->ids;
 #endif
     return v;
 }
-// What the program calls it by. Nobody looks for one if none is stopped and none asked for.
-INL i64 snd_id(Snd *a, SndVoice *v) {
-    if (!v) return 0;
-#if defined SND_STOPS || defined SND_ASKS
-    (void)a;
-    return v->id;
-#else
-    return v - a->voices + 1;
-#endif
-}
 static double snd_pitch(double hz) { return snd_fit(hz, 0, SND_RATE) * SND_TURN / SND_RATE; }
 // `fall`, `by` and `bend` as whole numbers with the same bits, see SND_BITS.
-static i64 snd_begin(i64 left, SndBits fall, SndBits by, SndBits bend, int wave) {
+static i64 snd_begin(SndLong left, SndBits fall, SndBits by, SndBits bend, int wave) {
     SND_ALL(a);
     o5_hold(&snd_all.busy);
     SndVoice *v = snd_voice(a);
     if (v) {
         v->left = left;
-        memcpy(&v->fall, &fall, sizeof fall);
-        memcpy(&v->by, &by, sizeof by);
-        memcpy(&v->bend, &bend, sizeof bend);
+        v->bits.fall = fall;
+        v->bits.by = by;
+        v->bits.bend = bend;
         SND_WAVE(v, wave);
     }
-    i64 id = snd_id(a, v);
+    i64 id = v ? a->ids : 0;
     o5_let_go(&snd_all.busy);
     return id;
 }
@@ -655,7 +652,7 @@ UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void 
         v->beat = SND_RATE * 60 / (tempo > 0 ? tempo : 120);
         SND_WAVE(v, SND_KIND(wave));
     }
-    i64 id = snd_id(a, v);
+    i64 id = v ? a->ids : 0;
     o5_let_go(&snd_all.busy);
     return id;
 }
@@ -680,7 +677,7 @@ UNUSED static i64 snd_samples(O5 *c, void *list, double volume, double speed, i6
         v->left = v->n / v->by;
         v->in = SND_SOFT;
     }
-    i64 id = snd_id(a, v);
+    i64 id = v ? a->ids : 0;
     o5_let_go(&snd_all.busy);
     return id;
 }
