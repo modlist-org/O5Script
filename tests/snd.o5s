@@ -62,8 +62,8 @@ fun play(dir: str, at: str, way: str, how: str): str {
 let work: []Tsk.Task[str];
 lop |way, i| ways { lop |how| ["plays", "leaves", "sleeps"] { let at = "{dir}/{i}{how}"; work.push(asy play(dir, at, way, how)); } }
 lop |s| wat work { must(s == "", s); }
-// A small program has only the waves that it names, and what else it calls. Each of these is
-// heard as it is without `--small`, wherever the name of a wave comes from.
+// A program has only the waves that it names, and what else it calls. Each of these is heard
+// as with `o5s run`, which has all, wherever the name of a wave comes from.
 let parts = [
     `Snd.tone(440, 440, 0.1);`,
     `Snd.tone(440, 440, 0.1, 0.2, "triangle");`,
@@ -104,25 +104,26 @@ con Snd = @("std.snd");
 ` + text + `
 lop |x| Snd.mix(3000) { Io.out(x); }
 `)!;
-    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build mix{i}.o5s {flags} -o mix{i} > mix{i}.log 2>&1 || cat mix{i}.log; ./mix{i} 2>&1; rm -f mix{i}");
-    let (a, b) = (run(""), run("--bare --small"));
-    let (x, y) = (a.out.lines(), b.out.lines());
-    if !a.ok() || !b.ok() || x.len < 3000 || x.len != y.len { ret "{text}\ngives {b.out[..b.out.len.min(300)]}"; }
-    // An edge of a wave may come one sample later.
-    let off = 0.0;
-    let loud = 0.0;
-    lop |s, i| x {
-        if i < x.len - 3000 { if s != y[i] { ret "{text}\nsays {y[i]} instead of {s}"; } skp; }
-        off += Mat.abs(s.num()! - y[i].num()!);
-        loud += Mat.abs(s.num()!);
+    let x = Os.sh("cd {dir} && {o5s} run mix{i}.o5s 2>&1").out.lines();
+    lop |flags| Os.cpu() == "x86-64" ? ["", "--bare --small"] : [""] {
+        let b = Os.sh("cd {dir} && {o5s} build mix{i}.o5s {flags} -o mix{i} > mix{i}.log 2>&1 || cat mix{i}.log; ./mix{i} 2>&1; rm -f mix{i}");
+        let y = b.out.lines();
+        if !b.ok() || x.len < 3000 || x.len != y.len { ret "{text}\nwith `{flags}` gives {b.out[..b.out.len.min(300)]}"; }
+        // An edge of a wave may come one sample later.
+        let off = 0.0;
+        let loud = 0.0;
+        lop |s, i| x {
+            if i < x.len - 3000 { if s != y[i] { ret "{text}\nwith `{flags}` says {y[i]} instead of {s}"; } skp; }
+            off += Mat.abs(s.num()! - y[i].num()!);
+            loud += Mat.abs(s.num()!);
+        }
+        if loud != 0 && off > loud * 0.01 { ret "{text}\nwith `{flags}` is {off} off, of {loud}"; }
     }
-    ret loud == 0 || off > loud * 0.01 ? "{text}\nis {off} off, of {loud}" : "";
+    ret "";
 }
-if Os.cpu() == "x86-64" {
-    let work: []Tsk.Task[str];
-    lop |text, i| parts { work.push(asy mixed(dir, i, text)); }
-    lop |s| wat work { must(s == "", s); }
-}
+let mixes: []Tsk.Task[str];
+lop |text, i| parts { mixes.push(asy mixed(dir, i, text)); }
+lop |s| wat mixes { must(s == "", s); }
 // A window calls what the runtime has for that with each frame, and knows nothing of sound.
 Io.write("{dir}/window.c", "static void frame(O5 *c) \{ if (o5_each_frame) o5_each_frame(c); \}\n")!;
 Io.write("{dir}/window.o5s", `con Snd = @("std.snd");

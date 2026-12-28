@@ -215,7 +215,7 @@ Snd.tone(3000, 200, 0.5, 0.4, "noise");              // something bursts
 Snd.play("c5 e g c6:3", 600, 0.25, "square");        // done
 ```
 
-With `--bare` a program gets only those waves that it names, and only what it calls of `std.snd`.
+A program gets only those waves that it names, and only what it calls of `std.snd`.
 With `--small --pack` the first tone of a game takes about 650 bytes, each further one 25 to 40, a
 second wave some 130 and tunes 450. That holds for names, tunes and numbers that stand in the
 program, also in a variable or behind a `?:`. One wave whose name only shows while it runs brings

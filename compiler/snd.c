@@ -1,6 +1,6 @@
 // What std.snd needs: the voices, which are mixed here, and for each system a part that
-// brings them to the speakers. A program gets this file only if it makes a sound, and one
-// without a C library only those parts of it that it uses.
+// brings them to the speakers. A program gets this file only if it makes a sound, and only
+// those parts of it that it uses. `o5s run` has all of them.
 //
 // Nothing here fails and nothing waits. Without a sound server the voices go on by the
 // clock, and nobody hears them.
@@ -11,20 +11,23 @@ enum { SND_RATE = 44100, SND_VOICES = 32, SND_MOST = SND_RATE / 2 };
 
 // ---- What a program uses ----
 
-#if !defined O5_BARE || defined O5_HAS_snd_play
+#if !defined O5_WAVES || defined O5_HAS_snd_play
 #define SND_TUNES
 #endif
-#if !defined O5_BARE || defined O5_HAS_snd_samples
+#if !defined O5_WAVES || defined O5_HAS_snd_samples
 #define SND_LISTS
 #endif
-#if !defined O5_BARE || defined O5_HAS_snd_stop
+#if !defined O5_WAVES || defined O5_HAS_snd_stop
 #define SND_STOPS
 #endif
-#if !defined O5_BARE || defined O5_HAS_snd_playing
+#if !defined O5_WAVES || defined O5_HAS_snd_playing
 #define SND_ASKS
 #endif
-#if !defined O5_BARE || defined O5_HAS_snd_volume
+#if !defined O5_WAVES || defined O5_HAS_snd_volume
 #define SND_LOUDER
+#endif
+#if !defined O5_WAVES || defined O5_HAS_snd_take
+#define SND_TAKES
 #endif
 // The waves of tones and tunes, one bit for each. The compiler knows which ones a program
 // names, see `sounds` in bare.o5s; 0 if it makes neither. With O5_TUNES_STAY all of its tunes
@@ -60,7 +63,7 @@ typedef i64 SndBits;
 #endif
 // The bits of a number, which as a whole number is shorter to hand over.
 #define SND_BITS(x) (((union { SndReal x_; SndBits bits; }){(x)}).bits)
-#if defined SND_TIGHT && !defined O5_HAS_snd_take
+#if defined SND_TIGHT && !defined SND_TAKES
 typedef int16_t SndSample;
 enum { SND_ONE = 32767 };
 #else
@@ -248,7 +251,7 @@ INL int snd_open(Snd *a) {
     static const char stream[] =
         "\0\0\0\x14\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\x09" "L\0\0\0\1" "tO5Script\0"
         "\0\0\0\x41\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\3" "L\0\0\0\2" "tsound\0"
-#if defined SND_TIGHT && !defined O5_HAS_snd_take
+#if defined SND_TIGHT && !defined SND_TAKES
         "a\3\1\0\0\xAC\x44" "m\1\0" "L\xFF\xFF\xFF\xFF" "N" "L\xFF\xFF\xFF\xFF" "0" "L\0\0\x11\x3A" "L\0\0\0\2"
 #else
         "a\5\1\0\0\xAC\x44" "m\1\0" "L\xFF\xFF\xFF\xFF" "N" "L\xFF\xFF\xFF\xFF" "0" "L\0\0\x22\x74" "L\0\0\0\4"
@@ -518,7 +521,7 @@ static SND_FPU void snd_mix(SndSample *to, i64 n) {
         less += (a->lower - less) * .002;
         s *= 1 - less;
 #endif
-#if defined SND_TIGHT && !defined O5_HAS_snd_take
+#if defined SND_TIGHT && !defined SND_TAKES
         typedef int V __attribute__((vector_size(16)));
         int i;
         __asm__("fistpl %0" : "=m"(i) : "t"(s) : "st");
@@ -736,7 +739,7 @@ UNUSED static i64 snd_playing(O5 *c, i64 id) {
 #ifdef SND_LOUDER
 UNUSED static void snd_volume(O5 *c, double x) { (void)c; snd_all.lower = 1 - snd_fit(x, 0, 1); }
 #endif
-#if !defined O5_BARE || defined O5_HAS_snd_take
+#ifdef SND_TAKES
 // The next samples for a list of `f32`, instead of for the speakers.
 UNUSED static void snd_take(O5 *c, void *list) {
     (void)c;
