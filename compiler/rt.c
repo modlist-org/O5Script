@@ -1339,7 +1339,12 @@ UNUSED INL i64 o5_checkw(O5 *c, uint32_t pos, i64 i, uw n) { if (UNLIKELY((uw)i 
 // ---- Strings ----
 
 #define STR_SIZE(n) ROUND8((up)(n) + 9)
+#ifdef O5_LEAN
+// Only zeros: that takes no room in the file, and nobody asks for the header of a constant.
+static struct { u64 h; i64 n; u8 b[8]; } o5_empty_lit;
+#else
 static struct { u64 h; i64 n; u8 b[8]; } o5_empty_lit = {MKHDR(T_STR, 16), 0, {0}};
+#endif
 #define O5_EMPTY ((void *)&o5_empty_lit.n)
 
 INL O5Str *o5_str_new(O5 *c, i64 n) {
@@ -1349,16 +1354,51 @@ INL O5Str *o5_str_new(O5 *c, i64 n) {
     s->n = n;
     return s;
 }
+#ifdef O5_LEAN
+// With `--small` every text is made in the same two steps, right behind the last object. Pieces
+// go there one after the other, the first at `O5_FIRST`: each leaves room for a number behind
+// it, so that a check in one place is enough. The end is an object then.
+#define O5_FIRST ((u8 *)C->top + 16)
+enum { O5_SPARE_ROOM = O5_F >> F_FIX & 1 ? 1024 : 64 };
+static __attribute__((noinline)) u8 *o5_lay_next(u8 *to, const void *p, up n) {
+    if (UNLIKELY((up)to + n + O5_SPARE_ROOM > C->lim)) o5_more_here(C, n + O5_SPARE_ROOM + ((up)to - C->top));
+    // Most are short. The last word may go past the end: there is room, and behind a text or a
+    // constant there always are a few bytes more that can be read.
+    typedef u64 __attribute__((may_alias, aligned(1))) Eight;
+    for (up i = 0; i < n; i += 8) *(Eight *)(to + i) = *(const Eight *)((const u8 *)p + i);
+    return to + n;
+}
+static __attribute__((noinline)) void *o5_text_end(u8 *end) {
+    u64 *at = (u64 *)C->top;
+    up n = end - (u8 *)(at + 2), size = STR_SIZE(n);
+    // Nothing takes no room, and may be where there is none.
+    if (!n) return O5_EMPTY;
+    // Up to eight bytes, and there is room behind them.
+    memset(end, 0, 8);
+    at[0] = MKHDR(T_STR, size);
+    at[1] = n;
+    C->top = (up)at + size + 8;
+    return at + 1;
+}
+UNUSED static void *o5_str(O5 *c, const void *p, i64 n) { (void)c; return o5_text_end(o5_lay_next(O5_FIRST, p, n)); }
+#else
 static void *o5_str(O5 *c, const void *p, i64 n) {
     if (!n) return O5_EMPTY;
     O5Str *s = o5_str_new(c, n);
     memcpy(s->b, p, n);
     return s;
 }
+#endif
 static __attribute__((noinline, pure)) int o5_same_bytes(const O5Str *x, const O5Str *y) {
+#ifdef O5_LEAN
+    // Whole words, as texts are padded with zeros, and their lengths are in the first.
+    const u64 *a = (const u64 *)x, *b = (const u64 *)y;
+    for (i64 n = x->n + 8; n > 0; n -= 8) if (*a++ != *b++) return 0;
+#else
     if (x->n > 64) return !memcmp(x->b, y->b, x->n);
     const u64 *p = (const u64 *)x->b, *q = (const u64 *)y->b;
     for (iw n = x->n; n > 0; n -= 8) if (*p++ != *q++) return 0;
+#endif
     return 1;
 }
 INL int o5_str_eq(void *a, void *b) {
@@ -1367,6 +1407,9 @@ INL int o5_str_eq(void *a, void *b) {
     // Then nobody asks whether it is the same place either: a constant that is only
     // compared does not have to be in the program.
     int brief = __builtin_constant_p(y->n) && y->n <= 16 || __builtin_constant_p(x->n) && x->n <= 16;
+#ifdef O5_LEAN
+    if (!brief) return o5_same_bytes(x, y);
+#endif
     if (!brief && x == y) return 1;
     if (x->n != y->n) return 0;
     if (!brief) return o5_same_bytes(x, y);
@@ -1403,18 +1446,34 @@ UNUSED static void *o5_cat(O5 *c, void *a, void *b) {
     O5Str *x = a, *y = b;
     if (!x->n) return b;
     if (!y->n) return a;
+#ifdef O5_LEAN
+    return o5_text_end(o5_lay_next(o5_lay_next(O5_FIRST, x->b, x->n), y->b, y->n));
+#else
     O5Str *s = o5_str_new(c, x->n + y->n);
     memcpy(s->b, x->b, x->n);
     memcpy(s->b + x->n, y->b, y->n);
     return s;
+#endif
 }
 // A text from a C string, for a function of a C library that gives one.
 UNUSED static void *o5_cstr(O5 *c, const char *p) { return p ? o5_str(c, p, (i64)strlen(p)) : O5_EMPTY; }
 
+#ifdef O5_LEAN
+// Whether `part` is what `s` has there.
+UNUSED static i64 o5_same_at(O5 *c, void *p, void *part, i64 at) {
+    O5Str *s = p, *q = part;
+    if (at < 0 || at > s->n - q->n) return 0;
+    for (iw i = 0; i < q->n; i++) if (s->b[at + i] != q->b[i]) return 0;
+    return 1;
+}
+#endif
 // The offset of `part` at or after `from`, or -1.
 UNUSED static i64 o5_find(O5 *c, void *p, void *part, i64 from) {
     (void)c;
     O5Str *s = p, *q = part;
+#ifdef O5_LEAN
+    if (from >= 0) for (; from <= s->n - q->n; from++) if (o5_same_at(c, s, q, from)) return from;
+#else
     if (from < 0 || from > s->n) return -1;
     if (!q->n) return from;
     const u8 *at = s->b + from, *end = s->b + s->n - q->n + 1;
@@ -1422,12 +1481,13 @@ UNUSED static i64 o5_find(O5 *c, void *p, void *part, i64 from) {
         if (!memcmp(at, q->b, q->n)) return at - s->b;
         at++;
     }
+#endif
     return -1;
 }
 
 // Most pieces are short, and calling somebody for those takes longer than the copy.
 INL void o5_lay(u8 *to, const u8 *p, up n) {
-#if !O5_SMALL
+#if !O5_SMALL && !defined O5_LEAN
     if (n <= 16) {
         if (n >= 8) { u64 a, b; memcpy(&a, p, 8); memcpy(&b, p + n - 8, 8); memcpy(to, &a, 8); memcpy(to + n - 8, &b, 8); }
         else if (n >= 4) { uint32_t a, b; memcpy(&a, p, 4); memcpy(&b, p + n - 4, 4); memcpy(to, &a, 4); memcpy(to + n - 4, &b, 4); }
@@ -1437,18 +1497,28 @@ INL void o5_lay(u8 *to, const u8 *p, up n) {
 #endif
     memcpy(to, p, n);
 }
+#ifndef O5_LEAN
 // Whether `part` is what `s` has there.
 UNUSED static i64 o5_same_at(O5 *c, void *p, void *part, i64 at) {
     (void)c;
     O5Str *s = p, *q = part;
     return at >= 0 && at + q->n <= s->n && !memcmp(s->b + at, q->b, q->n);
 }
+#endif
 // All texts of a list in one, with `by` between them.
 UNUSED static void *o5_join(O5 *c, void *list, void *by) {
     O5List *l = list;
     ERef *e = l->d;
     O5Str *gap = by;
     if (l->n == 1) return e[0].v;
+#ifdef O5_LEAN
+    u8 *at = O5_FIRST;
+    for (iw i = 0; i < l->n; i++) {
+        if (i) at = o5_lay_next(at, gap->b, gap->n);
+        at = o5_lay_next(at, ((O5Str *)e[i].v)->b, ((O5Str *)e[i].v)->n);
+    }
+    return o5_text_end(at);
+#else
     i64 all = l->n ? (l->n - 1) * (i64)gap->n : 0;
     for (iw i = 0; i < l->n; i++) all += ((O5Str *)e[i].v)->n;
     if (!all) return O5_EMPTY;
@@ -1461,6 +1531,7 @@ UNUSED static void *o5_join(O5 *c, void *list, void *by) {
         to += x->n;
     }
     return s;
+#endif
 }
 
 // Text is formatted straight onto the top of the heap. Every part must be
@@ -1468,11 +1539,19 @@ UNUSED static void *o5_join(O5 *c, void *list, void *by) {
 typedef struct { u8 *b; up n; } O5Buf;
 INL u8 *o5_room(O5 *c, O5Buf *f, up more) {
     // Leaves space for the closing NUL and padding.
+#ifdef O5_LEAN
+    return o5_lay_next(f->b + f->n + more, 0, 0) - more;
+#else
     if (UNLIKELY((up)f->b + f->n + more + 16 > c->lim)) o5_more(c, f->n + more + 48);
     return f->b + f->n;
+#endif
 }
 INL O5Buf o5_fbegin(O5 *c) { return (O5Buf){(u8 *)c->top + 16, 0}; }
 INL void *o5_fend(O5 *c, O5Buf *f) {
+#ifdef O5_LEAN
+    // The last piece has left enough room behind it.
+    return o5_text_end(f->b + f->n);
+#else
     o5_room(c, f, 0);
     up size = STR_SIZE(f->n);
 #if O5_SMALL
@@ -1485,6 +1564,7 @@ INL void *o5_fend(O5 *c, O5Buf *f) {
     ((O5Str *)(c->top + 8))->n = f->n;
     c->top += size + 8;
     return f->b - 8;
+#endif
 }
 INL void o5_ftext(O5 *c, O5Buf *f, const void *p, up n) {
     memcpy(o5_room(c, f, n), p, n);
@@ -1587,7 +1667,12 @@ UNUSED static void o5_pad(O5 *c, O5Buf *f, up from, i64 width, int left, int zer
     if (left) memset(f->b + f->n, ' ', more);
     else {
         if (zero && f->n > from && f->b[from] == '-') from++;
+#ifdef O5_LEAN
+        // From the end, as they overlap.
+        for (up i = f->n; i-- > from;) f->b[i + more] = f->b[i];
+#else
         memmove(f->b + from + more, f->b + from, f->n - from);
+#endif
         memset(f->b + from, zero ? '0' : ' ', more);
     }
     f->n += more;
@@ -1645,10 +1730,54 @@ UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, F_ARGS
 #endif
     const u8 *h = (const u8 *)how;
     u8 *b = (u8 *)c->top + 16, *p = b, *from = b;
-#ifdef O5_BARE
+#if defined O5_BARE && !defined O5_LEAN
     char digits[24];
 #endif
     F_OPEN;
+#ifdef O5_LEAN
+    // What one round finds the next one puts there, and the first one has nothing yet.
+    const u8 *text = h;
+    for (up n = 0;;) {
+        from = p;
+        p = o5_lay_next(p, text, n);
+        F_NEXT;
+        int op = *h++;
+        text = h;
+        n = op & 0x7F;
+        if (op & 0x80) h += n;
+        else if (op == F_END) { F_SHUT; return o5_text_end(p); }
+        else if (op == F_STR) {
+            O5Str *s = F_ARG(void *, F_REF);
+            text = s->b;
+            n = s->n;
+        } else if (O5_F >> F_BOOL & 1 && op == F_BOOL) {
+            text = (const u8 *)(F_ARG(int, (int)) ? "tru" : "fls");
+            n = 3;
+        } else if (O5_F >> F_INT & 1 && op == F_INT) {
+            // In the room behind the last piece, but not where the text goes next.
+            i64 v = F_ARG(i64, (i64));
+            u8 *end = p + 48;
+            text = (u8 *)o5_signed((char *)end, v);
+            n = end - text;
+        } else {
+            O5Buf f = {b, p - b};
+            text = p;
+            switch (op) {
+                default: __builtin_unreachable();
+                F_CASE(F_UINT) o5_fu(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_IW) o5_fi(c, &f, F_ARG(iw, (iw))); break;
+                F_CASE(F_UW) o5_fi(c, &f, F_ARG(uw, (uw))); break;
+                F_CASE(F_NUM) o5_fn(c, &f, F_ARG(double, o5_unbits)); break;
+                F_CASE(F_FLT) o5_ff(c, &f, (float)F_ARG(double, o5_unbits)); break;
+                F_CASE(F_FIX) o5_fixed(c, &f, F_ARG(double, o5_unbits), *h++ - 1); break;
+                F_CASE(F_HEX) o5_hex(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_BIN) o5_bin(c, &f, F_ARG(i64, (i64))); break;
+                F_CASE(F_PAD) o5_pad(c, &f, from - b, (h[1] & 0x7F) << 7 | (h[2] & 0x7F), h[0] & 1, h[0] & 2); h += 3; break;
+            }
+            n = b + f.n - p;
+        }
+    }
+#else
     for (;;) {
         F_NEXT;
         int op = *h++;
@@ -1708,6 +1837,7 @@ UNUSED static __attribute__((noinline)) void *o5_fmt_one(const char *how, F_ARGS
         from = p;
         p += n;
     }
+#endif
 }
 
 // Null unless the whole text is a number.
