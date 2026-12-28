@@ -203,6 +203,8 @@ stu Gen {
     page: bool,
     // `--terse`: a failure says no more than that there was one.
     terse: bool,
+    // The files in which something can fail.
+    failing: {int: bool},
     // Without a C library, and no chip.
     bare: bool,
     // And without C files, which could look at anything.
@@ -360,6 +362,7 @@ stu Gen {
     pos(h: HE): str {
         let file = h.pos >> 32;
         if file >= slf.p.srcs.len { ret "0"; }
+        slf.failing[file] = tru;
         ret "{Hir.short(slf.p, file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF))}u";
     }
     at(h: HE): str {
@@ -484,7 +487,7 @@ stu Gen {
                     } el {
                         o.append("static i64 {n}(O5 *c, uint32_t pos, i64 v) \{ switch (v) \{ ");
                         lop |v| d.vars { o.append("case {c_int(v.val)}: "); }
-                        o.append("return v; \} o5_trapf(c, pos, \"no `{d.n}` has the value %lld\", (long long)v); \}\n");
+                        o.append("return v; \} O5_TRAP_NUM(c, pos, \"no `{d.n}` has the value \", v, \"\"); \}\n");
                     }
                     slf.head.append(o);
                 }
@@ -1564,7 +1567,8 @@ fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
 // `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
 // `firm`: what the functions for a firmware begin with, or nothing. `os`: what a program
 // without a C library runs on, when that is no chip. `hot`: see hot.o5s. `terse`: see `Gen`.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls): str {
+// `small`: that `--small` is given.
+pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls, small: bool = fls): str {
     let page = bare && os == "wasi";
     // What a page calls, and gives memory back between two calls.
     let opens = page && Target.opens(p);
@@ -1690,6 +1694,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if terse { all.append("#define O5_TERSE\n"); }
     // C files could look at anything.
     if calls("win_") && p.cs.len == 0 { all.append("#define O5_ASKS {Keys.asks(p)}\n"); }
+    if small && bare && chip == "" { all.append("#define O5_LEAN\n"); }
     if g.heads && g.placed.len > 0 { all.append("#define O5_PLACED o5_placed\nstatic int o5_placed(const void *p);\n"); }
     lop |n| has { if bare || n.starts("snd_") { all.append("#define O5_HAS_{n}\n"); } }
     if calls("snd_") {
@@ -1728,9 +1733,12 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     lop |x, i| p.cs { all.append("\n// ---- C file {i + 1} ----\n"); all.append(x); }
     let hid = bare ? "" : "static ";
     all.append("\n// ---- The program ----\n\n{hid}const char *const o5_files[] = \{");
-    lop |s| p.srcs { all.append(quote(s.path)); all.append(", "); }
+    // Without a C library only those that a failure can name.
+    let named: []int;
+    lop |_, i| p.srcs { if !bare || g.failing.has(i) { named.push(i); } }
+    lop |i| named { all.append(quote(p.srcs[i].path)); all.append(", "); }
     all.append("\};\n{hid}const uint32_t o5_lines[] = \{");
-    lop |n| Hir.lines(p) { all.append("{n}, "); }
+    lop |i| named { all.append("{Hir.lines(p)[i]}, "); }
     all.append("0xFFFFFFFF\};\n{hid}const O5Type o5_types[] = \{O5_BASE_TYPES");
     all.append(g.rt_text);
     all.append("\};\n");

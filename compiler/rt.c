@@ -358,12 +358,21 @@ COLD UNUSED static int o5_file(const uint32_t *lines, uint32_t pos, int *line) {
 
 #ifdef O5_BARE
 COLD static void o5_err(const char *text) { o5_put(2, text, strlen(text)); }
+#ifdef O5_LEAN
+// A number, and what is behind it.
+COLD static void o5_err_num(i64 v, const char *more) {
+    char b[24], *end = b + sizeof b, *p = o5_signed(end, v);
+    o5_put(2, p, end - p);
+    o5_err(more);
+}
+#else
 COLD static void o5_err_num(u64 v, int neg) {
     char b[21];
     int n = o5_digits(b + sizeof b, v);
     if (neg) b[sizeof b - ++n] = '-';
     o5_put(2, b + sizeof b - n, n);
 }
+#endif
 // What was printed before still counts, and the terminal is as it was again.
 static void o5_at_end(O5 *c) {
     o5_flush(c);
@@ -387,6 +396,31 @@ COLD UNUSED __attribute__((noreturn)) static void o5_stop(void) {
 COLD static void o5_place(O5 *c, uint32_t pos) {
     o5_at_end(c);
     if (pos) {
+#ifdef O5_LEAN
+        uint32_t line = pos >> 10, i = 0;
+        for (; line > o5_lines[i + 1]; i++);
+        o5_err(o5_files[i]);
+        o5_err(":");
+        o5_err_num(line - o5_lines[i], ":");
+        o5_err_num(pos & 1023, ": ");
+    }
+    o5_err("runtime error: ");
+}
+// With a message that is complete, or with a number in it.
+COLD __attribute__((noreturn)) static void o5_trap(O5 *c, uint32_t pos, const char *text) {
+    o5_place(c, pos);
+    o5_err(text);
+    o5_err("\n");
+    _exit(1);
+}
+COLD UNUSED __attribute__((noreturn)) static void o5_trap_num(uint32_t pos, const char *text, i64 v, const char *more) {
+    o5_place(C, pos);
+    o5_err(text);
+    o5_err_num(v, more);
+    o5_err("\n");
+    _exit(1);
+}
+#else
         int line;
         o5_err(o5_files[o5_file(o5_lines, pos, &line)]);
         o5_err(":");
@@ -427,6 +461,7 @@ COLD UNUSED __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf
     _exit(1);
 }
 #endif
+#endif
 #else
 COLD UNUSED __attribute__((noreturn)) static void o5_raise(O5 *c) {
     if (o5_put_back && (!c->root || c->root == c)) { o5_flush(c); o5_put_back(); }
@@ -463,6 +498,12 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
 #ifndef O5_BARE
 #define o5_trap(c, pos, text) o5_trapf(c, pos, "%s", text)
 #endif
+// A failure with a number in its text.
+#if defined O5_LEAN && !defined O5_TERSE
+#define O5_TRAP_NUM(c, pos, text, v, more) o5_trap_num(pos, text, v, more)
+#else
+#define O5_TRAP_NUM(c, pos, text, v, more) o5_trapf(c, pos, text "%lld" more, (long long)(v))
+#endif
 // Whether `c` is known to be the only context there is. Then nobody has to be told.
 #ifdef O5_TASKS
 #define O5_ONE(c) 0
@@ -488,7 +529,13 @@ COLD __attribute__((noreturn, format(printf, 3, 4))) static void o5_trapf(O5 *c,
 #define O5_FAILS COLD UNUSED __attribute__((noreturn)) static void
 #endif
 O5_FAILS o5_oob_in(O5 *c, uint32_t pos, i64 i, i64 n) {
-#if defined O5_BARE && !defined O5_TERSE
+#if defined O5_LEAN && !defined O5_TERSE
+    o5_place(c, pos);
+    o5_err("index ");
+    o5_err_num(i, " is out of range for length ");
+    o5_err_num(n, "\n");
+    _exit(1);
+#elif defined O5_BARE && !defined O5_TERSE
     // Often the only message with values in it: without `o5_trapf` that is much less.
     o5_place(c, pos);
     o5_err("index ");
@@ -546,7 +593,7 @@ enum { F_END, F_STR, F_INT, F_UINT, F_IW, F_UW, F_BOOL, F_NUM, F_FLT, F_FIX, F_H
 #define O5_BEYOND(v, what) ((v) != (v) ? "nan does not fit in " what : (v) - (v) != 0 ? "infinity does not fit in " what : "a number this large does not fit in " what)
 O5_FAILS o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an int")); }
 O5_FAILS o5_badu64(O5 *c, uint32_t pos, double v) {
-    if (v > -0x1p63 && v < 0) o5_trapf(c, pos, "%lld does not fit in a u64", (long long)v);
+    if (v > -0x1p63 && v < 0) O5_TRAP_NUM(c, pos, "", (i64)v, " does not fit in a u64");
     o5_trap(c, pos, O5_BEYOND(v, "a u64"));
 }
 
@@ -1227,8 +1274,31 @@ INL i64 o5_n2u(O5 *c, uint32_t pos, double v) {
     return (i64)(u64)v;
 }
 // Whether `v` fits in a type that goes from `lo` to `hi`; `what` is its name.
+#if defined O5_LEAN && !defined O5_TERSE
+O5_FAILS o5_unfit(O5 *c, uint32_t pos, i64 v, const char *what) {
+    o5_place(c, pos);
+    o5_err_num(v, " does not fit in ");
+    o5_err(what);
+    o5_err("\n");
+    _exit(1);
+}
+#else
 O5_FAILS o5_unfit(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%lld does not fit in %s", (long long)v, what); }
+#endif
+#if defined O5_LEAN && !defined O5_TERSE
+O5_FAILS o5_unfitu(O5 *c, uint32_t pos, i64 v, const char *what) {
+    char b[24];
+    int n = o5_digits(b + sizeof b, (u64)v);
+    o5_place(c, pos);
+    o5_put(2, b + sizeof b - n, n);
+    o5_err(" does not fit in ");
+    o5_err(what);
+    o5_err("\n");
+    _exit(1);
+}
+#else
 O5_FAILS o5_unfitu(O5 *c, uint32_t pos, i64 v, const char *what) { o5_trapf(c, pos, "%llu does not fit in %s", (unsigned long long)v, what); }
+#endif
 INL i64 o5_fit(O5 *c, uint32_t pos, i64 v, i64 lo, i64 hi, const char *what) {
     if (UNLIKELY((u64)v - (u64)lo > (u64)hi - (u64)lo)) o5_unfit(c, pos, v, what);
     return v;
@@ -1865,7 +1935,7 @@ INL void o5_grow_here(O5 *c, O5List *l, u64 type, iw elem) {
     } \
     UNUSED static void o5_resize##x(O5 *c, uint32_t pos, void *p, i64 n, V v) { \
         O5List *l = p; \
-        if (UNLIKELY(n < 0)) o5_trapf(c, pos, "a list cannot have %lld elements", (long long)n); \
+        if (UNLIKELY(n < 0)) O5_TRAP_NUM(c, pos, "a list cannot have ", n, " elements"); \
         if (n > l->cap) o5_grow(c, l, type, sizeof(T), n); \
         for (iw i = l->n; i < n; i++) store(((T *)l->d)[i].v, v); \
         l->n = n; \
@@ -2051,8 +2121,18 @@ UNUSED static u64 *o5_map_get(void *p, u64 k) {
 UNUSED INL void *o5_map_ref(void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? (void *)(up)*v : 0; }
 UNUSED static void *o5_map_box(O5 *c, void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? o5_box(c, *v) : 0; }
 O5_FAILS o5_nokey(O5 *c, uint32_t pos, O5Map *m, u64 k) {
+#if defined O5_LEAN && !defined O5_TERSE
+    if (m->kind & KEY_STR) {
+        o5_place(c, pos);
+        o5_err("no key \"");
+        o5_err((char *)((O5Str *)(up)k)->b);
+        o5_err("\" in the map\n");
+        _exit(1);
+    }
+#else
     if (m->kind & KEY_STR) o5_trapf(c, pos, "no key \"%s\" in the map", (char *)((O5Str *)(up)k)->b);
-    o5_trapf(c, pos, "no key %lld in the map", (long long)k);
+#endif
+    O5_TRAP_NUM(c, pos, "no key ", (i64)k, " in the map");
 }
 UNUSED static u64 o5_map_at(O5 *c, uint32_t pos, void *p, u64 k) {
     u64 *v = o5_map_get(p, k);

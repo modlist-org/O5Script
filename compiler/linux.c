@@ -98,13 +98,11 @@ static const char *strerror(int e) {
 #endif
         ;
     for (; *s; s += strlen(s) + 1) if (*s == e) return s + 1;
-    static char other[12];
-    memcpy(other, "error ", 6);
+    static char other[18];
     char *at = other + sizeof other - 1;
-    int n = o5_digits(at, e);
-    memmove(other + 6, at - n, n);
-    other[6 + n] = 0;
-    return other;
+    at -= o5_digits(at, e) + 6;
+    memcpy(at, "error ", 6);
+    return at;
 }
 // The heap: addresses for 64 GB, or half of that as often as it takes, of which only those
 // that are used cost memory. All of them are there from the start, so `o5_more` can only

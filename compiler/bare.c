@@ -228,7 +228,7 @@ O5_APART static uint32_t o5_last(u64 *v) {
 // half the size are much easier for small processors.
 static int o5_digits(char *end, u64 v) {
     char *p = end;
-#if defined __x86_64__ && !defined __OPTIMIZE_SIZE__
+#if defined __x86_64__ && (!defined __OPTIMIZE_SIZE__ || defined O5_LEAN)
     // To multiply does for this, which is as fast with 64 bits.
     do *--p = '0' + v % 10; while (v /= 10);
 #else
@@ -238,6 +238,16 @@ static int o5_digits(char *end, u64 v) {
 #endif
     return end - p;
 }
+#ifdef O5_LEAN
+// The same with a sign, and it gives where the text begins. In front of that it may write one
+// byte more.
+static __attribute__((noinline)) char *o5_signed(char *end, i64 v) {
+    u64 u = v < 0 ? -(u64)v : (u64)v;
+    do *--end = '0' + u % 10; while (u /= 10);
+    end[-1] = '-';
+    return end - (v < 0);
+}
+#endif
 static u64 o5_raw(double v) { union { double v; u64 u; } x = {v}; return x.u; }
 static double o5_unraw(u64 u) { union { u64 u; double v; } x = {u}; return x.v; }
 static uint32_t o5_rawf(float v) { union { float v; uint32_t u; } x = {v}; return x.u; }
