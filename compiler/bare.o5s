@@ -214,30 +214,43 @@ pub stu Ways {
     }
 }
 
-// The waves that a program names for its tones and tunes, one bit for each as snd.c counts
-// them, or all when there is a name that only shows while it runs. 0: it makes neither.
-// `opens`: a page may call what the program exports.
-pub fun waves(p: Hir.Program, opens: bool): int {
-    let w = Waves { };
-    lop |f| p.fns { w.look(f.body ?? skp); }
-    lop |t| p.tests { w.look(t.f.body ?? skp); }
-    lop |h| p.init { w.look(h); }
-    w.look(p.main.body!);
-    if opens { lop |f| p.exports { lop |v| f.ps { w.gets[v.id] = []; } } }
-    ret w.names.fold(0, fun(all, h) => all | w.of(h));
+// What std.snd needs of a program that makes tones or tunes, as far as the program names it.
+pub stu Sounds {
+    // One bit for each wave, as snd.c counts them, or all when there is a name that only shows
+    // while it runs. 0: it makes neither.
+    waves: int,
+    // All tunes are texts of the program, which stay where they are.
+    stay: bool,
 }
-stu Waves {
-    names: []HE,
+// `opens`: a page may call what the program exports.
+pub fun sounds(p: Hir.Program, opens: bool): Sounds {
+    let s = Search { };
+    lop |f| p.fns { s.look(f.body ?? skp); }
+    lop |t| p.tests { s.look(t.f.body ?? skp); }
+    lop |h| p.init { s.look(h); }
+    s.look(p.main.body!);
+    if opens { lop |f| p.exports { lop |v| f.ps { s.gets[v.id] = []; } } }
+    let to = Sounds { 0, s.tunes.all(fun(h) => s.texts(h) != nul) };
+    lop |h| s.waves {
+        // The second letter is another one in each of the names, and anything else is a sine.
+        lop |x| s.texts(h) ?? ["sq", "tr", "sa", "no", "si"] {
+            to.waves |= x.len < 2 ? 1 : jmp x[1] { 'q' => 2, 'r' => 4, 'a' => 8, 'o' => 16, _ => 1 };
+        }
+    }
+    ret to;
+}
+stu Search {
+    waves: []HE,
+    tunes: []HE,
     // All that a variable or a parameter ever gets, by its id.
     gets: {int: []HE},
-    seen: {int: bool},
 
     look(h: HE) {
         jmp h.k {
             .Let(v, e) | .Set(v, e) => { slf.gets.get_or_set(v.id, []).push(e); }
             .Call(f, args) => {
-                if f.ext_ && f.n == "snd_tone" { slf.names.push(args[4]); }
-                if f.ext_ && f.n == "snd_play" { slf.names.push(args[3]); }
+                if f.ext_ && f.n == "snd_tone" { slf.waves.push(args[4]); }
+                if f.ext_ && f.n == "snd_play" { slf.tunes.push(args[0]); slf.waves.push(args[3]); }
                 // One that is also a value gets what nobody can tell.
                 lop |a, i| args { if !f.ref && i < f.ps.len { slf.gets.get_or_set(f.ps[i].id, []).push(a); } }
             }
@@ -245,18 +258,22 @@ stu Waves {
         }
         lop |k| Hir.kids(h) { slf.look(k); }
     }
-    of(h: HE): int => jmp h.k {
-        // The second letter is another one in each of the names, and anything else is a sine.
-        .Str(s) => s.len < 2 ? 1 : jmp s[1] { 'q' => 2, 'r' => 4, 'a' => 8, 'o' => 16, _ => 1 },
+    // All texts that `h` can be, or nul if it can also be one that is not in the program.
+    texts(h: HE): ?[]str {
+        let to: []str;
+        ret slf.find(h, to, {}) ? to : nul;
+    }
+    find(h: HE, to: []str, seen: {int: bool}): bool => jmp h.k {
+        .Str(s) => { to.push(s); tru }
         .Var(v) => {
-            if slf.seen.has(v.id) { ret 0; }
-            slf.seen[v.id] = tru;
+            if seen.has(v.id) { ret tru; }
+            seen[v.id] = tru;
             let all = slf.gets.get(v.id) ?? [];
-            all.len == 0 ? 31 : all.fold(0, fun(sum, e) => sum | slf.of(e))
+            all.len > 0 && all.all(fun(e) => slf.find(e, to, seen))
         }
-        .If(_, a, b) => b == nul ? 31 : slf.of(a) | slf.of(b!),
-        .Seq(_, val) => val == nul ? 31 : slf.of(val!),
-        .Switch(_, arms, other) => arms.fold(other == nul ? 0 : slf.of(other!), fun(all, a) => all | slf.of(a.body)),
-        _ => h.ty == Hir.Never ? 0 : 31,
+        .If(_, a, b) => b != nul && slf.find(a, to, seen) && slf.find(b!, to, seen),
+        .Seq(_, val) => val != nul && slf.find(val!, to, seen),
+        .Switch(_, arms, other) => (other == nul || slf.find(other!, to, seen)) && arms.all(fun(a) => slf.find(a.body, to, seen)),
+        _ => h.ty == Hir.Never,
     };
 }

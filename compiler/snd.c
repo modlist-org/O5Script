@@ -27,7 +27,8 @@ enum { SND_RATE = 44100, SND_VOICES = 32, SND_MOST = SND_RATE / 2 };
 #define SND_LOUDER
 #endif
 // The waves of tones and tunes, one bit for each. The compiler knows which ones a program
-// names, see `waves` in bare.o5s; 0 if it makes neither.
+// names, see `sounds` in bare.o5s; 0 if it makes neither. With O5_TUNES_STAY all of its tunes
+// are texts that nobody frees, so that no copy is needed.
 enum { SND_SINE = 1, SND_SQUARE = 2, SND_TRIANGLE = 4, SND_SAW = 8, SND_NOISE = 16 };
 #ifndef O5_WAVES
 #define O5_WAVES 31
@@ -87,6 +88,13 @@ enum {
 #if defined SND_TUNES || defined SND_LISTS
 typedef double SndLeft;
 #define SND_OWN(v) ((v)->own != 0)
+#if !defined O5_TUNES_STAY
+#define SND_COPY(v) 1
+#elif defined SND_LISTS
+#define SND_COPY(v) (v)->n
+#else
+#define SND_COPY(v) 0
+#endif
 #else
 typedef i64 SndLeft;
 #define SND_OWN(v) 0
@@ -127,7 +135,7 @@ typedef struct SndVoice {
     i64 id;
 #endif
 #if defined SND_TUNES || defined SND_LISTS
-    // Its own copy of the notes or the list, and whether that begins again at its end.
+    // The notes or the list, mostly as its own copy, and whether that begins again at its end.
     void *own;
     i64 loop;
 #endif
@@ -368,7 +376,7 @@ static void snd_close(Snd *a) { (void)a; }
 UNUSED static void snd_moved(up by) {
 #if defined SND_TUNES || defined SND_LISTS
     for (SndVoice *v = snd_all.voices; v < snd_all.voices + SND_VOICES; v++)
-        if (v->own) {
+        if (v->own && SND_COPY(v)) {
             v->own = (u8 *)v->own + by;
 #ifdef SND_TUNES
             if (v->next) v->next += by;
@@ -438,7 +446,7 @@ static int snd_more(SndVoice *v) {
     if (v->next && !SND_OUT(v)) more = snd_note(v);
 #endif
     if (!more) {
-        free(v->own);
+        if (SND_COPY(v)) free(v->own);
         v->own = 0;
     }
     return more;
@@ -639,12 +647,15 @@ UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void 
     (void)c;
     SND_ALL(a);
     O5Str *s = tune;
+#ifdef O5_TUNES_STAY
+    char *own = (char *)s->b;
+#else
     // This can fail, so it comes before the lock.
     char *own = memcpy(o5_space(0, s->n + 1), s->b, s->n + 1);
+#endif
     o5_hold(&snd_all.busy);
     SndVoice *v = snd_voice(a);
-    if (!v) free(own);
-    else {
+    if (v) {
         v->next = v->own = own;
         v->octave = 4;
         v->loop = loop;
@@ -652,6 +663,9 @@ UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void 
         v->beat = SND_RATE * 60 / (tempo > 0 ? tempo : 120);
         SND_WAVE(v, SND_KIND(wave));
     }
+#ifndef O5_TUNES_STAY
+    else free(own);
+#endif
     i64 id = v ? a->ids : 0;
     o5_let_go(&snd_all.busy);
     return id;
