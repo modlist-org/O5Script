@@ -18,14 +18,14 @@ fun bad(what: str) { Io.out("pack: {what}"); failed += 1; }
 fun assembled() {
     if !Os.sh("as --version 2>&1 | grep GNU && objcopy --version").ok() { ret; }
     let names = {
-        "BASE": 0x400000, "COUNT": 1, "PAGES": 3, "MORE": 2, "FIRST": 0xE8, "WEIGHTS": 0x654000, "SHIFT": 10, "TABLE": 0x543000, "ENDS": 0x405678, "BEGINS": 0x406789,
-        "END": 0x40789A, "CODE": 0x4000E9, "CODE_END": 0x405672, "PART": 0x401000, "SIZE": 0x4567, "RIGHTS": 5, "ROOM": 0x88000, "ENTRY": 0x401234,
+        "BASE": 0x400000, "COUNT": 1, "PAGES": 3, "MORE": 2, "SPEED": 0x46BC, "CONTEXTS": 12, "HASH": 0x9E3779B1, "FIRST": 0xE8, "SHIFT": 10, "TABLE": 0x543000,
+        "ENDS": 0x405678, "BEGINS": 0x406789, "END": 0x40789A, "PART": 0x401000, "SIZE": 0x4567, "RIGHTS": 5, "ENTRY": 0x401234,
     };
     let sets = "";
     lop |n, v| names { sets += " --defsym {n}={v}"; }
+    sets += " --defsym SPAN={0x3E0002 << names["MORE"]}";
     let r = Os.sh("as{sets} -o {dir}/u.o compiler/unpack.s 2>&1 && objcopy -O binary -j .text {dir}/u.o {dir}/u.bin 2>&1");
     if !r.ok() { bad("unpack.s cannot be assembled: {r.out}"); ret; }
-    names["WEIGHTS2"] = names["WEIGHTS"] + 0x40000;
     let want = Io.read("{dir}/u.bin")!.bytes();
     let have = Pack.all(names);
     if want.same(have) { ret; }
@@ -126,15 +126,15 @@ ext fun tables(k: int): int;
 Io.out("{tables(5)} {tables(-tables(5) % 1 + 77)}");
 `;
 both("tables", Tables, ["PROGRAM"]);
-// `pack` takes the smaller one of two ways. Both have to be right.
+// `pack` takes the smallest one of some ways. All have to be right.
 fun ways(name: str) {
     let plain = Io.read("{dir}/a/{name}")!;
     let want = Os.sh("{dir}/a/{name}").out;
-    lop |filter| [tru, fls] {
-        Io.write("{dir}/way", Pack.pack(plain, [filter])!)!;
+    lop |way| [Pack.Ways.Plain, .Calls, .Places] {
+        Io.write("{dir}/way", Pack.pack(plain, [way])!)!;
         Fs.chmod("{dir}/way", "755")!;
         let got = Os.sh("{dir}/way 2>&1");
-        if got.code != 0 || got.out != want { bad("`{name}` packed with {filter} gives {got.code} {got.out} instead of {want}"); }
+        if got.code != 0 || got.out != want { bad("`{name}` packed with {way} gives {got.code} {got.out} instead of {want}"); }
     }
 }
 ways("tables");
@@ -159,14 +159,14 @@ let ends = fun(what: str, text: str) {
     let got = Os.sh("cd {dir} && ulimit -c 0; timeout 20 ./bad 2>/dev/null");
     if got.code == 0 || got.code == 124 || got.out != "" { bad("a program with {what} gives {got.code} {got.out[..got.out.len.min(100)]}"); }
 };
-// The input is behind the headers and all of the code, which has less than 700 bytes. The
+// The input is behind the headers and all of the code, which has less than 400 bytes. The
 // last of it says where to go, and that may be right by chance.
 lop |i| 30 {
-    let at = r.between(700, whole.len - 16);
+    let at = r.between(400, whole.len - 16);
     ends("a wrong byte at {at}", whole[..at] + str([whole[at] ^ 1 << i % 8]) + whole[at + 1..]);
     ends("only {at} bytes", whole[..at - 1]);
 }
-ends("noise in it", whole[..700] + str([700..whole.len].map(fun(_) => r.between(0, 255))));
+ends("noise in it", whole[..400] + str([400..whole.len].map(fun(_) => r.between(0, 255))));
 lop |s| ["", "\x7FELF", whole[..200], Io.read("compiler/unpack.s")!] { if Pack.pack(s).ok() { bad("something that is no program was packed"); } }
 
 // ---- What it says ----

@@ -145,10 +145,10 @@ the same as the plain one and is as fast once it runs. Nothing has to be install
 and it writes no file. No memory is ever open for writing and execution at once, if Linux is
 5.8 or newer. What it costs:
 
-- The start takes longer, by about 0.4 ms for each KB of the plain program: 1.5 ms with
-  4 KB, some 20 ms with 50 KB. A program that starts a thousand times in a loop is better
+- The start takes longer, by some 5 ms and about 1.7 ms for each KB of the plain program: 8 ms
+  with 2 KB, some 70 ms with 40 KB. A program that starts a thousand times in a loop is better
   off without this.
-- While it unpacks it needs 1.5 to 9 MB more memory, which it gives back.
+- While it unpacks it needs 16 to 32 MB more memory, which it gives back.
 - Copies that run at the same time do not share the memory of their code, and that memory
   cannot be dropped and read again from the file.
 - The file has no header for the stack, which saves 16 bytes. Linux before 5.8 takes that for

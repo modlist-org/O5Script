@@ -1,57 +1,81 @@
 // Programs that unpack themselves, for `o5s build --bare --pack`: the finished program goes
 // through a model that guesses each bit from what came before, and an arithmetic coder
 // writes down how much the guesses were off. The program that is made begins with the same
-// model in some 350 bytes of machine code, see unpack.s, and calculates it all once more.
+// model in some 300 bytes, headers and all, see unpack.s, and calculates it all once more.
 //
 // For small programs this beats LZMA by far: the bytes are 10 to 15% fewer, and what
-// unpacks them is smaller too. The price is time, some 0.4 ms at each start for each KB.
+// unpacks them is smaller too. The price is time, some 2 ms at each start for each KB.
 con Chr = @("std.chr");
 con Mat = @("std.mat");
-ext fun o5_small_bits(x: num): int;
 ext fun o5_bits_small(x: int): num;
 
 // ---- What unpacks ----
 
 // The bytes that an assembler makes of unpack.s, with names where `fill` puts numbers.
-// `Part`, `Code` and `Protect` are there once for each part of the program that needs it.
+// `Part` and `Protect` are there once for each part of the program that needs it, and of `Calls`
+// and `Places` at most one is.
 con Head = `
 7f454c46 bf BASE 6a035a 6a0958 be02003e00 6a32 eb JUMP/1 0100000005000000 1800000000000000
-1800000005000000 000000000000 3800 COUNT/2 PAGES/2 00000000 COUNT/2 PAGES/2 00000000`;
-con Begin = `415a`;
-con Grow = `c1e6 MORE/1`;
-con Start = `
-0f054989e0ffc566bf FIRST/2 b80000803e660f6ef00f14f6`;
+1800000005000000 7e4e SPEED/2 7f02 3800 COUNT/2 PAGES/2 00000000 COUNT/2 PAGES/2 00000000`;
+con Begin = `
+415a c1e6 MORE/1 0f05 d969 CONTROL/1 4987c8ffc59966bf FIRST/2`;
 con Loop = `
-fe0748bb2088c0a0504000804531d20fb6c38a67ff8d3485 WEIGHTS
-8a67fe8d0c85 WEIGHTS2 565189d857320769c0b179379effcf00db72f275f85fc1e8 SHIFT/1
-8d0445 TABLE 50660f6e00660f60c7660f61c70f5bc00f58c6660f70c801660ffac1660f7ec0508b36
-033181c600000009f7ee4101d248c1eb087593428d04d50000803e660f6ec0f30f58c6b880ff7f4e660f
-6ec8f30f5ec8f3480f2cc10c0285ed7812440fa30d INPUT 4511ed41ffc101edebea89c3f7e529d54129d57305
-4101d589d54519dbd1db58f7eb58595e011601114429d8fe007502fe0834018a08d0e9740580d1018808
-4c39c475db01dbd0170f8308ffffffffc7`;
+0fa335 INPUT 11d2ffc601ed85ed79ef41d940 EVEN/1 b1 CONTEXTS/1
+418a5c08 LIST/1 89c857322769c0 HASH ffcf00db72f275f85fc1e8 SHIFT/1 8d04c5 TABLE 50d800e2d8
+55df2c24d9c9db1c24d9e8d80424def9df3c245829c529c2730501c295f7d8d1d850db04245841d848 SPEEDS/1
+b1 CONTEXTS/1 5bd9c0d9e1d84304d95304d9fad8f9d803d91be2ebddd801c0d0177385ae`;
+con Calls = `807ffbe87503297ffc`;
+con Places = `8b47fa80fce8740a662545c7663d01057503297ffc`;
 con Part = `81ff ENDS 7505bf BEGINS`;
-con Again = `81ff END 0f82 BACK`;
-con Code = `
-bf CODE 8b0725b800c7003d080005007406807f02e87506297f0383c704ffc781ff CODE_END
-72dc`;
-con Protect = `bf PART be SIZE 6a RIGHTS/1 5a6a0a580f05`;
-con Leave = `bf TABLE be ROOM 6a0b580f05418d85 ENTRY ffe0`;
-// How much Linux maps for the program that begins like this: all of a file with less than 64 KB.
-con Span = 0x3E0002;
-// All of it once, in the order of unpack.s, for the test that compares the two.
-pub fun all(names: {str: int}): []u8 {
-    let begin = fill([Head, Begin, Grow, Start].join(" "), names).len;
-    let n = fill([Loop, Part, Again].join(" "), names).len;
-    names["JUMP"] = fill(Head, names).len - JumpAt;
-    names["BACK"] = -n;
-    let text = [Head, Begin, Grow, Start, Loop, Part, Again, Code, Protect, Leave].join(" ");
-    names["INPUT"] = fill(text, names).len - begin - InputAt;
-    ret fill(text, names);
-}
-// Behind the jump in `Head`, where that says how much of the file is loaded, and from the start of `Loop` to behind the place of the input.
+con Again = `81ff END 7305fe07f5eb BACK/1`;
+con Leave = `dbe38d9a ENTRY bf TABLE 6a0b580f05`;
+con Protect = `bf PART be SIZE 6a RIGHTS/1 5ab00a0f05`;
+// The same for a part that is less than a page.
+con ProtectOne = `bf PART 6a015e 6a RIGHTS/1 5ab00a0f05`;
+con Jump = `ffe3`;
+// Where in the file some of it is: what the jump in `Head` counts from, how much of the file is
+// loaded, and the numbers for the processor.
 con JumpAt = 24;
 con Pages = 58;
-con InputAt = 172;
+con EvenAt = 46;
+con SpeedAt = 48;
+con ControlAt = 52;
+// From the end of `Begin` to what it counts from, from the start of `Loop` to behind the place of
+// the input, and from where a byte may be complete to the end of `Loop`.
+con HereAt = 13;
+con InputAt = 7;
+con ByteEnd = 3;
+// How much memory Linux gives a program that begins like this, once.
+con Span = 0x3E0002;
+
+// The parts in front of the input, one after another. `texts`: what is in between `Loop` and `Again`.
+fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str): []u8 {
+    let start = fill(Head, names).len + header.len + list.len;
+    let here = start + fill(Begin, names).len - HereAt;
+    let loop_ = here + HereAt;
+    names["JUMP"] = start - JumpAt;
+    names["CONTEXTS"] = list.len;
+    names["CONTROL"] = ControlAt - here;
+    names["EVEN"] = EvenAt - here;
+    names["SPEEDS"] = SpeedAt - here;
+    names["LIST"] = start - list.len - 1 - here;
+    let middle = texts.join(" ");
+    names["BACK"] = -ByteEnd - fill("{middle} {Again}", names).len;
+    let rest = "{Begin} {Loop} {middle} {Again} {Leave} {ends.join(" ")} {Jump}";
+    let end = start + fill(rest, names).len;
+    names["INPUT"] = end - loop_ - InputAt - ((Span << names["MORE"]) >> 3);
+    let to = fill(Head, names);
+    to.append(header);
+    to.append(list);
+    to.append(fill(rest, names));
+    ret to;
+}
+// All of it once, in the order of unpack.s, for the test that compares the two.
+pub fun all(names: {str: int}): []u8 {
+    let list: []u8;
+    list.resize(names["CONTEXTS"], 0x80);
+    ret join(names, list, [], [Calls, Places, Part], [Protect]);
+}
 
 // The bytes of such a text. A name stands for its number in four bytes, or as many as it says.
 fun fill(text: str, names: {str: int}): []u8 {
@@ -71,94 +95,59 @@ fun fill(text: str, names: {str: int}): []u8 {
 // What of a program is loaded: where, its bytes, how much memory it takes, and whether
 // that can be read (4), written (2) and executed (1).
 stu Segment { at: int, b: []u8, all: int, rights: int }
-// Where the room to work begins, and how many of the 32 bits of a hash tell the place in
-// the table there.
-stu Room { at: int, bits: int,
-    weights(): int => slf.at + (2 << slf.bits),
-    end(): int => slf.weights() + 0x80000,
-}
 con Page = 4096;
 fun down(x: int): int => x & ~(Page - 1);
 fun up(x: int): int => down(x + Page - 1);
-
-// All that is in front of the input. `left`: what the coder has left of that at the end.
-// `runs`: with a header that asks for a stack with code in it.
-fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool, runs: bool): []u8 {
-    let full = list.keep(fun(s) => s.b.len > 0);
-    let names = {
-        "BASE": base(list), "FIRST": full[0].at & 0xFFFF,
-        "TABLE": r.at, "SHIFT": 32 - r.bits, "WEIGHTS": r.weights(), "WEIGHTS2": r.weights() + 0x40000, "ROOM": base(list) + (Span << more(r.end() - base(list))) - r.at,
-        "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "COUNT": 1, "PAGES": 1, "MORE": more(r.end() - base(list)),
-    };
-    let to: []u8;
-    let add = fun(text: str) { to.append(fill(text, names)); };
-    if runs { names["COUNT"] = 2; }
-    names["JUMP"] = fill(Head, names).len + (runs ? 16 : 0) - JumpAt;
-    add(Head);
-    if runs { put(to, 0, 8); put(to, Stack, 4); put(to, 7, 4); }
-    add(Begin);
-    if names["MORE"] > 0 { add(Grow); }
-    add(Start);
-    let each_byte = to.len;
-    add(Loop);
-    lop |s, i| full[1..] {
-        names["ENDS"] = full[i].at + full[i].b.len;
-        names["BEGINS"] = s.at;
-        add(Part);
-    }
-    names["BACK"] = each_byte - (to.len + 12);
-    add(Again);
-    lop |s| full {
-        if !filter || !filtered(s) { skp; }
-        names["CODE"] = s.at;
-        names["CODE_END"] = s.at + s.b.len - 6;
-        add(Code);
-    }
-    lop |s| list {
-        if s.rights & 2 != 0 { skp; }
-        names["PART"] = down(s.at);
-        names["SIZE"] = s.at + s.all - down(s.at);
-        names["RIGHTS"] = s.rights >> 2 | (s.rights & 1) << 2;
-        add(Protect);
-    }
-    add(Leave);
-    // The input is right behind this.
-    lop |i| 4 { to[each_byte + InputAt - 4 + i] = to.len - each_byte - InputAt >> i * 8; }
-    ret to;
-}
-// How often `Span` has to be doubled for so much memory.
-fun more(n: int): int { let k = 0; lop Span << k < n { k += 1; } ret k; }
 // Everything below the first address with the same upper 16 bits is empty.
 fun base(list: []Segment): int => list[0].at & ~0xFFFF;
-fun filtered(s: Segment): bool => s.rights & 1 != 0 && s.b.len > 6;
+
+// What can be chosen for each program: which bytes the contexts look at, a number for the hash,
+// how fast it learns, the size of the table in bits, and what is done with addresses in code.
+stu Set { contexts: []u8, hash: int, speed: int, bits: int, ways: Ways }
+pub enm Ways { Plain, Calls, Places }
+fun more(list: []Segment, room: int, s: Set): int {
+    let k = 2;
+    lop Span << k < room + (8 << s.bits) - base(list) { k += 1; }
+    ret k;
+}
+
+// All that is in front of the input. `room`: where the table is. `left`: what the coder has left of
+// the input at the end. `runs`: with a header that asks for a stack with code in it.
+fun stub(list: []Segment, room: int, set: Set, entry: int, left: int, runs: bool): []u8 {
+    let full = list.keep(fun(s) => s.b.len > 0);
+    let names = {
+        "BASE": base(list), "FIRST": full[0].at & 0xFFFF, "MORE": more(list, room, set), "SPEED": set.speed, "HASH": set.hash,
+        "TABLE": room, "SHIFT": 32 - set.bits, "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "COUNT": runs ? 2 : 1, "PAGES": 1,
+    };
+    let texts = [];
+    if set.ways != .Plain { texts.push(set.ways == .Calls ? Calls : Places); }
+    lop |s, i| full[1..] { texts.push(fill_in(Part, { "ENDS": full[i].at + full[i].b.len, "BEGINS": s.at })); }
+    let ends = [];
+    lop |s| list {
+        if s.rights & 2 != 0 { skp; }
+        let size = s.at + s.all - down(s.at);
+        ends.push(fill_in(size > Page ? Protect : ProtectOne, { "PART": down(s.at), "SIZE": size, "RIGHTS": s.rights >> 2 | (s.rights & 1) << 2 }));
+    }
+    let header: []u8;
+    if runs { put(header, 0, 8); put(header, Stack, 4); put(header, 7, 4); }
+    ret join(names, set.contexts, header, texts, ends);
+}
+fun fill_in(text: str, names: {str: int}): str => fill(text, names).map(fun(x) => "{x:02x}").join("");
 
 // ---- What packs ----
 
-// Makes the target of `call` and of what is addressed from the place of the instruction the
-// same wherever that is.
-fun absolute(s: Segment) {
-    let b = s.b;
-    // The unpacker has put back what is in front of `i` when it decides about `i`, so the
-    // bytes as they were count here too.
-    let was = b[..];
-    let i = 0;
-    lop i < b.len - 6 {
-        if was[i] & 0xB8 == 8 && was[i + 2] & 0xC7 == 5 || was[i + 2] == 0xE8 {
-            let v = s.at + i;
-            lop |k| 4 { v += b[i + 3 + k] << k * 8; }
-            lop |k| 4 { b[i + 3 + k] = v >> k * 8; }
-            i += 4;
-        }
-        i += 1;
-    }
+// Whether the unpacker takes the four bytes that end at `i` for an address.
+fun address(b: []u8, i: int, ways: Ways): bool => b[i - 4] == 0xE8 || ways == .Places && b[i - 5] & 0x45 == 1 && b[i - 4] & 0xC7 == 5;
+fun add(b: []u8, i: int, x: int) {
+    let v = x;
+    lop |k| 4 { v += b[i - 3 + k] << k * 8; }
+    lop |k| 4 { b[i - 3 + k] = v >> k * 8; }
 }
-
-// The contexts: which of the last eight bytes each one looks at, the highest bit for the
-// last byte. They were found by trying on 14 programs; others for each single program
-// gain less than 1%.
-con Contexts = 0x80004050A0C08820;
-con Hash = 0x9E3779B1;
+// The odds of a 1 and a 0 that are the same, with 127 * 2^23 for the logarithm.
+con Even = 1065353216.0;
 con Max = 0xFFFFFFFF;
+// The closest whole number, and of two that are as close the even one.
+fun whole(x: num): num => x + 4503599627370496.0 - 4503599627370496.0;
 
 // What the packed program is made of: for each byte of the plain one, from the address `at`
 // on, how many bits it takes, and `front` bytes that unpack it and tell the system about it.
@@ -172,83 +161,90 @@ pub fun Costs.of(at: int, n: int): num {
 // The bits that stand for the program, one in each byte, and what is left of them in the
 // coder at the end. Each step here is one in unpack.s, so both know the same at each bit.
 // `costs`: how much each byte takes, if somebody asks.
-fun code(list: []Segment, r: Room, costs: ?Costs = nul): !([]u8, int) {
+fun code(list: []Segment, set: Set, costs: ?Costs = nul): !([]u8, int) {
     let from = base(list);
     let end = list.last().at + list.last().b.len;
+    // The program with the addresses as they are packed: what the unpacker does behind each byte,
+    // the last one first, backwards.
+    let new: []u8;
+    new.resize(end - from, 0);
+    lop |s| list { lop |x, k| s.b { new[s.at - from + k] = x; } }
+    if set.ways != .Plain { lop |n| list.len-1..=0 by -1 {
+        let s = list[n];
+        lop |i| s.at-from+s.b.len-1..=s.at-from by -1 { if address(new, i, set.ways) { add(new, i, from + i + 1); } }
+    } }
     // The memory as the program will find it.
     let mem_: []u8;
     mem_.resize(end - from, 0);
-    let table: []u8;
-    table.resize(2 << r.bits, 0);
-    let weights: []i32;
-    weights.resize(0x20000, 0);
-    let shift = 32 - r.bits;
-    // The bits of a float are nearly its logarithm.
-    let logs = [0..256].map(fun(n) => o5_small_bits(n + 0.25));
-    let mask = [8]int{ 0 };
-    let salt = [8]int{ 0 };
-    let back = [8][8]int{ 0 };
-    let backs = [8]int{ 0 };
-    lop |m| 8 {
-        mask[m] = Contexts >> m * 8 & 255;
-        salt[m] = Contexts >> m * 8 & Max >> (m > 4 ? (m - 4) * 8 : 0);
-        lop |i| 8 { if mask[m] >> 7 - i & 1 == 1 { back[m][backs[m]] = i + 1; backs[m] += 1; } }
+    // For each place how much more likely a 0 is, as a logarithm, and how wrong that was so far.
+    let table: []f32;
+    table.resize(2 << set.bits, 0.0);
+    let shift = 32 - set.bits;
+    let hash = set.hash;
+    let n = set.contexts.len;
+    let speed = o5_bits_small(set.speed << 16 | 0x4E7E);
+    // How far back the bytes are that each context looks at.
+    let back: []int;
+    let backs = [0];
+    lop |c| set.contexts {
+        lop |i| 8 { if c >> 7 - i & 1 == 1 { back.push(i + 1); } }
+        backs.push(back.len);
     }
-    let place = [8]int{ 0 };
-    let odds = [8]int{ 0 };
+    let place: []int;
+    place.resize(n + 1, 0);
     let to: []u8;
     let low = 0;
     let range = 1;
+    // The first byte has the 1 in front of its bits among them.
+    let first = 8;
     if |x| costs { x.at = from; x.bits.resize(end - from, 0); }
-    lop |s| list { lop |byte, k| s.b {
+    lop |s| list { lop |k| s.b.len {
         let at = s.at - from + k;
-        let one = mem_[at - 1] << 8;
-        let two = 0x10000 | mem_[at - 2] << 8;
-        let c = 1;
-        lop |i| 7..=0 by -1 {
-            let sum = 0;
-            lop |m| 8 {
-                let h = (salt[m] ^ c) *% Hash & Max;
-                lop |j| backs[m] { h = (h ^ mem_[at - back[m][j]]) *% Hash & Max; }
+        let byte = new[at] | 0x100;
+        let c = first == 8 ? 0 : 1;
+        lop |i| first..=0 by -1 {
+            let sum = Even;
+            mem_[at] = c;
+            lop |w| n..=1 by -1 {
+                let h = (w ^ c << 8) *% hash & Max;
+                lop |j| backs[w - 1]..backs[w] { h = (h ^ mem_[at - back[j]] << 8) *% hash & Max; }
                 let p = (h >> shift) * 2;
-                place[m] = p;
-                let v = logs[table[p]] - logs[table[p + 1]];
-                odds[m] = v;
-                let w = i32.wrap(0x09000000 + weights[one | mask[m]] + weights[two | mask[m]]);
-                sum += v * w >> 32;
+                place[w] = p;
+                sum += table[p];
             }
-            let x = sum * 8 + 0x3E800000;
+            let x = whole(sum);
             // More than any `float` can be. No program that is one gets here.
-            if x < 0 || x >= 0x7F800000 { ret bad("its bytes are too strange"); }
-            let chance = int(f32(1073733632.0 / f32(o5_bits_small(x) + 0.25))) | 2;
+            if x < 0.0 || x >= 2139095040.0 { ret bad("its bytes are too strange"); }
             lop range < 1 << 31 {
                 to.push(low >> 31);
                 low = low << 1 & Max;
                 range = range << 1;
             }
-            let bound = chance *% range >> 32 & Max;
+            let bound = int(whole(range / (1.0 + o5_bits_small(int(x)))));
             let bit = byte >> i & 1;
-            if |x| costs { x.bits[at] += -Mat.log2(bit == 1 ? chance / (Max + 1.0) : 1 - chance / (Max + 1.0)); }
-            if bit == 1 { range = bound; } el {
+            if |x| costs { x.bits[at] += -Mat.log2(num(bit == 1 ? bound : range - bound) / range); }
+            let wrong = bound;
+            if bit == 1 { wrong = bound - range; range = bound; } el {
                 range -= bound;
                 low += bound;
                 if low > Max { low -= Max + 1; carry(to); }
             }
-            let off = (chance >> 1) - (bit << 31);
+            let off = wrong >> 1;
+            if off == 0 || range == 0 { ret bad("its bytes are too strange"); }
+            let e = off * speed;
+            let size = e.abs();
             // Two contexts can share a place, so the order counts.
-            lop |m| 7..=0 by -1 {
-                let d = off * odds[m] >> 32;
-                weights[one | mask[m]] = weights[one | mask[m]] + d;
-                weights[two | mask[m]] = weights[two | mask[m]] + d;
-                let p = place[m] + bit;
-                if table[p] < 255 { table[p] += 1; }
-                p = p ^ 1;
-                let n = table[p];
-                if n > 1 { table[p] = (n >> 1) + (n & 1) + 1; }
+            lop |w| 1..=n {
+                let p = place[w];
+                let all = size + table[p + 1];
+                table[p + 1] = f32(all);
+                table[p] = f32(e / Mat.sqrt(all) + table[p]);
             }
             c = c << 1 | bit;
         }
+        first = 7;
         mem_[at] = byte;
+        if set.ways != .Plain && address(mem_, at, set.ways) { add(mem_, at, -(from + at + 1)); }
     } }
     // Any number from `low` on that is less than `range` away will do: the one with the
     // most zeros at its end.
@@ -304,36 +300,44 @@ fun read(elf: str): !Program {
     if p.list.len == 0 || p.list[0].b.len == 0 || p.list[0].at & 0xFFFF < 8 { ret bad(no); }
     ret p;
 }
+// The sets that `pack` tries.
+con Contexts = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x46, 0x90, 0x2B];
+con Hash = 0x9E3779B1;
+con Speed = 0x46BC;
 // How large the table is: nearly every context of a large program gets a place of its own,
 // and a small one need not wait for memory that it does not use.
-fun bits_for(n: int): int => n < 4000 ? 19 : n < 8000 ? 20 : n < 32000 ? 21 : 22;
+fun bits_for(n: int): int => n < 8000 ? 21 : 22;
 
-// The same program as one that unpacks itself, or why there is none. `ways`: with
-// `absolute`, and without. `costs`: gets those of the one that it gives.
-pub fun pack(elf: str, ways: []bool = [tru, fls], costs: ?Costs = nul): !str => mem {
+// The same program as one that unpacks itself, or why there is none. `ways`: what is tried for
+// the addresses in code. `costs`: gets those of the one that it gives.
+pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], costs: ?Costs = nul): !str => mem {
     let best = "";
-    lop |filter| ways {
+    let why = "";
+    let p = try read(elf);
+    let full = p.list.keep(fun(s) => s.b.len > 0);
+    let last = p.list.last();
+    let room = up(last.at + last.all);
+    let n = full.sum_by(fun(s) => s.b.len);
+    lop |way| ways {
         mem {
-            let p = try read(elf);
-            let n = 0;
-            lop |s| p.list { n += s.b.len; if filter && filtered(s) { absolute(s); } }
-            let last = p.list.last();
-            let r = Room { up(last.at + last.all), bits_for(n) };
-            let own: ?Costs = costs == nul ? nul : Costs { 0, [], 0 };
-            let (bits, left) = try code(p.list.keep(fun(s) => s.b.len > 0), r, own);
-            let front = stub(p.list, r, p.entry, left, filter, p.runs);
+            let set = Set { Contexts.map(fun(x) => u8(x)), Hash, Speed, bits_for(n), way };
             // Half of what 32 bits can say, as an address in an instruction can be negative.
-            if base(p.list) + (Span << more(r.end() - base(p.list))) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
-            let made = str(file(front, bits));
+            if base(p.list) + (Span << more(p.list, room, set)) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
+            let own: ?Costs = costs == nul ? nul : Costs { 0, [], 0 };
+            let (bits, left) = code(full, set, own) ?? |x| { why = |x|; skp };
+            let front = stub(p.list, room, set, p.entry, left, p.runs);
+            let made = str(file(front, bits, (Span << more(p.list, room, set)) >> 3 & 3));
             if best == "" || made.len < best.len {
                 best = |made|;
                 if |x| costs { x.at = own!.at; x.bits = own!.bits; x.front = made.len - (bits.len + 7) ~/ 8; }
             }
         }
     }
+    if best == "" { ret bad(why); }
     best
 };
-fun file(front: []u8, bits: []u8): []u8 {
+// `off`: how far in front of the input the first four bytes begin that are read of it.
+fun file(front: []u8, bits: []u8, off: int): []u8 {
     let to = front[..];
     let from = to.len;
     lop |i| 0..bits.len by 8 {
@@ -343,7 +347,7 @@ fun file(front: []u8, bits: []u8): []u8 {
     }
     // Behind the end of a file the rest of the page is zeros. The input is read four
     // bytes at a time, and must not end just in front of a page that is not there.
-    let end = from + (to.len - from + 3 & ~3);
+    let end = from - off + (to.len - from + off + 3 & ~3);
     let n = to.len;
     lop n > from && to[n - 1] == 0 { n -= 1; }
     to.resize(up(n) >= end ? n : end, 0);
