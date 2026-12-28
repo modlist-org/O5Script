@@ -198,6 +198,44 @@ fun window(x: X, how: str, run: str, want: str = said) {
     wat p;
     same("{how}: what it says", (Io.read(out_) ?? "").trim_end(), want.trim_end());
 }
+// A program that does nothing but open one window with numbers for its size. It has no heap, and
+// nothing of what it does not ask for. The second one asks for all of it.
+let small = [`con Win = @("std.win");
+let win = Win.open(320, 200, "Größe ★", 3);
+lop |i| win.pixels.len { win.pixels[i] = i * 77 & 0xFFFFFF | 5 << 24; }
+lop win.frame() { win.pixels[1] = 77; }
+`, `con Win = @("std.win");
+con Io = @("std.io");
+let win = Win.try_open(320, 200, "Größe ★", 3) ?? |why| { Io.out(why); Io.exit(2); };
+lop |i| win.pixels.len { win.pixels[i] = i * 77 & 0xFFFFFF | 5 << 24; }
+let (most, wheel) = (0.0, 0);
+let left = "nowhere";
+lop win.frame() {
+    most = most.max(win.dt);
+    wheel += win.wheel;
+    if win.hit("mouse1") { left = "{win.mouse_x} {win.mouse_y}"; }
+}
+Io.out("{left} {wheel} {most > 0.01 && most <= 0.05} {win.time > 0.3} {win.fps > 20} {win.width} {win.height}");
+Io.out(Win.try_open(1, 0, "").why());
+`];
+fun one(x: X, text: str, how: str, flags: str, want: str) {
+    let n = how.replace(" ", "");
+    Io.write("{dir}/{n}.o5s", text)!;
+    let made = Os.sh("cd {dir} && {o5s} build {n}.o5s {flags} -o {n} 2>&1");
+    if !made.ok() { bad("{how} cannot be built: {made.out}"); ret; }
+    let p = asy Os.sh("cd {dir} && XAUTHORITY={dir}/server DISPLAY=:{x.num} timeout 30 ./{n} 2>&1; echo $?");
+    if !until(20, fun() => x.window() != nul) { bad("{how}: no window comes: {(wat p).out}"); ret; }
+    let win = x.window()!;
+    if !until(5, fun() => x.prop(win, "_NET_WM_NAME") == "Größe ★") { bad("{how}: the title is `{x.prop(win, "_NET_WM_NAME")}`"); }
+    if !until(5, fun() => shows(x.image(win, 960, 600)) == 0) { bad("{how}: {shows(x.image(win, 960, 600))} dots are wrong"); }
+    x.event(win, 4, 1, 1800, 30, 60);
+    x.event(win, 5, 1, 1810);
+    x.event(win, 4, 4, 1900);
+    Tim.sleep(0.3);
+    x.close(win);
+    same("{how}: what it says", (wat p).out, want);
+    if !until(5, fun() => x.window() == nul) { bad("{how}: the window stays"); }
+}
 // Runs a program for Windows on a desktop of its own: others may have started wine without any.
 fun on_desk(name: str, x: X): str => "env -u WAYLAND_DISPLAY DISPLAY=:{x.num} XAUTHORITY={dir}/server {Silent} timeout 90 wine explorer /desktop={name}{x.num},1280x1024 cmd /c '{name}.exe > {name}.txt'";
 // The same for Windows, which wine shows on that screen. The picture has a title around it
@@ -326,6 +364,12 @@ if has("Xvfb") {
         let r = Os.sh("cd {dir} && {o5s} build {name}.o5s {bare ? "--bare --small" : ""} -o {name} 2>&1");
         if r.ok() { window(x, "only {name}", "./{name}", want); } el { bad("`{name}` cannot be built: {r.out}"); }
     }
+    if bare {
+        lop |flags| ["--bare", "--bare --small --terse --pack"] {
+            one(x, small[0], "one window {flags}", flags, "0\n");
+            one(x, small[1], "all of one window {flags}", flags, "10 20 1 tru tru tru 320 200\nit can only be 1 to 16384 dots of the screen wide and high\n0\n");
+        }
+    }
     let ccs = ["x86_64-w64-mingw32-gcc", "zig cc -target x86_64-windows-gnu"].keep(fun(c) => has(c.split(" ")[0]));
     if ccs.len > 0 && has("wine") && Fs.is_dir(Io.env("WINEPREFIX") ?? "{Io.env("HOME") ?? ""}/.wine") {
         Io.write("{dir}/silent.conf", "pcm.!default \{ type null \}\n")!;
@@ -340,9 +384,9 @@ if has("Xvfb") {
             }
         }
     }
-    let small = server(16);
+    let few = server(16);
     let say = fun(env: str) => Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u DISPLAY {env} ./look 2>&1; echo $?").out;
-    same("16 bits", say("XAUTHORITY={dir}/server DISPLAY=:{small.num}"), "there is no window: the screen does not have 24 bits for each dot\n1\n");
+    same("16 bits", say("XAUTHORITY={dir}/server DISPLAY=:{few.num}"), "there is no window: the screen does not have 24 bits for each dot\n1\n");
     same("no key", say("XAUTHORITY=/dev/null DISPLAY=:{x.num}"), "there is no window: Authorization required, but no authorization protocol specified\n1\n");
     same("nothing", say("A=1"), "there is no window: DISPLAY is not set\n1\n");
     same("no server", say("DISPLAY=:98765"), "there is no window: no X server answers where DISPLAY says\n1\n");

@@ -364,7 +364,7 @@ static void win_note(uint32_t what, uint32_t type, uint32_t bits, const void *p,
 // Asks the server to let us in, with a key of 16 bytes or without one. Its answer is in
 // `win_buf`, also when that is no.
 static int win_greet(const struct sockaddr_un *to, const u8 *key) {
-    struct { u8 order, pad; uint16_t major, minor, kind, size, end; char name[20]; u8 key[16]; } hi = {'l', 0, 11, 0, 0, 0, 0, "MIT-MAGIC-COOKIE-1"};
+    static struct { u8 order, pad; uint16_t major, minor, kind, size, end; char name[20]; u8 key[16]; } hi = {'l', 0, 11, 0, 0, 0, 0, "MIT-MAGIC-COOKIE-1"};
 #ifdef SOCK_CLOEXEC
     W.fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 #else
@@ -378,7 +378,9 @@ static int win_greet(const struct sockaddr_un *to, const u8 *key) {
 #ifdef SO_NOSIGPIPE
     setsockopt(W.fd, SOL_SOCKET, SO_NOSIGPIPE, &(int){1}, sizeof(int));
 #endif
-    if (key) { hi.kind = 18; hi.size = 16; memcpy(hi.key, key, 16); }
+    hi.kind = key ? 18 : 0;
+    hi.size = key ? 16 : 0;
+    if (key) memcpy(hi.key, key, 16);
     win_send(&hi, key ? sizeof hi : 12);
     win_get(win_buf, 8);
     win_get(win_buf + 2, (win_buf[1] >> 16) * 4);
@@ -390,22 +392,23 @@ static int win_greet(const struct sockaddr_un *to, const u8 *key) {
 static int win_connect(void) {
     // Behind the file there is room for the longest lengths that can be in it.
     static u8 file[5 << 16];
-    struct sockaddr_un to = {.sun_family = AF_UNIX};
+    enum { FRONT = sizeof "/tmp/.X11-unix/X" - 1 };
+    static struct sockaddr_un to = {.sun_family = AF_UNIX, .sun_path = "/tmp/.X11-unix/X"};
     const char *num = getenv("DISPLAY"), *path = getenv("XAUTHORITY"), *home = getenv("HOME");
     if (!num || !*num) return WIN_NOT("DISPLAY is not set");
-    const char where[] = "/tmp/.X11-unix/X";
     int whole = 0;
     i64 n = 0, len = strlen(num);
 #ifdef __APPLE__
     // XQuartz has the whole path of its socket there.
-    if (*num == '/' && len < (i64)sizeof to.sun_path) memcpy(to.sun_path, num, len), whole = 1;
+    if (*num == '/' && len < (i64)sizeof to.sun_path) memcpy(to.sun_path, num, len + 1), whole = 1;
 #endif
     if (len > 5 && !memcmp(num, "unix:", 5)) num += 4;
     if (!whole && *num != ':') return WIN_NOT("the X server that DISPLAY names is not on this machine");
     while (*num && *num != ':') num++;
     num += *num == ':';
     while ((u8)(num[n] - '0') < 10) n++;
-    if (!whole) { memcpy(to.sun_path, where, sizeof where - 1); memcpy(to.sun_path + sizeof where - 1, num, n < 9 ? n : 9); }
+    len = n < 9 ? n : 9;
+    if (!whole) { memcpy(to.sun_path + FRONT, num, len); to.sun_path[FRONT + len] = 0; }
     // The keys to the servers.
     if (!path && home && (len = strlen(home)) < 4000) {
         memcpy(file, home, len);
@@ -461,7 +464,7 @@ static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
     W.gone = win_atom("WM_DELETE_WINDOW");
     win_note(asks, 4, 32, &W.gone, 1);
     // It cannot become smaller or larger.
-    uint32_t hints[18] = {0x30};
+    static uint32_t hints[18] = {0x30};
     hints[5] = hints[7] = w * scale;
     hints[6] = hints[8] = h * scale;
     win_note(40, 41, 32, hints, 18);
