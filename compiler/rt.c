@@ -2335,10 +2335,34 @@ INL u64 o5_hash(const O5Str *s) {
 INL u64 o5_key_hash(O5Map *m, u64 k) {
     return (m->kind & KEY_STR ? o5_hash((O5Str *)(up)k) : o5_mix(k)) & ~ENT_DEAD;
 }
+#ifdef O5_LEAN
+// The index of an empty map.
+static uint32_t o5_nowhere;
+// Where the index of the map has `k`: 0 is there when nobody has it yet. The hash of `k` is in
+// `last_k` then. For a text its length is the first word.
+static __attribute__((noinline)) uint32_t *o5_map_place(O5Map *m, u64 k) {
+    const u64 *p = &k;
+    iw n = 0;
+    u64 h = 0;
+    if (m->kind & KEY_STR) n = *(p = (const u64 *)k);
+    do { h = (h ^ *p++) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; } while ((n -= 8) > -8);
+    m->last_k = h &= ~ENT_DEAD;
+    for (up i = (up)h;; i++) {
+        uint32_t *at = &m->idx[i & m->mask];
+        if (!*at) return at;
+        O5Ent *e = &m->ent[*at - 1];
+        if (e->h == h && (m->kind & KEY_STR ? o5_same_bytes((void *)e->k, (void *)k) : e->k == k)) return at;
+    }
+}
+#endif
 // `kind`: 1 for string keys, 2 when values are references.
 UNUSED static __attribute__((noinline)) void *o5_map(O5 *c, i64 kind) {
     O5Map *m = o5_alloc(c, T_MAP, sizeof *m);
+#ifdef O5_LEAN
+    *m = (O5Map){.kind = kind, .idx = &o5_nowhere};
+#else
     *m = (O5Map){.kind = kind, .mask = -1};
+#endif
     return m;
 }
 INL int o5_key_eq(O5Map *m, O5Ent *e, u64 k) { return m->kind & KEY_STR ? o5_str_eq((void *)(up)e->k, (void *)(up)k) : e->k == k; }
@@ -2360,7 +2384,21 @@ INL O5Ent *o5_map_find(O5Map *m, u64 k, u64 h) {
         }
     }
 }
+UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k);
 static __attribute__((noinline)) void o5_rehash(O5 *c, O5Map *m) {
+#ifdef O5_LEAN
+    // The next one comes when half of the slots are taken, not earlier. A full table becomes
+    // four times as large: to fill a new one takes longer here than where speed counts more.
+    iw cap = 8;
+    while (cap <= m->n * 2) cap *= 2;
+    O5Ent *old = m->ent, *end = old + m->used;
+    o5_set_far(c, (void **)&m->ent, o5_array(c, T_ENT + m->kind, cap * sizeof *old));
+    o5_set_far(c, (void **)&m->idx, o5_array(c, T_RAW, cap * 8));
+    m->mask = cap * 2 - 1;
+    m->n = m->used = 0;
+    // Nothing older refers to what is new.
+    for (; old < end; old++) if (!(old->h & ENT_DEAD)) *o5_map_slot(c, m, old->k) = old->v;
+#else
     iw cap = m->n * 2 < 8 ? 8 : m->n * 2, slots = 16;
     while (slots < cap * 2) slots *= 2;
     // The next rehash comes when half of the slots are taken, not earlier.
@@ -2381,10 +2419,27 @@ static __attribute__((noinline)) void o5_rehash(O5 *c, O5Map *m) {
     o5_set(c, (void **)&m->idx, idx);
     m->used = n;
     m->mask = slots - 1;
+#endif
 }
 // The value slot for `k`, added when missing. A new slot holds 0.
 UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k) {
     O5Map *m = p;
+#ifdef O5_LEAN
+    uint32_t *at = o5_map_place(m, k);
+    if (*at) return &m->ent[*at - 1].v;
+    if (m->used * 2 >= m->mask) {
+        o5_rehash(c, m);
+        at = o5_map_place(m, k);
+    }
+    m->n++;
+    O5Ent *e = &m->ent[m->used++];
+    *at = m->used;
+    e->h = m->last_k;
+    e->k = k;
+#ifndef O5_NO_REGIONS
+    if (m->kind & KEY_STR && UNLIKELY((up)&e->k < c->mark)) o5_note(c, (void **)&e->k);
+#endif
+#else
     O5Ent *e = o5_map_last(m, k);
     if (e) return &e->v;
     u64 h = o5_key_hash(m, k);
@@ -2399,6 +2454,7 @@ UNUSED static u64 *o5_map_slot(O5 *c, void *p, u64 k) {
     while (m->idx[at]) at = (at + 1) & m->mask;
     m->idx[at] = m->used;
     m->n++;
+#endif
     return &e->v;
 }
 UNUSED static void o5_map_set(O5 *c, void *p, u64 k, u64 v) {
@@ -2419,9 +2475,14 @@ UNUSED static void *o5_table_map(O5 *c, i64 kind, const O5Cell *k, i64 n, up siz
 // Null when missing.
 UNUSED static u64 *o5_map_get(void *p, u64 k) {
     O5Map *m = p;
+#ifdef O5_LEAN
+    uint32_t at = *o5_map_place(m, k);
+    return at ? &m->ent[at - 1].v : 0;
+#else
     O5Ent *e = o5_map_last(m, k);
     if (!e) e = o5_map_find(m, k, o5_key_hash(m, k));
     return e ? &e->v : 0;
+#endif
 }
 UNUSED INL void *o5_map_ref(void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? (void *)(up)*v : 0; }
 UNUSED static void *o5_map_box(O5 *c, void *p, u64 k) { u64 *v = o5_map_get(p, k); return v ? o5_box(c, *v) : 0; }
@@ -2446,8 +2507,14 @@ UNUSED static u64 o5_map_at(O5 *c, uint32_t pos, void *p, u64 k) {
 }
 UNUSED static int o5_map_del(void *p, u64 k) {
     O5Map *m = p;
+#ifdef O5_LEAN
+    uint32_t at = *o5_map_place(m, k);
+    if (!at) return 0;
+    O5Ent *e = &m->ent[at - 1];
+#else
     O5Ent *e = o5_map_find(m, k, o5_key_hash(m, k));
     if (!e) return 0;
+#endif
     // The index keeps pointing at the dead entry, so probing still works.
     *e = (O5Ent){.h = ENT_DEAD};
     m->n--;
@@ -2458,7 +2525,12 @@ UNUSED static void o5_map_clear(void *p) {
     m->ent = 0;
     m->idx = 0;
     m->n = m->used = 0;
+#ifdef O5_LEAN
+    m->idx = &o5_nowhere;
+    m->mask = 0;
+#else
     m->mask = -1;
+#endif
 }
 // First live entry at or after `i`, or -1.
 INL iw o5_map_next(void *p, iw i) {
