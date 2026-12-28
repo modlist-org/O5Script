@@ -103,11 +103,14 @@ fun base(list: []Segment): int => list[0].at & ~0xFFFF;
 
 // What can be chosen for each program: which bytes the contexts look at, a number for the hash,
 // how fast it learns, the size of the table in bits, and what is done with addresses in code.
-stu Set { contexts: []u8, hash: int, speed: int, bits: int, ways: Ways }
+stu Set { contexts: []u8, hash: int, speed: int, bits: int, ways: Ways,
+    copy(): Set => Set { slf.contexts[..], slf.hash, slf.speed, slf.bits, slf.ways },
+}
 pub enm Ways { Plain, Calls, Places }
-fun more(list: []Segment, room: int, s: Set): int {
+// How often `Span` has to be doubled for a program and a table of so many bits.
+fun more(list: []Segment, room: int, bits: int): int {
     let k = 2;
-    lop Span << k < room + (8 << s.bits) - base(list) { k += 1; }
+    lop Span << k < room + (8 << bits) - base(list) { k += 1; }
     ret k;
 }
 
@@ -116,7 +119,7 @@ fun more(list: []Segment, room: int, s: Set): int {
 fun stub(list: []Segment, room: int, set: Set, entry: int, left: int, runs: bool): []u8 {
     let full = list.keep(fun(s) => s.b.len > 0);
     let names = {
-        "BASE": base(list), "FIRST": full[0].at & 0xFFFF, "MORE": more(list, room, set), "SPEED": set.speed, "HASH": set.hash,
+        "BASE": base(list), "FIRST": full[0].at & 0xFFFF, "MORE": more(list, room, set.bits), "SPEED": set.speed, "HASH": set.hash,
         "TABLE": room, "SHIFT": 32 - set.bits, "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "COUNT": runs ? 2 : 1, "PAGES": 1,
     };
     let texts = [];
@@ -160,8 +163,8 @@ pub fun Costs.of(at: int, n: int): num {
 
 // The bits that stand for the program, one in each byte, and what is left of them in the
 // coder at the end. Each step here is one in unpack.s, so both know the same at each bit.
-// `costs`: how much each byte takes, if somebody asks.
-fun code(list: []Segment, set: Set, costs: ?Costs = nul): !([]u8, int) {
+// `table`: memory for it. `costs`: how much each byte takes, if somebody asks.
+fun code(list: []Segment, set: Set, table: []f32, costs: ?Costs = nul): !([]u8, int) {
     let from = base(list);
     let end = list.last().at + list.last().b.len;
     // The program with the addresses as they are packed: what the unpacker does behind each byte,
@@ -177,7 +180,7 @@ fun code(list: []Segment, set: Set, costs: ?Costs = nul): !([]u8, int) {
     let mem_: []u8;
     mem_.resize(end - from, 0);
     // For each place how much more likely a 0 is, as a logarithm, and how wrong that was so far.
-    let table: []f32;
+    table.clear();
     table.resize(2 << set.bits, 0.0);
     let shift = 32 - set.bits;
     let hash = set.hash;
@@ -300,41 +303,74 @@ fun read(elf: str): !Program {
     if p.list.len == 0 || p.list[0].b.len == 0 || p.list[0].at & 0xFFFF < 8 { ret bad(no); }
     ret p;
 }
-// The sets that `pack` tries.
-con Contexts = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x46, 0x90, 0x2B];
+// How many bytes `pack` sends through the model to find what fits a program: about a second.
+con Tries = 300000;
+// What fits many programs, small ones and large ones. They were found by trying; the order counts
+// a little, as two contexts can want the same place.
+con Small = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x80, 0x90, 0x0D];
+con Large = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x46, 0x90, 0x2B];
 con Hash = 0x9E3779B1;
-con Speed = 0x46BC;
+con Speed = 0x468A;
 // How large the table is: nearly every context of a large program gets a place of its own,
 // and a small one need not wait for memory that it does not use.
 fun bits_for(n: int): int => n < 8000 ? 21 : 22;
 
+// Better contexts for one program. This goes on from the best so far with small changes that
+// look like chance, but are the same each time.
+stu Search { set: Set, bits: num, seed: int,
+    upto(n: int): int { slf.seed = slf.seed *% 6364136223846793005 +% 1442695040888963407; ret (slf.seed >> 33 & 0x3FFFFFFF) % n; }
+    // A context that looks at one, two or three of the last eight bytes.
+    context(): u8 => u8(0x80 >> slf.upto(8) | 0x80 >> slf.upto(8) | (slf.upto(3) == 0 ? 0x80 >> slf.upto(8) : 0));
+    next(): Set {
+        let s = slf.set.copy();
+        let k = slf.upto(16);
+        let at = slf.upto(s.contexts.len);
+        if k < 4 { s.contexts[at] = s.contexts[at] ^ 1 << slf.upto(8); }
+        lf k < 8 { s.contexts[at] = slf.context(); }
+        lf k < 10 && s.contexts.len < 20 { s.contexts.insert(at, slf.context()); }
+        lf k < 12 && s.contexts.len > 4 { s.contexts.remove(at); }
+        lf k < 14 { s.speed += slf.upto(25) - 12; }
+        el { s.hash = slf.upto(1 << 30) * 4 + 1; }
+        ret s;
+    }
+}
+
 // The same program as one that unpacks itself, or why there is none. `ways`: what is tried for
-// the addresses in code. `costs`: gets those of the one that it gives.
-pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], costs: ?Costs = nul): !str => mem {
-    let best = "";
-    let why = "";
+// the addresses in code. `tries`: how many bytes go through the model to find what fits this
+// program. `costs`: gets those of the one that it gives.
+pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tries, costs: ?Costs = nul): !str => mem {
     let p = try read(elf);
     let full = p.list.keep(fun(s) => s.b.len > 0);
     let last = p.list.last();
     let room = up(last.at + last.all);
     let n = full.sum_by(fun(s) => s.b.len);
+    let list = (n < 8000 ? Small : Large).map(fun(x) => u8(x));
+    // Half of what 32 bits can say, as an address in an instruction can be negative.
+    if base(p.list) + (Span << more(p.list, room, bits_for(n))) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
+    let why = [""];
+    let table: []f32;
+    let best: ?Search;
+    // How many bits the program takes, with what tells the unpacker how.
+    let size = fun(set: Set): num => mem {
+        let (bits, _) = code(full, set, table) ?? |x| { why[0] = |x|; ret 1e9 };
+        num(bits.len + set.contexts.len * 8 + (set.ways == .Plain ? 0 : set.ways == .Calls ? 9 : 21) * 8)
+    };
     lop |way| ways {
-        mem {
-            let set = Set { Contexts.map(fun(x) => u8(x)), Hash, Speed, bits_for(n), way };
-            // Half of what 32 bits can say, as an address in an instruction can be negative.
-            if base(p.list) + (Span << more(p.list, room, set)) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
-            let own: ?Costs = costs == nul ? nul : Costs { 0, [], 0 };
-            let (bits, left) = code(full, set, own) ?? |x| { why = |x|; skp };
-            let front = stub(p.list, room, set, p.entry, left, p.runs);
-            let made = str(file(front, bits, (Span << more(p.list, room, set)) >> 3 & 3));
-            if best == "" || made.len < best.len {
-                best = |made|;
-                if |x| costs { x.at = own!.at; x.bits = own!.bits; x.front = made.len - (bits.len + 7) ~/ 8; }
-            }
-        }
+        let set = Set { list[..], Hash, Speed, bits_for(n), way };
+        let bits = size(set);
+        if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, 1 }; }
     }
-    if best == "" { ret bad(why); }
-    best
+    if best == nul { ret bad(why[0]); }
+    let b = best!;
+    lop |_| tries ~/ n {
+        let set = b.next();
+        let bits = size(set);
+        if bits < b.bits { b.set = set; b.bits = bits; }
+    }
+    let (bits, left) = try code(full, b.set, table, costs);
+    let front = stub(p.list, room, b.set, p.entry, left, p.runs);
+    if |x| costs { x.front = front.len; }
+    str(file(front, bits, (Span << more(p.list, room, b.set.bits)) >> 3 & 3))
 };
 // `off`: how far in front of the input the first four bytes begin that are read of it.
 fun file(front: []u8, bits: []u8, off: int): []u8 {
