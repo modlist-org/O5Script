@@ -307,20 +307,23 @@ fun read(elf: str): !Program {
     ret p;
 }
 // How many bytes `pack` sends through the model to find what fits a program: about a second.
-con Tries = 300000;
+pub con Tries = 300000;
 // What fits many programs, small ones and large ones. They were found by trying; the order counts
 // a little, as two contexts can want the same place.
 con Small = [0x20, 0x88, 0xC0, 0xA0, 0x50, 0x40, 0x00, 0x80, 0x49, 0x80, 0x90, 0x46];
-con Large = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x46, 0x90, 0x2B];
+con Large = [0x20, 0x88, 0x49, 0xC0, 0xC4, 0xA0, 0x40, 0xA1, 0x00, 0x80, 0x60, 0x80, 0x90, 0x15];
+// Better than `Large`, but that takes half as long again to unpack.
+con Wide = [0x20, 0x88, 0x49, 0xC0, 0xC0, 0xC4, 0xA0, 0x40, 0x83, 0xA1, 0x00, 0x80, 0x50, 0x80, 0x64, 0x90, 0x0D, 0x60];
 con Hash = 0x9E3779B1;
-con Speed = 0x467F;
+// How fast each of these learns.
+con Speeds = [0x467F, 0x464B, 0x460A];
 // How large the table is: nearly every context of a large program gets a place of its own,
 // and a small one need not wait for memory that it does not use.
 fun bits_for(n: int): int => n < 8000 ? 21 : 22;
 
 // Better contexts for one program. This goes on from the best so far with small changes that
 // look like chance, but are the same each time.
-stu Search { set: Set, bits: num, seed: int,
+stu Search { set: Set, bits: num, most: int, seed: int,
     upto(n: int): int { slf.seed = slf.seed *% 6364136223846793005 +% 1442695040888963407; ret (slf.seed >> 33 & 0x3FFFFFFF) % n; }
     // A context that looks at one, two or three of the last eight bytes.
     context(): u8 => u8(0x80 >> slf.upto(8) | 0x80 >> slf.upto(8) | (slf.upto(3) == 0 ? 0x80 >> slf.upto(8) : 0));
@@ -330,7 +333,7 @@ stu Search { set: Set, bits: num, seed: int,
         let at = slf.upto(s.contexts.len);
         if k < 4 { s.contexts[at] = s.contexts[at] ^ 1 << slf.upto(8); }
         lf k < 8 { s.contexts[at] = slf.context(); }
-        lf k < 10 && s.contexts.len < 20 { s.contexts.insert(at, slf.context()); }
+        lf k < 10 && s.contexts.len < slf.most { s.contexts.insert(at, slf.context()); }
         lf k < 12 && s.contexts.len > 4 { s.contexts.remove(at); }
         lf k < 14 { s.speed += slf.upto(25) - 12; }
         el { s.hash = slf.upto(1 << 30) * 4 + 1; }
@@ -347,7 +350,8 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
     let last = p.list.last();
     let room = up(last.at + last.all);
     let n = full.sum_by(fun(s) => s.b.len);
-    let list = (n < 8000 ? Small : Large).map(fun(x) => u8(x));
+    let small = n < 8000;
+    let first = small ? [0] : tries > Tries ? [1, 2] : [1];
     // Half of what 32 bits can say, as an address in an instruction can be negative.
     if base(p.list) + (Span << more(p.list, room, bits_for(n))) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
     let why = [""];
@@ -358,11 +362,11 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
         let (bits, _) = code(full, set, table) ?? |x| { why[0] = |x|; ret 1e9 };
         num(bits.len + set.contexts.len * 8 + (set.ways == .Plain ? 0 : set.ways == .Calls ? 9 : 21) * 8)
     };
-    lop |way| ways {
-        let set = Set { list[..], Hash, Speed, bits_for(n), way };
+    lop |way| ways { lop |k| first {
+        let set = Set { [Small[..], Large[..], Wide[..]][k].map(fun(x) => u8(x)), Hash, Speeds[k], bits_for(n), way };
         let bits = size(set);
-        if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, 1 }; }
-    }
+        if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, small ? 20 : set.contexts.len, 1 }; }
+    } }
     if best == nul { ret bad(why[0]); }
     let b = best!;
     lop |_| tries ~/ n {

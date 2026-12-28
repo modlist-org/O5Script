@@ -46,6 +46,16 @@ con Tuned = "--param max-inline-recursive-depth=2 --param=max-inline-insns-recur
 con Plain = "-fno-schedule-insns2";
 // The same again for a fifth of that, but loops with calls in them can take a third longer.
 con Kept = "-fno-caller-saves";
+// For `--squeeze`: each of these makes the C compiler leave something out, choose other instructions
+// or put functions into another order. What the program does stays the same. Which of them
+// `--pack` makes less of is another matter for each program.
+con Others = [
+    "-fno-tree-forwprop", "-fno-move-loop-invariants", "-fno-peephole2", "-fno-tree-scev-cprop", "-mstringop-strategy=rep_byte", "-fno-guess-branch-probability",
+    "-fno-tree-ch", "-fno-crossjumping", "-fno-ssa-phiopt", "-fno-reorder-functions", "-fweb", "-fno-shrink-wrap", "-fno-tree-pre", "-fno-tree-loop-im",
+    "-fno-if-conversion", "-fno-tree-loop-optimize", "-fno-tree-reassoc", "-mtune=k8", "-Oz", "-mtune=atom", "-fno-forward-propagate", "-fno-cse-follow-jumps",
+    "-fno-gcse", "-fno-rerun-cse-after-loop", "-fno-jump-tables", "-fira-algorithm=priority", "-fno-tree-dse", "-fno-expensive-optimizations", "-Wl,--sort-section=name",
+    "-fno-toplevel-reorder",
+];
 
 // What `watch` runs: one shell command at a time, with all that it starts.
 ext fun cli_start(cmd: str): bool;
@@ -102,6 +112,7 @@ con Commands = [
         Flag { "    --lib", "a shared library; with `--chip` C code for a firmware that is there already" },
         Flag { "    --bare", "without a C library, much smaller: for Linux and Windows on x86-64, and WebAssembly" },
         Flag { "    --pack", "with `--bare`: a smaller file that unpacks itself, and starts later" },
+        Flag { "    --squeeze", "`--pack` that takes longer, and tries what makes the smallest file" },
         Flag { "    --terse", "with `--bare`: a failure says only that there was one, and not what and where" },
         Flag { "    --chip <name>", "for a chip without a system, such as `pico`; `o5s chips` lists them" },
         Flag { "    --cc <command>", "the C compiler; also taken from CC" },
@@ -204,7 +215,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: int, rest: int,
-    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, terse: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, squeeze: bool, terse: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: int,
     sizes: bool, most: str,
@@ -270,6 +281,7 @@ fun options(cmd: Cmd, args: []str, from: int): Opts {
             "--lib" => { o.lib = tru; }
             "--bare" => { o.bare = tru; }
             "--pack" => { o.pack = tru; }
+            "--squeeze" => { o.pack = tru; o.squeeze = tru; }
             "--terse" => { o.terse = tru; }
             "--chip" => { o.chip = val; }
             "--check" => { o.check = tru; }
@@ -552,16 +564,23 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
     let how = o.bare
         ? "-std=gnu11 {start} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none"
         : "{Flags} {level(cc, o)}{o.debug ? "" : " -s {Close} {Deep}{spare(cc, win, elf)}"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}";
+    let line = fun(list: []str, to: str): str => "{cc} {how}{list.map(fun(f) => " " + f).join("")}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}";
     let run = fun(list: []str, say: bool): int {
-        let more = list.map(fun(f) => " " + f).join("") + dirs.join("");
-        if o.bare && !elf { ret smallest(at, cc, c, src, to, start + more, c_libs(p), say, o.debug); }
-        ret compile(o, to, "{cc} {how}{more} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}", say);
+        if o.bare && !elf { ret smallest(at, cc, c, src, to, start + list.map(fun(f) => " " + f).join("") + dirs.join(""), c_libs(p), say, o.debug); }
+        ret compile(o, to, line(list, to), say);
     };
     let more = extras(cc, at, o);
     let code = run(more, more.len == 0);
     // Mostly all of it goes. Only when it does not is it worth to find out why: a tool that
     // is older or another one, C that something else calls, or a mistake in the C.
-    if code != 0 && code != 127 && more.len > 0 { code = run(taken(cc, o.bare, more).keep(fun(f) => f != Whole), tru); }
+    if code != 0 && code != 127 && more.len > 0 {
+        more = taken(cc, o.bare, more).keep(fun(f) => f != Whole);
+        code = run(more, tru);
+    }
+    if code == 0 && o.squeeze {
+        let some = squeeze(to, fun(flags, to) { let all = more[..]; all.push(flags); ret line(all, to); });
+        if some != "" { more.push(some.trim()); code = run(more, tru); }
+    }
     Ui.rest();
     // The shell of Windows has no code of its own for this.
     if code == 127 || code < 0 || code != 0 && windows() && first_line("{cc} --version") == "" { die("there is no C compiler `{cc}`", "install gcc or clang, or name one with `--cc`; `o5s run` needs none"); }
@@ -674,11 +693,51 @@ fun for_pack(o: Opts) {
     let t = Target.of(cc);
     if t.os != "linux" || t.cpu != "x86-64" { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
 }
+// Those of `Others` with which the program at `path` is smallest when it is packed, or "". `line`
+// makes the command for some flags and a file.
+fun squeeze(path: str, line: fun(str, str): str): str {
+    // For what is tried here one way to pack has to do, and no search for more.
+    let size = fun(at: str, way: Pack.Ways): int => mem { (Pack.pack(Io.read(at) ?? "", [way], 0) ?? "").len };
+    let way = Pack.Ways.Plain;
+    let best = size(path, way);
+    lop |w| [Pack.Ways.Calls, .Places] {
+        let n = size(path, w);
+        if n > 0 && n < best { best = n; way = w; }
+    }
+    let list = "";
+    // The size with each of some flags more, or 0 where that does not work. Eight at once.
+    let sizes = fun(some: []str, list: str, way: Pack.Ways): []int {
+        let all: []int;
+        lop |k| 0..some.len by 8 {
+            let to = [k..(k + 8).min(some.len)].map(fun(_) => temp());
+            let cmds: []str;
+            lop |t, i| to { cmds.push("{line("{list} {some[k + i]}", t)} > {nowhere()} 2>&1"); }
+            if !windows() { cmds = ["{cmds.join(" & ")} & wait"]; }
+            lop |c| cmds { if cli_run(c) == 130 { Io.exit(130); } }
+            lop |t| to { all.push(size(t, way)); Io.remove(t) ?? {}; }
+        }
+        ret all;
+    };
+    lop {
+        // Those that help alone, the best first. Each stays if it also helps together with those before.
+        let was = best;
+        let left = Others.keep(fun(f) => !" {list} ".has(" {f} "));
+        let found: [](int, str);
+        lop |n, i| sizes(left, list, way) { if n > 0 && n < best { found.push((n, left[i])); } }
+        found.sort_on(fun(x) { let (n, _) = x; ret n; });
+        lop |(_, f), i| found {
+            Ui.busy("Trying flags of the C compiler, {Txt.commas(best)} bytes, {found.len - i} left");
+            let n = sizes([f], list, way)[0];
+            if n > 0 && n < best { best = n; list += " {f}"; }
+        }
+        if best == was { ret list; }
+    }
+}
 // The program at `path` as one that unpacks itself, or "" if that is not smaller, and what to
 // say about it. `costs`: see `Pack.pack`.
-fun packed(path: str, costs: ?Pack.Costs): (str, str) {
+fun packed(path: str, o: Opts, costs: ?Pack.Costs): (str, str) {
     let old = Io.read(path) ?? |why| die("cannot read {why}", "");
-    let new = Pack.pack(old, costs: costs) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
+    let new = Pack.pack(old, tries: o.squeeze ? Pack.Tries * 10 : Pack.Tries, costs: costs) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
     if new.len >= old.len { ret ("", "packed it would take {new.len} bytes instead of {old.len}, so it stays as it is"); }
     ret (new, "packed, from {Ui.size(old.len)}");
 }
@@ -743,7 +802,7 @@ fun build(o: Opts) {
     let to = target(o.output != "" ? o.output : "{base}{Target.ending(Check.target!, o.lib)}");
     link(p, c, to, o);
     let costs = o.pack && o.named != "" ? Pack.Costs { 0, [], 0 } : nul;
-    let (small, how) = o.pack ? packed(to, costs) : ("", "");
+    let (small, how) = o.pack ? packed(to, o, costs) : ("", "");
     // Nobody can look into it once it is packed.
     let r = look(p, c, to, 0, o, small.len, small == "" ? nul : costs);
     if small != "" { save(to, small); }

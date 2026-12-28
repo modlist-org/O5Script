@@ -88,6 +88,7 @@ belongs to the program is refused.
 | `--lib` | Makes a shared library, see [Embedding](embedding.md#a-library-in-o5script). With `--chip` it makes C code for a [firmware that is there already](chips.md#in-a-firmware-that-is-there-already) |
 | `--bare` | A program with no C library, much smaller: for Linux and Windows on x86-64, and for WebAssembly |
 | `--pack` | With `--bare`: a smaller file that unpacks itself when it starts, see [below](#programs-that-unpack-themselves) |
+| `--squeeze` | `--pack` that takes 10 seconds and longer, and tries what makes the [smallest file](#the-smallest-file) |
 | `--terse` | With `--bare` or `--chip`: a failure says only that there was one, see [below](#without-the-words-of-failures) |
 | `--chip <name>` | For a chip without a system, such as `pico`, see [Chips](chips.md). `[chip]` in `o5s.ini` does the same, and `--chip none` undoes that |
 | `--cc <command>` | The C compiler, with flags if you like |
@@ -163,6 +164,18 @@ and it writes no file. No memory is ever open for writing and execution at once,
 - `--sizes` shows the parts of the plain program, and of each what is left of it here.
   `--max-size` is about the packed one.
 - `/proc/self/exe` is the packed file.
+
+Packing takes about a second: `--pack` looks for the settings that fit the program. The same
+program gives the same file each time.
+
+##### The smallest file
+
+`--squeeze` is `--pack` for the last build before a program goes out. It asks the C compiler for the
+program again with some 30 flags that make it leave something out or say the same in another way,
+one by one and then together, and keeps those with which the packed file is smaller. Then it
+looks ten times as long for the settings of the packer. This takes 10 to 20 seconds for a program
+of some KB and a minute or more for one of 40 KB, and gives another 1 to 5%. The
+program does the same, but parts of it can be slower, as nobody measures that here.
 
 A packed file is trusted like any other program: there is no checksum in it. If it is
 damaged or cut off it crashes in nearly every case, before or right after the jump into the
