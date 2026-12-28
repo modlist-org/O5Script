@@ -128,7 +128,7 @@ factor:
     jnc   1f
     add   ebp, eax              # it is a 1; this carries again
     xchg  eax, edx
-    neg   eax                   # and so does this
+    not   eax                   # which this leaves as it is, even when nothing is left for a 0
 1:  rcr   eax, 1                # how wrong the guess was: below 0 for a 1
     or    al, 1                 # only in large programs, where it can be 0: that is no number to divide by
     push  rax
