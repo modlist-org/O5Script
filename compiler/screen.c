@@ -1,9 +1,11 @@
 // The window of `std.win`. It comes behind sys.c, and only when a program uses it. Every
 // system has these two:
-//     win_open(w, h, scale, title)   opens it, and gives null, or why there is none
-//     win_show(pixels, seconds)      shows them, waits for so long and takes what happened
-//                                    since the last time. Gives x | y << 16 | wheel << 32,
-//                                    or -1 without a window. Less than 0 seconds close it
+//     win_start(w, h, scale, title)  opens it, and says whether it is there; if not,
+//                                    `WIN_NOT` has noted why
+//     win_show(pixels, seconds)      shows them, waits for so long, takes what happened since
+//                                    the last time and tells `win_mouse` about it. Says
+//                                    whether the window is still there. Less than 0 seconds
+//                                    close it
 // Here is the one for X11, which also shows it on Wayland and on macOS with XQuartz. It
 // speaks to the server by its socket, so it needs no library.
 
@@ -73,6 +75,44 @@ UNUSED static i64 win_codes(O5 *c, void *names, i64 bits, i64 kinds) {
     return any != 0;
 }
 
+// ---- The mouse, and why there is no window ----
+
+// Where it was in the last frame, as x | y << 16 | wheel << 32. What nobody asks for is only
+// written, and C compilers leave that out.
+static i64 win_at;
+UNUSED static i64 win_mouse(O5 *c) { (void)c; return win_at; }
+UNUSED static void win_point(O5 *c, i64 at) { (void)c; win_at = at; }
+
+// `return WIN_NOT(text);` when there will be no window. With `--terse` only a program that asks
+// has the texts.
+#if defined O5_TERSE && !defined O5_HAS_win_why
+#define WIN_NOT(why) 0
+#define WIN_SAID ""
+#else
+static const char *win_not;
+#define WIN_NOT(why) (win_not = (why), 0)
+#define WIN_SAID win_not
+#endif
+UNUSED static void *win_why(O5 *c) { return sys_text(c, WIN_SAID); }
+// Says so, and ends the program. This is no part of std/win.o5s, since it takes no memory here.
+COLD UNUSED __attribute__((noreturn)) static void win_none(O5 *c) {
+#ifdef O5_TERSE
+    (void)c;
+    o5_stop();
+#else
+    const char *say[] = {"there is no window: ", WIN_SAID, "\n"};
+    o5_flush(c);
+    for (int i = 0; i < 3; i++) {
+#ifdef O5_BARE
+        o5_put(2, say[i], strlen(say[i]));
+#else
+        o5_write_err(c, sys_text(c, say[i]));
+#endif
+    }
+    o5_exit(c, 1);
+#endif
+}
+
 // ---- For the terminal, which std/win.o5s does on its own ----
 
 // The number of the key with this sign, or 0. A program without the names has the signs, from
@@ -124,25 +164,26 @@ __attribute__((import_module("env"), import_name("o5_window"))) int win_page(int
 __attribute__((import_module("env"), import_name("o5_show"))) double win_frame(const void *pixels, double seconds);
 // How many dots it has, or 0 without one.
 static i64 win_dots;
-UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
-    O5Str *s = title;
-    if (win_dots) return sys_text(c, "there is one already");
-    if (!win_page(w, h, scale, s->b, s->n, win_keys)) return sys_text(c, "the page has none");
+static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
+    if (win_dots) return WIN_NOT("there is one already");
+    if (!win_page(w, h, scale, s->b, s->n, win_keys)) return WIN_NOT("the page has none");
     win_dots = w * h;
-    return 0;
+    return 1;
 }
 UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
     O5List *l = pixels;
-    if (!win_dots) return -1;
+    if (!win_dots) return 0;
     if (o5_each_frame) o5_each_frame(c);
     o5_flush(c);
     // The list belongs to the program, which may have made it shorter.
-    i64 got = win_frame(l->n < win_dots ? 0 : l->d, seconds);
-    if (got == -1) win_dots = 0;
-    return got;
+    win_at = win_frame(l->n < win_dots ? 0 : l->d, seconds);
+    if (win_at == -1) win_dots = 0;
+    return win_dots != 0;
 }
 #else
-// The other systems have a struct `W` with the window and the mouse, and these three:
+// Where the mouse is in the window, in dots of the screen.
+static int win_x, win_y;
+// The other systems have a struct `W` with the window, and these three:
 //     win_close()             ends it, also when there is none
 //     win_paint(pixels, n)    shows them
 //     win_events()            takes all that waits, and gives how far the wheel was turned
@@ -160,7 +201,7 @@ enum { WIN_CALLS(WIN_NUMBER) WIN_N };
 static void *win_calls[WIN_N];
 #define WIN(f) ((__typeof__(f) *)win_calls[WIN_##f])
 
-static struct { HWND on; HDC dc; int w, h, scale, x, y, turned; } W;
+static struct { HWND on; HDC dc; int w, h, scale, turned; } W;
 
 static void win_close(void) {
     if (W.on) WIN(DestroyWindow)(W.on);
@@ -170,8 +211,8 @@ static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
     // The number of a key or a button, and whether it went down.
     int k = 0, down = 0;
     if ((WIN_BUTTON || WIN_PLACE) && m >= WM_MOUSEMOVE && m <= WM_MBUTTONUP) {
-        W.x = (int16_t)b;
-        W.y = (int16_t)(b >> 16);
+        win_x = (int16_t)b;
+        win_y = (int16_t)(b >> 16);
         if (WIN_BUTTON && m > WM_MOUSEMOVE) {
             k = (m - WM_LBUTTONDOWN) / 3 + 1;
             down = (m - WM_LBUTTONDOWN) % 3 == 0;
@@ -200,12 +241,12 @@ static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
     if (m == WM_SYSCOMMAND && (a & 0xFFF0) == SC_KEYMENU) return 0;
     return WIN(DefWindowProcW)(h, m, a, b);
 }
-UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
-    if (W.on) return sys_text(c, "there is one already");
+static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
+    if (W.on) return WIN_NOT("there is one already");
     HMODULE user = LoadLibraryA("user32.dll"), gdi = LoadLibraryA("gdi32.dll");
     void **to = win_calls;
     for (const char *s = WIN_CALLS(WIN_NAME); *s; s += strlen(s) + 1, to++)
-        if (!(*to = (void *)GetProcAddress(user, s)) && !(*to = (void *)GetProcAddress(gdi, s))) return sys_text(c, "this Windows has none");
+        if (!(*to = (void *)GetProcAddress(user, s)) && !(*to = (void *)GetProcAddress(gdi, s))) return WIN_NOT("this Windows has none");
     if (WIN_ANY) win_forget();
     W.w = w;
     W.h = h;
@@ -219,12 +260,12 @@ UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
     DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE;
     RECT r = {0, 0, w * scale, h * scale};
     WIN(AdjustWindowRect)(&r, style, 0);
-    W.on = WIN(CreateWindowExW)(0, kind.lpszClassName, o5_wide((char *)((O5Str *)title)->b), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, kind.hInstance, 0);
-    if (!W.on) return sys_text(c, "Windows opens none here");
+    W.on = WIN(CreateWindowExW)(0, kind.lpszClassName, o5_wide((char *)s->b), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, 0, 0, kind.hInstance, 0);
+    if (!W.on) return WIN_NOT("Windows opens none here");
     W.dc = WIN(GetDC)(W.on);
     // One that was started by a double click has a console that nobody asked for.
     if (GetConsoleProcessList(&(DWORD){0}, 1) == 1) FreeConsole();
-    return 0;
+    return 1;
 }
 static void win_paint(const uint32_t *px, i64 n) {
     BITMAPINFO how = {{sizeof how.bmiHeader, W.w, -W.h, 1, 32}};
@@ -258,7 +299,6 @@ static struct {
     uint32_t gone;
     // The key that went up or down last, and when.
     u64 last;
-    int x, y;
 } W;
 // One request, or what comes first from the server: 65535 words, and two more.
 static uint32_t win_buf[65538];
@@ -327,13 +367,13 @@ static int win_greet(const struct sockaddr_un *to, const u8 *key) {
     win_close();
     return 0;
 }
-// Connects to the server that DISPLAY names, and gives null, or why that did not work.
-static const char *win_connect(void) {
+// Connects to the server that DISPLAY names, and says whether that worked.
+static int win_connect(void) {
     // Behind the file there is room for the longest lengths that can be in it.
     static u8 file[5 << 16];
     struct sockaddr_un to = {.sun_family = AF_UNIX};
     const char *num = getenv("DISPLAY"), *path = getenv("XAUTHORITY"), *home = getenv("HOME");
-    if (!num || !*num) return "DISPLAY is not set";
+    if (!num || !*num) return WIN_NOT("DISPLAY is not set");
     const char *where = "/tmp/.X11-unix/X";
     i64 n = 0, len = strlen(num);
 #ifdef __APPLE__
@@ -341,7 +381,7 @@ static const char *win_connect(void) {
     if (*num == '/' && len < (i64)sizeof to.sun_path) memcpy(to.sun_path, num, len), where = "";
 #endif
     if (len > 5 && !memcmp(num, "unix:", 5)) num += 4;
-    if (*where && *num != ':') return "the X server that DISPLAY names is not on this machine";
+    if (*where && *num != ':') return WIN_NOT("the X server that DISPLAY names is not on this machine");
     while (*num && *num != ':') num++;
     num += *num == ':';
     while ((u8)(num[n] - '0') < 10) n++;
@@ -368,25 +408,24 @@ static const char *win_connect(void) {
             for (int i = 0; i < 4; i++) { size[i] = p[0] << 8 | p[1]; at[i] = p + 2; p += 2 + size[i]; }
             if (p <= end && size[3] == 16 && (!size[1] || (size[1] == n && !memcmp(at[1], num, n)))) key = at[3];
         }
-        if (win_greet(&to, key)) return 0;
+        if (win_greet(&to, key)) return 1;
         if (key) continue;
         // It may have said why.
         u8 *b = (u8 *)win_buf;
         len = b[1];
-        if (b[0] || !win_buf[0]) return "no X server answers where DISPLAY says";
+        if (b[0] || !win_buf[0]) return WIN_NOT("no X server answers where DISPLAY says");
         while (len && b[7 + len] <= ' ') len--;
         b[8 + len] = 0;
-        return (char *)b + 8;
+        return WIN_NOT((char *)b + 8);
     }
 }
-UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
-    if (W.on) return sys_text(c, "there is one already");
-    const char *why = win_connect();
+static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
+    if (W.on) return WIN_NOT("there is one already");
+    if (!win_connect()) return 0;
     u8 *b = (u8 *)win_buf;
     // The first screen is behind the name of the maker and the formats.
     u8 *root = b + 40 + (*(uint16_t *)(b + 24) + 3 & ~3) + 8 * b[29];
-    if (!why && root[38] != 24) why = "the screen does not have 24 bits for each dot", win_close();
-    if (why) return sys_text(c, why);
+    if (root[38] != 24) { win_close(); return WIN_NOT("the screen does not have 24 bits for each dot"); }
     if (WIN_ANY) win_forget();
     W.w = w;
     W.h = h;
@@ -409,10 +448,9 @@ UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
     hints[5] = hints[7] = w * scale;
     hints[6] = hints[8] = h * scale;
     win_note(40, 41, 32, hints, 18);
-    O5Str *s = title;
     win_note(name, utf8, 8, s->b, s->n < 1000 ? s->n : 1000);
     WIN_ASK(8, win);
-    return 0;
+    return 1;
 }
 static void win_paint(const uint32_t *px, i64 n) {
     // The picture is put together out of sight, from strips that fit into a request.
@@ -454,7 +492,7 @@ static int win_events(void) {
         win_get(e, 32);
         // Of keys 2 is down and 3 up, and of buttons 4 and 5.
         uint32_t kind = e[0] & 127, what = ((u8 *)e)[1];
-        if (WIN_PLACE && kind >= 4 && kind <= 7) { W.x = (int16_t)e[6]; W.y = (int)e[6] >> 16; }
+        if (WIN_PLACE && kind >= 4 && kind <= 7) { win_x = (int16_t)e[6]; win_y = (int)e[6] >> 16; }
         if (WIN_WHEEL && kind == 4 && (what == 4 || what == 5)) wheel += 9 - 2 * what;
         if (WIN_ANY && kind >= (WIN_KEY ? 2 : 4) && kind <= (WIN_BUTTON ? 5 : 3)) {
             // The second button is the one in the middle. Nothing has the last number.
@@ -484,6 +522,17 @@ UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
     if (W.on) win_paint(l->d, l->n);
     if (W.on) win_wait(c, seconds);
     i64 wheel = win_events();
-    return !W.on ? -1 : (WIN_PLACE ? win_dot(W.x, W.w) | win_dot(W.y, W.h) << 16 : 0) | (WIN_WHEEL ? (u64)wheel << 32 : 0);
+    win_at = (WIN_PLACE ? win_dot(win_x, W.w) | win_dot(win_y, W.h) << 16 : 0) | (WIN_WHEEL ? (u64)wheel << 32 : 0);
+    return W.on != 0;
 }
 #endif
+
+// ---- On all of them ----
+
+UNUSED static i64 win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
+    (void)c;
+    i64 most = 16384;
+    if (w <= 0 || h <= 0 || scale <= 0 || w > most || h > most || scale > most || w * scale > most || h * scale > most)
+        return WIN_NOT("it can only be 1 to 16384 dots of the screen wide and high");
+    return win_start(w, h, scale, title);
+}

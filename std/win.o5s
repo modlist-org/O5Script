@@ -7,8 +7,12 @@
 //         win.pixels[y * win.width + int(x)] = 0xFFFFFF;
 //     }
 con Io = @("std.io");
-ext fun win_open(w: int, h: int, scale: int, title: str): ?str;
-ext fun win_show(pixels: []u32, seconds: num): int;
+ext fun win_open(w: int, h: int, scale: int, title: str): bool;
+ext fun win_why(): str;
+ext fun win_none(): !;
+ext fun win_show(pixels: []u32, seconds: num): bool;
+ext fun win_mouse(): int;
+ext fun win_point(at: int);
 ext fun win_key(name: str, bits: int): bool;
 ext fun win_asks(): int;
 ext fun win_char(c: int): int;
@@ -37,9 +41,9 @@ pub stu Window {
     height: int,
     // A dot is 0xRRGGBB. Row by row from the top left; always the same list, and as long.
     pixels: []u32,
-    // Shows the pixels, waits for so many seconds and takes what happened: the place of the
-    // mouse and the wheel in one number, or -1 without a window. Less than 0 seconds close it.
-    turn: fun([]u32, num): int,
+    // Shows the pixels, waits for so many seconds and takes what happened. `fls` without a
+    // window. Less than 0 seconds close it.
+    turn: fun([]u32, num): bool,
     // Where the mouse is, always inside of the picture, and how far its wheel was turned
     // since the last frame: up is more than 0.
     mouse_x: int,
@@ -68,23 +72,23 @@ pub stu Window {
         // nothing is made up for.
         slf.due += 1 / Rate;
         if slf.due < now - 1 / Rate { slf.due = now; }
-        let got = slf.turn(slf.pixels, (slf.due - now).max(0));
+        let there = slf.turn(slf.pixels, (slf.due - now).max(0));
         now = Io.clock() - slf.begin;
         slf.dt = (now - slf.time).min(0.05);
         slf.time = now;
-        slf.count += 1;
+        slf.count = slf.count +% 1;
         // Half a frame early, so that it is never one too many.
         if now >= slf.second {
             slf.fps = slf.count;
             slf.count = 0;
             slf.second = now + 1 - 0.5 / Rate;
         }
-        if got == -1 { ret fls; }
+        if !there { ret fls; }
         if win_asks() & Place != 0 {
-            slf.mouse_x = got & 0xFFFF;
-            slf.mouse_y = got >> 16 & 0xFFFF;
+            slf.mouse_x = win_mouse() & 0xFFFF;
+            slf.mouse_y = win_mouse() >> 16 & 0xFFFF;
         }
-        if win_asks() & Wheel != 0 { slf.wheel = got >> 32; }
+        if win_asks() & Wheel != 0 { slf.wheel = win_mouse() >> 32; }
         ret tru;
     }
     close() { slf.turn(slf.pixels, -1); }
@@ -92,13 +96,16 @@ pub stu Window {
 
 // Opens a window for `w` times `h` dots, of which each is `scale` dots of the screen wide
 // and high. Without a screen the program ends with a message. There is one window at a time.
-pub fun open(w: int, h: int, title: str, scale: int = 1): Window => try_open(w, h, title, scale) ?? |why| fail(why);
+pub fun open(w: int, h: int, title: str, scale: int = 1): Window {
+    if !win_open(w, h, scale, title) { win_none(); }
+    ret make(w, h, show);
+}
 // The same, but gives the reason when there is no window to be had.
 pub fun try_open(w: int, h: int, title: str, scale: int = 1): !Window {
-    if !fits(w, scale) || !fits(h, scale) { ret bad(Size); }
-    if |why| win_open(w, h, scale, title) { ret bad(why); }
-    ret make(w, h, fun(pixels, seconds) => win_show(pixels, seconds));
+    if !win_open(w, h, scale, title) { ret bad(win_why()); }
+    ret make(w, h, show);
 }
+fun show(pixels: []u32, seconds: num): bool => win_show(pixels, seconds);
 // Piece by piece: a small program may have nothing else that puts texts together.
 fun fail(why: str): ! {
     Io.err_put("there is no window: ");
@@ -106,10 +113,7 @@ fun fail(why: str): ! {
     Io.err_put("\n");
     Io.exit(1);
 }
-con Most = 16384;
-con Size = "it can only be 1 to 16384 dots of the screen wide and high";
-fun fits(n: int, scale: int): bool => n > 0 && n <= Most && scale > 0 && scale <= Most && n * scale <= Most;
-fun make(w: int, h: int, turn: fun([]u32, num): int): Window {
+fun make(w: int, h: int, turn: fun([]u32, num): bool): Window {
     let pixels: []u32;
     pixels.resize(w * h, 0);
     ret Window { w, h, pixels, turn };
@@ -122,12 +126,13 @@ fun make(w: int, h: int, turn: fun([]u32, num): int): Window {
 // up. In the others `key` is true for a short while after each press, which a held key
 // repeats. ctrl-c closes it.
 pub fun term(w: int, h: int, title: str): Window => @os == "wasi" ? fail("a page has no terminal") : in_term(w, h, title);
+con Most = 16384;
 fun in_term(w: int, h: int, title: str): Window {
     if !sys_tty(0) || !sys_tty(1) { fail("this is not a terminal"); }
     let size = room();
     if w == 0 { w = size >> 32; }
     if h == 0 { h = (size & 0xFFFFFFFF) * 2; }
-    if !fits(w, 1) || !fits(h, 1) { fail(Size); }
+    if w < 1 || h < 1 || w > Most || h > Most { fail("it can only be 1 to 16384 dots of the screen wide and high"); }
     let t = Tty { w: w, h: h };
     t.old.resize(w * ((h + 1) ~/ 2), 0);
     t.until.resize(256, 0);
@@ -167,18 +172,20 @@ stu Tty {
     y: int,
     wheel: int,
 
-    turn(pixels: []u32, seconds: num): int {
-        if slf.w == 0 { ret -1; }
+    turn(pixels: []u32, seconds: num): bool {
+        if slf.w == 0 { ret fls; }
         if seconds >= 0 {
             slf.paint(pixels);
             win_put(slf.to);
             slf.to.clear();
             win_wait(seconds);
-            if slf.events() { ret slf.x | slf.y << 16 | slf.wheel << 32; }
+            let there = slf.events();
+            win_point(slf.x | slf.y << 16 | slf.wheel << 32);
+            if there { ret tru; }
         }
         slf.w = 0;
         sys_undo(nul);
-        ret -1;
+        ret fls;
     }
 
     // ---- What it shows ----
