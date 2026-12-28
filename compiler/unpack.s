@@ -15,7 +15,7 @@
 # IEEE 754 defines to the last bit, so every processor gets the same.
 #
 # edi  the byte that is being made: a 1 and then its bits so far
-# ebp  the range of the coder, edx where in it the input is, esi the next bit of the input
+# edx  the range of the coder, ebp where in it the input is, esi the next bit of the input
 # ecx  the contexts that are left
 # bl   which bytes a context looks at: the highest bit is the last byte of the output, the
 #      next one the byte before that
@@ -63,17 +63,17 @@ here:
     fldcw [rcx+to_control]
     xchg  r8, rcx
     push  rdi
-    inc   ebp
     cdq
-    mov   di, FIRST
+    inc   edx
+    mov   dil, FIRST            # or mov di, FIRST
 
 more:                           # the input begins at the bit that esi is now
     bt    [rip+input-SPAN/8], esi
-    adc   edx, edx
+    adc   ebp, ebp
     inc   esi
-    add   ebp, ebp
+    add   edx, edx
 each_bit:
-    test  ebp, ebp
+    test  edx, edx
     jns   more
 
     fld   dword ptr [r8+to_even]
@@ -97,7 +97,7 @@ next:
     fadd  dword ptr [rax]
     loop  context
 
-    push  rbp
+    push  rdx
     fild  qword ptr [rsp]
     fxch
     fistp dword ptr [rsp]       # the bits of a float are nearly its logarithm, so read as a
@@ -106,11 +106,11 @@ next:
     fdivp
     fistp qword ptr [rsp]       # what part of the range is for a 1
     pop   rax
-    sub   ebp, eax
     sub   edx, eax
+    sub   ebp, eax
     jnc   1f
-    add   edx, eax              # it is a 1; this carries again
-    xchg  eax, ebp
+    add   ebp, eax              # it is a 1; this carries again
+    xchg  eax, edx
     neg   eax                   # and so does this
 1:  rcr   eax, 1                # how wrong the guess was: below 0 for a 1
     push  rax
@@ -159,7 +159,8 @@ part:
     mov   edi, BEGINS
 1:
 
-    cmp   edi, END
+end:
+    cmp   di, END - BASE        # or cmp edi, END if the program is larger than 64 KB
     jae   leave
     inc   byte ptr [rdi]        # the 1 in front of the next byte; the first one comes from the input
     cmc
@@ -167,7 +168,6 @@ part:
 
 leave:
     fninit
-    lea   ebx, [rdx+ENTRY]      # what is left of the input is known; if it is damaged, this leads to nowhere
     mov   edi, TABLE            # munmap: the room to work, and esi is more than that
     push  11
     pop   rax
@@ -185,5 +185,5 @@ protect:
     mov   al, 10
     syscall
 
-    jmp   rbx
+    jmp   rbp                   # the input ends with the entry of the program; if it is damaged, this leads to nowhere
 input:

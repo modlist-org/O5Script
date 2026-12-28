@@ -18,23 +18,28 @@ con Head = `
 7f454c46 bf BASE 6a035a 6a0958 be02003e00 6a32 eb JUMP/1 0100000005000000 1800000000000000
 1800000005000000 7e4e SPEED/2 7f02 3800 COUNT/2 PAGES/2 00000000 COUNT/2 PAGES/2 00000000`;
 con Begin = `
-415a c1e6 MORE/1 0f05 d969 CONTROL/1 4987c857ffc59966bf FIRST/2`;
+415a c1e6 MORE/1 0f05 d969 CONTROL/1 4987c85799ffc2`;
+// Where the program begins, behind BASE.
+con First = `40b7 FIRST/1`;
+con FirstFar = `66bf FIRST/2`;
 con Loop = `
-0fa335 INPUT 11d2ffc601ed85ed79ef41d940 EVEN/1 b1 CONTEXTS/1
+0fa335 INPUT 11edffc601d285d279ef41d940 EVEN/1 b1 CONTEXTS/1
 418a5c08 LIST/1 89c857322769c0 HASH ffcf00db72f275f85fc1e8 SHIFT/1 8d04c5 TABLE 50d800e2d8
-55df2c24d9c9db1c24d9e8d80424def9df3c245829c529c2730501c295f7d8d1d850db04245841d848 SPEEDS/1
+52df2c24d9c9db1c24d9e8d80424def9df3c245829c229c5730501c592f7d8d1d850db04245841d848 SPEEDS/1
 b1 CONTEXTS/1 5bd9c0d9e1d84304d95304d9fad8f9d803d91be2ebddd801c0d0177385ae`;
 con Calls = `807ffbe87503297ffc`;
 con Places = `8b47fa80fce8740a662545c7663d01057503297ffc`;
 con Part = `81ff ENDS 7505bf BEGINS`;
-con Again = `81ff END 7305fe07f5eb BACK/1`;
-con Leave = `dbe38d9a ENTRY bf TABLE 6a0b580f055f`;
+con End = `6681ff END/2`;
+con EndFar = `81ff END`;
+con Again = `7305fe07f5eb BACK/1`;
+con Leave = `dbe3bf TABLE 6a0b580f055f`;
 con At = `bf PART`;
 con Rights = `6a RIGHTS/1 5a`;
 con OnePage = `89d6`;
 con Size = `be SIZE`;
 con Protect = `b00a0f05`;
-con Jump = `ffe3`;
+con Jump = `ffe5`;
 // Where in the file some of it is: what the jump in `Head` counts from, how much of the file is
 // loaded, and the numbers for the processor.
 con JumpAt = 24;
@@ -42,9 +47,9 @@ con Pages = 58;
 con EvenAt = 46;
 con SpeedAt = 48;
 con ControlAt = 52;
-// From the end of `Begin` to what it counts from, from the start of `Loop` to behind the place of
+// From the start of `Begin` to what it counts from, from the start of `Loop` to behind the place of
 // the input, and from where a byte may be complete to the end of `Loop`.
-con HereAt = 14;
+con HereAt = 7;
 con InputAt = 7;
 con ByteEnd = 3;
 // How much memory Linux gives a program that begins like this, once.
@@ -53,19 +58,21 @@ con Span = 0x3E0002;
 // The parts in front of the input, one after another. `texts`: what is in between `Loop` and `Again`.
 fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str): []u8 {
     let start = fill(Head, names).len + header.len + list.len;
-    let here = start + fill(Begin, names).len - HereAt;
-    let loop_ = here + HereAt;
+    let here = start + HereAt;
+    // Most programs are in the first 64 KB behind BASE.
+    let begin = "{Begin} {names["FIRST"] < 256 ? First : FirstFar}";
+    let end = "{names["END"] - names["BASE"] < 65536 ? End : EndFar} {Again}";
     names["JUMP"] = start - JumpAt;
     names["CONTEXTS"] = list.len;
+    let loop_ = start + fill(begin, names).len;
     names["CONTROL"] = ControlAt - here;
     names["EVEN"] = EvenAt - here;
     names["SPEEDS"] = SpeedAt - here;
     names["LIST"] = start - list.len - 1 - here;
     let middle = texts.join(" ");
-    names["BACK"] = -ByteEnd - fill("{middle} {Again}", names).len;
-    let rest = "{Begin} {Loop} {middle} {Again} {Leave} {ends.join(" ")} {Jump}";
-    let end = start + fill(rest, names).len;
-    names["INPUT"] = end - loop_ - InputAt - ((Span << names["MORE"]) >> 3);
+    names["BACK"] = -ByteEnd - fill("{middle} {end}", names).len;
+    let rest = "{begin} {Loop} {middle} {end} {Leave} {ends.join(" ")} {Jump}";
+    names["INPUT"] = start + fill(rest, names).len - loop_ - InputAt - ((Span << names["MORE"]) >> 3);
     let to = fill(Head, names);
     to.append(header);
     to.append(list);
@@ -116,13 +123,13 @@ fun more(list: []Segment, room: int, bits: int): int {
     ret k;
 }
 
-// All that is in front of the input. `room`: where the table is. `left`: what the coder has left of
-// the input at the end. `runs`: with a header that asks for a stack with code in it.
-fun stub(list: []Segment, room: int, set: Set, entry: int, left: int, runs: bool): []u8 {
+// All that is in front of the input. `room`: where the table is. `runs`: with a header that asks for
+// a stack with code in it.
+fun stub(list: []Segment, room: int, set: Set, runs: bool): []u8 {
     let full = list.keep(fun(s) => s.b.len > 0);
     let names = {
         "BASE": base(list), "FIRST": full[0].at & 0xFFFF, "MORE": more(list, room, set.bits), "SPEED": set.speed, "HASH": set.hash,
-        "TABLE": room, "SHIFT": 32 - set.bits, "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "COUNT": runs ? 2 : 1, "PAGES": 1,
+        "TABLE": room, "SHIFT": 32 - set.bits, "END": full.last().at + full.last().b.len, "COUNT": runs ? 2 : 1, "PAGES": 1,
     };
     let texts = [];
     if set.ways != .Plain { texts.push(set.ways == .Calls ? Calls : Places); }
@@ -164,10 +171,10 @@ pub fun Costs.of(at: int, n: int): num {
     ret sum;
 }
 
-// The bits that stand for the program, one in each byte, and what is left of them in the
-// coder at the end. Each step here is one in unpack.s, so both know the same at each bit.
+// The bits that stand for the program, one in each byte, with which `entry` is left in the coder at
+// the end. Each step here is one in unpack.s, so both know the same at each bit.
 // `table`: memory for it. `costs`: how much each byte takes, if somebody asks.
-fun code(list: []Segment, set: Set, table: []f32, costs: ?Costs = nul): !([]u8, int) {
+fun code(list: []Segment, set: Set, table: []f32, entry: int, costs: ?Costs = nul): ![]u8 {
     let from = base(list);
     let end = list.last().at + list.last().b.len;
     // The program with the addresses as they are packed: what the unpacker does behind each byte,
@@ -252,15 +259,13 @@ fun code(list: []Segment, set: Set, table: []f32, costs: ?Costs = nul): !([]u8, 
         mem_[at] = byte;
         if set.ways != .Plain && address(mem_, at, set.ways) { add(mem_, at, -(from + at + 1)); }
     } }
-    // Any number from `low` on that is less than `range` away will do: the one with the
-    // most zeros at its end.
-    let zeros = 0;
-    lop zeros < 31 && (low + (2 << zeros) - 1 >> zeros + 1 << zeros + 1) < low + range { zeros += 1; }
-    let v = low + (1 << zeros) - 1 >> zeros << zeros;
+    // Any number from `low` on that is less than `range` away would do.
+    if entry >= range { ret bad("its bytes are too strange"); }
+    let v = low + entry;
     if v > Max { carry(to); }
     lop |i| 31..=0 by -1 { to.push(v >> i & 1); }
     // The first 32 are those from before there was a range.
-    ret (to[32..], v - low);
+    ret to[32..];
 }
 fun carry(to: []u8) {
     let i = to.len - 1;
@@ -359,7 +364,7 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
     let best: ?Search;
     // How many bits the program takes, with what tells the unpacker how.
     let size = fun(set: Set): num => mem {
-        let (bits, _) = code(full, set, table) ?? |x| { why[0] = |x|; ret 1e9 };
+        let bits = code(full, set, table, p.entry) ?? |x| { why[0] = |x|; ret 1e9 };
         num(bits.len + set.contexts.len * 8 + (set.ways == .Plain ? 0 : set.ways == .Calls ? 9 : 21) * 8)
     };
     lop |way| ways { lop |k| first {
@@ -374,8 +379,8 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
         let bits = size(set);
         if bits < b.bits { b.set = set; b.bits = bits; }
     }
-    let (bits, left) = try code(full, b.set, table, costs);
-    let front = stub(p.list, room, b.set, p.entry, left, p.runs);
+    let bits = try code(full, b.set, table, p.entry, costs);
+    let front = stub(p.list, room, b.set, p.runs);
     if |x| costs { x.front = front.len; }
     str(file(front, bits, (Span << more(p.list, room, b.set.bits)) >> 3 & 3))
 };
