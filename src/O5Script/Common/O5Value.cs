@@ -10,22 +10,22 @@ public readonly struct O5Value : IEquatable<O5Value> {
     /// <summary>What it is.</summary>
     public O5Type Type { get; }
 
-    /// <summary>A `num`.</summary>
+    /// <summary>An `f64`.</summary>
     public O5Value(double num) { _bits = BitConverter.DoubleToInt64Bits(num); _str = null; Type = O5Type.Num; }
-    /// <summary>An `int`.</summary>
+    /// <summary>An `i64`.</summary>
     public O5Value(long value) { _bits = value; _str = null; Type = O5Type.Int; }
-    /// <summary>An `int`.</summary>
+    /// <summary>An `i64`.</summary>
     public O5Value(int value) : this((long)value) { }
     /// <summary>A `bool`.</summary>
     public O5Value(bool value) { _bits = value ? 1 : 0; _str = null; Type = O5Type.Bool; }
     /// <summary>A `str`. Null is the empty text.</summary>
     public O5Value(string? str) { _bits = 0; _str = str ?? string.Empty; Type = O5Type.Str; }
 
-    /// <summary>A `num`.</summary>
+    /// <summary>An `f64`.</summary>
     public static implicit operator O5Value(double num) => new(num);
-    /// <summary>An `int`.</summary>
+    /// <summary>An `i64`.</summary>
     public static implicit operator O5Value(long value) => new(value);
-    /// <summary>An `int`.</summary>
+    /// <summary>An `i64`.</summary>
     public static implicit operator O5Value(int value) => new(value);
     /// <summary>A `bool`.</summary>
     public static implicit operator O5Value(bool value) => new(value);
@@ -34,7 +34,7 @@ public readonly struct O5Value : IEquatable<O5Value> {
 
     /// <summary>As a number; 0 for text and nothing.</summary>
     public double Num => Type == O5Type.Num ? BitConverter.Int64BitsToDouble(_bits) : _bits;
-    /// <summary>As a whole number; a fraction is cut off. 0 for text and nothing. Only good for a `num` that fits a <see cref="long"/>.</summary>
+    /// <summary>As a whole number; a fraction is cut off. 0 for text and nothing. Only good for an `f64` that fits a <see cref="long"/>.</summary>
     public long Int => Type == O5Type.Num ? (long)BitConverter.Int64BitsToDouble(_bits) : _bits;
     /// <summary>False for 0, NaN, an empty text and nothing.</summary>
     public bool Bool => Type switch {

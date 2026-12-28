@@ -2,7 +2,7 @@
 // Paths use `/`, on Windows too; `std.pth` takes them apart.
 con Io = @("std.io");
 con Pth = @("std.pth");
-ext fn sys_stat(path: str, follow: bool): ?[]int;
+ext fn sys_stat(path: str, follow: bool): ?[]i64;
 ext fn sys_dir(path: str): ?[]str;
 ext fn sys_mkdir(path: str, own: bool): bool;
 ext fn sys_rmdir(path: str): bool;
@@ -10,19 +10,19 @@ ext fn sys_rename(from: str, to: str): bool;
 ext fn sys_copy(from: str, to: str): bool;
 ext fn sys_link(to: str, path: str): bool;
 ext fn o5_link_to(path: str): ?str;
-ext fn sys_chmod(path: str, mode: int): bool;
+ext fn sys_chmod(path: str, mode: i64): bool;
 ext fn sys_full(path: str): ?str;
 ext fn sys_cwd(): ?str;
 ext fn sys_cd(path: str): bool;
-ext fn sys_open(path: str, mode: str): int;
-ext fn sys_read(h: int, n: int): ?str;
-ext fn sys_line(h: int): ?str;
-ext fn sys_write(h: int, text: str): bool;
-ext fn sys_seek(h: int, at: int, from: int): int;
-ext fn sys_flush(h: int): bool;
-ext fn sys_broken(h: int): bool;
-ext fn sys_close(h: int): bool;
-ext fn sys_random(n: int): str;
+ext fn sys_open(path: str, mode: str): i64;
+ext fn sys_read(h: i64, n: i64): ?str;
+ext fn sys_line(h: i64): ?str;
+ext fn sys_write(h: i64, text: str): bool;
+ext fn sys_seek(h: i64, at: i64, from: i64): i64;
+ext fn sys_flush(h: i64): bool;
+ext fn sys_broken(h: i64): bool;
+ext fn sys_close(h: i64): bool;
+ext fn sys_random(n: i64): str;
 ext fn sys_os(): str;
 ext fn o5_why(): str;
 
@@ -37,7 +37,7 @@ fn moved(ok: bool, from: str, to: str): !() { if !ok { ret !"`{from}` to `{to}`:
 pub enm Kind { File = 1, Dir, Link, Other }
 // `size` is in bytes. `time`: when it changed last, in seconds since 1970.
 // `mode`: who may do what, as in "644".
-pub stu Info { kind: Kind, size: int, time: num, mode: str }
+pub stu Info { kind: Kind, size: i64, time: f64, mode: str }
 
 // What there is to know about a path.
 pub fn info(path: str): !Info => info_of(path, tru);
@@ -55,7 +55,7 @@ fn is(path: str, kind: Kind): bool {
     ret i.kind == kind;
 }
 // How many bytes a file has.
-pub fn size(path: str): !int => (try info(path)).size;
+pub fn size(path: str): !i64 => (try info(path)).size;
 
 // The lines of a file, without their ends.
 pub fn lines(path: str): ![]str => (try read(path)).lines();
@@ -224,15 +224,15 @@ pub fn temp_dir(name: str = "o5s"): !str {
 // ---- Files piece by piece ----
 
 pub stu File {
-    h: int,
+    h: i64,
     path: str,
     // Why reading failed; "" when it only came to the end.
     bad: str,
 
     // The number of the file for the system; `h` is 0 once it is closed.
-    fn handle(): int => $h != 0 ? $h : panic "this file is closed",
+    fn handle(): i64 => $h != 0 ? $h : panic "this file is closed",
     // At most `n` bytes, or nul at the end.
-    fn read(n: int): ?str => sys_read($handle(), n) ?? $ended(),
+    fn read(n: i64): ?str => sys_read($handle(), n) ?? $ended(),
     // The next line without its end, or nul after the last.
     fn line(): ?str => sys_line($handle()) ?? $ended(),
     fn ended(): ?str {
@@ -243,9 +243,9 @@ pub stu File {
     fn write(text: str): !() => done(sys_write($handle(), text), $path),
     // The next `read` or `write` happens at byte `at`; below 0 it counts from
     // the end.
-    fn seek(at: int): !() => done(sys_seek($handle(), at, at < 0 ? 2 : 0) >= 0, $path),
+    fn seek(at: i64): !() => done(sys_seek($handle(), at, at < 0 ? 2 : 0) >= 0, $path),
     // Where that is now, in bytes from the start.
-    fn at(): int => sys_seek($handle(), 0, 1),
+    fn at(): i64 => sys_seek($handle(), 0, 1),
     // Hands everything written so far to the system.
     fn flush(): !() => done(sys_flush($handle()), $path),
     // Fails when something that was written did not arrive.

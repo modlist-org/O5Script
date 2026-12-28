@@ -24,12 +24,12 @@ con Fn = Hir.Fn;
 // How many arguments the system calls of Linux on x86-64 take, by their numbers: it never
 // looks at more. 6 for those that are not here.
 con Takes = "3331222336321440344332150533333312022130433366332323345550031421666666663211223211221221232233312";
-fn takes(n: int): int => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
+fn takes(n: i64): i64 => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
 // Statements, and the expression that is left after them.
 // More bytes than that are no part of a program.
 con Most = 1 << 26;
 stu Piece { code: []u8, x: str }
-stu LoopG { id: int, mems: int }
+stu LoopG { id: i64, mems: i64 }
 // The words of a large constant, and what goes in there when the program runs:
 // each has the C type and the place in bytes.
 stu Table { cells: []str, holes: []HE, places: []str }
@@ -38,9 +38,9 @@ stu Known { n: str, cells: []str }
 // Where two tables of the same length are different, if it is worth it to store those
 // words. They have to be numbers or outside of the table: the others say where in it
 // something is.
-fn apart(a: []str, b: []str): ?[]int {
+fn apart(a: []str, b: []str): ?[]i64 {
     let free = fn(x: str): bool => !x.starts("O5_INSIDE") && !x.starts("MKHDR");
-    let list: []int = [];
+    let list: []i64 = [];
     lop |x, i| a {
         if x == b[i] { skp; }
         list.push(i);
@@ -92,7 +92,7 @@ fn still(h: HE): bool => jmp h.k {
     _ => fls,
 };
 fn mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fn(k) => mentions(k, v)) };
-fn by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
+fn by(h: HE): i64 => jmp h.k { .Int(v) => v, _ => -1 };
 // Whether a new array needs nothing for this.
 fn zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, .New(vals) => Hir.val_words(e.ty) > 0 && vals.all(zero), _ => fls };
 // What the fields of a new struct get, or the value itself.
@@ -101,7 +101,7 @@ fn parts(e: HE): []HE => jmp e.k { .New(vals) => Hir.val_words(e.ty) > 0 ? [e] :
 fn is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext_ && f.n == "o5_address" && is_zero(args[0]), _ => fls };
 fn writes(f: Fn): bool => f.ext_ && (f.n == "o5_write" || f.n == "o5_write_err");
 // How many arguments a template has.
-fn args_of(ps: []Hir.FmtPart): int => ps.count(fn(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
+fn args_of(ps: []Hir.FmtPart): i64 => ps.count(fn(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
 // The text of a part that is known.
 fn text_of(p: Hir.FmtPart): ?str => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul;
 // The same parts, with one for all texts that are known and stand side by side.
@@ -118,7 +118,7 @@ fn joined(ps: []Hir.FmtPart): []Hir.FmtPart {
 fn wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el { nul };
 // Of all templates: the most arguments that one has, how many are for something else than to be
 // written, and how many parts those have that are, with one more for the end of each.
-fn templates(p: Hir.Program): (int, int, int) {
+fn templates(p: Hir.Program): (i64, i64, i64) {
     let most = 1;
     let others = 0;
     let parts = 0;
@@ -143,8 +143,8 @@ fn templates(p: Hir.Program): (int, int, int) {
     ret (most, others, parts);
 }
 // The functions that the program gets to, when `passed_on` has done its work.
-fn live(p: Hir.Program, more: []Fn): {int: bool} {
-    let to: {int: bool};
+fn live(p: Hir.Program, more: []Fn): {i64: bool} {
+    let to: {i64: bool};
     let left = p.init[..];
     let add = fn(f: Fn) { if !to.has(f.id) { to[f.id] = tru; if |b| f.body { left.push(b); } } };
     add(p.main);
@@ -170,7 +170,7 @@ fn each(p: Hir.Program, f: fn(HE)) {
 }
 fn maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
 // How much a struct has inside, in 64-bit words.
-fn words(fs: []Hir.FieldT): int => fs.sum_by(Hir.room);
+fn words(fs: []Hir.FieldT): i64 => fs.sum_by(Hir.room);
 // Whether a line of C goes on to the next without anything that may take memory.
 con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
 fn quiet(s: str): bool {
@@ -185,10 +185,10 @@ fn quiet(s: str): bool {
 }
 // For `o5s build --sizes`: by the name of each function in C, what it names there and for
 // which place in the source first. Only when somebody has put a map here.
-pub sta why: ?{str: {str: int}};
+pub sta why: ?{str: {str: i64}};
 // And what is still checked while the program runs: where, what stands for that place in the
 // program, and for what.
-pub stu Left { pos: int, note: int, kind: str }
+pub stu Left { pos: i64, note: i64, kind: str }
 pub sta checks: []Left;
 fn kind(h: HE): str => jmp h.k {
     .Bin(op) => op == Tok.IDiv || op == Tok.Percent ? "division by 0" : "overflow",
@@ -218,7 +218,7 @@ fn quote(s: str): []u8 {
     o.push('"');
     ret o;
 }
-fn c_num(v: num): str {
+fn c_num(v: f64): str {
     if v != v { ret "o5_unbits(0x7FF8000000000000ull)"; }
     if v - v != 0.0 { ret v > 0.0 ? "(1.0 / 0.0)" : "(-1.0 / 0.0)"; }
     if v == 0.0 { ret 1.0 / v < 0.0 ? "(-0.0)" : "0.0"; }
@@ -227,9 +227,9 @@ fn c_num(v: num): str {
     lop |c| s { if c == '.' || c == 'e' { whole = fls; } }
     ret whole ? (v < 0.0 ? "({s}.0)" : "{s}.0") : v < 0.0 ? "({s})" : s;
 }
-ext fn o5_num_bits(x: num): int;
-ext fn o5_bits_num(x: int): num;
-fn c_int(v: int): str {
+ext fn o5_num_bits(x: f64): i64;
+ext fn o5_bits_num(x: i64): f64;
+fn c_int(v: i64): str {
     if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
     ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
 }
@@ -240,12 +240,12 @@ stu Gen {
     lits: []u8,
     head: []u8,
     o: []u8,
-    strs: {str: int},
+    strs: {str: i64},
     done: {str: bool},
     // Runtime type ids by "stride:refs".
-    rts: {str: int},
+    rts: {str: i64},
     rt_text: []u8,
-    ids: int,
+    ids: i64,
     loops: []LoopG,
     mems: [][]Var,
     void_: bool,
@@ -254,16 +254,16 @@ stu Gen {
     tasks: bool,
     // On a chip: there are interrupt handlers, and the globals they share.
     handlers: bool,
-    shared: {int: bool},
+    shared: {i64: bool},
     // The processor calculates with 32 bits at a time.
     thin: bool,
     // Where the last object says how much memory it asks for, and how much that is, or
     // -1 when it cannot ask for the next one as well, see `heap`.
-    room: int,
-    taken: int,
+    room: i64,
+    taken: i64,
     // See there.
     // What `--hot` says about functions, by their ids.
-    marks: {int: str},
+    marks: {i64: str},
     // The function calls itself.
     again: bool,
     // `--small`: what makes objects is a call in loops as well.
@@ -272,8 +272,8 @@ stu Gen {
     hot: bool,
     // Which kinds of parts its texts have, a bit for each `Part`, and how many arguments the
     // one with the most.
-    parts: int,
-    most: int,
+    parts: i64,
+    most: i64,
     // Each of them is only written, see `o5_queue_part` in rt.c.
     told: bool,
     // Some of them go to the error output.
@@ -283,16 +283,16 @@ stu Gen {
     // `--terse`: a failure says no more than that there was one.
     terse: bool,
     // The files in which something can fail.
-    failing: {int: bool},
+    failing: {i64: bool},
     // The same for what a program only does if it has a heap.
-    failing_heap: {int: bool},
+    failing_heap: {i64: bool},
     // Without a C library, and no chip.
     bare: bool,
     // And without C files, which could look at anything.
     alone: bool,
-    texts: {str: int},
+    texts: {str: i64},
     // The arrays that lie where the program is, by the global that has one, see `settle`.
-    placed: {int: bool},
+    placed: {i64: bool},
     // Whether somebody looks at what stands in front of an array.
     heads: bool,
     // Whether the function at work runs only once, see `once`.
@@ -302,18 +302,18 @@ stu Gen {
     // The globals that hold one of them for good, and how often the function at work names
     // each of its variables. With several uses of an object its address is in a register:
     // that makes them shorter.
-    fixed_: {int: HE},
-    uses: {int: int},
+    fixed_: {i64: HE},
+    uses: {i64: i64},
     // The functions that can get back to themselves, see `Hir.deep`, and those of them that
     // are enough to see how deep it goes.
-    deep: {int: bool},
-    gates: {int: bool},
+    deep: {i64: bool},
+    gates: {i64: bool},
     // By how many words they have.
-    tables: {int: []Known},
+    tables: {i64: []Known},
     rg: Range.Ranges,
     // What `why` gets of the function at work, and the place that code is made for.
-    notes: ?{str: int},
-    here: int,
+    notes: ?{str: i64},
+    here: i64,
 
     // ---- Types ----
 
@@ -334,14 +334,14 @@ stu Gen {
     },
     // The same for a value that is known to be in `s`.
     fn kept(t: Type, s: Hir.Span): str => $half(t, Range.low(s)),
-    fn half(t: Type, note: int): str {
+    fn half(t: Type, note: i64): str {
         let c = $ctype(t);
         if c != "i64" || !Hir.whole(t) { ret c; }
         ret note & Range.Low != 0 ? "iw" : note & Range.LowU != 0 ? "uw" : c;
     }
     fn vtype(v: Var): str => $kept(v.ty, $rg.var_(v)),
     fn rtype(f: Fn): str => $kept(f.ret_, $rg.gives_(f)),
-    // `x`, which is kept as `c`, as an `int` or a `u64`; what is less than 0 stays so
+    // `x`, which is kept as `c`, as an `i64` or a `u64`; what is less than 0 stays so
     // beside a type without a sign.
     fn full(t: Type, c: str, x: str): str => Hir.whole(t) && c != "i64" ? "(i64){x}" : x,
     // The one that C libraries know.
@@ -364,7 +364,7 @@ stu Gen {
         if t === Hir.U8 { ret "b"; }
         ret jmp t.k { .Bool => "b", .Small => t.name, .F32 => "f", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
     }
-    fn esize(t: Type): int => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
+    fn esize(t: Type): i64 => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
     fn eclass(t: Type): str => $ref(t) ? "T_REFS" : "T_RAW",
     // A value as the 64-bit word a map or a box holds, and back.
     fn to_word(t: Type, x: str): str {
@@ -380,7 +380,7 @@ stu Gen {
         if Hir.val_words(t) > 0 { ret "*({$stu_name(t)} *)({x})"; }
         ret jmp t.k { .Num => "o5_unbits({x})", .F32 => "o5_unfbits({x})", _ => Hir.is_ref(t) ? "(void *)({x})" : "(i64)({x})" };
     }
-    // A `?int` from the address of a word, or of a struct, and back.
+    // A `?i64` from the address of a word, or of a struct, and back.
     fn opened(t: Type, s: Hir.StuT, x: str): str {
         let of = s.fields[1].ty;
         let at = $temp(Hir.Str, x);
@@ -397,7 +397,7 @@ stu Gen {
         $w("{at} = {Hir.is_ref(of) ? "(void *){w}" : "o5_box(C, {w})"};\n}\n");
         ret at;
     }
-    fn map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0),
+    fn map_kind(k: Type, v: Type): i64 => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0),
 
     // Whether it takes a chip more than one step to read or write it.
     fn wide(v: Var): bool => !["iw", "uw", "float", "void *"].has($vtype(v)),
@@ -418,7 +418,7 @@ stu Gen {
         }
     }
     // Notes from here on are about the function `n`.
-    fn about(n: str) { let none: {str: int}; if |w| why { $notes = w.get_or_set(n, none); } }
+    fn about(n: str) { let none: {str: i64}; if |w| why { $notes = w.get_or_set(n, none); } }
     // What the names of functions of the runtime end with where they had better be calls:
     // neither in a loop nor in a function that calls itself. With `--small` a loop is no reason.
     fn far(): str => $again || $loops.len > 0 && (!$small || $hot) ? "" : "_far",
@@ -427,7 +427,7 @@ stu Gen {
     // In a loop or a function that calls itself it stands there; and when nothing has
     // run since the last one that could take memory, the two share the look for enough
     // of it: the first one asks for both.
-    fn heap(n: str, make: str, how: str, size: int) {
+    fn heap(n: str, make: str, how: str, size: i64) {
         let new = "void *{n} = o5_{make}_new(C, {how});\n";
         if $once() { $w(either("static _Alignas(8) u8 {n}_[{size}];\nvoid *{n} = {n}_;\n", new)); ret; }
         if $far() != "" { $w(new); ret; }
@@ -450,11 +450,11 @@ stu Gen {
     fn once(): bool => $single && $loops.len == 0 && $mems.len == 0,
     // A list of `count` elements that is made once, all zeros. The word in front of those is for
     // a list that grows, which looks there for the end of the heap.
-    fn placed_list(n: str, e: Type, count: int): str {
+    fn placed_list(n: str, e: Type, count: i64): str {
         let to = count == 0 ? "static O5List {n}_;\n" : "static struct \{ u64 h; _Alignas(8) {$ectype(e)} d[{count}]; } {n}d;\nstatic O5List {n}_ = \{{n}d.d, {count}, {count}};\n";
         ret "{to}void *{n} = &{n}_;\n";
     }
-    fn list(n: str, e: Type, count: int, how: str, size: int) {
+    fn list(n: str, e: Type, count: i64, how: str, size: i64) {
         if $once() { $w(either($placed_list(n, e, count), "void *{n} = o5_list_new(C, {how});\n")); } el { $heap(n, "list", how, size); }
     }
     // `let l: []u32; l.resize(n, 0);` at once.
@@ -478,7 +478,7 @@ stu Gen {
         ret tru;
     }
     // What a whole number is in every run, if that is known.
-    fn sure(h: HE): ?int => jmp h.k {
+    fn sure(h: HE): ?i64 => jmp h.k {
         .Int(v) => v,
         .Var(v) => { let s = $rg.var_(v); s.lo == s.hi && Hir.whole(v.ty) ? s.lo : nul }
         .Bin(op, l, r) if op == Tok.Star => { let (a, b) = ($sure(l) ?? ret nul, $sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
@@ -536,7 +536,7 @@ stu Gen {
     }
     // The runtime type of an object with `n` words, of which those in `refs`
     // are references.
-    fn rt(n: int, refs: int): str {
+    fn rt(n: i64, refs: i64): str {
         if refs == 0 { ret "T_RAW"; }
         let key = "{n}:{refs}";
         let id = $rts.get(key) ?? {
@@ -553,22 +553,22 @@ stu Gen {
         ret tru;
     }
     // Those of the struct or the variant `v` of the type `t`.
-    fn fields(t: Type, v: int, fs: []Hir.FieldT): str {
+    fn fields(t: Type, v: i64, fs: []Hir.FieldT): str {
         let o: []u8;
         lop |f, i| fs { if f.gone { skp; } let c = $ftype(t, v, i, f.ty); o.append("{["iw", "uw", "float", "void *"].has(c) ? "O5_WORD " : ""}{c} f{i}; "); }
         ret o.str();
     }
-    fn ftype(t: Type, v: int, f: int, ty: Type): str => $kept(ty, $rg.field(t, v, f, ty)),
+    fn ftype(t: Type, v: i64, f: i64, ty: Type): str => $kept(ty, $rg.field(t, v, f, ty)),
     // A field that has the same value in the whole program, as an option that nobody
     // changes: that value, so that the C compiler drops what is done for any other.
-    fn fixed(o: HE, f: int, t: Type): ?str {
+    fn fixed(o: HE, f: i64, t: Type): ?str {
         let s = $rg.field(o.ty, -1, f, t);
         if s.lo != s.hi { ret nul; }
         jmp o.k { .Var => {} _ => { ret nul; } }
         ret jmp t.k { .Int | .Small => c_int(s.lo), .Num => c_num(o5_bits_num(s.lo)), .Bool => "{s.lo}", _ => nul };
     }
     // The runtime type of an object: `at` words, then these fields.
-    fn obj(fs: []Hir.FieldT, at: int): str {
+    fn obj(fs: []Hir.FieldT, at: i64): str {
         let bits = 0;
         let n = at;
         lop |f| fs {
@@ -591,7 +591,7 @@ stu Gen {
         }
         ret n;
     }
-    fn variant_name(t: Type, v: int): str {
+    fn variant_name(t: Type, v: i64): str {
         let n = "V{t.id}_{v}";
         if $first(n) {
             jmp t.k {
@@ -605,7 +605,7 @@ stu Gen {
         ret n;
     }
     // The one object of a variant without fields.
-    fn single(t: Type, v: int): str {
+    fn single(t: Type, v: i64): str {
         let n = "one{t.id}_{v}";
         if $first(n) { $head.append("static const struct \{ u64 h; O5_WORD iw tag; } {n} = \{MKHDR(T_RAW, 8), {v}};\n"); }
         ret "((void *)&{n}.tag)";
@@ -679,7 +679,7 @@ stu Gen {
     // the heap, and the runtime copies that: see `o5_table`.
 
     // How many values `h` is made of, and how many of them are not known yet.
-    fn count(h: HE): (int, int) {
+    fn count(h: HE): (i64, i64) {
         let below = jmp h.k {
             .Int | .Num | .Bool | .Str | .Nul | .Empty => { ret (1, 0); }
             .New(vals) => vals,
@@ -701,20 +701,20 @@ stu Gen {
         ret (all, holes);
     }
     // Room for one more object; gives the place of its first word.
-    fn object(k: Table, type: str, words: int): int {
+    fn object(k: Table, type: str, words: i64): i64 {
         k.cells.push("MKHDR({type}, {words * 8})");
         let at = k.cells.len;
         lop |i| words { k.cells.push("0"); }
         ret at;
     }
-    fn inside(at: int): str => "O5_INSIDE | {at * 8}",
-    fn hole(k: Table, c: str, at: int, h: HE) {
+    fn inside(at: i64): str => "O5_INSIDE | {at * 8}",
+    fn hole(k: Table, c: str, at: i64, h: HE) {
         k.holes.push(h);
         k.places.push(c[0] == 'E' ? "(({c} *)((u8 *)@ + {at - 16}))->v" : "*({c} *)((u8 *)@ + {at - 16})");
     }
     // Puts `h` in the words from `at` on, and what it refers to behind all others. `c`
     // is the C type of a field.
-    fn lay(k: Table, at: int, h: HE, c: str = "") {
+    fn lay(k: Table, at: i64, h: HE, c: str = "") {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { k.cells[at] = c_int(v); }
@@ -775,7 +775,7 @@ stu Gen {
             _ => { $hole(k, c == "" ? $ctype(t) : c, at * 8, h); }
         }
     }
-    fn lay_all(k: Table, at: int, t: Type, v: int, vals: []HE, fs: []Hir.FieldT) {
+    fn lay_all(k: Table, at: i64, t: Type, v: i64, vals: []HE, fs: []Hir.FieldT) {
         let to = at;
         lop |x, i| vals {
             if !fs[i].gone { $lay(k, to, x, $ftype(t, v, i, x.ty)); }
@@ -783,14 +783,14 @@ stu Gen {
         }
     }
     // One word, with an object of its own for what takes more, or for any value.
-    fn lay_word(k: Table, at: int, h: HE, box: bool) {
+    fn lay_word(k: Table, at: i64, h: HE, box: bool) {
         let n = Hir.val_words(h.ty);
         if n == 0 && !box { $lay(k, at, h); ret; }
         let to = $object(k, "T_RAW", n.max(1));
         k.cells[at] = $inside(to);
         $lay(k, to, h);
     }
-    fn lay_items(k: Table, e: Type, items: []HE): int {
+    fn lay_items(k: Table, e: Type, items: []HE): i64 {
         let size = $esize(e);
         let to = $object(k, $eclass(e), ((items.len * size + 7) ~/ 8).max(1));
         if size > 4 {
@@ -801,7 +801,7 @@ stu Gen {
         let per = 8 ~/ size;
         let word = 0;
         lop |x, i| items {
-            let v = jmp x.k { .Int(v) => v & (1 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => int(v), _ => { $hole(k, $ectype(e), to * 8 + i * size, x); 0 } };
+            let v = jmp x.k { .Int(v) => v & (1 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => i64(v), _ => { $hole(k, $ectype(e), to * 8 + i * size, x); 0 } };
             word |= v << i % per * size * 8;
             if i % per == per - 1 || i == items.len - 1 { k.cells[to + i ~/ per] = c_int(word); word = 0; }
         }
@@ -824,7 +824,7 @@ stu Gen {
     }
     // The name of a table for `k`, and which words are different in it. What a program
     // starts with and what it starts over with are often the same but for a few numbers.
-    fn like(k: Table): (str, []int) {
+    fn like(k: Table): (str, []i64) {
         let all = $tables.get_or_set(k.cells.len, []);
         lop |t| all[(all.len - 20).max(0)..] { if |other| apart(k.cells, t.cells) { ret (t.n, other); } }
         let n = $cells(k);
@@ -907,7 +907,7 @@ stu Gen {
         lop |x, i| items { let v = i < a.len ? a[i] : $ex(x); $w("(({$ectype(e)} *){n})[{i}].v = {v};\n"); }
     }
     // Stores `e` in each place of the array `n`, which is all zeros.
-    fn fill(n: str, et: Type, count: int, e: HE) {
+    fn fill(n: str, et: Type, count: i64, e: HE) {
         if zero(e) { ret; }
         let i = $tmp();
         $w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
@@ -949,7 +949,7 @@ stu Gen {
     // An `asm fn` as a part of the functions that call it, `ps` are the types of what it takes
     // in C: under which condition, and how. That is worth it when it is hardly longer than a
     // call, or when there is only one. nul if it has to stay by itself.
-    fn in_line(f: Fn, ps: []str, calls: int): ?(str, str) {
+    fn in_line(f: Fn, ps: []str, calls: i64): ?(str, str) {
         if ps.len > 6 || f.ps.any(fn(p) => Hir.real(p.ty)) || Hir.real(f.ret_) || f.ret_ === Hir.Never { ret nul; }
         let x = Asm.inside(f.asm_!, ps.len) ?? ret nul;
         if x.steps > 2 && calls != 1 { ret nul; }
@@ -963,7 +963,7 @@ stu Gen {
     // An array of numbers that a global gets when the program starts, and keeps for good, needs
     // no heap: it lies where the program is. Gives what C has to know of
     // it, and says in `init` what is left to do for it then; nul when it is none of these.
-    fn settle(v: Var, e: HE, init: {int: str}): ?str {
+    fn settle(v: Var, e: HE, init: {i64: str}): ?str {
         let count = jmp e.k { .Fill(n) => n, .Array(items) => items.len, _ => ret nul };
         let et = elem(e.ty);
         if count == 0 || $ref(et) { ret nul; }
@@ -1041,7 +1041,7 @@ stu Gen {
             .Seq(sts, val) => { lop |s| sts { $st(s); } $make(to, val!, began); }
             .New(vals) => {
                 let left: []HE;
-                let at: []int;
+                let at: []i64;
                 lop |x, i| vals { if !zero(x) && ($side.has(x) || !began || $known(x) == nul) { left.push(x); at.push(i); } }
                 let a = $args(left);
                 let fs = jmp e.ty.k { .Stu(d) => d.fields, _ => [] };
@@ -1063,7 +1063,7 @@ stu Gen {
         jmp h.k {
             .Array(items) => {
                 if beside { lop |x, i| items { $make("{at}[{i}]", x, began); } ret; }
-                let left: []int;
+                let left: []i64;
                 lop |x, i| items { if !zero(x) && !(began && $known(x) != nul) { left.push(i); } }
                 let a = $few(left.map(fn(i) => items[i]));
                 lop |i, k| left { let v = k < a.len ? a[k] : $ex(items[i]); $w("{at}[{i}].v = {v};\n"); }
@@ -1157,7 +1157,7 @@ stu Gen {
             .ToF32(e) => { ret "(float)({$lower(h.note, e.ty)}({$ex(e)}))"; }
             .ToInt(e) => {
                 // Known here, so nothing can fail.
-                jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(int(v)); } } _ => {} }
+                jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(i64(v)); } } _ => {} }
                 ret Hir.real(e.ty) ? "{t === Hir.U64 ? "o5_n2u" : "o5_n2i"}({$at(h)}{$ex(e)})" : $ex(e);
             }
             .Fit(e, lo, hi, ty) => {
@@ -1328,7 +1328,7 @@ stu Gen {
                     if f.n == "tsk_go" { a[1] = jmp list[1].k { .Int(v) => v == 0 ? "0" : "set{v}", _ => a[1] }; }
                     lop |x, i| list { jmp x.k { .FunRef(g) => { a[i] = "((void *){$bare(g)})"; } _ => {} } }
                 }
-                // The runtime has a `?int` as an object.
+                // The runtime has a `?i64` as an object.
                 if f.ext_ { lop |x, i| list { if |s| Flat.opt(x.ty) { a[i] = $closed(x.ty, s, a[i]); } } }
                 let at = Hir.wait_place($p, h.pos, f);
                 if at > 0 { lop |x, i| list { if !Hir.fixed(x) { a[i] = $temp(x.ty, a[i]); } } }
@@ -1468,7 +1468,7 @@ stu Gen {
     }
 
     // What stands in front of a whole number that becomes another one.
-    fn lower(note: int, t: Type): str {
+    fn lower(note: i64, t: Type): str {
         if $thin && note & Range.Low != 0 { ret "(iw)"; }
         if $thin && note & Range.LowU != 0 { ret "(uw)"; }
         ret t === Hir.U64 && note & Range.LowU == 0 ? "(u64)" : "";
@@ -1516,7 +1516,7 @@ stu Gen {
         }
     }
     // A number that has to fit in a type, when 32 bits are enough to tell.
-    fn fit(h: HE, e: HE, lo: int, hi: int, what: str): ?str {
+    fn fit(h: HE, e: HE, lo: i64, hi: i64, what: str): ?str {
         if h.note & (Range.Ins | Range.InsU) != 0 {
             let s = h.note & Range.Ins != 0;
             let a = lo.max(s ? -0x80000000 : 0);
@@ -1536,8 +1536,8 @@ stu Gen {
     }
 
     fn part(how: []u8, k: Part) {
-        $parts |= 1 << int(k);
-        how.push(int(k));
+        $parts |= 1 << i64(k);
+        how.push(i64(k));
         $note("F_{k}".upper());
     }
     fn fmt(parts: []Hir.FmtPart): str {
@@ -1571,16 +1571,16 @@ stu Gen {
             }
             let (k, x, prec) = $kind(p, a[at]);
             at += 1;
-            $parts |= 1 << int(k);
+            $parts |= 1 << i64(k);
             let n = "{k}".lower();
             if prec >= 0 { x += ", {prec}"; }
-            $w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {int(c.left) + 2 * int(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
+            $w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {i64(c.left) + 2 * i64(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
         }
         if err { $w("o5_told_err();\n"); } lf known.last() == nul { $w("o5_queued();\n"); }
     }
     // What a part with the value `x` is for `o5_fmt` in rt.c, what that gets for it, and how
     // many digits it shall have behind the point, or -1.
-    fn kind(p: Hir.FmtPart, x: str): (Part, str, int) {
+    fn kind(p: Hir.FmtPart, x: str): (Part, str, i64) {
         let t = p.e.ty;
         let prec = p.spec == nul ? -1 : p.spec!.prec;
         let bits = p.spec == nul ? 0 : p.spec!.bits;
@@ -1621,7 +1621,7 @@ stu Gen {
             $part(how, k);
             if prec >= 0 { how.push(prec + 1); }
             xs.push(x);
-            if |s| wide(p) { $part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); }
+            if |s| wide(p) { $part(how, Part.Pad); how.append([4 + i64(s.left) + 2 * i64(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); }
         }
         $here = was;
         if !$thin {
@@ -1829,7 +1829,7 @@ stu Gen {
         lop |n, i| names { $w("{n} = {r}[{i}];\n"); }
         $w("}\n");
     }
-    fn leave(id: int, how: str) {
+    fn leave(id: i64, how: str) {
         lop |l| $loops {
             if l.id == id {
                 let i = $mems.len;
@@ -1839,7 +1839,7 @@ stu Gen {
         $w("goto {how}{id};\n");
     }
     fn switch(h: HE, e: HE, arms: []Hir.SwArm, other: ?HE, to: str) {
-        // A constant alone would be a C `int`, and cut the cases down to that.
+        // A constant alone would be a C `i64`, and cut the cases down to that.
         let small = jmp e.k { .Tag => tru, _ => Hir.small(e.ty) || $ctype(e.ty) == "iw" };
         // Cases that it never has could look like others then.
         if h.note & Range.Ins != 0 { small = arms.all(fn(a) => a.vals.all(fn(s) => Range.low(s) & Range.Low != 0)); }
@@ -1959,7 +1959,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     if p.fns.any(fn(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
-    let calls: {int: int};
+    let calls: {i64: i64};
     if g.bare && p.fns.any(fn(f) => f.asm_ != nul) { each(p, fn(h) { jmp h.k { .Call(f) => { calls.add(f.id, 1); } _ => {} } }); }
     lop |f| p.fns {
         if page && f.cabi != "" { protos.append(Target.taken(f)); }
@@ -1990,9 +1990,9 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     if g.tasks { protos.append("typedef struct \{\nu64 none;\n"); }
     // What is known now needs no code when the program starts. A library starts more
     // than once, and each task has globals of its own.
-    let ready: {int: str};
-    let init: {int: str};
-    let sets: {int: int};
+    let ready: {i64: str};
+    let init: {i64: str};
+    let sets: {i64: i64};
     let room = Most;
     if g.bare && !g.tasks && !lib {
         each(p, fn(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } _ => {} } });
@@ -2041,7 +2041,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
         protos.append("} O5Sta;\nstatic struct \{ O5 c; O5Sta g; } o5_all;\n#undef C\n#define C c\n#define STA ((O5Sta *)(c + 1))\n");
         lop |set, i| p.sets {
             protos.append("static const i64 set{i + 1}[] = \{{set.len}");
-            lop |n| set { protos.append(", TSK_SET(O5Sta, v{n.v.id}, {g.ref(n.v.ty) ? int(n.how) : 0})"); }
+            lop |n| set { protos.append(", TSK_SET(O5Sta, v{n.v.id}, {g.ref(n.v.ty) ? i64(n.how) : 0})"); }
             protos.append("};\n");
         }
     }
@@ -2142,7 +2142,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     let hid = bare ? "" : "static ";
     all.append("\n// ---- The program ----\n\n{hid}const char *const o5_files[] = \{");
     // Without a C library only those that a failure can name.
-    let named = fn(of: fn(int): str) {
+    let named = fn(of: fn(i64): str) {
         lop |_, i| p.srcs {
             let x = "{of(i)}, ";
             if !bare || g.failing.has(i) { all.append(x); } lf g.failing_heap.has(i) { all.append(either("", x)); }
@@ -2195,7 +2195,7 @@ fn door(f: Fn, firm: str): ?str {
     ret "{r}{r.ends("*") ? "" : " "}{firm}_{f.n}({ps.len == 0 ? "void" : ps.join(", ")})";
 }
 // A name that means nothing else in C.
-fn named(n: str, i: int): str => n.bytes().all(fn(c) => c < 128) && n != "" && n[0] != '_' && !Words.has(n) ? n : "p{i + 1}";
+fn named(n: str, i: i64): str => n.bytes().all(fn(c) => c < 128) && n != "" && n[0] != '_' && !Words.has(n) ? n : "p{i + 1}";
 con Words = ["auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void", "volatile", "while", "class", "new", "delete", "this", "private", "public", "protected", "template", "operator", "namespace", "try", "catch", "throw", "using", "virtual", "friend"];
 // The functions that a firmware calls. What one has made is gone when the next one
 // begins, unless a global has it: so a text that it gives stays until then.

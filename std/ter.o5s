@@ -1,11 +1,11 @@
 // The terminal: colours, its size, the cursor and single keys.
 con Io = @("std.io");
 con Chr = @("std.chr");
-ext fn sys_tty(fd: int): bool;
-ext fn sys_size(): int;
+ext fn sys_tty(fd: i64): bool;
+ext fn sys_size(): i64;
 ext fn sys_raw(on: bool);
 ext fn sys_undo(text: ?str);
-ext fn sys_key(ms: int): int;
+ext fn sys_key(ms: i64): i64;
 
 // Whether someone looks at what the program prints, and at its errors.
 pub fn is_tty(): bool => sys_tty(1);
@@ -44,8 +44,8 @@ pub fn cyan(s: str): str => style("36", s);
 pub fn white(s: str): str => style("37", s);
 pub fn gray(s: str): str => style("90", s);
 // Any colour, as three numbers from 0 to 255, for the text or behind it.
-pub fn rgb(r: int, g: int, b: int, s: str): str => style("38;2;{r};{g};{b}", s);
-pub fn back(r: int, g: int, b: int, s: str): str => style("48;2;{r};{g};{b}", s);
+pub fn rgb(r: i64, g: i64, b: i64, s: str): str => style("38;2;{r};{g};{b}", s);
+pub fn back(r: i64, g: i64, b: i64, s: str): str => style("48;2;{r};{g};{b}", s);
 // Text without colours and other commands to the terminal.
 pub fn plain(s: str): str {
     let to: []u8;
@@ -61,7 +61,7 @@ pub fn plain(s: str): str {
 
 // ---- The screen ----
 
-pub stu Size { cols: int, rows: int, op == }
+pub stu Size { cols: i64, rows: i64, op == }
 // How many columns and rows there are: 80 and 24 without a terminal.
 pub fn size(): Size {
     let s = sys_size();
@@ -76,18 +76,18 @@ pub con Show = "\x1b[?25h";
 pub con Enter = "\x1b[?1049h";
 pub con Leave = "\x1b[?1049l";
 // To a place, and up by so many rows.
-pub fn move(col: int, row: int): str => "\x1b[{row};{col}H";
-pub fn up(n: int): str => n > 0 ? "\x1b[{n}A" : "";
+pub fn move(col: i64, row: i64): str => "\x1b[{row};{col}H";
+pub fn up(n: i64): str => n > 0 ? "\x1b[{n}A" : "";
 
 // A bar that is filled from 0 to 1: "█████▌    ".
-pub fn bar(part: num, width: int = 24): str {
-    let n = int(part.clamp(0, 1) * width * 8);
+pub fn bar(part: f64, width: i64 = 24): str {
+    let n = i64(part.clamp(0, 1) * width * 8);
     let rest = n % 8 == 0 ? "" : ["▏", "▎", "▍", "▌", "▋", "▊", "▉"][n % 8 - 1];
     ret "█".times(n ~/ 8) + rest + " ".times(width - n ~/ 8 - (rest == "" ? 0 : 1));
 }
 // Shows on the last line how far something is, and leaves the line when it is
 // done. Without a terminal it shows nothing.
-pub fn progress(done: int, all: int, what: str = "") {
+pub fn progress(done: i64, all: i64, what: str = "") {
     if !sys_tty(2) { ret; }
     let part = all <= 0 ? 1.0 : done / all;
     Io.err_put("\r{bar(part)} {part * 100:3.0}% {what}\x1b[K{done >= all ? "\n" : ""}");
@@ -113,12 +113,12 @@ pub fn at_end(text: ?str) {
 // "f1", "ctrl_c", "ctrl_space", "alt_a" ... and "unknown" for all others. nul
 // when none comes for so many seconds, or none ever will. Without a limit it
 // waits as long as it takes.
-pub fn key(seconds: ?num = nul): ?str {
-    let c = sys_key(seconds == nul ? -1 : int(seconds! * 1000));
+pub fn key(seconds: ?f64 = nul): ?str {
+    let c = sys_key(seconds == nul ? -1 : i64(seconds! * 1000));
     ret c < 0 ? nul : named(c);
 }
 // The key that starts with this byte, for those who read it themselves.
-pub fn named(c: int): str {
+pub fn named(c: i64): str {
     jmp c {
         0 => { ret "ctrl_space"; }
         13 | 10 => { ret "enter"; }
@@ -172,7 +172,7 @@ pub con Mouse = "\x1b[?1000h\x1b[?1006h";
 pub con NoMouse = "\x1b[?1006l\x1b[?1000l";
 asy sta spot = (1, 1);
 // The column and row of the last click. They count from 1.
-pub fn mouse(): (int, int) => spot;
+pub fn mouse(): (i64, i64) => spot;
 fn click(at: []str, down: bool): str {
     let n = at.map(fn(s) => s.int() ?? 0);
     if n.len != 3 || !down { ret "unknown"; }

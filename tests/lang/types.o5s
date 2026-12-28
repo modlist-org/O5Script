@@ -2,7 +2,7 @@
 // that works for every struct, enum and optional.
 stu Queue[T] {
     items: []T,
-    head: int,
+    head: i64,
     fn push(x: T) { $items.push(x); }
     fn pop(): ?T {
         if $head == $items.len { ret nul; }
@@ -15,15 +15,15 @@ stu Queue[T] {
 stu Pair[A, B] { a: A, b: B }
 enm Res[T, E] { Ok(v: T), Bad(e: E) }
 enm Color { Red, Green = "green", Blue = 9 }
-stu Conf { name: str, port: int, ratio: num, on: bool, tags: []str, more: ?int }
+stu Conf { name: str, port: i64, ratio: f64, on: bool, tags: []str, more: ?i64 }
 con Names = Queue[str];
-sta waiting: Queue[int];
+sta waiting: Queue[i64];
 
 fn first[T](xs: []T): ?T => xs.len == 0 ? nul : xs[0];
 fn swap[A, B](p: Pair[A, B]): Pair[B, A] => Pair { a: p.b, b: p.a };
 fn larger[T](a: T, b: T): T => a > b ? a : b;
 fn empty[T](): T { let x: T; ret x; }
-fn half(x: int): Res[int, str] {
+fn half(x: i64): Res[i64, str] {
     if x % 2 != 0 { ret Res.Bad("{x} is odd"); }
     ret .Ok(x ~/ 2);
 }
@@ -36,7 +36,7 @@ fn apply[T, R](xs: []T, f: fn(T): R): []R {
 fn chain[A, B, C](f: fn(A): B, g: fn(B): C): fn(A): C => fn(x) => g(f(x));
 
 tst "structs with types" {
-    let q: Queue[int];
+    let q: Queue[i64];
     q.push(3);
     q.push(4);
     asr q.pop()! == 3;
@@ -48,7 +48,7 @@ tst "structs with types" {
     asr Queue { [1, 2] }.map(fn(x) => x * 1.5).items.same([1.5, 3]);
     waiting.push(1);
     asr waiting.items.len == 1;
-    let deep: Queue[Queue[[]int]] = Queue { [Queue { [[]] }] };
+    let deep: Queue[Queue[[]i64]] = Queue { [Queue { [[]] }] };
     deep.items[0].items[0].push(4);
     asr "{deep.items[0].items}" == "[[4]]";
 }
@@ -62,20 +62,20 @@ tst "bytes stay bytes" {
 }
 tst "functions with types" {
     asr first([1, 2])! == 1;
-    asr first[num]([]) == nul;
+    asr first[f64]([]) == nul;
     let none: ?str = first([]);
     asr none == nul;
     asr swap(Pair { a: 1, b: "z" }).a == "z";
     asr larger(1, 2.5) == 2.5 && larger("a", "b") == "b";
     asr apply([1, 2], fn(x) => "<{x}>").same(["<1>", "<2>"]);
-    asr chain(fn(x: int) => x + 1, fn(y: int) => "<{y}>")(4) == "<5>";
+    asr chain(fn(x: i64) => x + 1, fn(y: i64) => "<{y}>")(4) == "<5>";
     asr [[1], [2, 3]].map(first).map(fn(x) => x!).sum() == 3;
-    let f: fn([]int): ?int = first;
+    let f: fn([]i64): ?i64 = first;
     asr f([9])! == 9;
-    let m: {str: int} = empty();
-    m["a"] = empty[int]();
+    let m: {str: i64} = empty();
+    m["a"] = empty[i64]();
     asr m["a"] == 0 && empty[[]str]().len == 0;
-    let z: ?int = empty();
+    let z: ?i64 = empty();
     asr z == nul;
     asr pairs(1, 2).same([[1, 2], [2, 1]]) && pairs("a", "b")[1].join("") == "ba";
 }
@@ -90,21 +90,21 @@ fn twin[T](x: T): T => |x|;
 fn two_of(x) => [|x|, |x|];
 fn list.dup() => $map(fn(x) => |x|);
 fn later[T](x: T): fn(): T => fn() => |x|;
-stu Keep[T] { v: T, fn copy(): T => |$v|, fn many(n: int): []T => [0..n].map(fn(_) => |$v|) }
-stu Row { n: int, s: str, l: []int, fn copied(): str { let to = ""; lop |n, x| slf { let c = |x|; to += "{n}={c} "; } ret to; } }
+stu Keep[T] { v: T, fn copy(): T => |$v|, fn many(n: i64): []T => [0..n].map(fn(_) => |$v|) }
+stu Row { n: i64, s: str, l: []i64, fn copied(): str { let to = ""; lop |n, x| slf { let c = |x|; to += "{n}={c} "; } ret to; } }
 tst "copies of whatever it is" {
     let l = [1, 2];
     asr twin(1) == 1 && twin("a") == "a" && twin(tru) && twin(l).same(l) && twin(l) !== l;
     asr two_of(0.5).same([0.5, 0.5]) && two_of(l)[0] !== l && [3, 4].dup().same([3, 4]) && [l].dup()[0] !== l;
     asr later(7)() == 7 && later(l)() !== l && later(l)().same(l);
-    asr Keep[int] { 5 }.many(2).same([5, 5]) && Keep[int] { 5 }.copy() == 5 && Keep[[]int] { l }.copy() !== l;
+    asr Keep[i64] { 5 }.many(2).same([5, 5]) && Keep[i64] { 5 }.copy() == 5 && Keep[[]i64] { l }.copy() !== l;
     asr Row { 1, "b", l }.copied() == "n=1 s=b l=[1, 2] ";
 }
 
 tst "enums with types" {
     asr jmp half(8) { .Ok(v) => v == 4, .Bad(e) => fls };
     asr "{half(3)}" == "Bad(3 is odd)";
-    let r: Res[str, int] = .Ok("yes");
+    let r: Res[str, i64] = .Ok("yes");
     asr jmp r { .Ok(v) => v, .Bad(e) => "no" } == "yes";
     asr r.same(.Ok("yes")) && !r.same(.Ok("no")) && !r.same(.Bad(5));
     asr half(3).same(half(3)) && [half(2), half(3)].same([half(2), half(3)]);
@@ -112,7 +112,7 @@ tst "enums with types" {
 }
 tst "every variant" {
     asr "{Color.all()}" == "[Red, green, Blue]";
-    asr int(Color.all()[2]) == 9;
+    asr i64(Color.all()[2]) == 9;
 }
 
 fn int.next(): slf => slf + 1;
@@ -155,12 +155,12 @@ tst "leaving a loop over fields" {
     asr c.more.next()! == 6;
 }
 stu Start {
-    x: num, y: num, hp: int, name: str, list: []int, a: int, b: int, c: num, d: num, e: int, f: int, g: f32, h: bool, i: int, j: int, k: int,
-    l: int, m: int, n: []num, o: ?str, p: ?int, q: int, r: int, s: int, t: int, u: num, v: num, w: int, next: ?Start,
+    x: f64, y: f64, hp: i64, name: str, list: []i64, a: i64, b: i64, c: f64, d: f64, e: i64, f: i64, g: f32, h: bool, i: i64, j: i64, k: i64,
+    l: i64, m: i64, n: []f64, o: ?str, p: ?i64, q: i64, r: i64, s: i64, t: i64, u: f64, v: f64, w: i64, next: ?Start,
     op ==,
 }
 fn at_first(): Start => Start { 1, 2, 100, "you", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, 11, 12, 13, [0.5], nul, nul, 5, 6, 7, 8, 9, 10, 11, nul };
-fn once_more(n: int): Start => Start { 1, 2.5, 100, "me", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, -11, 12, 13, [0.75], "", nul, n, 6, 7, 8, 9, 10, 11, nul };
+fn once_more(n: i64): Start => Start { 1, 2.5, 100, "me", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, -11, 12, 13, [0.75], "", nul, n, 6, 7, 8, 9, 10, 11, nul };
 tst "large structs that are nearly the same" {
     let (a, b, c) = (at_first(), once_more(77), at_first());
     b.list.push(4);

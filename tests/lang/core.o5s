@@ -20,8 +20,8 @@ tst "numbers" {
     asr 0.1 + 0.2 != 0.3;
     asr 5.5 % 2.0 == 1.5;
     asr 1e3 == 1000.0;
-    asr int(3.99) == 3 && int(-3.99) == -3;
-    asr num(3) / 2.0 == 1.5;
+    asr i64(3.99) == 3 && i64(-3.99) == -3;
+    asr f64(3) / 2.0 == 1.5;
     asr 1 < 1.5 && 2 > 1.5;
     let nan = 0.0 / 0.0;
     asr nan != nan && !(nan == nan) && !(nan < 1.0) && !(nan >= 1.0);
@@ -36,7 +36,7 @@ tst "numbers as text" {
     asr "{"é":3}|" == "  é|";
 }
 
-tst "a variable that starts as 0 may become a num" {
+tst "a variable that starts as 0 may become an f64" {
     let sum = 0;
     lop |x| [0.5, 0.25] { sum += x; }
     asr sum == 0.75;
@@ -49,7 +49,7 @@ tst "a variable that starts as 0 may become a num" {
 }
 
 sta total = 0;
-fn add_total(x: num) { total += x; }
+fn add_total(x: f64) { total += x; }
 tst "so may a global" {
     add_total(1.5);
     add_total(2);
@@ -63,7 +63,7 @@ tst "shadowing" {
     let x = x + 1;
     asr x == 2;
     // An array hidden by a number of the same name.
-    let a = [3]int{ 1, 2, 3 };
+    let a = [3]i64{ 1, 2, 3 };
     let a = 5;
     let n = 0;
     lop |i| a { n += 1; }
@@ -104,7 +104,7 @@ tst "loops" {
     // From one end of all numbers to the other.
     let least = 1 << 63;
     let most = 9223372036854775807;
-    let seen: []int;
+    let seen: []i64;
     lop |i| least..most by 1 << 62 { seen.push(i >> 62); }
     lop |i| most..=least by -(1 << 62) { seen.push(i >> 62); }
     lop |i| least..=most by 3 { seen.push(i - least); if seen.len > 9 { out; } }
@@ -113,8 +113,8 @@ tst "loops" {
 
 tst "steps between two known numbers" {
     con Step = 8 * 2;
-    let got: []int;
-    let add = fn(i: int) { got.push(i); };
+    let got: []i64;
+    let add = fn(i: i64) { got.push(i); };
     lop |i| 0..10 by 3 { add(i); }
     lop |i| 0..9 by 3 { add(i); }
     lop |i| 0..=9 by 3 { add(i); }
@@ -135,14 +135,14 @@ tst "steps between two known numbers" {
     lop |i| 4..5 by -2 { add(i); }
     asr got.len == 3;
     got.clear();
-    // One more step does not fit in an `int`.
+    // One more step does not fit in an `i64`.
     lop |i| 9223372036854775800..=9223372036854775807 by 3 { add(i & 255); }
     asr got.same([248, 251, 254]);
     // Each round has its own `i`.
-    let later: []fn(): int;
+    let later: []fn(): i64;
     lop |i| 0..10 by 4 { later.push(fn() => i); }
     asr later.map(fn(f) => f()).same([0, 4, 8]);
-    let m: [64]int;
+    let m: [64]i64;
     lop |i| Step..64 by Step { m[i] = i; m[i + 15] = 1; }
     asr m.fold(0, fn(a, x) => a + x) == 99;
 }
@@ -176,13 +176,13 @@ tst "out, skp and labels" {
     asr found == 8;
 }
 
-fn grade(acc: num): str => jmp acc {
+fn grade(acc: f64): str => jmp acc {
     100 => "PP",
     95..100 => "S",
     90..95 => "A",
     _ => "B",
 };
-fn size(n: int): str => jmp n {
+fn size(n: i64): str => jmp n {
     0 => "none",
     1 | 2 | 3 => "few",
     4..=9 => "some",
@@ -205,28 +205,28 @@ tst "jmp" {
     asr jmp -1 { 9223372036854775807 => "most", 4294967295 => "32 bits", _ => "none" } == "none";
 }
 
-fn fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
+fn fact(n: i64): i64 => n <= 1 ? 1 : n * fact(n - 1);
 fn area(w, h) => w * h;
-fn even(n: int): bool => n == 0 ? tru : odd(n - 1);
-fn odd(n: int): bool => n == 0 ? fls : even(n - 1);
-fn next(): int { sta id = 0; id += 1; ret id; }
+fn even(n: i64): bool => n == 0 ? tru : odd(n - 1);
+fn odd(n: i64): bool => n == 0 ? fls : even(n - 1);
+fn next(): i64 { sta id = 0; id += 1; ret id; }
 fn early(n) { if n > 5 { ret "big"; } "small" }
-fn walk(n: int, to: []int) { if n == 0 { ret; } walk(n - 1, to); to.push(n); }
-fn depth(n: int): int { if n == 0 { ret 0; } ret 1 + depth(n - 1); }
+fn walk(n: i64, to: []i64) { if n == 0 { ret; } walk(n - 1, to); to.push(n); }
+fn depth(n: i64): i64 { if n == 0 { ret 0; } ret 1 + depth(n - 1); }
 tst "functions" {
     asr fact(10) == 3628800;
     asr area(3, 4) == 12 && area(1.5, 2) == 3.0;
     asr even(10) && !even(7);
     asr next() * 10 + next() == 12;
     asr early(9) + early(1) == "bigsmall";
-    let list: []int;
+    let list: []i64;
     walk(3, list);
     asr list.same([1, 2, 3]);
     asr depth(10000) == 10000;
 }
 
-fn fold(n: int, f: fn(int, int): int): int { let v = 0; lop |i| n { v = f(v, i); } ret v; }
-fn plus(a: int, b: int): int => a + b;
+fn fold(n: i64, f: fn(i64, i64): i64): i64 { let v = 0; lop |i| n { v = f(v, i); } ret v; }
+fn plus(a: i64, b: i64): i64 => a + b;
 fn twice(f, x) => f(f(x));
 tst "functions as values" {
     asr fold(5, plus) == 10;
@@ -234,16 +234,16 @@ tst "functions as values" {
     asr twice(fn(x) => x * 3, 2) == 18;
     let f = plus;
     asr f(1, 2) == 3;
-    let g: fn(int, int): int = plus;
+    let g: fn(i64, i64): i64 = plus;
     g = fn(a, b) => a - b;
     asr g(5, 3) == 2;
 }
 
 sta order = "";
-fn note(s: str, v: int): int { order += s; ret v; }
-fn three(a: int, b: int, c: int): int => a * 100 + b * 10 + c;
+fn note(s: str, v: i64): i64 { order += s; ret v; }
+fn three(a: i64, b: i64, c: i64): i64 => a * 100 + b * 10 + c;
 sta shared = 1;
-fn bump(): int { shared += 1; ret shared; }
+fn bump(): i64 { shared += 1; ret shared; }
 tst "operands run from left to right" {
     asr three(note("a", 1), note("b", 2), note("c", 3)) == 123;
     asr note("d", 4) - note("e", 1) == 3;
@@ -259,10 +259,10 @@ sta count = 1;
 sta ratio = 1.5;
 sta title = "a";
 sta pair = (1, "a");
-fn set_count(n: int): int { count = n; ret n; }
-fn set_ratio(x: num): num { ratio = x; ret x; }
+fn set_count(n: i64): i64 { count = n; ret n; }
+fn set_ratio(x: f64): f64 { ratio = x; ret x; }
 fn set_title(s: str): str { title = s; ret s; }
-fn set_pair(n: int): (int, str) { pair = (n, "b"); ret pair; }
+fn set_pair(n: i64): (i64, str) { pair = (n, "b"); ret pair; }
 tst "the left side of a comparison keeps its value" {
     let i = 1;
     asr i == { i = 2; 1 };
@@ -305,10 +305,10 @@ tst "so does that of a calculation" {
     title = "a";
     asr title + set_title("b") == "ab";
 }
-stu Vec { x: int, op +(o: Vec): Vec => Vec { $x * 10 + o.x }, op *(n: int): Vec => Vec { $x * n }, op ==(o: Vec): bool => $x == o.x, op cmp(o: Vec): int => $x - o.x }
+stu Vec { x: i64, op +(o: Vec): Vec => Vec { $x * 10 + o.x }, op *(n: i64): Vec => Vec { $x * n }, op ==(o: Vec): bool => $x == o.x, op cmp(o: Vec): i64 => $x - o.x }
 // Compares with any number.
-stu Large { x: int, op ==(n): bool => $x == int(n), op cmp(n: int): int => $x - n }
-fn large(n: int): Large { count = n; ret Large { n }; }
+stu Large { x: i64, op ==(n): bool => $x == i64(n), op cmp(n: i64): i64 => $x - n }
+fn large(n: i64): Large { count = n; ret Large { n }; }
 tst "and that of an operator with a method" {
     let v = Vec { 1 };
     asr v == { v = Vec { 2 }; Vec { 1 } } && v < { v = Vec { 0 }; Vec { 3 } };
@@ -348,20 +348,20 @@ tst "std.mat" {
 }
 
 tst "the fast functions of std.mat are close enough" {
-    // The same angles as a `num` and as an `f32`, from one turn to a billion.
+    // The same angles as an `f64` and as an `f32`, from one turn to a billion.
     lop |far| [7.0, 100, 1000, 1e6, 1e9] {
         let small = far > 1000 ? 9.0 : far > 100 ? 0.0002 : 0.00002;
         lop |i| 0..10000 {
             let x = (i / 5000 - 1) * far;
             asr Mat.abs(Mat.fast_sin(x) - Mat.sin(x)) < 0.00001 && Mat.abs(Mat.fast_cos(x) - Mat.cos(x)) < 0.00001;
             let s: f32 = x;
-            if small < 1 { asr Mat.abs(num(Mat.fast_sin(s)) - Mat.sin(num(s))) < small && Mat.abs(num(Mat.fast_cos(s)) - Mat.cos(num(s))) < small; }
+            if small < 1 { asr Mat.abs(f64(Mat.fast_sin(s)) - Mat.sin(f64(s))) < small && Mat.abs(f64(Mat.fast_cos(s)) - Mat.cos(f64(s))) < small; }
         }
     }
     lop |i| 0..20000 {
         let (y, x) = (Mat.sin(i * 0.7) * (i + 1), Mat.cos(i * 1.3) * 5000);
         asr Mat.abs(Mat.fast_atan2(y, x) - Mat.atan2(y, x)) < 0.00002;
-        asr Mat.abs(num(Mat.fast_atan2(f32(y), f32(x))) - Mat.atan2(num(f32(y)), num(f32(x)))) < 0.00002;
+        asr Mat.abs(f64(Mat.fast_atan2(f32(y), f32(x))) - Mat.atan2(f64(f32(y)), f64(f32(x)))) < 0.00002;
     }
     asr Mat.fast_sin(0) == 0 && Mat.fast_cos(0) == 1 && Mat.fast_sin(Mat.pi / 2) == 1 && Mat.fast_cos(Mat.pi) == -1 && Mat.fast_sin(-Mat.pi / 2) == -1;
     asr Mat.fast_atan2(0, 2) == 0 && Mat.fast_atan2(2, 0) == Mat.pi / 2 && Mat.fast_atan2(0, -2) == Mat.pi && Mat.fast_atan2(-2, 0) == -Mat.pi / 2 && Mat.fast_atan2(0, 0) == 0;
@@ -374,7 +374,7 @@ tst "a range may cover what earlier arms took" {
     asr names[0] == "low" && names[1] == "seven" && names[2] == "high";
 }
 
-fn picked(xs: []str): int {
+fn picked(xs: []str): i64 {
     let r = xs.len > 0 ? xs[0].int() ?? 3 : 5;
     let q = r + 1;
     let z = r * 2;
@@ -384,11 +384,11 @@ tst "a value made where a branch wants it stays there" {
     asr picked(["7"]) == 814 && picked([]) == 610 && picked(["x"]) == 406;
 }
 
-fn adder(k: int): fn(int): int => fn(x) => x + k;
+fn adder(k: i64): fn(i64): i64 => fn(x) => x + k;
 fn compose(f, g) => fn(x) => f(g(x));
 fn each(xs, f) { lop |x| xs { f(x); } }
-stu Button { name: str, press: fn(int): str, next: ?fn() }
-stu Bag { items: []int, fn over(n: int): []int => $items.keep(fn(x) => x > n + $items.len) }
+stu Button { name: str, press: fn(i64): str, next: ?fn() }
+stu Bag { items: []i64, fn over(n: i64): []i64 => $items.keep(fn(x) => x > n + $items.len) }
 tst "functions use what is around them" {
     let limit = 3;
     let name = "n";
@@ -396,7 +396,7 @@ tst "functions use what is around them" {
     asr xs.keep(fn(x) => x > limit).same([5, 7]);
     asr xs.map(fn(x) => "{name}{x + limit}").join(" ") == "n4 n8 n5 n10";
     // It keeps the values from when it was made.
-    let add = fn(x: int) => x + limit;
+    let add = fn(x: i64) => x + limit;
     limit = 100;
     asr add(1) == 4;
     asr compose(add, fn(x) => x * limit)(2) == 203;
@@ -405,11 +405,11 @@ tst "functions use what is around them" {
     let seen = [];
     each(xs, fn(x) { seen.push(x * 2); });
     asr seen.same([2, 10, 4, 14]);
-    let count: {str: int};
+    let count: {str: i64};
     each("a b a".split(" "), fn(w) { count[w] = (count.get(w) ?? 0) + 1; });
     asr count["a"] == 2;
     let fs = [];
-    lop |i| 3 { fs.push(fn(x: int) => (fn(y: int) => y * i)(x) + i); }
+    lop |i| 3 { fs.push(fn(x: i64) => (fn(y: i64) => y * i)(x) + i); }
     asr fs[0](10) + fs[2](10) == 22;
     asr jmp 2 { 1 => name, _ => { let name = "inner"; (fn() => name)() } } == "inner";
 }
@@ -423,12 +423,12 @@ tst "functions as values that use what is around them" {
     asr b.press(3) == "ww10";
     b.next!();
     asr taps == 7;
-    let fs: []fn(int): int = [adder(1), fn(x) => x * k, fact];
+    let fs: []fn(i64): i64 = [adder(1), fn(x) => x * k, fact];
     asr fs.map(fn(f) => f(5)).same([6, 35, 120]);
-    let table: {str: fn(num): num} = { "half": fn(x) => x / 2, "same": fn(x) => x };
+    let table: {str: fn(f64): f64} = { "half": fn(x) => x / 2, "same": fn(x) => x };
     table["k"] = k > 3 ? fn(x) => x * k : fn(x) => 0;
     asr table["k"](0.5) == 3.5 && table["half"](3) == 1.5;
-    let kept: ?fn(int): int;
+    let kept: ?fn(i64): i64;
     lop |i| 5 { mem { let junk = "j".times(i); if i == 3 { kept = fn(x) => x + junk.len; } } }
     let more = "z".times(100);
     asr kept!(1) == 4 && more.len == 100 && (|kept|)!(2) == 5;

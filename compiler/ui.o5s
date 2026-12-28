@@ -5,7 +5,7 @@ con Chr = @("std.chr");
 con Ter = @("std.ter");
 
 ext "cli.c";
-ext fn sys_tty(fd: int): bool;
+ext fn sys_tty(fd: i64): bool;
 ext fn cli_spin(text: str);
 ext fn cli_spin_end();
 
@@ -22,7 +22,7 @@ pub fn setup(how: str) {
     to(2);
 }
 // Text is for standard output (1) or the error stream (2) from now on.
-pub fn to(fd: int) {
+pub fn to(fd: i64) {
     let env = Io.env("COLORTERM") ?? "";
     deep = env == "truecolor" || env == "24bit" || set("WT_SESSION");
     // `0` is a way to say no, and who wants no colours wins.
@@ -34,7 +34,7 @@ pub fn to(fd: int) {
 pub fn colors(): str => !color ? "no colours" : deep ? "16 million colours" : "256 colours";
 fn set(name: str): bool => (Io.env(name) ?? "") != "";
 // How many columns there are to fill.
-pub fn cols(): int {
+pub fn cols(): i64 {
     let n = Ter.size().cols;
     ret (n > 0 ? n : 100).clamp(20, 120);
 }
@@ -65,7 +65,7 @@ pub fn prose(s: str, style: str = ""): str {
     ret to.str();
 }
 // The same in lines of at most `n` columns, which end between words if they can.
-pub fn lines(s: str, n: int, style: str = ""): []str {
+pub fn lines(s: str, n: i64, style: str = ""): []str {
     let to: []str;
     lop |par| s.split("\n") {
         let l = prose(plain(par), style);
@@ -123,14 +123,14 @@ pub con Good = [0x34D399, 0xA3E635];
 pub con Load = [0x4ADE80, 0xFACC15, 0xFB7185];
 
 // `s` in the colour at `k`, from 0 to 1, on the way through `stops`.
-pub fn tint(k: num, stops: []int, s: str, style: str = ""): str {
+pub fn tint(k: f64, stops: []i64, s: str, style: str = ""): str {
     if !color { ret s; }
     let at = k.clamp(0, 1) * (stops.len - 1);
-    let i = int(at).min(stops.len - 2);
+    let i = i64(at).min(stops.len - 2);
     let mix = [16, 8, 0].map(fn(by) => {
         let a = stops[i] >> by & 255;
         let b = stops[i + 1] >> by & 255;
-        int(a + (b - a) * (at - i))
+        i64(a + (b - a) * (at - i))
     });
     if deep { ret paint("{style}38;2;{mix[0]};{mix[1]};{mix[2]}", s); }
     // The nearest one of the 6 * 6 * 6 that every terminal has.
@@ -145,8 +145,8 @@ pub fn shine(s: str): str {
     ret to.str();
 }
 // A thin line that is filled up to `part`, from 0 to 1.
-pub fn meter(part: num, n: int, stops: []int): str {
-    let halves = int(part.clamp(0, 1) * n * 2 + 0.5);
+pub fn meter(part: f64, n: i64, stops: []i64): str {
+    let halves = i64(part.clamp(0, 1) * n * 2 + 0.5);
     if part > 0 { halves = halves.max(1); }
     let to: []u8;
     lop |i| n {
@@ -158,20 +158,20 @@ pub fn meter(part: num, n: int, stops: []int): str {
     ret to.str();
 }
 // The part from `a` to `b`, both from 0 to 1, of a line with `n` columns.
-pub fn stretch(a: num, b: num, n: int, k: num): str {
-    let from = int(a * n + 0.5).min(n - 1);
-    let long = (int(b * n + 0.5) - from).max(1);
+pub fn stretch(a: f64, b: f64, n: i64, k: f64): str {
+    let from = i64(a * n + 0.5).min(n - 1);
+    let long = (i64(b * n + 0.5) - from).max(1);
     ret " ".times(from) + tint(k, Brand, "━".times(long)) + " ".times((n - from - long).max(0));
 }
 // How often which value comes, from the smallest to the largest one, in `n`
 // columns.
-pub fn spread(list: []num, n: int): str {
+pub fn spread(list: []f64, n: i64): str {
     let low = list.min();
     let step = (list.max() - low) / n;
     if step <= 0 { ret tint(1, Brand, "▁"); }
-    let bins: []int;
+    let bins: []i64;
     bins.resize(n, 0);
-    lop |x| list { bins[int((x - low) / step).min(n - 1)] += 1; }
+    lop |x| list { bins[i64((x - low) / step).min(n - 1)] += 1; }
     let most = bins.max();
     ret bins.map(fn(b) => b == 0 ? " " : tint(b / most, Brand, ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][(b * 8 - 1) ~/ most])).join("");
 }
@@ -179,23 +179,23 @@ pub con glyph = Chr.text;
 pub con width = Txt.width;
 pub con pad = Txt.left;
 
-pub fn time(s: num): str {
-    if s < 0.001 { ret "{int(s * 1000000.0)}µs"; }
+pub fn time(s: f64): str {
+    if s < 0.001 { ret "{i64(s * 1000000.0)}µs"; }
     if s < 0.01 { ret "{s * 1000.0:.1}ms"; }
     if s < 1.0 { ret "{s * 1000.0:.0}ms"; }
     if s < 60.0 { ret "{s:.2}s"; }
-    ret "{int(s) ~/ 60}m {int(s) % 60}s";
+    ret "{i64(s) ~/ 60}m {i64(s) % 60}s";
 }
-pub fn size(n: int): str {
+pub fn size(n: i64): str {
     if n < 1000 { ret "{n} B"; }
     if n < 1000000 { ret "{n / 1000:.1} KB"; }
     if n < 1000000000 { ret "{n / 1000000:.1} MB"; }
     ret "{n / 1000000000:.2} GB";
 }
-pub fn count(n: int, what: str): str => n == 1 ? "1 {what}" : "{n} {what}s";
+pub fn count(n: i64, what: str): str => n == 1 ? "1 {what}" : "{n} {what}s";
 
 // A finished step: `✓ Built hello  38.2 KB  240ms`.
-pub fn done(verb: str, what: str, more: str, took: num) {
+pub fn done(verb: str, what: str, more: str, took: f64) {
     let tail = more == "" ? "" : "  {dim(more)}";
     Io.err("  {green("✓")} {pad(bold(verb), 9)} {what}{tail}  {dim(time(took))}");
 }

@@ -21,10 +21,10 @@ something is missing.
 ## What it looks like
 
 ```o5s
-fn primes(limit: int): []int {
+fn primes(limit: i64): []i64 {
     let composite: []bool;
     composite.resize(limit + 1, fls);
-    let found: []int;
+    let found: []i64;
     lop |n| 2..=limit {
         if composite[n] { skp; }
         found.push(n);
@@ -67,7 +67,7 @@ loops right at their limits, for the checks that C is not given.
 These are only ways to write it. What they become is what one would write by hand:
 
 - Generic functions, and closures that are given to a parameter without a type.
-- `?int`, `?Point` and the like: a yes or no beside the value, and no object. The same
+- `?i64`, `?Point` and the like: a yes or no beside the value, and no object. The same
   for `!T`, unless a list, a struct or a `sta` has one.
 - A struct around a single value, tuples, ranges, `lop |x, i|`.
 - `xs.lazy().map(f).keep(g).sum()`, which goes through `xs` once. Without `lazy()` each
@@ -75,7 +75,7 @@ These are only ways to write it. What they become is what one would write by han
 - What no program uses: a function, a module or a check that cannot fail is not there.
 
 What does cost something: a value of an [`itf`](language-guide.md#interfaces) type finds
-its methods while running, and a `fn(int): int` that is kept somewhere is called through
+its methods while running, and a `fn(i64): i64` that is kept somewhere is called through
 a pointer.
 
 ## Memory

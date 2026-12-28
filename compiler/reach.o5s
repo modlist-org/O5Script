@@ -9,8 +9,8 @@ con Var = Hir.Var;
 con Fn = Hir.Fn;
 
 // `to` may be the same object as `from`, or a part of it, from `pos` on.
-stu Flow { from: Var, to: Var, pos: int }
-stu Change { v: Var, pos: int }
+stu Flow { from: Var, to: Var, pos: i64 }
+stu Change { v: Var, pos: i64 }
 // What one function does.
 stu Body {
     uses: []Var,
@@ -32,7 +32,7 @@ fn kind_of(ps: []Type): str => ps.map(fn(t) => "{t.id}").join(",");
 fn kind(f: Fn): str => f.ps.len == 0 ? "" : kind_of(f.ps[1..].map(fn(p) => p.ty));
 
 // Nobody can change such a value but by putting another one in its place.
-fn plain(t: Type, deep: int): bool => jmp t.k {
+fn plain(t: Type, deep: i64): bool => jmp t.k {
     .List | .Array | .Map | .Fun | .Itf => fls,
     .Opt(e) => plain(e, deep),
     .Stu(d) => !d.mut && deep < 8 && d.fields.all(fn(f) => plain(f.ty, deep + 1)),
@@ -46,11 +46,11 @@ stu Scan {
     // What a function took along from around it, by its type and the place there.
     taken: {str: Var},
     // Variables whose value matters to somebody, by their id.
-    seen: {int: bool},
+    seen: {i64: bool},
     // A copy counts as the object itself: that of a constant is one, see `o5_copy_one`.
     same: bool,
 
-    fn taken_at(t: Type, i: int): Var => $taken.get("{t.id}.{i}") ?? {
+    fn taken_at(t: Type, i: i64): Var => $taken.get("{t.id}.{i}") ?? {
         let c = caps(t).keep(fn(c) => c.at == i);
         let v = Var { id: -2 - $taken.len, n: c.len == 0 ? "" : c[0].n, ty: Hir.Void };
         $taken["{t.id}.{i}"] = v;
@@ -94,7 +94,7 @@ stu Scan {
         $seen[v.id] = tru;
         $way(h);
     }
-    fn change(h: HE, pos: int) {
+    fn change(h: HE, pos: i64) {
         let v = $root(h) ?? { $go(h); ret; };
         $b.muts.push(Change { v, pos });
         $way(h);
@@ -154,18 +154,18 @@ con Anywhere = Var { id: -1, n: "", ty: Hir.Void };
 
 pub stu Reach {
     p: Hir.Program,
-    bodies: {int: Body},
+    bodies: {i64: Body},
     // The function that a global holds for good.
-    held: {int: Fn},
+    held: {i64: Fn},
     // What tasks start with.
-    begins: {int: bool},
+    begins: {i64: bool},
     by_kind: {str: []Fn},
     // Set again after the start, or may change inside, by the id of a variable.
-    set: {int: bool},
-    loose: {int: bool},
-    changed: {int: bool},
+    set: {i64: bool},
+    loose: {i64: bool},
+    changed: {i64: bool},
     taken: {str: Var},
-    seen: {int: bool},
+    seen: {i64: bool},
     same: bool,
 
     fn body(sts: []HE): Body {
@@ -191,7 +191,7 @@ pub stu Reach {
     // Finds out what changes, and gives the functions that are used as values. With
     // `out`, a function that is not in O5Script may do anything to what it gets, and who
     // changes a copy needs one that is not the original.
-    fn scan(out_: bool): {int: bool} {
+    fn scan(out_: bool): {i64: bool} {
         $same = out_;
         let all: []Body;
         lop |f| $p.fns { if |b| f.body { $bodies[f.id] = $body([b]); all.push($bodies[f.id]); } }
@@ -208,7 +208,7 @@ pub stu Reach {
             }
         }
         lop |g| $p.goes { $begins[g.f.id] = tru; }
-        let used: {int: bool};
+        let used: {i64: bool};
         lop |b| all {
             lop |f| b.refs {
                 used[f.id] = tru;
@@ -239,7 +239,7 @@ pub stu Reach {
     // Whether `v` always stands for the same object, and nobody ever changes that.
     fn still(v: Var): bool => !$set.has(v.id) && !$loose.has(v.id) && !$changed.has(v.id),
     // The functions that run for certain, or at least are called by name.
-    fn straight(f: Fn): {int: bool} {
+    fn straight(f: Fn): {i64: bool} {
         let seen = {f.id: tru};
         let list = [f];
         lop list.len > 0 {
@@ -251,13 +251,13 @@ pub stu Reach {
     }
     // The globals that one task can get to.
     fn task(g: Hir.Go) {
-        let seen: {int: bool};
+        let seen: {i64: bool};
         let list = [g.f];
         let kinds: {str: bool};
         let come: {str: bool};
-        let types: {int: bool};
+        let types: {i64: bool};
         let own: {str: []Fn};
-        let vars: {int: Var};
+        let vars: {i64: Var};
         let add = fn(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
         seen[g.f.id] = tru;
         enter(g.f.ps[0].ty, types, come);
@@ -305,7 +305,7 @@ pub stu Reach {
 }
 fn is_gen(t: Type): bool => jmp t.k { .Stu(d) => d.n == "Gen" && d.d.m.src.path == "std.rng", _ => fls };
 // Notes the kinds of functions that a value of this type can bring along.
-fn enter(t: Type, types: {int: bool}, to: {str: bool}) {
+fn enter(t: Type, types: {i64: bool}, to: {str: bool}) {
     if types.has(t.id) { ret; }
     types[t.id] = tru;
     jmp t.k {
@@ -323,21 +323,21 @@ fn enter(t: Type, types: {int: bool}, to: {str: bool}) {
 
 // The globals that change after the start and that interrupt handlers of a chip can
 // get to: the C compiler must not take it that they stay as they are meanwhile.
-pub fn shared(p: Hir.Program): {int: bool} {
+pub fn shared(p: Hir.Program): {i64: bool} {
     let r = Reach { p: p };
-    let bodies: {int: Body};
+    let bodies: {i64: Body};
     let all: []Body;
     lop |f| p.fns { if |b| f.body { bodies[f.id] = r.body([b]); all.push(bodies[f.id]); } }
     all.push(r.body([p.main.body!]));
     lop |h| p.init { all.push(r.body([jmp h.k { .Set(v, e) => e, _ => h }])); }
     let by_kind: {str: []Fn};
-    let set: {int: bool};
+    let set: {i64: bool};
     lop |b| all {
         lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); }
         lop |c| b.sets { set[c.v.id] = tru; }
     }
-    let to: {int: bool};
-    let seen: {int: bool};
+    let to: {i64: bool};
+    let seen: {i64: bool};
     let list: []Fn;
     let add = fn(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
     // What mcu.c calls.
@@ -368,9 +368,9 @@ fn takes(h: HE): bool => jmp h.k {
 // Rounds of endless loops that take no memory have none to give back.
 pub fn rounds(p: Hir.Program) {
     let r = Reach { p: p };
-    let bodies: {int: Body};
+    let bodies: {i64: Body};
     let by_kind: {str: []Fn};
-    let some: {int: bool};
+    let some: {i64: bool};
     let outs: []Fn;
     let look = fn(b: Body): Body { lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); } outs.append(b.outs); ret b; };
     let all = p.fns.keep(fn(f) => f.body != nul);

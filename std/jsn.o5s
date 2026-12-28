@@ -8,7 +8,7 @@ pub enm Json {
     Null, Bool(v: bool),
     // Numbers with a point or an exponent are a `Num`. `Large` is for whole ones
     // that only a `u64` has room for.
-    Int(v: int), Num(v: num), Large(v: u64),
+    Int(v: i64), Num(v: f64), Large(v: u64),
     // A map has the names of an object in their order.
     Str(v: str), List(v: []Json), Map(v: {str: Json}),
 }
@@ -36,8 +36,8 @@ pub fn from[T](j: Json): !T {
 
 stu Scan {
     s: str,
-    at: int,
-    deep: int,
+    at: i64,
+    deep: i64,
     bad: str,
 
     fn fail(what: str) {
@@ -47,7 +47,7 @@ stu Scan {
     }
     // Without a copy of all that is left.
     fn next_is(w: str): bool => $at + w.len <= $s.len && $s[$at..$at + w.len] == w,
-    fn here(): int => $at < $s.len ? $s[$at] : 0,
+    fn here(): i64 => $at < $s.len ? $s[$at] : 0,
     fn space() { lop $at < $s.len && ($s[$at] == ' ' || $s[$at] == '\n' || $s[$at] == '\r' || $s[$at] == '\t') { $at += 1; } }
     fn word(w: str, v: Json): ?Json {
         if !$next_is(w) { $fail("expected a value"); ret nul; }
@@ -131,7 +131,7 @@ stu Scan {
     }
     // After an element: whether another one comes. Without a comma or the end
     // `bad` tells so.
-    fn more(end: int): bool {
+    fn more(end: i64): bool {
         $space();
         let c = $here();
         $bad = "";
@@ -181,7 +181,7 @@ stu Scan {
             }
         }
     }
-    fn four(): ?int {
+    fn four(): ?i64 {
         let v = $at + 4 <= $s.len && $s[$at] != '-' && $s[$at] != '+' ? $s[$at..$at + 4].int(16) : nul;
         if v == nul { $fail("`\\u` needs four digits"); ret nul; }
         $at += 4;
@@ -217,8 +217,8 @@ fn whole[T](r: Reader, j: Json): T {
         ret 0;
     };
 }
-fn some_int(v: num): ?int => int(v);
-fn num.get_json(r: Reader, j: Json): num => j.num() ?? {
+fn some_int(v: f64): ?i64 => i64(v);
+fn num.get_json(r: Reader, j: Json): f64 => j.num() ?? {
     r.fail("a number", j);
     ret 0;
 };
@@ -308,7 +308,7 @@ fn options[T](): []T => T.all();
 
 // The entry of an object, or the element of a list.
 fn Json.get(name: str): ?Json => jmp slf { .Map(m) => m.get(name), _ => nul };
-fn Json.at(i: int): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Json.at(i: i64): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `j.path("users.0.name")`.
 fn Json.path(names: str): ?Json {
     let j = slf;
@@ -317,8 +317,8 @@ fn Json.path(names: str): ?Json {
 }
 // The value as what it is; nul when it is something else.
 fn Json.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
-fn Json.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
-fn Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), .Large(v) => num(v), _ => nul };
+fn Json.int(): ?i64 => jmp slf { .Int(v) => v, _ => nul };
+fn Json.num(): ?f64 => jmp slf { .Num(v) => v, .Int(v) => f64(v), .Large(v) => f64(v), _ => nul };
 fn Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
 fn Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
 fn Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
@@ -394,8 +394,8 @@ fn stu.put_json(to: []u8) {
     }
     to.push('}');
 }
-fn enm.put_json(to: []u8) { "{Plain { int(slf), "{slf}" }.text}".put_json(to); }
-stu Plain { n: int, text: str }
+fn enm.put_json(to: []u8) { "{Plain { i64(slf), "{slf}" }.text}".put_json(to); }
+stu Plain { n: i64, text: str }
 fn Json.put_json(to: []u8) {
     jmp slf {
         .Null => to.append("null"),
@@ -444,14 +444,14 @@ pub fn indent(text: str, by: str = "  "): str {
     }
     ret to.str();
 }
-fn line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
+fn line(to: []u8, by: str, deep: i64) { to.push('\n'); lop deep { to.append(by); } }
 // Whether the quote at `i` belongs to the text around it.
-fn escaped(s: str, i: int): bool {
+fn escaped(s: str, i: i64): bool {
     let n = 0;
     lop s[i - 1 - n] == '\\' { n += 1; }
     ret n % 2 == 1;
 }
-fn closes(s: str, from: int): bool {
+fn closes(s: str, from: i64): bool {
     let i = from;
     lop i < s.len && s[i] <= ' ' { i += 1; }
     ret i < s.len && (s[i] == '}' || s[i] == ']');

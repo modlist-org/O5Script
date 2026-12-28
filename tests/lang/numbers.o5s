@@ -14,12 +14,12 @@ sta total: u32 = 7;
 con Mask = 0xF0u8;
 
 fn add(a: u8, b: u8): u8 => a + b;
-fn narrow(x: int): i8 => x;
+fn narrow(x: i64): i8 => x;
 fn half(x: f32): f32 => x / 2;
 fn twice(x) => x * 2;
 fn first[T](list: []T): T => list[0];
-fn hide(x: int): int { let list = [x]; ret list[0]; }
-fn hide_num(x: num): num { let list = [x]; ret list[0]; }
+fn hide(x: i64): i64 { let list = [x]; ret list[0]; }
+fn hide_num(x: f64): f64 { let list = [x]; ret list[0]; }
 fn fnv(bytes: []u8): u32 {
     let h = 2166136261u32;
     lop |b| bytes { h = (h ^ u32(b)) *% 16777619; }
@@ -42,9 +42,9 @@ tst "literals" {
 tst "limits" {
     asr (u8.min, u8.max, i8.min, i8.max) == (0, 255, -128, 127);
     asr (u16.max, i16.min, i16.max, u32.max, i32.min, i32.max) == (65535, -32768, 32767, 4294967295, -2147483648, 2147483647);
-    asr int.max == i64.max && i64.max == 9223372036854775807 && i64.min == -9223372036854775807 - 1;
+    asr i64.max == i64.max && i64.max == 9223372036854775807 && i64.min == -9223372036854775807 - 1;
     asr "{u64.max}" == "18446744073709551615" && u64.min == 0;
-    asr "{f32.max}" == "3.4028235e+38" && f32.min == -f32.max && f64.max > 1e308 && num.max == f64.max;
+    asr "{f32.max}" == "3.4028235e+38" && f32.min == -f32.max && f64.max > 1e308 && f64.max == f64.max;
 }
 
 tst "small numbers are ints when worked with" {
@@ -54,12 +54,12 @@ tst "small numbers are ints when worked with" {
     let c: i8 = -7;
     asr c ~/ 2 == -3 && c % 4 == -3 && c >> 1 == -4 && c.abs() == 7 && a.max(b) == 200 && c < b && a > c;
     asr a << 4 == 3200 && a >> 4 == 12;
-    let list: []int = [a, b, c];
+    let list: []i64 = [a, b, c];
     asr list.sum() == 293;
     asr "{a} {b:04} {c:x} {-1i16:x} {a:x}" == "200 0100 f9 ffff c8";
     asr "{a:b} {5:08b} {c:b} {0:b} {5:<6b}|" == "11001000 00000101 11111001 0 101   |";
-    asr "{-1:b}".len == 64 && "{int.min:b}".count("0") == 63 && "{u64.max:070b}".starts("0000001");
-    asr num(a) + 0.5 == 200.5 && a + 0.5 == 200.5;
+    asr "{-1:b}".len == 64 && "{i64.min:b}".count("0") == 63 && "{u64.max:070b}".starts("0000001");
+    asr f64(a) + 0.5 == 200.5 && a + 0.5 == 200.5;
     let n = 0;
     lop |i| b { n += i; }
     asr n == 4950;
@@ -88,11 +88,11 @@ tst "bits stay in their type" {
 tst "wrapping and converting" {
     asr u8.wrap(300) == 44 && u8.wrap(-1) == 255 && i8.wrap(200) == -56 && i16.wrap(0x18000) == -32768 && u16.wrap(-2) == 65534;
     asr u32.wrap(-1) == 4294967295 && i32.wrap(4294967295) == -1 && i32.wrap(1 << 31) == i32.min;
-    asr u64.wrap(-1) == u64.max && int.wrap(u64.max) == -1 && u8.wrap(u64.max) == 255;
+    asr u64.wrap(-1) == u64.max && i64.wrap(u64.max) == -1 && u8.wrap(u64.max) == 255;
     asr u8.wrap(hide(300)) == 44 && i8.wrap(hide(200)) == -56 && i32.wrap(hide(1 << 31)) == i32.min && u32.wrap(hide(-1)) == u32.max;
     asr u8(65.9) == 65 && u8(tru) == 1 && i32(hide_num(-3.7)) == -3 && u8(255) == 255 && u16(hide(65535)) == 65535;
-    asr int(5u64) == 5 && u64(hide(7)) == 7 && u64(hide_num(1.8e19)) == 18000000000000000000 && u64(hide_num(-0.5)) == 0;
-    asr f32(1) == 1 && num(0.5f32) == 0.5 && f64(3) == 3.0 && i64(7u8) == 7 && f32(hide_num(0.1)) == 0.1;
+    asr i64(5u64) == 5 && u64(hide(7)) == 7 && u64(hide_num(1.8e19)) == 18000000000000000000 && u64(hide_num(-0.5)) == 0;
+    asr f32(1) == 1 && f64(0.5f32) == 0.5 && f64(3) == 3.0 && i64(7u8) == 7 && f32(hide_num(0.1)) == 0.1;
     asr u8.wrap(0u64 -% 1) == 255;
 }
 
@@ -103,8 +103,8 @@ tst "u64" {
     asr a - 1 == 18446744073709551614 && a -% a == 0 && a +% 2 == 1 && a *% a == 1;
     asr (a & 0xFF) == 255 && (a ^ a) == 0 && (1u64 << 63) == 9223372036854775808;
     asr "{a}" == "18446744073709551615" && "{a:x}" == "ffffffffffffffff" && "{1u64 << 63}" == "9223372036854775808" && "{a:.1}" == "18446744073709551616.0";
-    asr num(a) == 18446744073709551616.0 && num(hide_u(1u64 << 63)) == 9223372036854775808.0 && num(hide_u(5)) == 5;
-    asr num(hide_u(0x8000_0000_0000_0401)) == 9223372036854777856.0 && num(hide_u(0x8000_0000_0000_0400)) == 9223372036854775808.0;
+    asr f64(a) == 18446744073709551616.0 && f64(hide_u(1u64 << 63)) == 9223372036854775808.0 && f64(hide_u(5)) == 5;
+    asr f64(hide_u(0x8000_0000_0000_0401)) == 9223372036854777856.0 && f64(hide_u(0x8000_0000_0000_0400)) == 9223372036854775808.0;
     let small = 3u8;
     asr a - small == 18446744073709551612 && small + 1u64 == 4;
     let n = 1u64;
@@ -137,8 +137,8 @@ fn list.text(): str => "{slf}";
 tst "f32" {
     let a = 0.1f32;
     let b: f32 = 0.2;
-    asr "{a} {b} {a + b} {a * 3} {num(a)} {a:.3}" == "0.1 0.2 0.3 0.3 0.10000000149011612 0.100";
-    asr a == 0.1 && num(a) != 0.1 && a + 0.0 == a && a < b && b > 0.1 && a != b;
+    asr "{a} {b} {a + b} {a * 3} {f64(a)} {a:.3}" == "0.1 0.2 0.3 0.3 0.10000000149011612 0.100";
+    asr a == 0.1 && f64(a) != 0.1 && a + 0.0 == a && a < b && b > 0.1 && a != b;
     let n = 0.1;
     asr a + n != 0.2 && a + n > 0.2;
     asr half(3) == 1.5 && twice(a) == b && -a == -0.1 && (-a).abs() == a && 4f32.sqrt_of() == 2;
@@ -148,10 +148,10 @@ tst "f32" {
     asr "{s}" == "1.0000001";
     let d = 0.0;
     lop 10 { d += a; }
-    asr d != num(s);
+    asr d != f64(s);
     asr "{16777216f32 + 1}" == "16777216" && "{1f32 / 3}" == "0.33333334" && "{f32(hide_num(1e300))}" == "Infinity" && "{1e-45f32}" == "1e-45";
     asr "{hide_num(3.4028235677973366e38)}" == "3.4028235677973366e+38" && "{f32(hide_num(3.4028235677973366e38))}" == "Infinity" && "{f32(3.4028235677973366e38)}" == "Infinity";
-    asr int(2.9f32) == 2 && i8(-2.9f32) == -2;
+    asr i64(2.9f32) == 2 && i8(-2.9f32) == -2;
     let list: []f32 = [0.1, 0.2, 0.3];
     list.push(1);
     list[0] = 0.5;
@@ -164,7 +164,7 @@ tst "f32" {
     let nan = f32(0.0 / hide_num(0.0));
     asr nan != nan && !(nan < 1) && !(nan > 1) && "{nan}" == "NaN";
 }
-fn num.sqrt_of(): num => slf == 4 ? 2.0 : 0.0;
+fn num.sqrt_of(): f64 => slf == 4 ? 2.0 : 0.0;
 
 tst "elements keep the lowest bits" {
     let u8s: []u8 = [1, 2];
@@ -270,13 +270,13 @@ stu Sizes { a: u8, b: i16 = -7, c: f32, d: u64, e: ?u32, f: []i8, g: {u16: f32},
 tst "types of any size in generic code" {
     let a = 200u8;
     let b = 100u8;
-    asr ends(a) == "0 255" && ends(5) == "{int.min} {int.max}" && ends(1.5f32) == "{f32.min} {f32.max}";
+    asr ends(a) == "0 255" && ends(5) == "{i64.min} {i64.max}" && ends(1.5f32) == "{f32.min} {f32.max}";
     asr ends(pick(tru, a, b)) == "0 255" && ends(pick(tru, a, 5)) == "0 255" && ends(pick(tru, 5, a)) == "0 255";
-    asr ends(pick(tru, a, 300)) == "{int.min} {int.max}" && ends(pick(tru, a, hide(1))) == "{int.min} {int.max}";
+    asr ends(pick(tru, a, 300)) == "{i64.min} {i64.max}" && ends(pick(tru, a, hide(1))) == "{i64.min} {i64.max}";
     asr ends(pick(tru, 1, 1.5f32)) == ends(0f32) && ends(pick(tru, 1, 2u64)) == ends(0u64) && ends(first([a])) == "0 255";
     asr ends(box(a).v) == "0 255" && half_of(7) == 3 && half_of(7u8) == 3 && half_of(7f32) == 3.5;
     asr a.hex() == "c8" && 5i64.twice_of() == 10;
-    asr u8.fit(300) == nul && u8.fit(7) == 7 && u64.fit(-1) == nul && int.fit(-1) == -1;
+    asr u8.fit(300) == nul && u8.fit(7) == 7 && u64.fit(-1) == nul && i64.fit(-1) == -1;
     asr i8.from("-128") == -128 && i8.from("-129") == nul && f32.from("0.1") == 0.1 && u8.from("x") == nul;
     asr u64.from("18446744073709551615") == u64.max && u64.from("18446744073709551616") == nul && u64.from("99999999999999999999") == nul && u64.from("-1") == nul;
     asr u64.max.in(16) == "ffffffffffffffff" && 0u64.in(2) == "0" && u64.max.min(5) == 5 && 5u64.max(9) == 9 && 3u64.pow(4) == 81 && 9u64.clamp(1, 4) == 4;
@@ -287,7 +287,7 @@ fn pick[T](yes: bool, a: T, b: T): T => yes ? a : b;
 fn box[T](v: T): Box[T] => Box { v: v };
 fn half_of[T](x: T): T => T(x / 2);
 fn u8.hex(): str => "{slf:02x}";
-fn i64.twice_of(): int => slf * 2;
+fn i64.twice_of(): i64 => slf * 2;
 
 tst "types of any size from and to text" {
     let x: Sizes = Jsn.read(`{"a": 255, "b": -32768, "c": 0.1, "d": 18446744073709551615, "e": 7, "f": [1, -128], "g": {"65535": 1.5}, "h": [1, 2]}`)!;

@@ -13,23 +13,23 @@ con Type = Hir.Type;
 
 ext "../include/o5script.h";
 ext "host.c";
-ext fn h_note(h: int, line: int, col: int, what: str, warn: bool);
+ext fn h_note(h: i64, line: i64, col: i64, what: str, warn: bool);
 // `list` is 0 for functions of the script and 1 for those of the host. Both
 // get their parameters one by one.
-ext fn h_fun(h: int, list: int, name: str, type: int);
-ext fn h_param(h: int, list: int, type: int);
-ext fn h_input(h: int, name: str, type: int);
-ext fn h_uses(h: int, f: int, input: int);
-ext fn h_code(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, unwind: int, first: int): bool;
+ext fn h_fun(h: i64, list: i64, name: str, type: i64);
+ext fn h_param(h: i64, list: i64, type: i64);
+ext fn h_input(h: i64, name: str, type: i64);
+ext fn h_uses(h: i64, f: i64, input: i64);
+ext fn h_code(h: i64, code: []u8, data: []u8, names: []str, relocs: []i64, types: []i64, unwind: i64, first: i64): bool;
 // Code offsets of the functions, data offsets of the inputs and of all
 // references, and where return addresses belong in the source.
-ext fn h_places(h: int, init: int, funs: []int, inputs: []int, roots: []int, sites: []int);
+ext fn h_places(h: i64, init: i64, funs: []i64, inputs: []i64, roots: []i64, sites: []i64);
 
 // As in o5script.h.
-fn type_no(t: Type): int => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
+fn type_no(t: Type): i64 => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
 fn fits(t: Type): bool => Check.plain(t) || t === Hir.Void || t === Hir.Never;
 
-pub fn compile(h: int, name: str, text: str): bool {
+pub fn compile(h: i64, name: str, text: str): bool {
     let p = Check.check_in_host(name, text, Lib.library());
     if p != nul { outside(p!); }
     let at = 0;
@@ -40,16 +40,16 @@ pub fn compile(h: int, name: str, text: str): bool {
             lop |v| f.ps { if !fits(v.ty) { bad = v.ty; } }
             if bad == nul && f.ps.len <= 32 { keep.push(f); skp; }
             if bad == nul { tell(p!, f, "a host cannot call `{f.n}`: it has more than 32 parameters", tru); skp; }
-            if i == 0 { tell(p!, f, "the value of the program is a `{bad!.name}`, but a host can only take `int`, `num`, `bool` or `str`", fls); }
-            el { tell(p!, f, "a host cannot call `{f.n}`: `{bad!.name}` is not `int`, `num`, `bool` or `str`", tru); }
+            if i == 0 { tell(p!, f, "the value of the program is a `{bad!.name}`, but a host can only take `i64`, `f64`, `bool` or `str`", fls); }
+            el { tell(p!, f, "a host cannot call `{f.n}`: `{bad!.name}` is not `i64`, `f64`, `bool` or `str`", tru); }
         }
         p!.exports = keep;
         lop |f| p!.fns {
             if !f.host { skp; }
             f.at = at;
             at += 1;
-            if !fits(f.ret_) { tell(p!, f, "`{f.n}` can only return `int`, `num`, `bool` or `str`", fls); }
-            lop |v| f.ps { if !fits(v.ty) { tell(p!, f, "`{f.n}` can only take `int`, `num`, `bool` and `str`", fls); } }
+            if !fits(f.ret_) { tell(p!, f, "`{f.n}` can only return `i64`, `f64`, `bool` or `str`", fls); }
+            lop |v| f.ps { if !fits(v.ty) { tell(p!, f, "`{f.n}` can only take `i64`, `f64`, `bool` and `str`", fls); } }
             if f.ps.len > 32 { tell(p!, f, "`{f.n}` has more than 32 parameters", fls); }
         }
     }
@@ -64,7 +64,7 @@ pub fn compile(h: int, name: str, text: str): bool {
 }
 fn tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, what, warn); }
 
-fn make(h: int, p: Hir.Program) {
+fn make(h: i64, p: Hir.Program) {
     let inputs = p.globals.keep(fn(v) => v.k == Hir.VarKind.Input);
     lop |v| inputs { h_input(h, v.n, type_no(v.ty)); }
     let list = [p.exports, p.fns.keep(fn(f) => f.host)];
@@ -76,10 +76,10 @@ fn make(h: int, p: Hir.Program) {
     }
     // What the globals start with may need inputs too, and any call may be
     // the first one.
-    let first: {int: bool};
+    let first: {i64: bool};
     lop |x| p.init { reads(p, x, first); }
     lop |f, i| p.exports {
-        let seen: {int: bool};
+        let seen: {i64: bool};
         lop |k, v| first { seen[k] = tru; }
         if |b| f.body { reads(p, b, seen); }
         lop |v, k| inputs { if seen.has(v.id) { h_uses(h, i, k); } }
@@ -87,14 +87,14 @@ fn make(h: int, p: Hir.Program) {
 
     Opt.run(p);
     let im = Jit.emit(p, Jit.Opts { win: Exec.windows(), fuel: tru, embedded: tru });
-    let sites: []int;
+    let sites: []i64;
     lop |i| 0..im.sites.len by 2 { sites.push(im.sites[i]); sites.push(Hir.place(p, im.sites[i + 1]) & 0xFFFFFFFF); }
     if !h_code(h, im.code, im.data, im.names, im.relocs, im.types, im.unwind, im.init) { panic "the system gives no memory for code"; }
     h_places(h, im.init, im.exports, im.inputs, im.roots, sites);
 }
 
 // Collects the ids of the inputs and functions that running `x` may touch.
-fn reads(p: Hir.Program, x: HE, to: {int: bool}) {
+fn reads(p: Hir.Program, x: HE, to: {i64: bool}) {
     jmp x.k {
         .Var(v) => { if v.k == Hir.VarKind.Input { to[v.id] = tru; } }
         .Call(f, args) => through(p, f, to),
@@ -104,7 +104,7 @@ fn reads(p: Hir.Program, x: HE, to: {int: bool}) {
     }
     lop |k| Hir.kids(x) { reads(p, k, to); }
 }
-fn through(p: Hir.Program, f: Fn, to: {int: bool}) {
+fn through(p: Hir.Program, f: Fn, to: {i64: bool}) {
     if to.has(f.id) { ret; }
     to[f.id] = tru;
     if |b| f.body { reads(p, b, to); }
@@ -112,7 +112,7 @@ fn through(p: Hir.Program, f: Fn, to: {int: bool}) {
 
 // ---- What a host does not allow ----
 
-stu Walk { p: Hir.Program, bad: {int: bool},
+stu Walk { p: Hir.Program, bad: {i64: bool},
     fn calls(h: HE, say: bool): bool {
         let f: ?Fn = jmp h.k { .Call(f, args) => f, .FunRef(f) => f, _ => nul };
         let found = f != nul && $bad[f!.id];

@@ -11,19 +11,19 @@ ext "sql.c";
 ext "conn.c";
 ext "snd.c";
 ext "jit.c";
-ext fn j_abi(): int;
-ext fn j_known(name: str): int;
-ext fn j_open(size: int, heap: int, globals: int): int;
-ext fn j_tasks(h: int, globals: int);
-ext fn j_tests(h: int);
-ext fn j_finish(h: int, well: bool): int;
-ext fn j_add(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, files: []str, lines: []int, unwind: int, first: int): bool;
-ext fn j_run(h: int, at: int): bool;
-ext fn j_message(h: int): str;
-ext fn j_trace(h: int): []int;
-ext fn j_args(h: int, from: int);
-ext fn j_heap(h: int): int;
-ext fn j_byte(h: int, at: int): int;
+ext fn j_abi(): i64;
+ext fn j_known(name: str): i64;
+ext fn j_open(size: i64, heap: i64, globals: i64): i64;
+ext fn j_tasks(h: i64, globals: i64);
+ext fn j_tests(h: i64);
+ext fn j_finish(h: i64, well: bool): i64;
+ext fn j_add(h: i64, code: []u8, data: []u8, names: []str, relocs: []i64, types: []i64, files: []str, lines: []i64, unwind: i64, first: i64): bool;
+ext fn j_run(h: i64, at: i64): bool;
+ext fn j_message(h: i64): str;
+ext fn j_trace(h: i64): []i64;
+ext fn j_args(h: i64, from: i64);
+ext fn j_heap(h: i64): i64;
+ext fn j_byte(h: i64, at: i64): i64;
 
 // Whether code for this machine can be made right here.
 pub fn jits(p: Hir.Program): bool {
@@ -53,13 +53,13 @@ pub fn make(p: Hir.Program, lines: bool = fls): ?Loaded {
     let h = j_open(im.code.len + im.data.len, 0, im.slots.len);
     ret h != 0 && add(h, im, p) ? Loaded { h, im, p } : nul;
 }
-pub fn add(h: int, im: Jit.Image, p: Hir.Program): bool {
+pub fn add(h: i64, im: Jit.Image, p: Hir.Program): bool {
     let files: []str;
     lop |s| p.srcs { files.push(s.path); }
     if im.slots.len > 0 || p.tasks { j_tasks(h, im.slots.len); }
     ret j_add(h, im.code, im.data, im.names, im.relocs, im.types, files, Hir.lines(p), im.unwind, im.init);
 }
-pub stu Loaded { h: int, im: Jit.Image, p: Hir.Program }
+pub stu Loaded { h: i64, im: Jit.Image, p: Hir.Program }
 pub fn steps(l: Loaded): []Diag.Step {
     let list: []Diag.Step;
     lop |pc| j_trace(l.h) {
@@ -99,15 +99,15 @@ pub fn begin(l: Loaded): bool {
     ret tru;
 }
 // Runs a part of it: `im.init`, `im.main` or one of the tests.
-pub fn go(l: Loaded, at: int): bool => j_run(l.h, at);
+pub fn go(l: Loaded, at: i64): bool => j_run(l.h, at);
 // After a program or a test: waits for the tasks it has started, or stops them
 // if it failed. 0 is fine, 1 means that a task failed and has said so, and 2
 // that `crashed` can tell why one failed.
-pub fn finish(l: Loaded, well: bool): int => l.p.tasks ? j_finish(l.h, well) : 0;
+pub fn finish(l: Loaded, well: bool): i64 => l.p.tasks ? j_finish(l.h, well) : 0;
 pub fn can(): bool => j_abi() != 0;
 pub fn windows(): bool => j_abi() == 2;
-pub fn args(l: Loaded, from: int) { j_args(l.h, from); }
-pub fn heap(l: Loaded): int => j_heap(l.h);
-pub fn byte(l: Loaded, at: int): int => j_byte(l.h, at);
+pub fn args(l: Loaded, from: i64) { j_args(l.h, from); }
+pub fn heap(l: Loaded): i64 => j_heap(l.h);
+pub fn byte(l: Loaded, at: i64): i64 => j_byte(l.h, at);
 // For the REPL: with room for as many globals as anyone will type.
-pub fn open(size: int): int => j_open(size, 0, 1 << 17);
+pub fn open(size: i64): i64 => j_open(size, 0, 1 << 17);

@@ -28,17 +28,17 @@ con Type = Hir.Type;
 
 pub stu Side {
     // The types of these arrays, by their ids.
-    arrays: {int: bool},
+    arrays: {i64: bool},
     // What makes an object only once. The `note` of each is its place in this list,
     // counted from 1.
     once: []HE,
     // The functions that run only once.
-    singles: {int: bool},
+    singles: {i64: bool},
 
     // Whether `h` is one of them.
     fn has(h: HE): bool => jmp h.k { .New | .Array | .Fill => h.note > 0, _ => fls },
     // How many of them `h` and what is in it make.
-    fn count(h: HE): int => ($has(h) ? 1 : 0) + Hir.kids(h).sum_by(fn(k) => $count(k)),
+    fn count(h: HE): i64 => ($has(h) ? 1 : 0) + Hir.kids(h).sum_by(fn(k) => $count(k)),
 }
 
 // The struct whose objects an array is made of, if it is one.
@@ -49,12 +49,12 @@ pub fn of(t: Type): ?Type => jmp t.k {
 // Whether something of this type is an object with fields that have names.
 fn object(t: Type): bool => jmp t.k { .Stu(d) => d.lit == nul && !d.opt && !d.res && Hir.val_words(t) == 0, _ => fls };
 // How many elements an array has, with those of all its rows.
-pub fn many(t: Type): int => jmp t.k { .Array(n, e) => n * many(e), _ => 1 };
+pub fn many(t: Type): i64 => jmp t.k { .Array(n, e) => n * many(e), _ => 1 };
 fn inner(t: Type): Type => jmp t.k { .Array(n, e) => inner(e), _ => t };
 // Whether it is an array of nothing but values.
 fn values(t: Type): bool => jmp t.k { .Array => Hir.val_words(inner(t)) > 0 || !Hir.is_ref(inner(t)), _ => fls };
 // About how many bytes the object takes.
-fn size(t: Type): int => jmp t.k {
+fn size(t: Type): i64 => jmp t.k {
     .Array => many(t) * (of(t) == nul ? (Hir.val_words(inner(t)) * 8).max(Hir.width(inner(t))) : size(inner(t))),
     .Stu(d) => 8 * d.fields.sum_by(fn(f) => Hir.val_words(f.ty).max(1)).max(1),
     _ => 8,
@@ -64,7 +64,7 @@ fn fresh(e: HE): bool => jmp e.k { .New => tru, .Seq(sts, val) => val != nul && 
 // How many values `h` is made of, how many of them have to be worked out, and whether
 // there are lists and the like among them.
 stu Count {
-    all: int, open: int, lists: bool,
+    all: i64, open: i64, lists: bool,
     fn add(h: HE) {
         $all += 1;
         jmp h.k {
@@ -87,21 +87,21 @@ stu Look {
     s: Side,
     // Arrays that are more than elements side by side, and what goes to `|x|` or to code
     // that is not O5Script; with `none` that can be anything.
-    bad: {int: bool},
-    out_: {int: bool},
+    bad: {i64: bool},
+    out_: {i64: bool},
     none: bool,
     // Whether elements may lie side by side at all.
     flat: bool,
     // The arrays that are made somewhere, and how often; and how often only once.
-    types: {int: Type},
-    made: {int: int},
-    once: {int: int},
-    room: int,
+    types: {i64: Type},
+    made: {i64: i64},
+    once: {i64: i64},
+    room: i64,
     // How many calls of each function there are; those that C or a page may call have more.
-    calls: {int: int},
+    calls: {i64: i64},
 
     // Notes what somebody gets at who has a `t`.
-    fn reach(t: Type, seen: {int: bool}, copy: bool) {
+    fn reach(t: Type, seen: {i64: bool}, copy: bool) {
         if seen.has(t.id) { ret; }
         seen[t.id] = tru;
         // Those are for C what they are on the heap.
@@ -184,7 +184,7 @@ stu Look {
 }
 
 // `room`: the bytes that objects may have where the program is.
-pub fn look(p: Hir.Program, room: int, flat: bool): Side {
+pub fn look(p: Hir.Program, room: i64, flat: bool): Side {
     let l = Look { s: Side { }, room: room, flat: flat };
     lop |f| p.exports { l.calls[f.id] = 2; }
     l.s.singles[p.main.id] = tru;

@@ -65,15 +65,15 @@ con Others = [
 
 // What `watch` runs: one shell command at a time, with all that it starts.
 ext fn cli_start(cmd: str): bool;
-ext fn cli_poll(): int;
+ext fn cli_poll(): i64;
 ext fn cli_stop();
 // A shell command that ends with this process.
-ext fn cli_run(cmd: str): int;
+ext fn cli_run(cmd: str): i64;
 // Work for all processors, see `spread`.
-ext fn cli_split(n: int): bool;
-ext fn cli_next(): int;
-ext fn cli_tell(i: int, x: num, last: bool);
-ext fn cli_told(i: int): num;
+ext fn cli_split(n: i64): bool;
+ext fn cli_next(): i64;
+ext fn cli_tell(i: i64, x: f64, last: bool);
+ext fn cli_told(i: i64): f64;
 // Files that go at the end, and the test that runs from now on.
 ext fn cli_temp(path: str);
 ext fn cli_testing(name: str);
@@ -190,7 +190,7 @@ fn help_for(name: str) {
     Io.out("");
 }
 // The flag itself stands out, and its value does not.
-fn flag(f: Flag, w: int) {
+fn flag(f: Flag, w: i64) {
     let (name, val) = f.n.split_once(" <") ?? (f.n, "");
     if val != "" { val = " <{val}"; }
     let text = Ui.rich ? Txt.wrap(f.text, Ui.cols() - w - 6).replace("\n", "\n{" ".times(w + 5)}") : f.text;
@@ -221,7 +221,7 @@ fn colors(when: str) {
 }
 
 // Where the arguments go on after any `--color <when>` at `at`.
-fn behind_color(args: []str, at: int): int {
+fn behind_color(args: []str, at: i64): i64 {
     let i = at;
     lop i + 1 < args.len && args[i] == "--color" { colors(args[i + 1]); i += 2; }
     ret i;
@@ -232,16 +232,16 @@ fn behind_color(args: []str, at: int): int {
 stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
-    from: int, rest: int,
+    from: i64, rest: i64,
     watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, squeeze: bool, terse: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
-    rounds: int,
+    rounds: i64,
     sizes: bool, most: str,
     // The same program with names in it, when somebody wants to look into that.
     named: str,
 }
 
-fn options(cmd: Cmd, args: []str, from: int): Opts {
+fn options(cmd: Cmd, args: []str, from: i64): Opts {
     let o = Opts { rounds: 10, from: from, rest: args.len };
     let i = from;
     let plain = fls;
@@ -367,7 +367,7 @@ fn temp(end: str = ""): str {
     sta count = 0;
     count += 1;
     if count == 1 { Fs.make_dir(Fs.temp()) ?? |why| die("there is no place for temporary files", why); }
-    let path = "{Fs.temp()}/o5s-{Os.pid():x}-{int(Io.clock() * 1000000.0):x}-{count}{end != "" || !windows() ? end : ".exe"}";
+    let path = "{Fs.temp()}/o5s-{Os.pid():x}-{i64(Io.clock() * 1000000.0):x}-{count}{end != "" || !windows() ? end : ".exe"}";
     cli_temp(path);
     ret path;
 }
@@ -377,7 +377,7 @@ fn save(path: str, text: str) {
 // A command that takes the place of the shell which reads it.
 fn direct(cmd: str): str => windows() ? cmd : "exec {cmd}";
 // Runs a command whose errors only matter when it fails.
-fn quiet(cmd: str, say: bool = tru): int {
+fn quiet(cmd: str, say: bool = tru): i64 {
     let log = temp(".log");
     let code = cli_run("{cmd} 2> {Os.quote(log)}");
     if code != 0 && say { Ui.rest(); }
@@ -412,7 +412,7 @@ fn chips() {
 }
 // Runs the C compiler, which makes `to`, and once more when somebody wants to know what
 // that is made of.
-fn compile(o: Opts, to: str, cmd: str, say: bool = tru): int {
+fn compile(o: Opts, to: str, cmd: str, say: bool = tru): i64 {
     let code = quiet(cmd, say);
     let large = o.most != "" && (Fs.size(to) ?? 0) > (Chip.size(o.most) ?? 0);
     if code == 0 && (o.sizes || large) && Sizes.can(to) { o.named = Sizes.again(cmd, to, temp()); }
@@ -422,13 +422,13 @@ fn compile(o: Opts, to: str, cmd: str, say: bool = tru): int {
 // chip, or 0.
 // `packed`: how large it is as a program that unpacks itself, or 0, and `costs` what of that
 // is for what.
-fn look(p: Hir.Program, c: str, path: str, flash: int, o: Opts, packed: int = 0, costs: ?Pack.Costs = nul): ?Sizes.Report {
+fn look(p: Hir.Program, c: str, path: str, flash: i64, o: Opts, packed: i64 = 0, costs: ?Pack.Costs = nul): ?Sizes.Report {
     if o.named == "" { ret nul; }
     let cs = p.cs.map(fn(text) => Lex.files.first_by(fn(f) => Io.read(f).opt() == text) ?? "a C file");
     ret Sizes.look(p, c, Cgen.why ?? {}, cs, path, o.named, flash, packed, costs, Cgen.checks, !o.terse);
 }
 // Shows what `--sizes` asks for. It is a failure when the program is larger than it may be.
-fn weigh(r: ?Sizes.Report, path: str, flash: int, o: Opts) {
+fn weigh(r: ?Sizes.Report, path: str, flash: i64, o: Opts) {
     let size = flash > 0 ? flash : Fs.size(path) ?? 0;
     let most = o.most == "" ? size : Chip.size(o.most)!;
     if o.sizes {
@@ -472,15 +472,15 @@ fn link_chip(p: Hir.Program, c: Chip.Chip, code: str, base: str, o: Opts) {
     }
     Ui.done("Built", Ui.bold(main_), "", Io.clock() - t);
     // The makers of chips count with 1024.
-    let size = fn(n: int): str => n < 1024 ? "{n} B" : n < 1 << 20 ? "{n / 1024:.1} KB".replace(".0 ", " ") : "{n / 1048576:.1} MB".replace(".0 ", " ");
-    let used = fn(n: int, of: int): str => "{size(n)} of {size(of)} ({n * 100 / of:.1}%)";
+    let size = fn(n: i64): str => n < 1024 ? "{n} B" : n < 1 << 20 ? "{n / 1024:.1} KB".replace(".0 ", " ") : "{n / 1048576:.1} MB".replace(".0 ", " ");
+    let used = fn(n: i64, of: i64): str => "{size(n)} of {size(of)} ({n * 100 / of:.1}%)";
     if c.flash_size > 0 { Ui.note("flash {used(im.flash, c.flash_size)}"); }
     Ui.note("RAM   {used(im.ram, c.ram_size)}, with a stack of {size(c.stack)}; the rest is for objects");
     weigh(look(p, code, elf, im.flash, o), elf, im.flash, o);
 }
 // A program as a part of a firmware that is there already: a C file for whatever builds
 // that, and its header.
-fn firmware(p: Hir.Program, c: Chip.Chip, file: str, to: str, t: num, o: Opts) {
+fn firmware(p: Hir.Program, c: Chip.Chip, file: str, to: str, t: f64, o: Opts) {
     if Pth.ext(to) != ".c" { die("`{to}` could be anything", "with `--chip` and `--lib` a name for `-o` ends in `.c`"); }
     let firm = Pth.stem(to).bytes().map(fn(b) => Chr.is_word(b) && b < 128 ? b.char() : "_").join("");
     if firm == "" || Chr.is_digit(firm[0]) { die("a C function cannot begin with `{Pth.stem(to)}`", "`-o` with another name says what they are called"); }
@@ -549,7 +549,7 @@ fn taken(cc: str, bare: bool, more: []str): []str {
 }
 // Makes a program without a C library that is no ELF file, by the first way that works. Only
 // what the last one has to say matters: not every compiler knows the others.
-fn smallest(at: Check.Target, cc: str, c: str, src: str, to: str, how: str, libs: str, say: bool, debug: bool): int {
+fn smallest(at: Check.Target, cc: str, c: str, src: str, to: str, how: str, libs: str, say: bool, debug: bool): i64 {
     let obj = temp(".o");
     let bad = quiet(Target.compile(at, cc, src, obj, how), say);
     if bad != 0 { ret bad; }
@@ -586,7 +586,7 @@ fn link(p: Hir.Program, c: str, to: str, o: Opts) {
         ? "-std=gnu11 {start} -w -fno-math-errno -fno-trapping-math -ffp-contract=off -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -nostdlib -static -Wl,--gc-sections -Wl,-e,_start -Wl,--build-id=none"
         : "{Flags} {level(cc, o)}{o.debug ? "" : " -s {Close} {Deep}{spare(cc, win, elf)}"}{o.lib ? (win ? " -shared" : " -shared -fPIC -fvisibility=hidden") : ""}";
     let line = fn(list: []str, to: str): str => "{cc} {how}{list.map(fn(f) => " " + f).join("")}{dirs.join("")} -o {Os.quote(to)} {Os.quote(src)}{o.bare ? " -lgcc{o.debug ? "" : " -s"}" : libs}";
-    let run = fn(list: []str, say: bool): int {
+    let run = fn(list: []str, say: bool): i64 {
         if o.bare && !elf { ret smallest(at, cc, c, src, to, start + list.map(fn(f) => " " + f).join("") + dirs.join(""), c_libs(p), say, o.debug); }
         ret compile(o, to, line(list, to), say);
     };
@@ -658,7 +658,7 @@ fn needs_jit(flag: str, o: Opts, p: Hir.Program) {
     if !Exec.jits(p) { die("`{flag}` cannot look into a program that needs a C compiler", ""); }
 }
 // Something that took from `a` to `b`.
-stu Phase { n: str, a: num, b: num, more: str }
+stu Phase { n: str, a: f64, b: f64, more: str }
 // Below each other, each one where it was on the way.
 fn times(list: []Phase) {
     let from = list[0].a;
@@ -671,7 +671,7 @@ fn times(list: []Phase) {
     }
     Io.err("");
 }
-fn run_native(p: Hir.Program, args: []str, o: Opts, began: num): ! {
+fn run_native(p: Hir.Program, args: []str, o: Opts, began: f64): ! {
     let exe = temp();
     let checked = Io.clock();
     link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
@@ -720,7 +720,7 @@ fn for_pack(o: Opts) {
 // What `Pack.in_turn` gives, but where the system can copy this process all processors work on it. Which
 // one is ready first changes nothing: they get the numbers in their order, so before the
 // first result that is good enough there is no other.
-fn spread(n: int, stop: num, f: fn(int): num): []num {
+fn spread(n: i64, stop: f64, f: fn(i64): f64): []f64 {
     if cli_split(n) { lop {
         let i = cli_next();
         let x = f(i);
@@ -736,7 +736,7 @@ fn spread(n: int, stop: num, f: fn(int): num): []num {
 // makes the command for some flags and a file.
 fn squeeze(path: str, others: []str, line: fn(str, str): str): str {
     // For what is tried here one way to pack has to do, and no search for more.
-    let size = fn(at: str, way: Pack.Ways): num => mem { num((Pack.pack(Io.read(at) ?? "", [way], 0) ?? ret 1e9).len) };
+    let size = fn(at: str, way: Pack.Ways): f64 => mem { f64((Pack.pack(Io.read(at) ?? "", [way], 0) ?? ret 1e9).len) };
     let way = Pack.Ways.Plain;
     let best = size(path, way);
     lop |w| [Pack.Ways.Calls, .Places] {
@@ -745,7 +745,7 @@ fn squeeze(path: str, others: []str, line: fn(str, str): str): str {
     }
     let list = "";
     // The size with each of some flags more, up to the first below `stop`.
-    let sizes = fn(some: []str, list: str, way: Pack.Ways, stop: num): []num => spread(some.len, stop, fn(i) {
+    let sizes = fn(some: []str, list: str, way: Pack.Ways, stop: f64): []f64 => spread(some.len, stop, fn(i) {
         let to = temp();
         let code = cli_run("{line("{list} {some[i]}", to)} > {nowhere()} 2>&1");
         if code == 130 { Io.exit(130); }
@@ -757,12 +757,12 @@ fn squeeze(path: str, others: []str, line: fn(str, str): str): str {
         // Those that help alone, the best first. Each stays if it also helps together with those before.
         let was = best;
         let left = others.keep(fn(f) => !(" {list} ".has(" {f} ")));
-        let found: [](num, str);
+        let found: [](f64, str);
         lop |n, i| sizes(left, list, way, 0.0) { if n < best { found.push((n, left[i])); } }
         found.sort_on(fn(x) { let (n, _) = x; ret n; });
         let flags = found.map(fn(x) { let (_, f) = x; ret f; });
         lop flags.len > 0 {
-            Ui.busy("Trying flags of the C compiler, {Txt.commas(int(best))} bytes, {flags.len} left");
+            Ui.busy("Trying flags of the C compiler, {Txt.commas(i64(best))} bytes, {flags.len} left");
             let all = sizes(flags, list, way, best);
             if all.last() < best {
                 best = all.last();
@@ -972,12 +972,12 @@ fn test(o: Opts, args: []str) {
     Io.exit(sum.failed > 0 ? 1 : 0);
 }
 // `without`: those that cannot run with `--bare`.
-stu Sum { passed: int, failed: int, skipped: int, without: int }
+stu Sum { passed: i64, failed: i64, skipped: i64, without: i64 }
 // How many of all the tests are well, as a line.
 fn share(s: Sum): str {
     let n = 40;
     let all = (s.passed + s.failed).max(1);
-    let bad = s.failed == 0 ? 0 : int(s.failed * n / all + 0.5).clamp(1, n);
+    let bad = s.failed == 0 ? 0 : i64(s.failed * n / all + 0.5).clamp(1, n);
     ret Ui.meter(1, n - bad, Ui.Good) + (Ui.color ? Ui.red("━".times(bad)) : "");
 }
 // Runs the tests in this process. `title`: the file, if only failures are of
@@ -1005,7 +1005,7 @@ fn tests_here(l: Exec.Loaded, p: Hir.Program, only: str, title: str, sum: Sum) {
     }
 }
 // Counts a test and says how it went. Gives whether the file has been named.
-fn told(name: str, ok: bool, took: num, title: str, titled: bool, sum: Sum): bool {
+fn told(name: str, ok: bool, took: f64, title: str, titled: bool, sum: Sum): bool {
     if ok { sum.passed += 1; } el { sum.failed += 1; }
     if ok && title != "" { ret titled; }
     if !titled { Io.err("  {Ui.red("✗")} {title}"); }
@@ -1043,7 +1043,7 @@ fn tests_bare(p: Hir.Program, o: Opts, title: str, sum: Sum) {
     Io.remove(log) ?? {};
 }
 // Makes an executable of them first.
-fn tests_native(p: Hir.Program, all: int, o: Opts, title: str, sum: Sum) {
+fn tests_native(p: Hir.Program, all: i64, o: Opts, title: str, sum: Sum) {
     let exe = temp();
     link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
     let log = title == "" ? "" : temp(".log");
@@ -1109,7 +1109,7 @@ fn doc(o: Opts) {
     Doc.print(to);
 }
 
-fn changed_at(path: str): num => (Fs.info(path) ?? ret -1.0).time;
+fn changed_at(path: str): f64 => (Fs.info(path) ?? ret -1.0).time;
 // Runs the same command again after each change of a file that it uses.
 fn watch(cmd: str, o: Opts, args: []str) {
     if o.files.has("-") { die("only files can be watched", ""); }
@@ -1124,7 +1124,7 @@ fn watch(cmd: str, o: Opts, args: []str) {
 fn round(cmd: str, o: Opts, line: str) {
     let list = files(o.files, fls);
     // Every file, and when it had changed last before anyone read it.
-    let used: {str: num};
+    let used: {str: f64};
     lop |f| list {
         used[f] = changed_at(f);
         if used[f] < 0 { skp; }
@@ -1164,9 +1164,9 @@ fn round(cmd: str, o: Opts, line: str) {
     Tim.sleep(0.05);
 }
 
-stu Row { n: str, mean: num, dev: num, all: []num }
-fn measure(name: str, cmd: str, rounds: int): Row {
-    let list: []num;
+stu Row { n: str, mean: f64, dev: f64, all: []f64 }
+fn measure(name: str, cmd: str, rounds: i64): Row {
+    let list: []f64;
     Ui.busy("{Ui.bold("Measuring")} {name}");
     // The first round only warms the caches.
     lop |i| rounds + 1 {

@@ -76,14 +76,14 @@ Then functions of the page are those of a library called `env`, and every `pub f
 the file that is built is one that the page can call:
 
 ```o5s
-ext "env" fn fill(x: num, y: num, w: num, h: num, color: int);
-ext "env" fn write(text: str, x: num, y: num);
+ext "env" fn fill(x: f64, y: f64, w: f64, h: f64, color: i64);
+ext "env" fn write(text: str, x: f64, y: f64);
 
 sta x = 0.0;
 sta keys: {str: bool} = {};
 
 pub fn key(name: str, down: bool) { keys[name] = down; }
-pub fn frame(dt: num) {
+pub fn frame(dt: f64) {
     if keys.get("ArrowRight") ?? fls { x += 200.0 * dt; }
     fill(x, 80.0, 20.0, 20.0, 0xFF8800);
     write("x is {x:.0}", 10.0, 20.0);
@@ -138,9 +138,9 @@ requestAnimationFrame(function next(now) {
 
 | In the program | In the page |
 | :--- | :--- |
-| `num`, `f32`, `i8`, `i16`, `i32`, `u8`, `u16` | A number. One that comes from the page loses the bits that do not fit |
+| `f64`, `f32`, `i8`, `i16`, `i32`, `u8`, `u16` | A number. One that comes from the page loses the bits that do not fit |
 | `u32` | A number that is below 0 from 2147483648 on when it arrives; `n >>> 0` puts that right |
-| `int`, `u64` | A `BigInt`: `5n`, `BigInt(n)`, `Number(n)`. A `u64` may arrive below 0, `BigInt.asUintN(64, n)` puts that right |
+| `i64`, `u64` | A `BigInt`: `5n`, `BigInt(n)`, `Number(n)`. A `u64` may arrive below 0, `BigInt.asUintN(64, n)` puts that right |
 | `bool` | 0 or 1, and anything but 0 is `tru` |
 | `str` | An address: `text(address)` gives the text, and `give("...")` one for the program |
 | A list or an array of numbers | Only from the program, as the address of its first number. The length has to go along, and the page may write there |

@@ -72,7 +72,7 @@ syn region o5sEnumTypes start="\[" end="\]" contained contains=o5sType nextgroup
 
 syn region o5sFields start="{" end="}" contained fold contains=o5sComment,o5sField,o5sMethod,o5sMethodFun,o5sMethodSign
 syn region o5sField matchgroup=o5sFieldName start="\<\k\+\ze\s*:" end="," end="}"me=s-1 contained contains=@o5sCode
-" Ends behind its block, which is not the `{` of a result type like `{str: int}`.
+" Ends behind its block, which is not the `{` of a result type like `{str: i64}`.
 syn region o5sMethod matchgroup=o5sFunction start="\<\k\+\ze\s*[([]" start="\%([-+*/%]\|==\|\[\]=\=\)\ze\s*(" end="}\@1<=\%(\_s*\%({\|=>\)\)\@!" end="[,;]" end="}"me=s-1 contained contains=@o5sCode,o5sArrow
 syn region o5sArrow matchgroup=o5sOperator start="=>" end="[,;}]"me=s-1 contained contains=@o5sCode
 syn match o5sMethodFun "\<\%(fn\|op\)\ze\s\+\k" contained

@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace O5Script.Common;
 
-/// <summary>`ext Name: num;` in a script: a value that the host sets.</summary>
+/// <summary>`ext Name: f64;` in a script: a value that the host sets.</summary>
 public sealed class O5Input {
     /// <summary>As the script spells it.</summary>
     public string Name { get; }

@@ -27,17 +27,17 @@ let hits = 3;
 if hits { Io.out("some"); } // error: compare it, as in `x != 0`
 ```
 
-`/` gives a `num`:
+`/` gives an `f64`:
 
 ```o5s
-let half: int = 7 / 2; // error: `~/` divides whole numbers
+let half: i64 = 7 / 2; // error: `~/` divides whole numbers
 ```
 
 Text and numbers do not add up. Use braces:
 
 ```o5s
 let n = 3;
-Io.out("n = " + n); // error: `+` joins two texts, but one side is `int`
+Io.out("n = " + n); // error: `+` joins two texts, but one side is `i64`
 ```
 
 A value that may be `nul` has to be looked at first:
@@ -51,7 +51,7 @@ Declared functions do not see the `let`s of the main program:
 
 ```o5s
 let speed = 5;
-fn faster(): int => speed * 2; // error: declare it with `sta`
+fn faster(): i64 => speed * 2; // error: declare it with `sta`
 Io.out(faster());
 ```
 
@@ -95,7 +95,7 @@ A loop over a channel goes on until someone closes it:
 
 ```o5s
 con Tsk = @("std.tsk");
-let jobs: Tsk.Chan[int];
+let jobs: Tsk.Chan[i64];
 asy {
     lop |i| 3 { jobs.send(i); }
     jobs.close(); // without this: all tasks wait for each other, and none can go on
@@ -112,8 +112,8 @@ Io.out("done"); // => 0 1 2 done
 | :--- | :--- |
 | `index 5 is out of range for length 3` | Also for slices and texts |
 | `integer overflow` | `+% -% *%` wrap around instead |
-| `integer division by zero` | `num`s give `Infinity` or `NaN` |
-| `a number this large does not fit in an int` | From `int(x)`; `infinity` and `nan` are named |
+| `integer division by zero` | `f64`s give `Infinity` or `NaN` |
+| `a number this large does not fit in an i64` | From `i64(x)`; `infinity` and `nan` are named |
 | `no key "a" in the map` | `m.get(k)` gives `nul` instead |
 | `unwrapped a nul value` | From `x!` |
 | `assertion failed: x == 3 (2 == 3 is false)` | From `asr` |

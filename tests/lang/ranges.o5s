@@ -3,17 +3,17 @@
 con Most = 9223372036854775807;
 con Least = -Most - 1;
 
-fn up_to(n: int): int { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
-fn down_to(n: int): int { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
-fn half(a: int, b: int): int => a + (b - a) ~/ 2;
-fn fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
-fn last(n: int): int { let x = n; lop x >= 10 { x = x ~/ 10; } ret x; }
-fn signs(a: int, b: int): str => "{a ~/ b} {a % b} {a & b} {a | b} {a ^ b} {~a}";
-fn cut(v: int): (u8, i8, u16, i16, u32, i32) => (u8.wrap(v), i8.wrap(v), u16.wrap(v), i16.wrap(v), u32.wrap(v), i32.wrap(v));
+fn up_to(n: i64): i64 { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
+fn down_to(n: i64): i64 { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
+fn half(a: i64, b: i64): i64 => a + (b - a) ~/ 2;
+fn fact(n: i64): i64 => n <= 1 ? 1 : n * fact(n - 1);
+fn last(n: i64): i64 { let x = n; lop x >= 10 { x = x ~/ 10; } ret x; }
+fn signs(a: i64, b: i64): str => "{a ~/ b} {a % b} {a & b} {a | b} {a ^ b} {~a}";
+fn cut(v: i64): (u8, i8, u16, i16, u32, i32) => (u8.wrap(v), i8.wrap(v), u16.wrap(v), i16.wrap(v), u32.wrap(v), i32.wrap(v));
 
 tst "loops at the ends" {
     asr up_to(5) == 5 && down_to(5) == 5;
-    let seen: []int;
+    let seen: []i64;
     lop |i| Most - 2..Most { seen.push(i); }
     lop |i| Most - 2..=Most - 1 { seen.push(i); }
     asr seen.same([Most - 2, Most - 1, Most - 2, Most - 1]);
@@ -37,11 +37,11 @@ tst "wrapping" {
     lop |c| "ranges".bytes() { h = (h ^ c) *% 16777619; }
     asr h == 2305286515;
     let a: i32 = i32.min;
-    asr a +% a == 0 && a -% 1 == i32.max && int(a) - 1 == -2147483649;
+    asr a +% a == 0 && a -% 1 == i32.max && i64(a) - 1 == -2147483649;
 }
 
 // A `u64` from 1 << 63 on.
-fn large(a: u64, b: u64): str => "{a < b} {a ~/ b} {a % b} {a >> 1} {a > 5} {num(a) > 1e18}";
+fn large(a: u64, b: u64): str => "{a < b} {a ~/ b} {a % b} {a >> 1} {a > 5} {f64(a) > 1e18}";
 tst "u64" {
     let top = u64.max;
     asr large(top, 3) == "fls 6148914691236517205 0 9223372036854775807 tru tru";
@@ -49,7 +49,7 @@ tst "u64" {
     asr large(5, 7) == "tru 0 5 2 fls fls";
     let x: u64 = 1 << 62;
     asr x + x == 1u64 << 63 && x * 3 > x + x && (x + x) >> 62 == 2;
-    asr u64.fit(-1) == nul && int.fit(top) == nul && int.fit(top >> 1)! == Most;
+    asr u64.fit(-1) == nul && i64.fit(top) == nul && i64.fit(top >> 1)! == Most;
     let k = top;
     let n = 0;
     lop k > 0 { k >>= 7; n += 1; }
@@ -57,14 +57,14 @@ tst "u64" {
 }
 
 // Fields and globals that other functions change.
-stu Box { n: int, small: int, more: ?Box,
-    fn grow(by: int) { $n += by; $small = $small % 10; }
+stu Box { n: i64, small: i64, more: ?Box,
+    fn grow(by: i64) { $n += by; $small = $small % 10; }
 }
 sta total = 0;
 sta calls = 0;
-fn note(v: int) { total += v; calls += 1; }
-enm Shape { Dot, Line(from: int, to: int), Far(at: int) }
-fn Shape.size(): int => jmp slf { .Dot => 0, .Line(a, b) => b - a, .Far(x) => x };
+fn note(v: i64) { total += v; calls += 1; }
+enm Shape { Dot, Line(from: i64, to: i64), Far(at: i64) }
+fn Shape.size(): i64 => jmp slf { .Dot => 0, .Line(a, b) => b - a, .Far(x) => x };
 tst "what several places write" {
     let b = Box { 1, 25, nul };
     let same = b;
@@ -80,8 +80,8 @@ tst "what several places write" {
 }
 
 // A function that is a value gets anything.
-fn twice(f: fn(int): int, v: int): int => f(f(v));
-fn plus(v: int): int => v + 1;
+fn twice(f: fn(i64): i64, v: i64): i64 => f(f(v));
+fn plus(v: i64): i64 => v + 1;
 tst "through a value" {
     asr plus(1) == 2;
     asr twice(plus, Most - 2) == Most && twice(fn(x) => x * 3, 1 << 40) == 9 << 40;
@@ -89,11 +89,11 @@ tst "through a value" {
     asr [1, 2].map(fn(x) => x * by).same([1 << 35, 1 << 36]);
 }
 
-fn pick(k: int, v: int): int {
+fn pick(k: i64, v: i64): i64 {
     let r = jmp k { 0 => v, 1 | 2 => -v, 3..=9 => v * 2, _ => k };
     ret k < 0 ? r + 1 : r;
 }
-fn until(list: []int, x: int): int {
+fn until(list: []i64, x: i64): i64 {
     let i = 0;
     let at = -1;
     lop {
@@ -115,8 +115,8 @@ tst "ways that meet" {
 
 // Fields that are the same in the whole program are constants in the C code; one that
 // changes anywhere is none.
-stu Fixed { a: num = 1.5, on: bool, n: int = 7, inner: num = -0.0 }
-stu Moves { a: num = 1.5, on: bool, n: int = 7, back: num = 2, copy: num = 3 }
+stu Fixed { a: f64 = 1.5, on: bool, n: i64 = 7, inner: f64 = -0.0 }
+stu Moves { a: f64 = 1.5, on: bool, n: i64 = 7, back: f64 = 2, copy: f64 = 3 }
 tst "fields that never change" {
     let list = [Fixed { }, Fixed { }];
     asr list[1].a == 1.5 && !list[0].on && list[0].n == 7 && 1 / list[0].inner < 0;
@@ -143,35 +143,35 @@ tst "min, max, clamp and abs" {
 tst "elements have the range of their type" {
     let a: []u32 = [u32.max, 1];
     let b: []i8 = [-128, 127];
-    let c: []int = [Most - 1, Least];
+    let c: []i64 = [Most - 1, Least];
     asr a[0] + a[0] == 8589934590 && b[0] * b[0] == 16384 && b[0] - 1 == -129;
     asr c[0] + 1 == Most;
     let d = [2]u16{ 65535 };
     asr d[1] * d[0] == 4294836225;
 }
-// Nothing else in this file gives a `?int` or a `?u8`, so what is known of them comes
+// Nothing else in this file gives a `?i64` or a `?u8`, so what is known of them comes
 // from the map alone.
 tst "what a map gives" {
     let m = { 1: Most, 2: -7 };
     asr (m.get(1) ?? 0) == Most && (m.get(2) ?? 0) == -7 && (m.get(3) ?? 0) == 0;
     asr m.get(1) != nul && m.get(3) == nul;
-    let small: {int: u8};
+    let small: {i64: u8};
     small[1] = 200;
     asr (small.get(1) ?? 0) == 200 && (small.get(2) ?? 0) == 0;
     if |x| small.get(1) { asr x + 100 == 300; } el { asr fls; }
 }
 // An index that was compared with a length is not checked again, until something changes.
-stu Reader { s: str, at: int, list: []int,
+stu Reader { s: str, at: i64, list: []i64,
     fn skip() { lop $at < $s.len && $s[$at] == ' ' { $at += 1; } }
     fn cut() { $list.pop(); }
 }
-fn ends(list: []int, n: int): int {
+fn ends(list: []i64, n: i64): i64 {
     let m = list;
     let sum = 0;
     lop |i| list.len { if i == n { m.pop(); m.pop(); } if i >= list.len { out; } sum += list[i]; }
     ret sum;
 }
-fn pairs(s: str): int { let n = 0; lop |i| s.len - 1 { if s[i] == s[i + 1] { n += 1; } } ret n; }
+fn pairs(s: str): i64 { let n = 0; lop |i| s.len - 1 { if s[i] == s[i + 1] { n += 1; } } ret n; }
 tst "after a comparison with a length" {
     let r = Reader { "   a", 0, [1, 2, 3] };
     r.skip();
@@ -199,7 +199,7 @@ tst "sums in a loop whose rounds are known" {
     let down = 1 << 40;
     lop 40 { down -= 1 << 33; }
     asr down == (1 << 40) - (40 << 33);
-    let few = [16]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    let few = [16]i64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     let at = 0;
     lop 5 { at += 3; asr few[at] == at; }
     lop |i| 15..0 by -4 { asr few[i] == i; }

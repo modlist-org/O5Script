@@ -15,7 +15,7 @@ static char *files[256];
 static size_t sizes[256];
 static int file_n;
 static const char *bits[] = {"{", "}", "(", ")", "[", "]", "|", ";", ",", ".", ":", "?", "!", "\"", "=>", "..", "..=", "0", "1", "-1", "1.5", "9223372036854775807",
-    "slf", "mem {", "jmp ", "lop ", "ret ", "let ", "sta ", "con ", "ext ", "fn ", "stu ", "enm ", "nul", "tru", "out", "skp", "[]int", "{str: int}", "?str", "@(\"std.mat\")", "//", "\\", "\xff", "'a'", "+%", "~/", "==", "&&", "??"};
+    "slf", "mem {", "jmp ", "lop ", "ret ", "let ", "sta ", "con ", "ext ", "fn ", "stu ", "enm ", "nul", "tru", "out", "skp", "[]i64", "{str: i64}", "?str", "@(\"std.mat\")", "//", "\\", "\xff", "'a'", "+%", "~/", "==", "&&", "??"};
 
 int main(int argc, char **argv) {
     uint64_t seed = strtoull(argv[1], 0, 10), count = strtoull(argv[2], 0, 10);

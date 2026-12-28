@@ -12,7 +12,7 @@ con Mat = @("std.mat");
 con Ter = @("std.ter");
 con Txt = @("std.txt");
 
-con Funs: {str: fn(num): num} = {
+con Funs: {str: fn(f64): f64} = {
     "sqrt": fn(x) => Mat.sqrt(x),
     "sin": fn(x) => Mat.sin(x),
     "cos": fn(x) => Mat.cos(x),
@@ -25,23 +25,23 @@ con Funs: {str: fn(num): num} = {
     "floor": fn(x) => Mat.floor(x),
 };
 
-enm Token { Num(v: num), Name(s: str), Sign(c: int), End }
+enm Token { Num(v: f64), Name(s: str), Sign(c: i64), End }
 enm Tree {
-    Num(v: num),
-    Name(s: str, at: int),
+    Num(v: f64),
+    Name(s: str, at: i64),
     Neg(x: Tree),
-    Pair(op: int, a: Tree, b: Tree),
-    Call(name: str, x: Tree, at: int),
+    Pair(op: i64, a: Tree, b: Tree),
+    Call(name: str, x: Tree, at: i64),
 }
 // What came out, or what is wrong and at which byte.
-enm Result[T] { Ok(v: T), Bad(why: str, at: int) }
+enm Result[T] { Ok(v: T), Bad(why: str, at: i64) }
 
-fn is_digit(c: int): bool => c >= '0' && c <= '9' || c == '.';
-fn is_letter(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
+fn is_digit(c: i64): bool => c >= '0' && c <= '9' || c == '.';
+fn is_letter(c: i64): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
 
 // The tokens of a formula, each with its place.
-fn tokens(s: str): Result[[](Token, int)] {
-    let to: [](Token, int);
+fn tokens(s: str): Result[[](Token, i64)] {
+    let to: [](Token, i64);
     let i = 0;
     lop i < s.len {
         let from = i;
@@ -76,23 +76,23 @@ fn tokens(s: str): Result[[](Token, int)] {
 }
 
 stu Parser {
-    list: [](Token, int),
-    i: int,
+    list: [](Token, i64),
+    i: i64,
     // The first mistake; everything after it is only a consequence.
     why: str,
-    at: int,
+    at: i64,
 
     fn fail(why: str): Tree {
         if $why == "" { $why = why; $at = $list[$i].1; }
         ret .Num(0);
     }
-    fn eat(c: int): bool {
+    fn eat(c: i64): bool {
         let hit = jmp $list[$i].0 { .Sign(s) => s == c, _ => fls };
         if hit { $i += 1; }
         ret hit;
     }
     // The first of these signs that comes next, or 0.
-    fn any(signs: []int): int => signs.first_by(fn(c) => $eat(c)) ?? 0,
+    fn any(signs: []i64): i64 => signs.first_by(fn(c) => $eat(c)) ?? 0,
 
     fn sum(): Tree {
         let a = $product();
@@ -137,7 +137,7 @@ stu Parser {
     }
 }
 
-fn solve(t: Tree, vars: {str: num}): Result[num] => jmp t {
+fn solve(t: Tree, vars: {str: f64}): Result[f64] => jmp t {
     .Num(v) => .Ok(v),
     .Name(s, at) => {
         if |v| vars.get(s) { ret .Ok(v); }
@@ -155,13 +155,13 @@ fn solve(t: Tree, vars: {str: num}): Result[num] => jmp t {
         .Ok(jmp op { '+' => x + y, '-' => x - y, '*' => x * y, '/' => x / y, '%' => x % y, _ => Mat.pow(x, y) })
     }
 };
-fn unknown(name: str, all: []str, at: int): Result[num] {
+fn unknown(name: str, all: []str, at: i64): Result[f64] {
     let near = Txt.nearest(name, all);
     ret .Bad("there is no `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}", at);
 }
 
 // Works out one line. `x = ...` also keeps the result in `vars`.
-fn calc(s: str, vars: {str: num}): Result[num] {
+fn calc(s: str, vars: {str: f64}): Result[f64] {
     let list = jmp tokens(s) { .Ok(l) => l, .Bad(why, at) => ret .Bad(why, at) };
     let p = Parser { list };
     let into = "ans";
@@ -178,7 +178,7 @@ fn calc(s: str, vars: {str: num}): Result[num] {
 
 // Shows the answer to a line, or a mistake below its place, which is `indent`
 // columns further to the right.
-fn answer(s: str, vars: {str: num}, indent: int): bool {
+fn answer(s: str, vars: {str: f64}, indent: i64): bool {
     jmp calc(s, vars) {
         .Ok(v) => { Io.out(v); ret tru; }
         .Bad(why, at) => { Io.err("{" ".times(indent + Txt.width(s[..at]))}{Ter.red("^")} {why}"); ret fls; }
@@ -219,7 +219,7 @@ tst "numbers and names" {
     asr shown("round(pi * 100) / 100") == "3.14";
 }
 tst "a variable keeps its value" {
-    let vars: {str: num};
+    let vars: {str: f64};
     calc("side = 3", vars);
     calc("side * side", vars);
     asr vars["side"] == 3 && vars["ans"] == 9;

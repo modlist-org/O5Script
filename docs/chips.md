@@ -44,7 +44,7 @@ o5s build blink.o5s --chip pico,stack=4K,out=semihosting
 
 | | |
 | :--- | :--- |
-| `cpu` | `m0` `m0+` `m3` `m4` `m7` `m23` `m33`; with an `f` those that calculate with `f32` themselves, `m7d` also with `num`. For RISC-V `rv32imac` and the like |
+| `cpu` | `m0` `m0+` `m3` `m4` `m7` `m23` `m33`; with an `f` those that calculate with `f32` themselves, `m7d` also with `f64`. For RISC-V `rv32imac` and the like |
 | `flash` `ram` | How much, and where. Without `flash` the program is loaded into the RAM |
 | `stack` | 2 KB, unless you say otherwise |
 | `irqs` | How many interrupts there are |
@@ -77,7 +77,7 @@ with its registers, can be tested without the chip:
 ```o5s
 con Mcu = @("std.mcu");
 con Duty = Mcu.Reg { 0x4005_0014 };
-fn dim(percent: int) { Duty.put(percent * 65535 ~/ 100); }
+fn dim(percent: i64) { Duty.put(percent * 65535 ~/ 100); }
 
 tst "dim" { dim(50); asr Duty.get() == 32767; }
 dim(100);
@@ -175,12 +175,12 @@ The RAM has the stack first, then the variables, and all the rest is for objects
 - When there is no more, the program ends with `out of memory`, and with `stack
   overflow` when calls go too deep. Neither writes over something else.
 
-An `int` has 64 bits, which takes a chip two or more steps. The compiler goes through
+An `i64` has 64 bits, which takes a chip two or more steps. The compiler goes through
 the whole program and keeps what never gets that large in 32: counters, indexes,
 lengths and all that is worked out from small numbers. For one that only you know to be
 small, such as a counter that runs for years, say so with
-[`i32`, `u32` and the like](language-guide.md#numbers). Use `f32` instead of `num`: few
-chips calculate with `num` by themselves. `std.mat` gives an `f32` for an `f32`.
+[`i32`, `u32` and the like](language-guide.md#numbers). Use `f32` instead of `f64`: few
+chips calculate with `f64` by themselves. `std.mat` gives an `f32` for an `f32`.
 
 ## Text
 
@@ -216,7 +216,7 @@ build along with their own, with any compiler and for any chip of 32 bits:
 ```text
 // rules.o5s
 sta seen = 0;
-pub fn decide(heat: f32, door: bool): int {
+pub fn decide(heat: f32, door: bool): i64 {
     seen += 1;
     ret door ? 0 : heat < 18.5 ? 100 : heat < 21 ? 40 : 0;
 }
@@ -289,7 +289,7 @@ asm fn reverse(x: u32): u32 => "rev r0, r0\nbx lr";
 ## How sure this is
 
 `bin/o5s run tests/chip.o5s bin/o5s` builds programs for five chips and runs them in
-QEMU: a Cortex-M0, M3, M4 with `f32`, M7 with `num` and a RISC-V. What they print has to
+QEMU: a Cortex-M0, M3, M4 with `f32`, M7 with `f64` and a RISC-V. What they print has to
 be the same as on a computer, failures too. A program inside of a firmware is called from
 C on a computer, and on a Cortex-M3 and M4 there. What QEMU does not have is not tested:
 the start of a RP2040 and RP2350, the clock of the nRF52, most chips in the list, whose

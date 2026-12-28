@@ -39,7 +39,7 @@ Some things are the same everywhere:
   a mistake in the program, such as a wrong index, stops it.
 - What is read piece by piece (`f.line()`, `c.read()`, `rows.next()`) gives `nul` at
   the end. A field `bad` tells whether that was a failure; it is `""` if not.
-- Times are a `num` of seconds. A limit `seconds: ?num = nul` means: as long as it
+- Times are an `f64` of seconds. A limit `seconds: ?f64 = nul` means: as long as it
   takes, unless you say otherwise.
 - Paths use `/`, on Windows too.
 - Only what a program uses gets into it.
@@ -49,9 +49,9 @@ Some things are the same everywhere:
 | | |
 | :--- | :--- |
 | `s.len` | Length in bytes |
-| `s[i]`, `s[a..b]` | One byte as an `int`, a part |
+| `s[i]`, `s[a..b]` | One byte as an `i64`, a part |
 | `s.starts(t)` `s.ends(t)` `s.has(t)` | `bool` |
-| `s.find(t, from = 0)` `s.rfind(t)` | `?int`, where the first or last `t` is |
+| `s.find(t, from = 0)` `s.rfind(t)` | `?i64`, where the first or last `t` is |
 | `s.count(t)` | How often it is there |
 | `s.split(by)` | `[]str`. `"a,,b"` has three parts |
 | `s.split_once(by)` `s.rsplit_once(by)` | `?(str, str)`, what is before and after the first or last one |
@@ -65,8 +65,8 @@ Some things are the same everywhere:
 | `s.upper()` `s.lower()` `s.capital()` | ASCII letters only |
 | `s.alike(t)` | Equal but for small and large letters |
 | `s.cmp(t)` | Less than 0 when it comes before `t`, 0 when it is the same |
-| `s.int(base = 10)` `s.num()` | `?int` and `?num`; `nul` if the whole text is not a number |
-| `s.chars()` `s.char_count()` | The Unicode characters as `[]int`, and how many |
+| `s.int(base = 10)` `s.num()` | `?i64` and `?f64`; `nul` if the whole text is not a number |
+| `s.chars()` `s.char_count()` | The Unicode characters as `[]i64`, and how many |
 | `s.bytes()` | `[]u8`, a copy that can change |
 
 ```o5s
@@ -129,7 +129,7 @@ Io.out("{frame[9 * W + 5]:x}"); // => ffffff
 | :--- | :--- |
 | `l.len`, `l[i]`, `l.first()`, `l.last()` | |
 | `l.get(i)` | `nul` when there is none |
-| `l.has(x)`, `l.find(x)`, `l.rfind(x)` | `bool`, and the first or last index as `?int` |
+| `l.has(x)`, `l.find(x)`, `l.rfind(x)` | `bool`, and the first or last index as `?i64` |
 | `l.find_by(f)`, `l.first_by(f)` | Index and element of the first for which `f(x)` is true |
 | `l.any(f)`, `l.all(f)`, `l.count(f)` | |
 | `l.fold(start, f)` | `f(f(start, a), b)` and so on |
@@ -190,7 +190,7 @@ Io.out([1, 2, 3, 4, 5].chunks(2)); // => [[1, 2], [3, 4], [5]]
 | `m.same(other)`, `m.clear()` | |
 
 ```o5s
-let seen: {str: int};
+let seen: {str: i64};
 lop |w| "to be or not to be".words() { seen.add(w, 1); }
 let list = seen.pairs();
 list.sort_on(fn((word, n)) => -n);
@@ -211,12 +211,12 @@ be 2
 | `x.mod(n)` | The remainder that is never negative: `(-1).mod(7)` is 6 |
 | `x.pow(n)` `x.in(base)` | Of whole numbers: `255.in(16)` is `ff` |
 | `c.char()` | The character with the number `c` as text: `'a'.char()` is `a` |
-| `x.is_nan()` `x.is_finite()` `x.near(y, off = 1e-9)` | Of a `num` or `f32` |
+| `x.is_nan()` `x.is_finite()` `x.near(y, off = 1e-9)` | Of an `f64` or `f32` |
 | `T.min` `T.max` `T.bits` | The ends of a number type such as `u8`, and how many bits it has |
 | `T.wrap(n)` | The lowest bits of a whole number: `u8.wrap(257)` is 1 |
 | `T.fit(n)` | `?T`; `nul` for a whole number that `T` has no room for |
 
-A small number such as a `u8` has the methods of an `int`.
+A small number such as a `u8` has the methods of `int`, those of all whole numbers.
 
 ## Optionals
 
@@ -238,8 +238,8 @@ A small number such as a `u8` has the methods of an `int`.
 
 | | |
 | :--- | :--- |
-| `int(x)`, `u8(x)` ... | A `num` without its fraction, a `bool` as 0 or 1, the number of an enum, any other number. Fails for what does not fit |
-| `num(n)`, `f32(n)` | |
+| `i64(x)`, `u8(x)` ... | An `f64` without its fraction, a `bool` as 0 or 1, the number of an enum, any other number. Fails for what does not fit |
+| `f64(n)`, `f32(n)` | |
 | `"{x}"` | Any value as text |
 | `bytes.str()` | The text in a `[]u8` |
 | `Color(5)` | The variant of a plain enum with this number |
@@ -290,7 +290,7 @@ Files and directories.
 | `replace(path, text)` | `!()`. Writes a file so that nobody ever finds half of it |
 | `info(path)`, `link_info(path)` | `!Info` with `kind`, `size`, `time` and `mode` |
 | `exists` `is_file` `is_dir` | `bool` |
-| `size(path)` | `!int` |
+| `size(path)` | `!i64` |
 | `list(path)`, `walk(path)` | `![]str`, the names in a directory; `[]str`, the paths of all files below it. Sorted |
 | `glob("src/**/*.c")` | The paths that fit a pattern. Names that start with a dot only fit one that says so |
 | `make_dir(path)` | `!()`. With those around it |
@@ -309,7 +309,7 @@ change what is there. Each gives a `!File`:
 | :--- | :--- |
 | `f.read(n)`, `f.line()` | `?str`; `nul` at the end, or when `f.bad` says why |
 | `f.write(text)`, `f.flush()` | `!()` |
-| `f.seek(at)`, `f.at()` | `!()`, below 0 it counts from the end; `int` |
+| `f.seek(at)`, `f.at()` | `!()`, below 0 it counts from the end; `i64` |
 | `f.close()` | `!()`. Fails when something that was written did not arrive |
 
 ```o5s
@@ -375,7 +375,7 @@ Whole numbers go to the system as they are. Of a `str`, and of a list or an arra
 numbers, it gets the address, which is good for this one call. It can write into lists
 and arrays, and nobody looks whether they are long enough: `resize` a list before.
 
-`at` gives that address as an `int`, for a part of something, as in `Sys.at(text) + 14`, and
+`at` gives that address as an `i64`, for a part of something, as in `Sys.at(text) + 14`, and
 for what the system wants to find in memory. It is good until the list grows or a `mem`
 around it ends. A text that stands in the program, and an array in a `sta` that never gets
 another one, stay where they are.
@@ -384,7 +384,7 @@ another one, stay where they are.
 con Sys = @("std.sys");
 if @bare && @os == "linux" {
     // `clock_gettime`: seconds and nanoseconds since 1970.
-    let now: [2]int;
+    let now: [2]i64;
     asr Sys.call(228, 0, now) == 0;
     Io.out(now[0]);
 }
@@ -392,12 +392,12 @@ if @bare && @os == "linux" {
 
 ## std.tim
 
-A moment is the seconds since 1970 in UTC as a `num`. A `Date` is what a calendar
+A moment is the seconds since 1970 in UTC as an `f64`. A `Date` is what a calendar
 and a clock show for it somewhere.
 
 | | |
 | :--- | :--- |
-| `now()`, `nanos()`, `clock()` | Seconds; an `int` of nanoseconds; for measuring |
+| `now()`, `nanos()`, `clock()` | Seconds; an `i64` of nanoseconds; for measuring |
 | `sleep(seconds)` | Holds up only the task that calls it |
 | `watch()` | `w.time()` since then, `w.lap()` since the last lap |
 | `utc(t)` `local(t)` `at_zone(t, zone)` `today()` `date(y, m, d)` | `Date` |
@@ -428,7 +428,7 @@ what is no flag.
 
 ```o5s
 con Arg = @("std.arg");
-stu Flags { output: str = "a.out", level: int = 3, quiet: bool, rest: []str }
+stu Flags { output: str = "a.out", level: i64 = 3, quiet: bool, rest: []str }
 let f = Flags {};
 Arg.parse(f, ["-o", "x", "--level=5", "--quiet", "a.txt", "b.txt"])!;
 Io.out(f); // => Flags { output: x, level: 5, quiet: tru, rest: [a.txt, b.txt] }
@@ -510,7 +510,7 @@ An `Area` is a rectangle. Places in it count from 0, and nothing gets out of it.
 | `a.meter(part, colors)` | A bar from 0 to 1 |
 | `a.graph(values, most = 1, colors)` | The last values, two in each column; one line high or many |
 | `a.input(i, look)` | A line that is being typed: `let i = Tui.Input {};`, `i.key(key)`, `i.text` |
-| `a.cursor(x, y)`, `a.mouse()` | Shows the cursor there; `?(int, int)`, where the last click was |
+| `a.cursor(x, y)`, `a.mouse()` | Shows the cursor there; `?(i64, i64)`, where the last click was |
 
 A look is a number: `Tui.Bold | Tui.Red | Tui.on(Tui.Blue)`. There are `Black` `Red`
 `Green` `Yellow` `Blue` `Magenta` `Cyan` `White` `Gray`, any other colour as
@@ -559,7 +559,7 @@ lop win.frame() {
     if win.hit("escape") { out; }
     if win.key("left") { x = (x - 90 * win.dt).max(0); }
     win.pixels.fill(0x101820);
-    win.pixels[100 * win.width + int(x)] = 0xFFFFFF;
+    win.pixels[100 * win.width + i64(x)] = 0xFFFFFF;
 }
 ```
 
@@ -647,7 +647,7 @@ For pixel games: whole numbers, nothing is smoothed.
 | `d.text(x, y, text, color, size)` | Letters of 5 times 7 dots, `size` pixels for each dot, 1 if left out. ASCII only |
 | `Draw.text_width(text, size)` | How wide that is. The next line is best 9 dots further down |
 
-Smooth: `num`, and pixels at an edge get a part of the color. The middle of the first
+Smooth: `f64`, and pixels at an edge get a part of the color. The middle of the first
 pixel is at 0.5, 0.5.
 
 | | |
@@ -729,7 +729,7 @@ Snd.stop(music);
 | :--- | :--- |
 | `tone(from, to, seconds, volume = 0.3, wave = "sine")` | Slides from one pitch to the other, in Hz, and fades until it ends |
 | `play(tune, tempo = 120, volume = 0.3, wave = "sine", loop = fls)` | Plays notes, `tempo` beats per minute |
-| `samples(list, volume = 0.3, speed = 1, loop = fls)` | Plays a `[]num` from -1 to 1, `Snd.rate` (44100) of them per second. With a `speed` of 2 it takes half as long and is an octave higher |
+| `samples(list, volume = 0.3, speed = 1, loop = fls)` | Plays a `[]f64` from -1 to 1, `Snd.rate` (44100) of them per second. With a `speed` of 2 it takes half as long and is an octave higher |
 | `stop(sound = 0)` `playing(sound = 0)` | Ends one sound, or all; whether one is going on, or any |
 | `volume(x)` | How loud everything is, from 0 to 1, also what plays already |
 | `update()` | Keeps the sound going |
@@ -765,7 +765,7 @@ there is silence, and tunes still take their time.
 con Snd = @("std.snd");
 con Mat = @("std.mat");
 // A bell: three sines, each of which fades in its own time.
-let bell: []num;
+let bell: []f64;
 lop |i| Snd.rate {
     let t = i / Snd.rate;
     let x = 0.0;
@@ -813,14 +813,14 @@ has what `asy` gives, and what tasks need to work together.
 | | |
 | :--- | :--- |
 | `map(list, f)` | `list.map(f)`, spread over all processors; in one thread with `--bare` and on chips |
-| `any(list, seconds)` | `?int`, which task of a list is over, or which channel has something |
+| `any(list, seconds)` | `?i64`, which task of a list is over, or which channel has something |
 | `first(tasks)` | What the first one gives; stops the others |
 | `share(x)` | A large value that all tasks read without a copy, and that never changes again |
 | `yield()`, `threads()` | Lets others go first; how many can compute at once |
 
 ```o5s
 con Tsk = @("std.tsk");
-fn is_prime(n: int): bool {
+fn is_prime(n: i64): bool {
     lop |d| 2..n { if d * d > n { ret tru; } if n % d == 0 { ret fls; } }
     ret n > 1;
 }
@@ -1000,7 +1000,7 @@ that comes twice it has the last value. `join(base, link)` says where a link lea
 
 ```o5s
 con Jsn = @("std.jsn");
-stu User { name: str, age: int = 18, tags: []str }
+stu User { name: str, age: i64 = 18, tags: []str }
 let u: User = Jsn.read(`{"name": "Ada", "tags": ["a", "b"]}`)!;
 Io.out(u); // => User { name: Ada, age: 18, tags: [a, b] }
 Io.out(Jsn.text(u)); // => {"name":"Ada","age":18,"tags":["a","b"]}
@@ -1025,7 +1025,7 @@ TOML 1.0, the format of many configuration files. It works like `std.jsn`.
 
 ```o5s
 con Tom = @("std.tom");
-stu Server { host: str = "localhost", port: int = 80 }
+stu Server { host: str = "localhost", port: i64 = 80 }
 stu Config { title: str, servers: []Server }
 let c: Config = Tom.read(`
 title = "Home"
@@ -1109,7 +1109,7 @@ says so.
 
 ```o5s
 con Sql = @("std.sql");
-stu User { id: int, name: str, age: ?int }
+stu User { id: i64, name: str, age: ?i64 }
 
 let db = Sql.memory()!; // or Sql.open("app.db")
 db.run("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER)")!;
@@ -1127,7 +1127,7 @@ let r = db.atomic(fn() {
     try db.run("INSERT INTO user VALUES (1)");
 });
 Io.out(r.why()); // => no such table: user
-let rows: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users");
+let rows: Sql.Rows[(i64, str)] = db.each("SELECT id, name FROM users");
 lop |(id, name)| rows { Io.put("{id} {name}; "); }
 Io.out("all still there"); // => 1 Ada; 2 Alan; all still there
 db.close()!;
@@ -1156,7 +1156,7 @@ together while the program runs stops it.
 con Sql = @("std.sql");
 let db = Sql.memory()!;
 let name = "x' OR 'x' = 'x";
-let n: int = db.one("SELECT ? = 'x'", name)!;
+let n: i64 = db.one("SELECT ? = 'x'", name)!;
 Io.out(n); // => 0
 db.run("SELECT '{name}' = 'x'")!; // error: this SQL was put together while the program runs
 ```
@@ -1172,8 +1172,8 @@ other type takes the only one.
 
 | SQLite | O5Script |
 | :--- | :--- |
-| `INTEGER` | `int`; `u8` and so on if it fits; `num` up to 2^53; `bool` for 0 and 1. A `u64` comes back as it was, but the largest ones count as below 0 in the database |
-| `REAL` | `num`; `int` when it is whole |
+| `INTEGER` | `i64`; `u8` and so on if it fits; `f64` up to 2^53; `bool` for 0 and 1. A `u64` comes back as it was, but the largest ones count as below 0 in the database |
+| `REAL` | `f64`; `i64` when it is whole |
 | `TEXT` | `str`; a plain enum by the text of its variant |
 | `BLOB` | `[]u8` |
 | `NULL` | `nul` of any `?T` |
@@ -1345,11 +1345,11 @@ like `2.0.0-rc.1` only fits a rule that names such a one, as `>=2.0.0-beta` does
 
 ```o5s
 con Col = @("std.col");
-let next = Col.Heap[(int, str)] { fn(a, b) => a.0 < b.0 };
+let next = Col.Heap[(i64, str)] { fn(a, b) => a.0 < b.0 };
 next.push((3, "sleep"));
 next.push((1, "wake up"));
 Io.out(next.pop()!.1); // => wake up
-let t: Col.Tree[int, str];
+let t: Col.Tree[i64, str];
 lop |n| [10, 30, 20] { t[n] = "at {n}"; }
 Io.out("{t.keys()} {t.up_to(25)!}"); // => [10, 20, 30] 20
 Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
@@ -1364,10 +1364,10 @@ Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
 | `fast_sin` `fast_cos` `fast_atan2(y, x)` | For games: 3 to 5 times as fast, with little code, and at most 0.00001 beside the right value, `fast_atan2` 0.00002. An `f32` over 100 is less exact |
 | `rad(degrees)` `deg(radians)` `turn(a, b)` | The last one is the shortest way between two angles |
 | `sqrt` `cbrt` `hypot(x, y)` `pow(a, b)` `exp` `log` `log2` `log10` | |
-| `floor` `ceil` `trunc` `round` `round_to(x, n)` `fract` | `num` to `num`; `round` moves halves away from zero |
-| `abs(x)` `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` `sign(x)` | `int` or `num` |
+| `floor` `ceil` `trunc` `round` `round_to(x, n)` `fract` | `f64` to `f64`; `round` moves halves away from zero |
+| `abs(x)` `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` `sign(x)` | `i64` or `f64` |
 | `lerp(a, b, t)` `unlerp(a, b, x)` `remap(x, a, b, c, d)` `smooth(a, b, x)` | |
-| `gcd` `lcm` `isqrt` `is_prime` `pow_mod(a, n, m)` `mul_mod(a, b, m)` | Of `int` |
+| `gcd` `lcm` `isqrt` `is_prime` `pow_mod(a, n, m)` `mul_mod(a, b, m)` | Of `i64` |
 | `mean` `median` `dev` `quantile(list, p)` | Of a list |
 
 As soon as one of the numbers is an `f32`, what comes out is one too, and all of it is
@@ -1410,8 +1410,8 @@ Io.out("{p} {p.len():.3}"); // => (2.5, 2) 3.202
 The bits of whole numbers: `ones` `lead` `trail` `len` count them; `has` `set`
 `clear` `flip` are for a single one; `shr` `rotl` `rotr` `swap` `reverse` move them;
 `is_pow2` and `next_pow2`. They work on as many bits as the type has, and give that
-type: `Bit.rotl(x, 3)` turns the 32 bits of a `u32` and the 64 of an `int`. `rotl32`
-and `rotr32` take the low half of an `int`; `less`, `div`, `rem` and `text` take one as
+type: `Bit.rotl(x, 3)` turns the 32 bits of a `u32` and the 64 of an `i64`. `rotl32`
+and `rotr32` take the low half of an `i64`; `less`, `div`, `rem` and `text` take one as
 a number from 0 to 2^64 - 1.
 
 ```o5s
@@ -1428,8 +1428,8 @@ not made for secrets, except for the last two.
 | | |
 | :--- | :--- |
 | `seed(n)`, `seed_any()` | Starts a sequence; 0 is the one a program begins with; one that nobody can repeat |
-| `next()`, `range(lo, hi)` | `num`, from 0 or `lo` up to but not 1 or `hi` |
-| `between(lo, hi)` | `int`, both ends included |
+| `next()`, `range(lo, hi)` | `f64`, from 0 or `lo` up to but not 1 or `hi` |
+| `between(lo, hi)` | `i64`, both ends included |
 | `chance(p)`, `normal(mean = 0, dev = 1)` | |
 | `pick(list)`, `sample(list, n)`, `weighted(weights)` | One element; `n` different ones; an index |
 | `shuffle(list)` | In place |
@@ -1452,7 +1452,7 @@ value, and the pattern repeats after 1024.
 
 ## std.hsh
 
-`fnv` `fnv64` `crc32` `adler32` give an `int`; `md5` `sha1` `sha256` `sha512` and
+`fnv` `fnv64` `crc32` `adler32` give an `i64`; `md5` `sha1` `sha256` `sha512` and
 `hmac256(key, s)` give hexadecimal text. `equal(a, b)` compares secrets without
 telling by its time where they differ.
 

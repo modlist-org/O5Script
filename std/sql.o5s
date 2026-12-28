@@ -9,38 +9,38 @@
 // another. So the SQL has to be a constant of the program, and one like
 // "... WHERE name = '{name}'" ends it.
 con Io = @("std.io");
-ext fn sql_open(path: str, read_only: bool, seconds: num): int;
-ext fn sql_close(h: int): bool;
-ext fn sql_begin(h: int): bool;
-ext fn sql_end(h: int, keep: bool): bool;
-ext fn sql_use(h: int, sql: str, rows: bool, trust: bool): int;
-ext fn sql_slot(h: int, id: int, name: str, i: int): int;
-ext fn sql_put_nul(h: int, id: int, i: int);
-ext fn sql_put_int(h: int, id: int, i: int, v: int);
-ext fn sql_put_num(h: int, id: int, i: int, v: num);
-ext fn sql_put_text(h: int, id: int, i: int, v: str);
-ext fn sql_put_bytes(h: int, id: int, i: int, v: []u8);
-ext fn sql_run(h: int, id: int): int;
-ext fn sql_leave(h: int, old: int): int;
-ext fn sql_step(h: int, id: int): int;
-ext fn sql_rest(h: int, id: int): bool;
-ext fn sql_give_up(h: int, id: int);
-ext fn sql_width(h: int, id: int): int;
-ext fn sql_name(h: int, id: int, i: int): str;
-ext fn sql_col(h: int, id: int, name: str, i: int): int;
-ext fn sql_need(h: int, id: int, n: int);
-ext fn sql_wrong(h: int, id: int, i: int, want: str);
-ext fn sql_kind(h: int, id: int, i: int): int;
-ext fn sql_int(h: int, id: int, i: int): int;
-ext fn sql_num(h: int, id: int, i: int): num;
-ext fn sql_text(h: int, id: int, i: int): str;
-ext fn sql_bytes(h: int, id: int, i: int): []u8;
+ext fn sql_open(path: str, read_only: bool, seconds: f64): i64;
+ext fn sql_close(h: i64): bool;
+ext fn sql_begin(h: i64): bool;
+ext fn sql_end(h: i64, keep: bool): bool;
+ext fn sql_use(h: i64, sql: str, rows: bool, trust: bool): i64;
+ext fn sql_slot(h: i64, id: i64, name: str, i: i64): i64;
+ext fn sql_put_nul(h: i64, id: i64, i: i64);
+ext fn sql_put_int(h: i64, id: i64, i: i64, v: i64);
+ext fn sql_put_num(h: i64, id: i64, i: i64, v: f64);
+ext fn sql_put_text(h: i64, id: i64, i: i64, v: str);
+ext fn sql_put_bytes(h: i64, id: i64, i: i64, v: []u8);
+ext fn sql_run(h: i64, id: i64): i64;
+ext fn sql_leave(h: i64, old: i64): i64;
+ext fn sql_step(h: i64, id: i64): i64;
+ext fn sql_rest(h: i64, id: i64): bool;
+ext fn sql_give_up(h: i64, id: i64);
+ext fn sql_width(h: i64, id: i64): i64;
+ext fn sql_name(h: i64, id: i64, i: i64): str;
+ext fn sql_col(h: i64, id: i64, name: str, i: i64): i64;
+ext fn sql_need(h: i64, id: i64, n: i64);
+ext fn sql_wrong(h: i64, id: i64, i: i64, want: str);
+ext fn sql_kind(h: i64, id: i64, i: i64): i64;
+ext fn sql_int(h: i64, id: i64, i: i64): i64;
+ext fn sql_num(h: i64, id: i64, i: i64): f64;
+ext fn sql_text(h: i64, id: i64, i: i64): str;
+ext fn sql_bytes(h: i64, id: i64, i: i64): []u8;
 
 ext fn o5_why(): str;
 
 // Opens a file, and makes it if there is none, unless it is `read_only`. A
 // statement waits up to so many seconds when others have locked the database.
-pub fn open(path: str, read_only: bool = fls, seconds: num = 5.0): !Db {
+pub fn open(path: str, read_only: bool = fls, seconds: f64 = 5.0): !Db {
     let h = sql_open(path, read_only, seconds);
     ret h == 0 ? !"`{path}`: {o5_why()}" : Db { h };
 }
@@ -49,8 +49,8 @@ pub fn memory(): !Db => open(":memory:");
 
 // What the last `run` of this task did: how many rows it changed, and the number
 // of the last row that an INSERT added.
-pub fn changes(): int => changed;
-pub fn last_id(): int => added;
+pub fn changes(): i64 => changed;
+pub fn last_id(): i64 => added;
 asy sta changed = 0;
 asy sta added = 0;
 
@@ -58,17 +58,17 @@ asy sta added = 0;
 // learns while it runs. Nothing from outside may get into it.
 pub fn trust(text: str): Trusted => Trusted { text };
 pub stu Trusted { text: str,
-    fn sql_ready(h: int, rows: bool): int => sql_use(h, $text, rows, tru),
+    fn sql_ready(h: i64, rows: bool): i64 => sql_use(h, $text, rows, tru),
 }
 
 stu Nothing {
-    fn sql_fill(h: int, id: int) {}
+    fn sql_fill(h: i64, id: i64) {}
 }
 
 // The SQL is a text, or what `trust` gives. The values are one value, a tuple
 // for several `?`, or a struct, whose fields also go to `:name`.
 pub stu Db {
-    h: int,
+    h: i64,
 
     // Runs a statement for what it does. Without values there can be several,
     // with a `;` after each.
@@ -119,9 +119,9 @@ pub stu Db {
     fn close(): !() { if !sql_close($h) { ret !"{o5_why()}"; } }
 }
 
-fn str.sql_ready(h: int, rows: bool): int => sql_use(h, slf, rows, fls);
+fn str.sql_ready(h: i64, rows: bool): i64 => sql_use(h, slf, rows, fls);
 // The number of the statement with its values in it, or 0.
-fn ready(h: int, sql, values, rows: bool): int {
+fn ready(h: i64, sql, values, rows: bool): i64 {
     let id = sql.sql_ready(h, rows);
     if id < 0 { panic "this SQL was put together while the program runs, so a value could change what it does: write `?` for each value and give them behind the SQL, or say `Sql.trust(...)`"; }
     if id > 0 { values.sql_fill(h, id); }
@@ -129,13 +129,13 @@ fn ready(h: int, sql, values, rows: bool): int {
 }
 
 pub stu Rows[T] {
-    h: int,
+    h: i64,
     // 0 once there are no more.
-    id: int,
+    id: i64,
     // Why reading failed; "" when it came to the end.
     bad: str,
     // Where the fields of a struct are, or what the columns are called.
-    cols: []int,
+    cols: []i64,
     names: []str,
 
     op next(): ?T {
@@ -174,21 +174,21 @@ pub stu Rows[T] {
 // ---- Values ----
 
 // What is in a database, when it is not clear before.
-pub enm Value { Null, Int(v: int), Num(v: num), Str(v: str), Bytes(v: []u8) }
+pub enm Value { Null, Int(v: i64), Num(v: f64), Str(v: str), Bytes(v: []u8) }
 op Value.show(): str => jmp slf { .Null => "nul", .Int(v) => "{v}", .Num(v) => "{v}", .Str(v) => v, .Bytes(v) => "{v}" };
 
 // `sql_put` gives a value to a statement, `sql_fill` all that it gets.
-fn int.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, slf); }
+fn int.sql_put(h: i64, id: i64, i: i64) { sql_put_int(h, id, i, slf); }
 // SQLite has no room for the largest of these. They come back as they were, but
 // count as below 0 there.
-fn u64.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int.wrap(slf)); }
-fn num.sql_put(h: int, id: int, i: int) { sql_put_num(h, id, i, slf); }
-fn bool.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int(slf)); }
-fn str.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, slf); }
-fn list.sql_put(h: int, id: int, i: int) { sql_put_bytes(h, id, i, slf); }
-fn enm.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, "{slf}"); }
-fn opt.sql_put(h: int, id: int, i: int) { if |x| slf { x.sql_put(h, id, i); } el { sql_put_nul(h, id, i); } }
-fn Value.sql_put(h: int, id: int, i: int) {
+fn u64.sql_put(h: i64, id: i64, i: i64) { sql_put_int(h, id, i, i64.wrap(slf)); }
+fn num.sql_put(h: i64, id: i64, i: i64) { sql_put_num(h, id, i, slf); }
+fn bool.sql_put(h: i64, id: i64, i: i64) { sql_put_int(h, id, i, i64(slf)); }
+fn str.sql_put(h: i64, id: i64, i: i64) { sql_put_text(h, id, i, slf); }
+fn list.sql_put(h: i64, id: i64, i: i64) { sql_put_bytes(h, id, i, slf); }
+fn enm.sql_put(h: i64, id: i64, i: i64) { sql_put_text(h, id, i, "{slf}"); }
+fn opt.sql_put(h: i64, id: i64, i: i64) { if |x| slf { x.sql_put(h, id, i); } el { sql_put_nul(h, id, i); } }
+fn Value.sql_put(h: i64, id: i64, i: i64) {
     jmp slf {
         .Null => sql_put_nul(h, id, i),
         .Int(v) => sql_put_int(h, id, i, v),
@@ -197,36 +197,36 @@ fn Value.sql_put(h: int, id: int, i: int) {
         .Bytes(v) => sql_put_bytes(h, id, i, v),
     }
 }
-fn int.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn num.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn bool.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn str.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn list.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn enm.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn opt.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
-fn stu.sql_fill(h: int, id: int) {
+fn int.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn num.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn bool.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn str.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn list.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn enm.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn opt.sql_fill(h: i64, id: i64) { $sql_put(h, id, 1); }
+fn stu.sql_fill(h: i64, id: i64) {
     let i = 0;
     lop |name, x| slf { i += 1; x.sql_put(h, id, sql_slot(h, id, name, i)); }
 }
 
 // `sql_cell` reads a column, `sql_row` a row. What does not fit is noted, and
 // `sql_rest` tells about it.
-fn cell[T](h: int, id: int, i: int): T => T.sql_cell(h, id, i);
-fn int.sql_cell(h: int, id: int, i: int): slf => whole(h, id, i);
-fn whole[T](h: int, id: int, i: int): T => T.fit(sql_int(h, id, i)) ?? {
+fn cell[T](h: i64, id: i64, i: i64): T => T.sql_cell(h, id, i);
+fn int.sql_cell(h: i64, id: i64, i: i64): slf => whole(h, id, i);
+fn whole[T](h: i64, id: i64, i: i64): T => T.fit(sql_int(h, id, i)) ?? {
     sql_wrong(h, id, i, "a whole number from {T.min} to {T.max}");
     ret 0;
 };
-fn u64.sql_cell(h: int, id: int, i: int): u64 => u64.wrap(sql_int(h, id, i));
-fn num.sql_cell(h: int, id: int, i: int): num => sql_num(h, id, i);
-fn str.sql_cell(h: int, id: int, i: int): str => sql_text(h, id, i);
-fn list.sql_cell(h: int, id: int, i: int): slf => sql_bytes(h, id, i);
-fn bool.sql_cell(h: int, id: int, i: int): bool {
+fn u64.sql_cell(h: i64, id: i64, i: i64): u64 => u64.wrap(sql_int(h, id, i));
+fn num.sql_cell(h: i64, id: i64, i: i64): f64 => sql_num(h, id, i);
+fn str.sql_cell(h: i64, id: i64, i: i64): str => sql_text(h, id, i);
+fn list.sql_cell(h: i64, id: i64, i: i64): slf => sql_bytes(h, id, i);
+fn bool.sql_cell(h: i64, id: i64, i: i64): bool {
     if sql_kind(h, id, i) == 1 { jmp sql_int(h, id, i) { 0 => { ret fls; } 1 => { ret tru; } _ => {} } }
     sql_wrong(h, id, i, "0 or 1");
     ret fls;
 }
-fn enm.sql_cell(h: int, id: int, i: int): slf {
+fn enm.sql_cell(h: i64, id: i64, i: i64): slf {
     let all: []slf = options();
     if sql_kind(h, id, i) == 3 {
         let s = sql_text(h, id, i);
@@ -236,12 +236,12 @@ fn enm.sql_cell(h: int, id: int, i: int): slf {
     ret all[0];
 }
 fn options[T](): []T => T.all();
-fn opt.sql_cell(h: int, id: int, i: int): slf {
+fn opt.sql_cell(h: i64, id: i64, i: i64): slf {
     if sql_kind(h, id, i) == 5 { ret nul; }
     ret some(h, id, i);
 }
-fn some[T](h: int, id: int, i: int): ?T { let x: T = cell(h, id, i); ret x; }
-fn Value.sql_cell(h: int, id: int, i: int): Value => jmp sql_kind(h, id, i) {
+fn some[T](h: i64, id: i64, i: i64): ?T { let x: T = cell(h, id, i); ret x; }
+fn Value.sql_cell(h: i64, id: i64, i: i64): Value => jmp sql_kind(h, id, i) {
     1 => .Int(sql_int(h, id, i)),
     2 => .Num(sql_num(h, id, i)),
     3 => .Str(sql_text(h, id, i)),

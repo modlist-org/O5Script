@@ -9,10 +9,10 @@ con Fs = @("std.fs");
 con Io = @("std.io");
 con Jsn = @("std.jsn");
 
-fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
-stu Item { n: int, name: str, more: []Item }
-enm Shape { Dot, Circle(r: num), Box(w: num, h: num) }
-stu P { x: num, y: num }
+fn fib(n: i64): i64 => n < 2 ? n : fib(n - 1) + fib(n - 2);
+stu Item { n: i64, name: str, more: []Item }
+enm Shape { Dot, Circle(r: f64), Box(w: f64, h: f64) }
+stu P { x: f64, y: f64 }
 
 tst "a task gives what its function does" {
     let a = asy fib(15);
@@ -54,23 +54,23 @@ fn change(list: []Item): []Item {
     list[1].name = "b!";
     ret list;
 }
-fn same(m: {str: []int}): {str: []int} => m;
-fn maybe(n: int): ?int => n == 0 ? nul : n;
-fn half(x: num): num => x / 2.0;
+fn same(m: {str: []i64}): {str: []i64} => m;
+fn maybe(n: i64): ?i64 => n == 0 ? nul : n;
+fn half(x: f64): f64 => x / 2.0;
 fn both(a: bool, b: bool): bool => a && b;
-fn grow(x: num): Shape => Shape.Box(x, x * 2.0);
+fn grow(x: f64): Shape => Shape.Box(x, x * 2.0);
 
 tst "functions as arguments" {
     let k = 3;
-    let f = fn(x: int): int => x * k;
+    let f = fn(x: i64): i64 => x * k;
     let t = asy apply(f, 5);
     asr wat t == 15;
     asr wat asy f(2) == 6;
-    let fs: []fn(int): int = [f, fn(x) => x + 1];
+    let fs: []fn(i64): i64 = [f, fn(x) => x + 1];
     asr wat asy { ret fs[1](fs[0](1)); } == 4;
     asr (wat asy [3, 1, 2].sorted()).same([1, 2, 3]);
 }
-fn apply(f, x: int): int => f(x);
+fn apply(f, x: i64): i64 => f(x);
 
 con Names = ["zero", "one", "two"];
 con Ages = {"ann": 30, "bob": 40};
@@ -78,7 +78,7 @@ con Deep = [[1, 2], [3, 4]];
 sta level = 1;
 sta log: []str;
 asy sta own = 100;
-asy sta mine: []int;
+asy sta mine: []i64;
 tst "globals" {
     asr wat asy { ret Names[2] + "{Ages["bob"]}" + "{Deep[1][0]}"; } == "two403";
     level = 7;
@@ -96,7 +96,7 @@ tst "globals" {
     lop |i| 50 { all.push(asy { let n = 0; lop |k| 200 { n += Ages["ann"] + Names[k % 3].len + Deep[0][1]; } ret n; }); }
     lop |n| wat all { asr n == wat all[0]; }
 }
-fn add(n: int): int {
+fn add(n: i64): i64 {
     own += n;
     mine.push(n);
     lop |x| mine { own += x; }
@@ -104,7 +104,7 @@ fn add(n: int): int {
 }
 
 tst "channels" {
-    let c: Tsk.Chan[int];
+    let c: Tsk.Chan[i64];
     asy { lop |i| 100 { c.send(i); } c.close(); };
     let sum = 0;
     lop |x| c { sum += x; }
@@ -116,7 +116,7 @@ tst "channels" {
     words.close();
     // What is in it can still be taken.
     asr words.next()! == "a" && words.next()! == "b" && words.next() == nul;
-    let slow: Tsk.Chan[int];
+    let slow: Tsk.Chan[i64];
     asr slow.within(0.01) == nul && !slow.closed();
     // A task that sends to a closed channel just ends.
     let t = asy { lop |i| 1000 { slow.send(i); } };
@@ -125,8 +125,8 @@ tst "channels" {
     asr !t.ok();
 }
 tst "many senders, many takers" {
-    let jobs: Tsk.Chan[int] = Tsk.chan(4);
-    let done: Tsk.Chan[int] = Tsk.chan(4);
+    let jobs: Tsk.Chan[i64] = Tsk.chan(4);
+    let done: Tsk.Chan[i64] = Tsk.chan(4);
     let left: Tsk.Count;
     left.set(8);
     lop 8 {
@@ -144,13 +144,13 @@ tst "channels in messages" {
     let ask: Tsk.Chan[Ask];
     asy { lop |a| ask { a.back.send(a.n * a.n); } };
     lop |i| 20 {
-        let back: Tsk.Chan[int];
+        let back: Tsk.Chan[i64];
         ask.send(Ask { i, back });
         asr back.next()! == i * i;
     }
     ask.close();
 }
-stu Ask { n: int, back: Tsk.Chan[int] }
+stu Ask { n: i64, back: Tsk.Chan[i64] }
 
 tst "failures" {
     let t = asy fails(0);
@@ -163,7 +163,7 @@ tst "failures" {
     asr !v.ok();
     asr (asy fails(1)).ok();
 }
-fn fails(n: int): int => 10 ~/ n;
+fn fails(n: i64): i64 => 10 ~/ n;
 
 tst "stopping and time limits" {
     let t = asy { Tim.sleep(30.0); ret 1; };
@@ -181,11 +181,11 @@ tst "stopping and time limits" {
     w.stop();
     asr !w.ok() && Tim.clock() - from < 5.0;
 }
-fn later(s: num, n: int): int { Tim.sleep(s); ret n; }
+fn later(s: f64, n: i64): i64 { Tim.sleep(s); ret n; }
 
 tst "one of many" {
-    let a: Tsk.Chan[int];
-    let b: Tsk.Chan[int];
+    let a: Tsk.Chan[i64];
+    let b: Tsk.Chan[i64];
     asr Tsk.any([a, b], 0.0) == nul;
     asy { b.send(1); };
     asr Tsk.any([a, b], 5.0)! == 1;
@@ -209,10 +209,10 @@ tst "counters and cells" {
 }
 
 tst "work spread over processors" {
-    let list: []int;
+    let list: []i64;
     lop |i| 1000 { list.push(i); }
     asr Tsk.map(list, fn(x) => x * x).same(list.map(fn(x) => x * x));
-    let none: []int;
+    let none: []i64;
     asr Tsk.map(none, fn(x) => x * x).len == 0;
     let big = Tsk.share(list);
     let ts = [1, 2, 3].map(fn(k) => asy { ret big[k * 100] + big.len; });
@@ -262,8 +262,8 @@ tst "connections and programs beside each other" {
     l.close();
 }
 
-stu Down { n: int, op next(): ?int { if $n == 0 { ret nul; } $n -= 1; ret $n; } }
-stu Names3 { i: int, op next(): ?str { $i += 1; ret $i > 3 ? nul : "n{$i}"; } }
+stu Down { n: i64, op next(): ?i64 { if $n == 0 { ret nul; } $n -= 1; ret $n; } }
+stu Names3 { i: i64, op next(): ?str { $i += 1; ret $i > 3 ? nul : "n{$i}"; } }
 tst "loops over what `next` gives" {
     let sum = 0;
     lop |x| (Down { n: 5 }) { sum = sum * 10 + x; }
@@ -281,7 +281,7 @@ tst "loops over what `next` gives" {
 }
 
 tst "what a stopped task was woken for goes to the next one" {
-    let c: Tsk.Chan[int];
+    let c: Tsk.Chan[i64];
     let a = asy c.next();
     Tim.sleep(0.001);
     let b = asy c.next();
@@ -307,7 +307,7 @@ tst "what a stopped task was woken for goes to the next one" {
     asr ts[1].within(5.0) != nul;
 }
 tst "who only looks takes nothing from others" {
-    let c: Tsk.Chan[int];
+    let c: Tsk.Chan[i64];
     let a = asy Tsk.any([c]);
     Tim.sleep(0.001);
     let b = asy c.next();
@@ -350,9 +350,9 @@ tst "too deep, and changes of what is shared, end only the task" {
     lop |t| us { asr !t.ok() && t.why().starts("a value that all tasks share cannot be changed"); }
     asr big.same([1, 2, 3]);
 }
-fn deep(n: int): int => 1 + deep(n + 1);
-fn deep_count(n: int, c: Tsk.Count): int => c.add(1) + deep_count(n + 1, c);
-fn put(l: []int, n: int) { if n == 0 { l[0] = 5; } el { l.push(n); } }
+fn deep(n: i64): i64 => 1 + deep(n + 1);
+fn deep_count(n: i64, c: Tsk.Count): i64 => c.add(1) + deep_count(n + 1, c);
+fn put(l: []i64, n: i64) { if n == 0 { l[0] = 5; } el { l.push(n); } }
 
 tst "many tasks at one socket" {
     let l = Net.listen("127.0.0.1", 0)!;
@@ -374,7 +374,7 @@ tst "files with tests one after the other" {
     let body = "asy \{ Tim.sleep(0.001); ret 1; }";
     Fs.write("{dir}/a.o5s", "con Tim = @(\"std.tim\");\ntst \"a\" \{ wat {body}; }\n")!;
     let vars = "";
-    lop |i| 20 { vars += "asy sta v{i}: []int;\nfn f{i}() \{ v{i}.push(1); }\n"; }
+    lop |i| 20 { vars += "asy sta v{i}: []i64;\nfn f{i}() \{ v{i}.push(1); }\n"; }
     let calls = "";
     lop |i| 20 { calls += "f{i}(); "; }
     Fs.write("{dir}/b.o5s", "con Tim = @(\"std.tim\");\n{vars}tst \"b\" \{ asy \{ {calls}}; asr (wat {body}) == 1; }\n")!;
@@ -385,11 +385,11 @@ tst "files with tests one after the other" {
 tst "too deep, and changes of what is shared, in the main program" {
     let dir = Fs.temp_dir("o5s-tasks")!;
     let o5s = Os.quote(Io.env("O5S") ?? "bin/o5s");
-    let deep = "fn f(n: int): int => 1 + f(n + 1);\n";
+    let deep = "fn f(n: i64): i64 => 1 + f(n + 1);\n";
     Fs.write("{dir}/a.o5s", "{deep}tst \"a\" \{ f(0); }\ntst \"b\" \{ f(0); }\ntst \"c\" \{ }\n")!;
     let r = Os.sh("{o5s} test --native {dir}/a.o5s 2>&1");
     asr r.out.has("1 passed, 2 failed"), r.out;
-    let share = "con Tsk = @(\"std.tsk\");\nfn f(l: []int) \{ l[0] = 2; }\n";
+    let share = "con Tsk = @(\"std.tsk\");\nfn f(l: []i64) \{ l[0] = 2; }\n";
     lop |code| ["{deep}Io.out(\"before\");\nf(0);\n", "{share}Io.out(\"before\");\nf(Tsk.share([1]));\n"] {
         Fs.write("{dir}/b.o5s", "con Io = @(\"std.io\");\n{code}")!;
         lop |how| ["", "--native"] {

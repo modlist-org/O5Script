@@ -28,17 +28,17 @@ examples; this is the short reference.
 
 | Literal | |
 | :--- | :--- |
-| `42` `1_000` `0xFF` `0o17` `0b101` | `int`, or the number type that is wanted there |
-| `1.5` `1e9` `.5` `2.` | `num`, or `f32` where that is wanted |
-| `10u8` `0xFFu32` `1_u64` `1.5f32` `1f32` | The type at the end: `u8` to `u64`, `i8` to `i64`, `f32`, `f64`, `int` |
-| `'a'` `'\n'` `'한'` | `int`, the number of the character |
+| `42` `1_000` `0xFF` `0o17` `0b101` | `i64`, or the number type that is wanted there |
+| `1.5` `1e9` `.5` `2.` | `f64`, or `f32` where that is wanted |
+| `10u8` `0xFFu32` `1_u64` `1.5f32` `1f32` | The type at the end: `u8` to `u64`, `i8` to `i64`, `f32`, `f64` |
+| `'a'` `'\n'` `'한'` | `i64`, the number of the character |
 | `"text"` `"{x} and {y:.2}"` | `str`, see [6](#6-text-and-formats) |
 | `` `C:\new {x}` `` | `str`, exactly as it is written, also over several lines |
 | `tru` `fls` | `bool` |
 | `nul` | A missing value |
 | `[1, 2]` `[..a, 3]` | List; `..a` stands for all elements of the list `a`, and for the bytes of a text in a `[]u8` |
 | `[a..b]` `[a..=b by k]` | List of what `lop \|i\| a..b` counts |
-| `[2]int{ 1, 2 }` | Array |
+| `[2]i64{ 1, 2 }` | Array |
 | `{ "a": 1 }` | Map |
 | `(1, "a")` | Tuple |
 
@@ -46,8 +46,8 @@ examples; this is the short reference.
 
 | Type | Values | Empty value |
 | :--- | :--- | :--- |
-| `int`, also `i64` | 64-bit integers | `0` |
-| `num`, also `f64` | 64-bit floating point (IEEE 754) | `0` |
+| `i64` | 64-bit integers | `0` |
+| `f64` | 64-bit floating point (IEEE 754) | `0` |
 | `u8` `u16` `u32` `u64` | Integers from 0 with that many bits | `0` |
 | `i8` `i16` `i32` | Integers with a sign and that many bits | `0` |
 | `f32` | 32-bit floating point | `0` |
@@ -65,25 +65,25 @@ examples; this is the short reference.
 | `slf` | In methods, the type they belong to | |
 
 **Numbers with a size.** The *small* integers are `u8 u16 u32 i8 i16 i32`. Each fits
-in an `int` and becomes one by itself, so arithmetic with them has the results of
-`int` and cannot overflow early: `200u8 + 100` is `300`.
+in an `i64` and becomes one by itself, so arithmetic with them has the results of
+`i64` and cannot overflow early: `200u8 + 100` is `300`.
 
 - A variable, field, parameter, result, variant or map value of a small type holds
-  only what fits. An `int` that is stored there is checked: a constant while
+  only what fits. An `i64` that is stored there is checked: a constant while
   compiling, anything else when the program runs.
 - Elements of `[]u8`, `[n]i16` and so on are for bulk data: storing keeps the lowest
-  bits, reading gives an `int`. Elements of the type `u64` and `f32` have that type.
-- `u64` does not fit in an `int`. It works together with `u64`, `u8`, `u16`, `u32`
-  and constants from 0; for another `int` one writes `u64(x)` or `u64.wrap(x)`.
-- `f32` with an `f32`, an integer or a constant is an `f32`, with a `num` a `num`. A
-  `num` that is stored in an `f32` is rounded.
+  bits, reading gives an `i64`. Elements of the type `u64` and `f32` have that type.
+- `u64` does not fit in an `i64`. It works together with `u64`, `u8`, `u16`, `u32`
+  and constants from 0; for another `i64` one writes `u64(x)` or `u64.wrap(x)`.
+- `f32` with an `f32`, an integer or a constant is an `f32`, with an `f64` an `f64`. A
+  `f64` that is stored in an `f32` is rounded.
 - A type parameter `T` stands for exactly the type of what is given for it, or for
-  `int` if small integers of several types are. A parameter without a type takes a
-  small integer as an `int`.
+  `i64` if small integers of several types are. A parameter without a type takes a
+  small integer as an `i64`.
 
-`T.min` and `T.max` are the ends of a number type, for `f32` and `num` the lowest and
+`T.min` and `T.max` are the ends of a number type, for `f32` and `f64` the lowest and
 the highest finite number. `T.fit(n)` is a `?T`: `nul` for a whole number that does not fit.
-Every type of integer has the methods of `int`, `f32` those of `num`, and a method of
+Every type of integer has the methods of `int`, `f32` and `f64` those of `num`, and a method of
 its own can be declared for each: `fn u8.hex(): str`. Where such a method says `slf`
 as a type, that is the exact type.
 
@@ -92,14 +92,14 @@ behave as values. Lists, arrays, maps, structs, tuples and enums with fields are
 references: assigning and passing them does not copy. `|e|` is a copy of all that
 can be reached from `e`; what occurs twice, or in a circle, does so in the copy.
 
-**Conversions** that happen by themselves: small integers to `int`, and back with a
-check; integers to `num` and `f32`; between `f32` and `num`; `T` to `?T` and `!T`;
+**Conversions** that happen by themselves: small integers to `i64`, and back with a
+check; integers to `f64` and `f32`; between `f32` and `f64`; `T` to `?T` and `!T`;
 `nul` to `?T`; `bad(e)` to any `!T`; any type to an interface whose methods it has; `!`
 to anything; `[]` and `{}` to any list and map; a function to a `fn`
 type that it fits. Everything else is an error.
 
 **Inference.** `let x = e;` has the type of `e`, with two exceptions. A variable
-that starts as an integer literal becomes a `num` if a `num` or `f32` is assigned to
+that starts as an integer literal becomes an `f64` if an `f64` or `f32` is assigned to
 it anywhere. One that starts as `[]` or `{}` gets the type of what is first put in.
 
 ## 3. Declarations
@@ -155,7 +155,7 @@ At the top of a file, in any order:
 | :--- | :--- |
 | `add(o)` `sub(o)` `mul(o)` `div(o)` `rem(o)` | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; also when only `b` has it and `a` is a number |
 | `neg()` | `-a` |
-| `cmp(o): int` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0. Tuples and plain enums can do that without it |
+| `cmp(o): i64` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0. Tuples and plain enums can do that without it |
 | `same(o): bool` | `==` and `!=` |
 | `show(): str` | Text: `"{a}"`, `str(a)` |
 | `at(i)` | `a[i]`, and with more parameters `a[i, j]` |
@@ -196,7 +196,7 @@ except for a condition and an optional, which are evaluated before every round.
 | :--- | :--- |
 | `lop { }` | Endless |
 | `lop c { }` | `bool`: while it is true |
-| `lop n { }`, `lop \|i\| n { }` | `int`: `n` rounds, `i` from 0 |
+| `lop n { }`, `lop \|i\| n { }` | `i64`: `n` rounds, `i` from 0 |
 | `lop \|i\| a..b { }`, `a..=b` | Up to `b`, without or with it |
 | `lop \|i\| a..b by k { }` | In steps of `k`, which may be negative |
 | `lop \|x, i\| e { }` | Elements of a list or array, bytes of a text, and the index |
@@ -233,16 +233,16 @@ From the loosest to the tightest:
 Operands are evaluated from left to right. `&&`, `||`, `??` and `? :` evaluate only
 what they need.
 
-- **`+ - *`** on two integers give an `int`, or a `u64` if one of them is, and fail
-  on overflow; with a `num` involved they give a `num`. `+` also joins two texts.
+- **`+ - *`** on two integers give an `i64`, or a `u64` if one of them is, and fail
+  on overflow; with an `f64` involved they give an `f64`. `+` also joins two texts.
   `+% -% *%` work on integers and wrap around: in the small type of one side if
   everything on the other has room there, like a constant, a number of a smaller
-  type, or what is read from a `[]u8` or a text; else in `int`.
-- **`/`** gives a `num`, or an `f32` as in [2](#2-types). **`~/`** divides integers and
+  type, or what is read from a `[]u8` or a text; else in `i64`.
+- **`/`** gives an `f64`, or an `f32` as in [2](#2-types). **`~/`** divides integers and
   rounds towards zero. **`%`** has the sign of its left side. For integers, `~/` and
   `%` by zero fail.
 - **`& | ^ ~ << >>`** work on integers. `& | ^` have a type by the
-  same rule, `~` and `>>` that of their left side, and `<<` gives an `int` or
+  same rule, `~` and `>>` that of their left side, and `<<` gives an `i64` or
   `u64`. `>>` keeps the sign. Shifting by 64 or more, or by less than 0, moves every
   bit out.
 - **`==`** compares numbers, texts, `bool`s, plain enums and tuples by value,
@@ -274,13 +274,13 @@ what they need.
   ones in order and the others by name. In **`Name { ..e, x: e }`** the fields that are
   left out are those of another `Name`. In the head of `if`, `lop` and `jmp` it
   needs parentheses.
-- **`[a..b]`**, **`[a..=b]`**, **`[a..b by k]`** make a new list of `int`s, or of
+- **`[a..b]`**, **`[a..=b]`**, **`[a..b by k]`** make a new list of `i64`s, or of
   other numbers where such a list is wanted. An empty range gives an empty list.
 - **`Enum.Variant`**, **`Enum.Variant(e)`**; `.Variant` where the type is known.
   `Enum(n)` is the plain variant with the number `n` and fails if there is none.
-- **`int(e)`**, **`u8(e)`** and those of the other integers take numbers, `bool` and
+- **`i64(e)`**, **`u8(e)`** and those of the other integers take numbers, `bool` and
   plain enums, drop the fraction, and fail for what does not fit. **`u8.wrap(e)`** and
-  its like take an integer and keep its lowest bits. **`num(e)`** and **`f32(e)`** take
+  its like take an integer and keep its lowest bits. **`f64(e)`** and **`f32(e)`** take
   a number. **`str(e)`** takes anything that can be shown
   and `[]u8`. **`panic(e)`** fails with `e` as the reason and has the type `!`. **`bad(e)`** is a
   `!T` without a value, with `e` as the reason.
@@ -342,7 +342,7 @@ width counts characters.
 | Value | Shown as |
 | :--- | :--- |
 | Integers | `-5` |
-| `num`, `f32` | The shortest digits that give the same number of that type: `0.1`, `2`, `1e+100`, `NaN`, `-Infinity` |
+| `f64`, `f32` | The shortest digits that give the same number of that type: `0.1`, `2`, `1e+100`, `NaN`, `-Infinity` |
 | `bool`, `nul` | `tru`, `fls`, `nul` |
 | List, array | `[1, 2]` |
 | Map | `{a: 1, b: 2}` |
@@ -356,13 +356,13 @@ shown.
 
 A parameter without a type takes any type. The function is checked and compiled
 once for each combination of argument types, as if they were written there. An
-`int` that is passed becomes a `num` if the function assigns a `num` to the
+`i64` that is passed becomes an `f64` if the function assigns an `f64` to the
 parameter. Without any call a generic function is not checked.
 
 `fn first[T](xs: []T): ?T` gives a type a name. What it stands for is found out
 from the arguments and from the type that is wanted, or written down:
-`first[num]([])`. `stu Queue[T]` and `enm Res[T, E]` are a type for every
-combination: `Queue[int]`. In `Queue { [1, 2] }` and `Queue.of(list)` the types are
+`first[f64]([])`. `stu Queue[T]` and `enm Res[T, E]` are a type for every
+combination: `Queue[i64]`. In `Queue { [1, 2] }` and `Queue.of(list)` the types are
 found out as well.
 
 `T.name(...)` calls a method of the type itself. Every plain enum has `T.all()`,
@@ -396,8 +396,8 @@ A failure ends the program with a message and the place, and the exit code 1. A
 host gets it as the result of the call. In a task it ends only the task, and is
 told to whoever waits for that, see [11](#11-tasks). Nothing else catches it.
 
-Failures are: overflow of `+ - *` and `-e` on `int`, division of an `int` by zero, an
-index or slice out of range, a missing key, `!` on `nul`, `int(e)` and `Enum(e)`
+Failures are: overflow of `+ - *` and `-e` on `i64`, division of an `i64` by zero, an
+index or slice out of range, a missing key, `!` on `nul`, `i64(e)` and `Enum(e)`
 that do not fit, a failed `asr`, `panic`, `pop` from an empty list, calls that go
 too deep, and no memory left.
 

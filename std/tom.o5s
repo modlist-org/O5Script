@@ -7,7 +7,7 @@ con Tim = @("std.tim");
 con Date = Tim.Date;
 
 pub enm Toml {
-    Bool(v: bool), Int(v: int), Num(v: num),
+    Bool(v: bool), Int(v: i64), Num(v: f64),
     Str(v: str), When(v: When), List(v: []Toml), Map(v: {str: Toml}),
 }
 // What a date says: a moment, with its zone; the same without one, so that it
@@ -71,21 +71,21 @@ enm How { Passed, Named, Dotted }
 con Quotes = `"""`;
 stu Scan {
     s: str,
-    at: int,
+    at: i64,
     // How many tables and lists are around this place.
-    deep: int,
+    deep: i64,
     bad: str,
 
     fn fail(what: str) { $bad = "{Chr.place($s, $at)}: {what}"; }
     // The same about a place further up.
-    fn fail_at(at: int, what: str) { $at = at; $fail(what); }
-    fn byte(i: int): int => i < $s.len ? $s[i] : 0,
-    fn here(): int => $at < $s.len ? $s[$at] : 0,
+    fn fail_at(at: i64, what: str) { $at = at; $fail(what); }
+    fn byte(i: i64): i64 => i < $s.len ? $s[i] : 0,
+    fn here(): i64 => $at < $s.len ? $s[$at] : 0,
     fn next_is(w: str): bool {
         lop |c, i| w { if $byte($at + i) != c { ret fls; } }
         ret tru;
     }
-    fn enter(n: int): bool {
+    fn enter(n: i64): bool {
         $deep += n;
         if $deep > 1000 { $fail("this is nested too deeply"); }
         ret $deep <= 1000;
@@ -302,13 +302,13 @@ stu Scan {
         let s = $s[from..$at];
         ret real ? Toml.Num(s.replace("_", "").num() ?? 0) : $whole(from, s, 10);
     }
-    fn whole(from: int, s: str, base: int): ?Toml {
+    fn whole(from: i64, s: str, base: i64): ?Toml {
         if |v| s.replace("_", "").int(base) { ret Toml.Int(v); }
         $fail_at(from, "this number has more than 64 bits");
         ret nul;
     }
     // Some digits, with single `_` between them.
-    fn digits(base: int): bool {
+    fn digits(base: i64): bool {
         lop {
             let from = $at;
             lop (Chr.digit($here()) ?? 99) < base { $at += 1; }
@@ -319,7 +319,7 @@ stu Scan {
     }
 
     // `n` digits after `sign`, or a number that is too large for anything here.
-    fn part(sign: int, n: int): int {
+    fn part(sign: i64, n: i64): i64 {
         if sign != 0 { if $here() != sign { ret 9999; } $at += 1; }
         let v = 0;
         lop n {
@@ -478,7 +478,7 @@ fn some[T](r: Reader, t: Toml): ?T { let x: T = get(r, t); ret x; }
 
 fn Toml.get_toml(r: Reader, t: Toml): Toml => t;
 fn int.get_toml(r: Reader, t: Toml): slf => whole(r, t);
-// TOML has no whole numbers above those of an `int`; they are written as a text.
+// TOML has no whole numbers above those of an `i64`; they are written as a text.
 fn u64.get_toml(r: Reader, t: Toml): u64 {
     if |s| t.str() { if |v| u64.from(s) { ret v; } }
     ret whole(r, t);
@@ -487,7 +487,7 @@ fn whole[T](r: Reader, t: Toml): T {
     let v = t.int() ?? { r.fail("a whole number", t); ret 0; };
     ret T.fit(v) ?? { r.fail("a whole number from {T.min} to {T.max}", t); ret 0; };
 }
-fn num.get_toml(r: Reader, t: Toml): num { ret t.num() ?? { r.fail("a number", t); 0.0 }; }
+fn num.get_toml(r: Reader, t: Toml): f64 { ret t.num() ?? { r.fail("a number", t); 0.0 }; }
 fn bool.get_toml(r: Reader, t: Toml): bool { ret t.bool() ?? { r.fail("true or false", t); fls }; }
 fn str.get_toml(r: Reader, t: Toml): str { ret t.str() ?? { r.fail("a text", t); "" }; }
 // Without a zone it is UTC, as for `Tim.parse`.
@@ -555,7 +555,7 @@ fn options[T](): []T => T.all();
 
 // The entry of a table, or the element of a list.
 fn Toml.get(name: str): ?Toml => jmp slf { .Map(m) => m.get(name), _ => nul };
-fn Toml.at(i: int): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Toml.at(i: i64): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `t.path("servers.0.name")`.
 fn Toml.path(names: str): ?Toml {
     let t = slf;
@@ -564,8 +564,8 @@ fn Toml.path(names: str): ?Toml {
 }
 // The value as what it is; nul when it is something else.
 fn Toml.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
-fn Toml.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
-fn Toml.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
+fn Toml.int(): ?i64 => jmp slf { .Int(v) => v, _ => nul };
+fn Toml.num(): ?f64 => jmp slf { .Num(v) => v, .Int(v) => f64(v), _ => nul };
 fn Toml.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
 fn Toml.when(): ?When => jmp slf { .When(v) => v, _ => nul };
 fn Toml.list(): ?[]Toml => jmp slf { .List(v) => v, _ => nul };
@@ -597,7 +597,7 @@ pub fn text(x): str => mem {
 // A type can say itself how it is written: `fn Name.to_toml(): Toml`.
 fn Toml.to_toml(): Toml => slf;
 fn int.to_toml(): Toml => .Int(slf);
-fn u64.to_toml(): Toml => slf > int.max ? .Str("{slf}") : .Int(int.wrap(slf));
+fn u64.to_toml(): Toml => slf > i64.max ? .Str("{slf}") : .Int(i64.wrap(slf));
 fn num.to_toml(): Toml => .Num(slf);
 fn bool.to_toml(): Toml => .Bool(slf);
 fn str.to_toml(): Toml => .Str(slf);

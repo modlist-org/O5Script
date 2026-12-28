@@ -396,11 +396,11 @@ It reads comments like this:
 
 // The area of a rectangle. A comment belongs to what is right below it, and also
 // to single lines that follow without a gap.
-pub fn area(w: num, h: num): num => w * h;
+pub fn area(w: f64, h: f64): f64 => w * h;
 
 pub stu Box {
-    w: num, // or behind a field
-    h: num,
+    w: f64, // or behind a field
+    h: f64,
 }
 ```
 
@@ -491,12 +491,12 @@ On a terminal a mistake is shown in its place, together with the declaration tha
 it does not fit:
 
 ```text
-  error expected `num`, but this is `str`
+  error expected `f64`, but this is `str`
      ╭─ shapes.o5s:3:13
    1 │ con Io = @("std.io");
-   2 │ fn area(w: num, h: num): num => w * h;
+   2 │ fn area(w: f64, h: f64): f64 => w * h;
      │         ┯
-     │         ╰─ `w` of `area` has the type `num`
+     │         ╰─ `w` of `area` has the type `f64`
    3 │ Io.out(area("two", 3));
      │             ━━┯━━
      │               ╰─ `s.num()` reads a number from text
@@ -511,11 +511,11 @@ Pipes and files get one line for each mistake that every editor can read, with t
 source below it. The other place follows as a `note`:
 
 ```text
-shapes.o5s:3:13: error: expected `num`, but this is `str`; `s.num()` reads a number from text
+shapes.o5s:3:13: error: expected `f64`, but this is `str`; `s.num()` reads a number from text
     Io.out(area("two", 3));
                 ^
-shapes.o5s:2:9: note: `w` of `area` has the type `num`
-    fn area(w: num, h: num): num => w * h;
+shapes.o5s:2:9: note: `w` of `area` has the type `f64`
+    fn area(w: f64, h: f64): f64 => w * h;
             ^
 ```
 

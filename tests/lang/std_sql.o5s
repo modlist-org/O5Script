@@ -7,8 +7,8 @@ con Tim = @("std.tim");
 con Tsk = @("std.tsk");
 
 enm Kind { Red = "red", Blue = "blue" }
-stu User { id: int, name: str, age: ?int, score: num, ok: bool, raw: []u8, kind: Kind, op == }
-stu Pair { a: ?int, b: str }
+stu User { id: i64, name: str, age: ?i64, score: f64, ok: bool, raw: []u8, kind: Kind, op == }
+stu Pair { a: ?i64, b: str }
 
 // A database with a table, or nul, which skips the test.
 fn fresh(path: str = ":memory:"): ?Sql.Db {
@@ -20,7 +20,7 @@ fn fresh(path: str = ":memory:"): ?Sql.Db {
     db.run("PRAGMA synchronous = OFF; CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER, score REAL, ok INTEGER, raw BLOB, kind TEXT)")!;
     ret db;
 }
-fn count(db: Sql.Db): int => db.one("SELECT count(*) FROM users") ?? -1;
+fn count(db: Sql.Db): i64 => db.one("SELECT count(*) FROM users") ?? -1;
 // Whether something fails for this reason.
 fn fails[T](x: !T, why: str): bool => x.why().has(why);
 
@@ -34,18 +34,18 @@ tst "values go in and come out" {
     asr all.len == 2 && all[0] == ada && all[1] == han;
     let some: []User = db.all("SELECT *, 5 AS more FROM users WHERE name = ?", "한글")!;
     asr some.len == 1 && some[0] == han;
-    let t: [](int, str) = db.all("SELECT id, name FROM users WHERE age IS NULL AND id < ?2 AND ok = ?1", (fls, 9))!;
+    let t: [](i64, str) = db.all("SELECT id, name FROM users WHERE age IS NULL AND id < ?2 AND ok = ?1", (fls, 9))!;
     asr t.same([(2, "한글")]);
     let m: []{str: Sql.Value} = db.all("SELECT id, age, score, name, raw FROM users ORDER BY id")!;
     asr "{m[0]}" == "\{id: 1, age: 36, score: 1.5, name: Ada'; DROP TABLE users; --, raw: [97, 0, 98]}" && "{m[1]["age"]}" == "nul";
     asr db.run("INSERT INTO users (name, raw, kind) VALUES (?, ?, ?)", (m[0]["score"], m[0]["raw"], m[1]["age"])).ok();
     let back: (str, []u8, ?Kind) = db.one("SELECT name, raw, kind FROM users WHERE id = ?", Sql.last_id())!;
     asr back.0 == "1.5" && back.1.len == 3 && back.2 == nul;
-    let ages: []?int = db.all("SELECT age FROM users ORDER BY id")!;
+    let ages: []?i64 = db.all("SELECT age FROM users ORDER BY id")!;
     asr ages.same([36, nul, nul]);
     let kind: Kind = db.one("SELECT ?", Kind.Blue)!;
-    let none: ?int = nul;
-    let sum: int = db.one("SELECT ifnull(?, 7)", none)!;
+    let none: ?i64 = nul;
+    let sum: i64 = db.one("SELECT ifnull(?, 7)", none)!;
     asr kind == .Blue && sum == 7 && db.run("UPDATE users SET ok = ?", tru).ok() && Sql.changes() == 3 && Sql.last_id() == 3;
     asr db.run("CREATE TABLE other (x)").ok() && Sql.changes() == 0;
     // Several at once, and comments between.
@@ -53,7 +53,7 @@ tst "values go in and come out" {
 }
 tst "what does not fit" {
     let db = fresh() ?? ret;
-    let n: !int = db.one("SELECT 'x'");
+    let n: !i64 = db.one("SELECT 'x'");
     asr fails(n, "expected a whole number, but found \"x\"");
     n = db.one("SELECT 1.5 AS half");
     asr fails(n, "`half` in row 1: expected a whole number, but found 1.5");
@@ -66,13 +66,13 @@ tst "what does not fit" {
     n = db.one("SELECT 1 WHERE 0");
     asr fails(n, "there is no such row");
     // NULL is a value where there may be none.
-    let m: !?int = db.one("SELECT NULL");
+    let m: !?i64 = db.one("SELECT NULL");
     asr m.ok() && m! == nul;
     m = db.one("SELECT 3");
     asr m! == 3;
     m = db.one("SELECT 1 WHERE 0");
     asr m.why().has("there is no such row");
-    let x: !num = db.one("SELECT 9007199254740993");
+    let x: !f64 = db.one("SELECT 9007199254740993");
     asr fails(x, "expected a number, but found 9007199254740993");
     x = db.one("SELECT 5");
     asr x! == 5;
@@ -86,12 +86,12 @@ tst "what does not fit" {
     asr fails(p, "no column for the field `b`");
     p = db.one("SELECT 1 AS a, 2 AS a, 'x' AS b");
     asr fails(p, "more than one column is called `a`");
-    let t: !(int, int) = db.one("SELECT 1");
+    let t: !(i64, i64) = db.one("SELECT 1");
     asr fails(t, "a row has 1 column, but 2 are wanted");
-    let list: ![]int = db.all("SELECT 1 UNION ALL SELECT 'a'");
+    let list: ![]i64 = db.all("SELECT 1 UNION ALL SELECT 'a'");
     asr fails(list, "in row 2");
     // A row that is NULL would look like the end.
-    let rows: Sql.Rows[?int] = db.each("SELECT 1 UNION ALL SELECT NULL");
+    let rows: Sql.Rows[?i64] = db.each("SELECT 1 UNION ALL SELECT NULL");
     asr rows.next() == 1 && rows.next() == nul && rows.bad.has("NULL");
     asr db.run("SELECT ?", 0.0 / 0.0).why().has("no NaN");
     asr db.run("SELECT ?, ?", 1).why() == "the SQL takes 2 values, but gets 1";
@@ -99,7 +99,7 @@ tst "what does not fit" {
     asr db.run("SELECT :a, :c", Pair { 1, "" }).why().has("`:c`");
     asr !db.run("SELECT 1; SELECT ?", 1).ok() && !db.run("SELECT 1; SELECT ?").ok() && db.run("").why().has("no statement");
     asr db.run("SELEC").why() == "near \"SELEC\": syntax error";
-    let none: ![]int = db.all("DELETE FROM users");
+    let none: ![]i64 = db.all("DELETE FROM users");
     asr fails(none, "gives no rows");
     none = db.all("SELECT 1; SELECT 2");
     asr fails(none, "more");
@@ -117,7 +117,7 @@ tst "SQL is a constant" {
     t = asy { db.run(sql)!; };
     asr !t.ok() && t.why().has("put together");
     let table = "users";
-    let n: int = db.one(Sql.trust("SELECT count(*) FROM {table} WHERE name <> ?"), name)!;
+    let n: i64 = db.one(Sql.trust("SELECT count(*) FROM {table} WHERE name <> ?"), name)!;
     asr n == 0;
     // More of them than are kept.
     lop |i| 200 {
@@ -161,19 +161,19 @@ tst "row by row, and closing" {
     let db = fresh() ?? ret;
     db.atomic(fn() { lop |i| 1000 { try db.run("INSERT INTO users (id, name) VALUES (?, ?)", (i, "{i}")); } })!;
     let sum = 0;
-    let rows: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users WHERE id >= ?", 10);
+    let rows: Sql.Rows[(i64, str)] = db.each("SELECT id, name FROM users WHERE id >= ?", 10);
     lop |(id, name)| rows {
         // The same statement inside of itself.
-        let twin: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users WHERE id >= ?", id);
+        let twin: Sql.Rows[(i64, str)] = db.each("SELECT id, name FROM users WHERE id >= ?", id);
         asr twin.next()!.1 == name;
         twin.close();
         sum += id;
     }
     asr sum == 499455 && rows.bad == "" && rows.next() == nul;
-    let bad: Sql.Rows[int] = db.each("SELECT missing");
+    let bad: Sql.Rows[i64] = db.each("SELECT missing");
     asr bad.next() == nul && bad.bad == "no such column: missing";
-    let left: Sql.Rows[int] = db.each("SELECT id FROM users");
-    let other: Sql.Rows[int] = db.each("SELECT id FROM users");
+    let left: Sql.Rows[i64] = db.each("SELECT id FROM users");
+    let other: Sql.Rows[i64] = db.each("SELECT id FROM users");
     asr left.next() == 0 && other.next() == 0;
     other.close();
     other.close();
@@ -191,7 +191,7 @@ tst "files" {
     let db = fresh("{dir}/한.db") ?? ret;
     asr db.run("INSERT INTO users (name) VALUES ('a')").ok() && db.close().ok() && Fs.exists("{dir}/한.db");
     let r = Sql.open("{dir}/한.db", read_only: tru)!;
-    asr count(r) == 1 && r.atomic(fn(): !int => count(r))! == 1 && r.run("DELETE FROM users").why() == "attempt to write a readonly database" && r.close().ok();
+    asr count(r) == 1 && r.atomic(fn(): !i64 => count(r))! == 1 && r.run("DELETE FROM users").why() == "attempt to write a readonly database" && r.close().ok();
     asr Sql.open("{dir}/none.db", read_only: tru).why() == "`{dir}/none.db`: unable to open database file" && !Fs.exists("{dir}/none.db");
     Fs.write("{dir}/text", "This is no database, but a text that is long enough.".times(20))!;
     asr Sql.open("{dir}/text").why() == "`{dir}/text`: file is not a database" && !Sql.open(dir).ok();
@@ -204,7 +204,7 @@ tst "tasks with one connection" {
             let r = db.atomic(fn() {
                 try db.run("INSERT INTO users (name, age) VALUES (?, ?)", ("{w}.{i}", w));
                 Tsk.yield();
-                let age: int = try db.one("SELECT age FROM users WHERE id = ?", Sql.last_id());
+                let age: i64 = try db.one("SELECT age FROM users WHERE id = ?", Sql.last_id());
                 asr age == w;
                 if i % 2 != 0 { ret !"odd"; }
             });
@@ -244,7 +244,7 @@ tst "locks" {
         lop 5 { my.atomic(fn() => my.run("INSERT INTO users (age) VALUES (?)", count(my)))!; }
     }); }
     wat work;
-    let ages: []int = db.all("SELECT age FROM users ORDER BY id")!;
+    let ages: []i64 = db.all("SELECT age FROM users ORDER BY id")!;
     asr ages.len == 40;
     lop |a, i| ages { asr a == i; }
     // Many that wait hold up nobody else.
@@ -267,7 +267,7 @@ tst "locks" {
     asr c.run("DELETE FROM users").why() == "this database was in transactions of other tasks for more than 0.05 seconds";
     (wat long)!;
     // Rows that a task did not read to the end are no lock for ever.
-    wat asy { let rows: Sql.Rows[int] = db.each("SELECT id FROM users"); asr rows.next() == 1; };
+    wat asy { let rows: Sql.Rows[i64] = db.each("SELECT id FROM users"); asr rows.next() == 1; };
     asr c.run("DELETE FROM users").ok() && Sql.changes() == 40;
     // Windows removes no file that is open.
     c.close()!;

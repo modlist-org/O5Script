@@ -1,7 +1,7 @@
 // Patterns inside of patterns, conditions behind them, tuples, lists and what may be
 // missing.
 enm Op { Add, Sub, Mul }
-enm Ex { Int(v: int), Name(n: str), Bin(op: Op, l: Ex, r: Ex), Opt(e: ?Ex), Many(list: []Ex), Nothing }
+enm Ex { Int(v: i64), Name(n: str), Bin(op: Op, l: Ex, r: Ex), Opt(e: ?Ex), Many(list: []Ex), Nothing }
 
 fn fold(e: Ex): Ex => jmp e {
     .Bin(.Add, .Int(a), .Int(b)) => .Int(a + b),
@@ -31,7 +31,7 @@ tst "inside of variants" {
 // The arm for the rest is needed by several variants, and has something to do.
 sta rest = 0;
 fn count(e: Ex) { jmp e { .Int(0) => {} .Name("a" | "b") => { rest += 100; } .Bin(_, .Int(_), _) => { rest += 10; } _ => { rest += 1; } } }
-fn depth(e: Ex): int {
+fn depth(e: Ex): i64 {
     lop {
         jmp e {
             .Bin(_, l, _) if depth(l) > 0 => { ret 1 + depth(l); }
@@ -47,17 +47,17 @@ tst "the rest at several places" {
     lop |e| [Ex.Int(0), .Int(5), .Name("b"), .Name("c"), .Bin(.Add, .Int(1), .Nothing), .Bin(.Add, .Nothing, .Nothing), .Nothing] { count(e); }
     asr rest == 114;
     asr depth(.Name("")) == 0 && depth(.Bin(.Add, .Bin(.Add, .Int(1), .Int(1)), .Int(1))) == 3 && depth(.Opt(.Name("a"))) == 0;
-    let f: fn(int): int = jmp Ex.Int(3) { .Int(3) => fn(x) => x + 1, .Name("") => fn(x) => x, _ => fn(x) => 0 };
+    let f: fn(i64): i64 = jmp Ex.Int(3) { .Int(3) => fn(x) => x + 1, .Name("") => fn(x) => x, _ => fn(x) => 0 };
     asr f(4) == 5;
 }
 
-fn fizz(n: int): str => jmp (n % 3, n % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => "{n}" };
-fn sum(a: ?int, b: ?int): int => jmp (a, b) { (nul, nul) => -1, (a, nul) => a, (nul, b) => b, (a, b) => a + b };
+fn fizz(n: i64): str => jmp (n % 3, n % 5) { (0, 0) => "FizzBuzz", (0, _) => "Fizz", (_, 0) => "Buzz", _ => "{n}" };
+fn sum(a: ?i64, b: ?i64): i64 => jmp (a, b) { (nul, nul) => -1, (a, nul) => a, (nul, b) => b, (a, b) => a + b };
 fn logic(a: bool, b: bool): str => jmp (a, b) { (tru, tru) => "both", (tru, fls) => "a", (fls, tru) => "b", (fls, fls) => "none" };
-stu P { x: int, y: int }
+stu P { x: i64, y: i64 }
 fn where(p: P): str => jmp p { (0, 0) => "origin", (0, y) => "y {y}", (x, 0) => "x {x}", (x, y) if x == y => "diagonal", _ => "elsewhere" };
 // Whichever fits gives the names their values.
-fn either(a: ?int, b: ?int): int => jmp (a, b) { (nul, nul) => -1, (x, nul) | (nul, x) => x, (x, y) if x > y => x - y, _ => -2 };
+fn either(a: ?i64, b: ?i64): i64 => jmp (a, b) { (nul, nul) => -1, (x, nul) | (nul, x) => x, (x, y) if x > y => x - y, _ => -2 };
 fn other(e: Ex): str => jmp e {
     .Bin(_, .Name(n), x) | .Bin(_, x, .Name(n)) if n != "" => "{n} and {x}",
     .Bin(.Add | .Sub, .Int(n), _) | .Bin(_, _, .Int(n)) => "{n}",
@@ -66,9 +66,9 @@ fn other(e: Ex): str => jmp e {
     .Bin | .Opt => "large",
 };
 fn inside(e: Ex): Ex => jmp e { .Bin(.Add, x, _) | .Bin(.Mul, _, x) => inside(x), _ => e };
-enm Two { A(x: int), B(x: int, y: int), C }
-fn x_of(t: Two): int => jmp t { .A(x) | .B(x) => x, .C => 0 };
-fn near(x: num, s: str): str => jmp (x, s) { (0.5, "a") => "half a", (0..1, "a" | "b") => "part", (_, "c") => "c", (v, t) => "{v}{t}" };
+enm Two { A(x: i64), B(x: i64, y: i64), C }
+fn x_of(t: Two): i64 => jmp t { .A(x) | .B(x) => x, .C => 0 };
+fn near(x: f64, s: str): str => jmp (x, s) { (0.5, "a") => "half a", (0..1, "a" | "b") => "part", (_, "c") => "c", (v, t) => "{v}{t}" };
 tst "tuples and structs" {
     asr [1..=15].map(fizz).join(" ") == "1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz";
     asr sum(1, 2) == 3 && sum(1, nul) == 1 && sum(nul, 2) == 2 && sum(nul, nul) == -1;
@@ -85,7 +85,7 @@ tst "tuples and structs" {
     jmp (a, a + 1) { (x, y) if x < y => { a = 10; asr x == 1 && y == 2 && a == 10; } _ => { asr fls; } }
 }
 
-fn size(n: ?int): str => jmp n { nul => "none", 0 => "zero", n if n < 0 => "below", 1..10 => "few", n => "many {n + 1}" };
+fn size(n: ?i64): str => jmp n { nul => "none", 0 => "zero", n if n < 0 => "below", 1..10 => "few", n => "many {n + 1}" };
 fn name(m: {str: P}, k: str): str => jmp m.get(k) { (0, _) => "left", nul => "nobody", p => "{p.x}" };
 tst "what may be missing" {
     asr [nul, 0, -5, 5, 10].map(size).join(", ") == "none, zero, below, few, many 11";
@@ -99,17 +99,17 @@ fn args(a: []str): str => jmp a {
     [first, .., last] => "{first} to {last}",
     [only] => "just {only}",
 };
-fn ends(a: []int): int => jmp a { [.., 1 | 2, x] => x, [_, ..] => -1, _ => 0 };
+fn ends(a: []i64): i64 => jmp a { [.., 1 | 2, x] => x, [_, ..] => -1, _ => 0 };
 tst "lists" {
     asr args([]) == "help" && args(["z"]) == "just z" && args(["add"]) == "just add";
     asr args(["add", "x"]) == "add x" && args(["add", "x", "y", "z"]) == "add x and y+z" && args(["a", "b", "c"]) == "a to c";
     asr ends([5, 1, 9]) == 9 && ends([2, 8]) == 8 && ends([3, 8]) == -1 && ends([]) == 0;
 }
 
-fn kind(c: int): str => jmp c { 'a'..='z' | 'A'..='Z' | '_' => "a", '0'..='9' => "0", c if c < 32 => "^", c => c.char() };
+fn kind(c: i64): str => jmp c { 'a'..='z' | 'A'..='Z' | '_' => "a", '0'..='9' => "0", c if c < 32 => "^", c => c.char() };
 fn top(v: u64): str => jmp v { 0 => "0", n if n > 9223372036854775807 => "large", 1..=10 => "few", _ => "many" };
 con Limit = 7;
-fn at(n: int): str => jmp n { Limit => "limit", limit if limit > Limit => "over {limit - Limit}", _ => "under" };
+fn at(n: i64): str => jmp n { Limit => "limit", limit if limit > Limit => "over {limit - Limit}", _ => "under" };
 tst "one value with conditions" {
     asr "aZ_9 +\n".bytes().map(kind).join("") == "aaa0 +^";
     asr top(0) + top(u64.max) + top(3) + top(11) == "0largefewmany";

@@ -664,7 +664,7 @@ UNUSED static double sql_num(O5 *c, i64 h, i64 id, i64 i) {
     if (LIKELY(k == SQL_NUM)) return sq.column_double(s->p, (int)i);
     if (k == SQL_INT) {
         i64 v = sq.column_int64(s->p, (int)i);
-        // From 2^53 on not every whole number is a `num`.
+        // From 2^53 on not every whole number is an `f64`.
         if ((v >= -(1ll << 53) && v <= 1ll << 53)) return (double)v;
     }
     sql_unfit(c, s, i, "a number");

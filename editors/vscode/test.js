@@ -259,7 +259,7 @@ async function imitated() {
 
 async function real(o5s) {
   const name = path.join(dir, 'main.o5s');
-  const good = 'con Io = @("std.io");\n// Twice as much.\nfun twice(n: int): int => n * 2;\nlet count = twice(4);\nIo.out("한글 {count}");\n';
+  const good = 'con Io = @("std.io");\n// Twice as much.\nfn twice(n: i64): i64 => n * 2;\nlet count = twice(4);\nIo.out("한글 {count}");\n';
   const doc = document(name, good.replace('{count}', '{cuont}'));
   fs.writeFileSync(name, doc.text);
   settings = path.resolve(o5s);

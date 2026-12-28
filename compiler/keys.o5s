@@ -19,10 +19,10 @@ con ByNumber = "win_state";
 con ByCodes = "win_codes";
 
 // The number of each key by its name. They stand in screen.c, one after the other.
-fn numbers(): {str: int} {
+fn numbers(): {str: i64} {
     let c = Lib.text(Lib.Screen);
     let from = c.find("win_names[] =")!;
-    let to: {str: int};
+    let to: {str: i64};
     let n = 1;
     lop |l| c[from..c.find("\";\n", from)! + 1].lines()[1..] {
         let all = l.trim().trim_of("\"").replace("\\\\", "\\").split("\\n");
@@ -33,7 +33,7 @@ fn numbers(): {str: int} {
 }
 
 // Every node of the program, apart from those in the functions `but`.
-fn nodes(p: Hir.Program, but: {int: Way} = {}): []HE {
+fn nodes(p: Hir.Program, but: {i64: Way} = {}): []HE {
     let to = p.init[..];
     if |b| p.main.body { to.push(b); }
     lop |f| p.fns { if !but.has(f.id) { if |b| f.body { to.push(b); } } }
@@ -49,9 +49,9 @@ fn inner(h: HE): HE => jmp h.k { .Seq(sts, val) => val != nul && sts.all(idle) ?
 
 // A function that does nothing but ask for a key: which of its arguments has the names, and
 // which bits it wants to know.
-stu Way { at: int, bits: int }
+stu Way { at: i64, bits: i64 }
 // `ways`: those that are known already, so that one can call another.
-fn way(f: Fn, ways: {int: Way}): ?Way {
+fn way(f: Fn, ways: {i64: Way}): ?Way {
     let b = inner(f.body ?? ret nul);
     // A block with only a `ret` has no value of its own.
     b = jmp b.k { .Seq(sts, val) => val == nul && sts.len > 0 && sts[..sts.len - 1].all(idle) ? inner(sts.last()) : b, _ => b };
@@ -62,9 +62,9 @@ fn way(f: Fn, ways: {int: Way}): ?Way {
     ret Way { f.ps.find_by(fn(p) => p.id == v.id) ?? ret nul, to.bits };
 }
 // Whether all arguments but number `at` can be left out.
-fn others(args: []HE, at: int): bool => args[..at].all(idle) && args[at + 1..].all(idle);
-fn find(p: Hir.Program): {int: Way} {
-    let ways: {int: Way};
+fn others(args: []HE, at: i64): bool => args[..at].all(idle) && args[at + 1..].all(idle);
+fn find(p: Hir.Program): {i64: Way} {
+    let ways: {i64: Way};
     let more = p.fns.any(fn(f) => f.ext_ && f.n == ByName);
     lop more {
         more = fls;
@@ -96,12 +96,12 @@ pub fn look(p: Hir.Program) {
 }
 
 stu Change {
-    names: {str: int},
+    names: {str: i64},
     state: Fn,
 
     // Whether one of the keys with these names has one of the `bits`; nul when the program only
     // knows them when it runs.
-    fn ask(names: HE, bits: int, h: HE): ?HE {
+    fn ask(names: HE, bits: i64, h: HE): ?HE {
         let n = fn(t: Hir.Type, k: HK) => HE { t, h.pos, k };
         jmp inner(names).k {
             .If(c, a, b) => { ret n(h.ty, HK.If(c, $ask(a, bits, h) ?? ret nul, $ask(b ?? ret nul, bits, h) ?? ret nul)); }
@@ -130,13 +130,13 @@ stu Follow {
     // Where a text, or a list of them, can be by name, and everything that is put there.
     puts: {str: []HE},
     // How often somebody looks at such a place, and how often that is for a key.
-    looks: {str: int},
-    good: {str: int},
+    looks: {str: i64},
+    good: {str: i64},
     texts: []HE,
     left: []HE,
 
     // Notes what one node does. `open`: the functions that somebody may call with anything.
-    fn note(h: HE, open: {int: bool}) {
+    fn note(h: HE, open: {i64: bool}) {
         let put = fn(at: str, e: HE) { $puts.get_or_set(at, []).push(e); };
         jmp h.k {
             .Let(v, e) | .Set(v, e) => put("v{v.id}", e),
@@ -175,9 +175,9 @@ stu Follow {
 }
 fn place(h: HE): ?str => jmp h.k { .Var(v) => "v{v.id}", .Field(o, f) => "f{o.ty.id}.{f}", _ => nul };
 // Puts numbers into the texts of all `calls`, if that can be done.
-fn follow(p: Hir.Program, calls: []HE, ways: {int: Way}, names: {str: int}) {
+fn follow(p: Hir.Program, calls: []HE, ways: {i64: Way}, names: {str: i64}) {
     let to = Follow { };
-    let open: {int: bool};
+    let open: {i64: bool};
     lop |f| p.fns { if f.ref || f.ext_ { open[f.id] = tru; } }
     lop |f| p.exports { open[f.id] = tru; }
     let all = nodes(p);
@@ -205,7 +205,7 @@ fn follow(p: Hir.Program, calls: []HE, ways: {int: Way}, names: {str: int}) {
     p.fns.push(f);
 }
 // The numbers of the keys in a text.
-fn known(t: HE, names: {str: int}): []int => jmp t.k { .Str(s) => s.split(" ").map(fn(w) => names.get(w) ?? 0).keep(fn(c) => c > 0).uniq(), _ => [] };
+fn known(t: HE, names: {str: i64}): []i64 => jmp t.k { .Str(s) => s.split(" ").map(fn(w) => names.get(w) ?? 0).keep(fn(c) => c > 0).uniq(), _ => [] };
 // One more function of screen.c.
 fn own(p: Hir.Program, n: str, gives: Hir.Type): Fn => Fn { id: p.fns.map(fn(f) => f.id).max() + 1, n: n, ret_: gives, ext_: tru, pos: p.fns[0].pos };
 
@@ -226,9 +226,9 @@ pub fn run(p: Hir.Program) {
     if calls.len > 0 && !p.fns.any(fn(f) => f.ref && ways.has(f.id)) { follow(p, calls, ways, c.names); drop(p, ways); }
 }
 // Those that nobody calls any more would still ask by name.
-fn drop(p: Hir.Program, ways: {int: Way}) {
+fn drop(p: Hir.Program, ways: {i64: Way}) {
     lop {
-        let used: {int: bool};
+        let used: {i64: bool};
         lop |f| p.exports { used[f.id] = tru; }
         lop |g| p.goes { used[g.f.id] = tru; }
         lop |h| nodes(p) { jmp h.k { .Call(f) | .FunRef(f) => { used[f.id] = tru; } _ => {} } }
@@ -248,9 +248,9 @@ con Names = 64;
 con Buttons = 3;
 // What the program asks for, now that names are numbers: all else about keys and the mouse
 // can be left out.
-pub fn asks(p: Hir.Program): int {
+pub fn asks(p: Hir.Program): i64 {
     let to = 0;
-    let number = fn(h: HE, or: int): int => jmp h.k { .Int(n) => n, _ => or };
+    let number = fn(h: HE, or: i64): i64 => jmp h.k { .Int(n) => n, _ => or };
     lop |h| nodes(p) {
         to |= jmp h.k {
             .Call(f, args) => !f.ext_ ? 0 : f.n == ByName ? Names | Key | Button | number(args[1], Any) : f.n == ByNumber ? (number(args[0], 0) > Buttons ? Key : Button) | number(args[1], Any) : f.n == ByCodes ? number(args[1], Any) | number(args[2], Key | Button) : 0,

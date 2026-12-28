@@ -13,19 +13,19 @@ pub con Clear = 0x1000000;
 // What paints. It is a picture too, so one can be copied onto another.
 pub stu Pen {
     pixels: []u32,
-    width: int,
-    height: int,
+    width: i64,
+    height: i64,
     // How much of a color covers what is there, from 0 to 1.
-    alpha: num = 1,
+    alpha: f64 = 1,
     // Whether it is added to what is there, like light.
     add: bool,
     // For `poly`: where the edges cross a row.
     cuts: ?Pen,
 
     // `alpha` in 256 parts.
-    fn weight(): int => whole($alpha * 256 + 0.5, 256),
+    fn weight(): i64 => whole($alpha * 256 + 0.5, 256),
     // The same for pixels `l` to `r` of a row, which have to be in the picture.
-    fn run(row: int, l: int, r: int, color: int, k: int) {
+    fn run(row: i64, l: i64, r: i64, color: i64, k: i64) {
         let at = row * $width;
         let px = $pixels;
         let add = $add;
@@ -33,18 +33,18 @@ pub stu Pen {
         let paint = wide(color);
         lop |i| at + l..at + r { mix(px, i, paint, k, add); }
     }
-    fn clear(color: int = 0) { $pixels.fill(color); }
-    fn dot(x: int, y: int, color: int) {
+    fn clear(color: i64 = 0) { $pixels.fill(color); }
+    fn dot(x: i64, y: i64, color: i64) {
         if x >= 0 && x < $width && y >= 0 && y < $height { $run(y, x, x + 1, color, $weight()); }
     }
-    fn box(x: int, y: int, w: int, h: int, color: int) {
+    fn box(x: i64, y: i64, w: i64, h: i64, color: i64) {
         let (l, r) = cut(x, w, $width);
         let (top, end) = cut(y, h, $height);
         let k = $weight();
         lop |row| top..end { $run(row, l, r, color, k); }
     }
     // The outline of a box.
-    fn frame(x: int, y: int, w: int, h: int, color: int) {
+    fn frame(x: i64, y: i64, w: i64, h: i64, color: i64) {
         if w < 1 || h < 1 { ret; }
         $box(x, y, w, 1, color);
         $box(x, y +% 1, 1, h - 2, color);
@@ -52,7 +52,7 @@ pub stu Pen {
         if h > 1 { $box(x, y +% h -% 1, w, 1, color); }
     }
     // With both ends, and the same in both directions.
-    fn line(x0: int, y0: int, x1: int, y1: int, color: int) {
+    fn line(x0: i64, y0: i64, x1: i64, y1: i64, color: i64) {
         // Along and across: `a` goes on with each dot, `b` now and then.
         let (a0, b0, a1, b1) = (far(x0), far(y0), far(x1), far(y1));
         let steep = (b1 - b0).abs() > (a1 - a0).abs();
@@ -73,7 +73,7 @@ pub stu Pen {
     }
     // `w` times `h` pixels of another picture from `sx`, `sy` on, or all there are; without
     // those of the color `leave`.
-    fn copy(from, x: int, y: int, sx: int = 0, sy: int = 0, w: int = Most, h: int = Most, leave: int = -1) {
+    fn copy(from, x: i64, y: i64, sx: i64 = 0, sy: i64 = 0, w: i64 = Most, h: i64 = Most, leave: i64 = -1) {
         let (l, r) = both(x, sx, w, $width, from.width);
         let (top, end) = both(y, sy, h, $height, from.height);
         if l == r { ret; }
@@ -94,7 +94,7 @@ pub stu Pen {
     }
     // A sprite, each of its pixels as a box of `scale` to each side; `flip` changes left and
     // right, `over` top and bottom.
-    fn sprite(s, x: int, y: int, scale: int = 1, flip: bool = fls, over: bool = fls) {
+    fn sprite(s, x: i64, y: i64, scale: i64 = 1, flip: bool = fls, over: bool = fls) {
         let size = scale.clamp(0, Most);
         lop |row| s.height {
             let at = (over ? s.height - 1 - row : row) * s.width;
@@ -108,24 +108,24 @@ pub stu Pen {
         }
     }
     // What is thinner than a pixel is as wide as one, but more faint. In 256 parts.
-    fn faint(w: num): num => $weight() * (1.0).min(w),
-    fn disc(x: num, y: num, r: num, color: int) {
+    fn faint(w: f64): f64 => $weight() * (1.0).min(w),
+    fn disc(x: f64, y: f64, r: f64, color: i64) {
         let rim = r.max(0.5) + 0.5;
         $round(x, y, rim, rim - 1, tru, color, $faint(r * 2), fn(q) => rim - Mat.sqrt(q));
     }
     // A circle with a line of width `w`, half of it on each side of `r`.
-    fn ring(x: num, y: num, r: num, w: num, color: int) {
+    fn ring(x: f64, y: f64, r: f64, w: f64, color: i64) {
         let half = w.max(1) / 2 + 0.5;
         $round(x, y, r + half, r - half, fls, color, $faint(w), fn(q) => half - (Mat.sqrt(q) - r).abs());
     }
     // A light that fades from the middle to the edge.
-    fn glow(x: num, y: num, r: num, color: int) {
+    fn glow(x: f64, y: f64, r: f64, color: i64) {
         let k = 1 / (r * r);
         $round(x, y, r, 0, fls, color, $faint(r), fn(q) => (1 - q * k) * (1 - q * k));
     }
     // What is round. It ends at the distance `rim`; up to `flat` it is the same everywhere,
     // there or not as `solid` says. `part` takes the square of the distance.
-    fn round(x: num, y: num, rim: num, flat: num, solid: bool, color: int, k: num, part) {
+    fn round(x: f64, y: f64, rim: f64, flat: f64, solid: bool, color: i64, k: f64, part) {
         if !(rim > 0) { ret; }
         let paint = wide(color);
         let add = $add;
@@ -150,7 +150,7 @@ pub stu Pen {
         }
     }
     // A line of any width with round ends.
-    fn stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
+    fn stroke(x0: f64, y0: f64, x1: f64, y1: f64, w: f64, color: i64) {
         if y1 < y0 { (x0, y0, x1, y1) = (x1, y1, x0, y0); }
         let (dx, dy) = (x1 - x0, y1 - y0);
         // Not 0, for both are divided by.
@@ -176,7 +176,7 @@ pub stu Pen {
         }
     }
     // The area between points, given as x, y, x, y and so on. It is closed by itself.
-    fn poly(points: []num, color: int) {
+    fn poly(points: []f64, color: i64) {
         let top = Mat.inf;
         let low = -Mat.inf;
         // The point before, and the one at hand.
@@ -230,7 +230,7 @@ pub stu Pen {
         }
     }
     // Letters of 5 times 7 dots, each dot a box of `size` to each side.
-    fn text(x: int, y: int, s: str, color: int, size: int = 1) {
+    fn text(x: i64, y: i64, s: str, color: i64, size: i64 = 1) {
         let k = size.clamp(0, Most);
         lop |c, i| s {
             if c <= ' ' || c > '~' { skp; }
@@ -241,7 +241,7 @@ pub stu Pen {
     }
     // The same letters at the same places, but smooth and at any size: with lines from dot
     // to dot, `size` pixels from one to the next.
-    fn write(x: num, y: num, s: str, color: int, size: num) {
+    fn write(x: f64, y: f64, s: str, color: i64, size: f64) {
         if !(size > 0) { ret; }
         let half = (size * 0.42).max(0.6) + 0.5;
         let k = $weight();
@@ -269,23 +269,23 @@ pub stu Pen {
 // For anything with `pixels`, row by row from the top left, `width` and `height`.
 pub fn on(x): Pen => Pen { x.pixels, side(x.width), side(x.height) };
 // A picture in memory, black.
-pub fn sheet(width: int, height: int): Pen {
+pub fn sheet(width: i64, height: i64): Pen {
     let p = Pen { [], side(width), side(height) };
     p.pixels.resize(p.width * p.height, 0);
     ret p;
 }
-fn side(n: int): int {
+fn side(n: i64): i64 {
     if n > Most { panic "a picture has at most 32767 pixels to each side"; }
     ret n.max(0);
 }
 // A picture from text, one line for each row, all as long as the first. Each of the
 // `signs` stands for the color at the same place in `colors`, and any other for `Clear`.
 // Blanks and empty lines do not count, so that it can be indented.
-pub fn sprite(rows: str, signs: str, colors: []int): Pen {
+pub fn sprite(rows: str, signs: str, colors: []i64): Pen {
     let p = Pen { [], 0, 0 };
     let n = 0;
     lop |i| 0..=rows.len {
-        let c: int = i < rows.len ? rows[i] : '\n';
+        let c: i64 = i < rows.len ? rows[i] : '\n';
         if c > ' ' {
             let color = Clear;
             lop |s, j| signs { if s == c && j < colors.len { color = colors[j]; } }
@@ -304,31 +304,31 @@ pub fn sprite(rows: str, signs: str, colors: []int): Pen {
 // ---- Mixing ----
 
 // `x` without its fraction, from 0 to `most`; 0 for what is no number.
-fn whole(x: num, most: int): int => x > 0 ? (x < Finest ? int(x) : Finest).clamp(0, most) : 0;
+fn whole(x: f64, most: i64): i64 => x > 0 ? (x < Finest ? i64(x) : Finest).clamp(0, most) : 0;
 
 // The three channels with room between them, so that one multiplication does for all.
-fn wide(color: int): int => color & 0xFF00FF | (color & 0xFF00) << 24;
-fn narrow(x: int): int => x & 0xFF00FF | x >> 24 & 0xFF00;
+fn wide(color: i64): i64 => color & 0xFF00FF | (color & 0xFF00) << 24;
+fn narrow(x: i64): i64 => x & 0xFF00FF | x >> 24 & 0xFF00;
 // Puts `k` of 256 parts of a color, which is `wide`, over pixel `i`.
-fn mix(px: []u32, i: int, color: int, k: int, add: bool) {
+fn mix(px: []u32, i: i64, color: i64, k: i64, add: bool) {
     let was = wide(px[i]);
     let new = color * k + 0x0080_0080_0080;
     px[i] = narrow(add ? full(was + (new >> 8 & 0xFF_00FF_00FF)) : was * (256 - k) + new >> 8);
 }
 // Each channel at most 255.
-fn full(x: int): int => x | (x >> 8 & 0x0001_0001_0001) * 255;
+fn full(x: i64): i64 => x | (x >> 8 & 0x0001_0001_0001) * 255;
 
 // ---- Whole numbers, without smoothing ----
 
 // The part of `n` places from `at` on that is in `0..size`.
-fn cut(at: int, n: int, size: int): (int, int) {
+fn cut(at: i64, n: i64, size: i64): (i64, i64) {
     let l = at.clamp(0, size);
     ret (l, l + (n.max(0) + at.min(0)).clamp(0, size - l));
 }
-fn far(x: int): int => x.clamp(-0x1000_0000, 0x1000_0000);
+fn far(x: i64): i64 => x.clamp(-0x1000_0000, 0x1000_0000);
 
 // The places of a row or a column that are in both pictures.
-fn both(at: int, from: int, n: int, size: int, there: int): (int, int) {
+fn both(at: i64, from: i64, n: i64, size: i64, there: i64): (i64, i64) {
     let (a, b) = cut(from, n, there);
     ret cut(at +% a -% from, b - a, size);
 }
@@ -336,7 +336,7 @@ fn both(at: int, from: int, n: int, size: int, there: int): (int, int) {
 // ---- Smooth ----
 
 // Puts a color over pixel `i` as far as `part` says, of 256.
-fn soft(px: []u32, i: int, color: int, part: num, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
+fn soft(px: []u32, i: i64, color: i64, part: f64, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
 
 // ---- Text ----
 
@@ -369,13 +369,13 @@ con Font = [470]u8{
 };
 
 // How wide that is.
-pub fn text_width(s: str, size: int = 1): int => (s.len * 6 - 1).max(0) * size.clamp(0, Most);
+pub fn text_width(s: str, size: i64 = 1): i64 => (s.len * 6 - 1).max(0) * size.clamp(0, Most);
 
 // Column 1 to 5 of a letter, from the second bit on; the others are empty.
-fn dots(c: int, col: int): int => col > 0 && col < 6 ? Font[(c - '!') * 5 + col - 1] << 1 : 0;
+fn dots(c: i64, col: i64): i64 => col > 0 && col < 6 ? Font[(c - '!') * 5 + col - 1] << 1 : 0;
 // The square of how far the lines are from a place between four dots: the lowest two bits
 // of `l` and of `r`.
-fn near(l: int, r: int, u: num, v: num): num {
+fn near(l: i64, r: i64, u: f64, v: f64): f64 {
     let d = 9.0;
     lop |j| 4 {
         // One of them, the one below or above it, and those on the other side.
@@ -399,14 +399,14 @@ fn near(l: int, r: int, u: num, v: num): num {
 pub stu View {
     pen: Pen,
     // Where 0, 0 is, and where a step to the right leads.
-    x: num,
-    y: num,
-    right: num = 1,
-    down: num,
-    size: num = 1,
-    kept: []num,
+    x: f64,
+    y: f64,
+    right: f64 = 1,
+    down: f64,
+    size: f64 = 1,
+    kept: []f64,
     // The points of a `poly` where they come to be.
-    points: []num,
+    points: []f64,
 
     // Keeps how it is for `pop`. One `pop` too many does nothing.
     fn push() {
@@ -424,32 +424,32 @@ pub stu View {
         $y = $kept.pop();
         $x = $kept.pop();
     }
-    fn at(x: num, y: num): (num, num) => ($x + x * $right - y * $down, $y + x * $down + y * $right),
-    fn move(x: num, y: num) { ($x, $y) = $at(x, y); }
+    fn at(x: f64, y: f64): (f64, f64) => ($x + x * $right - y * $down, $y + x * $down + y * $right),
+    fn move(x: f64, y: f64) { ($x, $y) = $at(x, y); }
     // In radians, clockwise.
-    fn turn(by: num) {
+    fn turn(by: f64) {
         let (s, c) = (Mat.fast_sin(by), Mat.fast_cos(by));
         ($right, $down) = ($right * c - $down * s, $down * c + $right * s);
     }
-    fn zoom(k: num) {
+    fn zoom(k: f64) {
         $right *= k;
         $down *= k;
         $size *= k.abs();
     }
-    fn disc(x: num, y: num, r: num, color: int) { let (px, py) = $at(x, y); $pen.disc(px, py, r * $size, color); }
-    fn ring(x: num, y: num, r: num, w: num, color: int) { let (px, py) = $at(x, y); $pen.ring(px, py, r * $size, w * $size, color); }
-    fn glow(x: num, y: num, r: num, color: int) { let (px, py) = $at(x, y); $pen.glow(px, py, r * $size, color); }
-    fn stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
+    fn disc(x: f64, y: f64, r: f64, color: i64) { let (px, py) = $at(x, y); $pen.disc(px, py, r * $size, color); }
+    fn ring(x: f64, y: f64, r: f64, w: f64, color: i64) { let (px, py) = $at(x, y); $pen.ring(px, py, r * $size, w * $size, color); }
+    fn glow(x: f64, y: f64, r: f64, color: i64) { let (px, py) = $at(x, y); $pen.glow(px, py, r * $size, color); }
+    fn stroke(x0: f64, y0: f64, x1: f64, y1: f64, w: f64, color: i64) {
         let (ax, ay) = $at(x0, y0);
         let (bx, by) = $at(x1, y1);
         $pen.stroke(ax, ay, bx, by, w * $size, color);
     }
-    fn poly(points: []num, color: int) {
+    fn poly(points: []f64, color: i64) {
         $points.clear();
         lop |i| points.len ~/ 2 { $corner(points[i * 2], points[i * 2 + 1]); }
         $pen.poly($points, color);
     }
-    fn box(x: num, y: num, w: num, h: num, color: int) {
+    fn box(x: f64, y: f64, w: f64, h: f64, color: i64) {
         $points.clear();
         $corner(x, y);
         $corner(x + w, y);
@@ -457,8 +457,8 @@ pub stu View {
         $corner(x, y + h);
         $pen.poly($points, color);
     }
-    fn corner(x: num, y: num) { let (px, py) = $at(x, y); $points.push(px); $points.push(py); }
+    fn corner(x: f64, y: f64) { let (px, py) = $at(x, y); $points.push(px); $points.push(py); }
     // Letters stay upright.
-    fn write(x: num, y: num, s: str, color: int, size: num) { let (px, py) = $at(x, y); $pen.write(px, py, s, color, size * $size); }
+    fn write(x: f64, y: f64, s: str, color: i64, size: f64) { let (px, py) = $at(x, y); $pen.write(px, py, s, color, size * $size); }
 }
 pub fn view(pen: Pen): View => View { pen };

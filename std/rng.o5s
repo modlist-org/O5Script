@@ -1,19 +1,19 @@
 // Random numbers. The same seed gives the same sequence, on every machine;
 // `seed_any` starts one that nobody can repeat.
 con Mat = @("std.mat");
-ext fn o5_num_bits(x: num): int;
-ext fn sys_random(n: int): str;
+ext fn o5_num_bits(x: f64): i64;
+ext fn sys_random(n: i64): str;
 
 con Start = -7046029254386353131;
-fn low(x: int, n: int): int => x >> n & (1 << 64 - n) - 1;
+fn low(x: i64, n: i64): i64 => x >> n & (1 << 64 - n) - 1;
 
 // A sequence of its own, for parts of a program that should not disturb each
 // other. The functions below are the same with a shared one.
 pub stu Gen {
-    state: int = Start,
+    state: i64 = Start,
 
     // Any 64 bits (xorshift64*).
-    fn bits(): int {
+    fn bits(): i64 {
         let x = $state;
         x = x ^ low(x, 12);
         x = x ^ x << 25;
@@ -22,14 +22,14 @@ pub stu Gen {
         ret x *% 2685821657736338717;
     }
     // 0 or more, less than 1.
-    fn next(): num => low($bits(), 11) / 9007199254740992.0,
+    fn next(): f64 => low($bits(), 11) / 9007199254740992.0,
     // `lo` or more, less than `hi`.
-    fn range(lo: num, hi: num): num => lo + (hi - lo) * $next(),
+    fn range(lo: f64, hi: f64): f64 => lo + (hi - lo) * $next(),
     // A whole number from `lo` to `hi`, both included.
-    fn between(lo: int, hi: int): int => hi -% lo >> 53 == 0 ? lo + int($next() * (hi - lo + 1)) : $far(lo, hi),
-    // The same where a `num` cannot tell all of them apart.
-    fn far(lo: int, hi: int): int {
-        if hi < lo { ret lo + int($next() * (hi - lo + 1)); }
+    fn between(lo: i64, hi: i64): i64 => hi -% lo >> 53 == 0 ? lo + i64($next() * (hi - lo + 1)) : $far(lo, hi),
+    // The same where an `f64` cannot tell all of them apart.
+    fn far(lo: i64, hi: i64): i64 {
+        if hi < lo { ret lo + i64($next() * (hi - lo + 1)); }
         let n = hi -% lo;
         // As many bits as `n` has, until they are not more than it. Both count
         // without a sign.
@@ -42,14 +42,14 @@ pub stu Gen {
         }
     }
     // `tru` in `p` of all cases: 0.25 is one of four.
-    fn chance(p: num): bool => $next() < p,
+    fn chance(p: f64): bool => $next() < p,
     // Around `mean`, most of them not further than `dev` away: a bell curve.
-    fn normal(mean: num = 0.0, dev: num = 1.0): num => mean + dev * Mat.sqrt(-2 * Mat.log(1 - $next())) * Mat.cos(Mat.tau * $next()),
+    fn normal(mean: f64 = 0.0, dev: f64 = 1.0): f64 => mean + dev * Mat.sqrt(-2 * Mat.log(1 - $next())) * Mat.cos(Mat.tau * $next()),
     // Any element. An empty list fails.
     fn pick(list) => list[$between(0, list.len - 1)],
     // An index that comes up as often as the number there says: `[3, 1]` gives
     // 0 in three of four cases.
-    fn weighted(weights): int {
+    fn weighted(weights): i64 {
         let x = $next() * weights.sum();
         lop |w, i| weights { x -= w; if x < 0 { ret i; } }
         ret weights.len - 1;
@@ -59,39 +59,39 @@ pub stu Gen {
         lop |i| list.len - 1..0 by -1 { list.swap(i, $between(0, i)); }
     }
     // `n` different elements in any order; all of them when there are fewer.
-    fn sample(list, n: int) {
+    fn sample(list, n: i64) {
         let l = list[..];
         lop |i| n.min(l.len) { l.swap(i, $between(i, l.len - 1)); }
         ret l.take(n);
     }
 }
 // One that starts with `seed`.
-pub fn gen(seed: num): Gen => Gen { start(seed) };
-fn start(seed: num): int { let b = o5_num_bits(seed); ret b == 0 ? Start : b; }
+pub fn gen(seed: f64): Gen => Gen { start(seed) };
+fn start(seed: f64): i64 { let b = o5_num_bits(seed); ret b == 0 ? Start : b; }
 
 asy sta all: Gen;
 // Starts the shared sequence with `n`; 0 is the one a program begins with.
-pub fn seed(n: num) { all.state = start(n); }
+pub fn seed(n: f64) { all.state = start(n); }
 // Starts one that nobody can repeat.
 pub fn seed_any() {
     all.state = 0;
     lop all.state == 0 { lop |c| sys_random(8) { all.state = all.state << 8 | c; } }
 }
 // These work as in `Gen`, all with the shared sequence.
-pub fn bits(): int => all.bits();
-pub fn next(): num => all.next();
-pub fn range(lo: num, hi: num): num => all.range(lo, hi);
-pub fn between(lo: int, hi: int): int => all.between(lo, hi);
-pub fn chance(p: num): bool => all.chance(p);
-pub fn normal(mean: num = 0.0, dev: num = 1.0): num => all.normal(mean, dev);
+pub fn bits(): i64 => all.bits();
+pub fn next(): f64 => all.next();
+pub fn range(lo: f64, hi: f64): f64 => all.range(lo, hi);
+pub fn between(lo: i64, hi: i64): i64 => all.between(lo, hi);
+pub fn chance(p: f64): bool => all.chance(p);
+pub fn normal(mean: f64 = 0.0, dev: f64 = 1.0): f64 => all.normal(mean, dev);
 pub fn pick(list) => all.pick(list);
-pub fn weighted(weights): int => all.weighted(weights);
+pub fn weighted(weights): i64 => all.weighted(weights);
 pub fn shuffle(list) { all.shuffle(list); }
-pub fn sample(list, n: int) => all.sample(list, n);
+pub fn sample(list, n: i64) => all.sample(list, n);
 
 // Bytes that nobody can guess, for keys and the like. They come from the
 // system, not from a seed.
-pub fn secret(n: int): str => sys_random(n);
+pub fn secret(n: i64): str => sys_random(n);
 // A name that no other one is equal to: "3f0c9a5e-6b1d-4c2e-9a7f-...".
 pub fn uuid(): str {
     let b = sys_random(16).bytes();

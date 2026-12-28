@@ -9,24 +9,24 @@ con Txt = @("std.txt");
 con Tsk = @("std.tsk");
 con Tui = @("std.tui");
 
-stu Proc { pid: int, name: str, threads: int, mem: int, ticks: int, cpu: num }
+stu Proc { pid: i64, name: str, threads: i64, mem: i64, ticks: i64, cpu: f64 }
 stu State {
     // How busy all processors are together, and then each one, from 0 to 1.
-    busy: []num,
+    busy: []f64,
     // Bytes, by the names in /proc/meminfo.
-    mem: {str: int},
+    mem: {str: i64},
     procs: []Proc,
 }
 
 // ---- /proc ----
 
 // The time that passed and the part of it with work, for each `cpu` line.
-fn times(stat: str): [](int, int) => stat.lines().keep(fn(l) => l.starts("cpu")).map(fn(l) {
+fn times(stat: str): [](i64, i64) => stat.lines().keep(fn(l) => l.starts("cpu")).map(fn(l) {
     let n = l.words().drop(1).take(8).map(fn(w) => w.int() ?? 0);
     ret (n.sum(), n.sum() - n[3] - n[4]);
 });
-fn memory(info: str): {str: int} {
-    let to: {str: int};
+fn memory(info: str): {str: i64} {
+    let to: {str: i64};
     lop |l| info.lines() { if |(name, n)| l.split_once(":") { to[name] = (n.words()[0].int() ?? 0) * 1024; } }
     ret to;
 }
@@ -39,8 +39,8 @@ fn process(stat: str): ?Proc {
     ret Proc { pid.int() ?? ret nul, name, n[17], n[21] * 4096, n[11] + n[12] };
 }
 fn watch(to: Tsk.Chan[State]) {
-    let old: [](int, int);
-    let ticks: {int: int};
+    let old: [](i64, i64);
+    let ticks: {i64: i64};
     lop {
         let now = times(Io.read("/proc/stat") ?? "");
         let state = State { mem: memory(Io.read("/proc/meminfo") ?? "") };
@@ -50,7 +50,7 @@ fn watch(to: Tsk.Chan[State]) {
         }
         // All processors together make this many ticks in the time of one.
         let one = old.len == 0 ? 0 : (now[0].0 - old[0].0) / (now.len - 1);
-        let seen: {int: int};
+        let seen: {i64: i64};
         lop |name| Fs.list("/proc") ?? [] {
             if name.int() == nul { skp; }
             // It may have ended in the meantime.
@@ -67,16 +67,16 @@ fn watch(to: Tsk.Chan[State]) {
 
 // ---- The picture ----
 
-fn percent(x: num): str => "{x * 100:4.0}%";
+fn percent(x: f64): str => "{x * 100:4.0}%";
 
-fn cpu(a: Tui.Area, past: [][]num) {
+fn cpu(a: Tui.Area, past: [][]f64) {
     let n = past.len - 1;
     let inside = a.box("cpu", Tui.rgb(0x556D59));
     let across = ((n + inside.h - 1) ~/ inside.h.max(1)).clamp(1, (inside.w ~/ 28).max(1));
     let parts = inside.cols([0, across * 17]);
     parts[0].graph(past[0]);
     parts[0].put(0, 0, "all{percent(past[0].last())}", Tui.Bold);
-    let sizes: []num;
+    let sizes: []f64;
     sizes.resize(across, 0);
     lop |col, k| parts[1].cols(sizes) {
         lop |y| inside.h.min(n - k * inside.h) {
@@ -88,8 +88,8 @@ fn cpu(a: Tui.Area, past: [][]num) {
         }
     }
 }
-fn ram(a: Tui.Area, m: {str: int}, past: []num) {
-    let get = fn(name: str): int => m.get(name) ?? 0;
+fn ram(a: Tui.Area, m: {str: i64}, past: []f64) {
+    let get = fn(name: str): i64 => m.get(name) ?? 0;
     let all = get("MemTotal");
     let parts = a.box("mem", Tui.rgb(0x6C6C4B)).rows([9, 0]);
     let y = 0;
@@ -107,7 +107,7 @@ fn ram(a: Tui.Area, m: {str: int}, past: []num) {
     }
     parts[1].graph(past, 1, [0x592B26, 0xD9626D, 0xFF4769]);
 }
-fn table(a: Tui.Area, procs: []Proc, at: int, order: str, find: Tui.Input, typing: bool): int {
+fn table(a: Tui.Area, procs: []Proc, at: i64, order: str, find: Tui.Input, typing: bool): i64 {
     let title = "proc {procs.len} by {order}{find.text != "" && !typing ? ", with {find.text}" : ""}";
     let list = a.box(title, Tui.rgb(0x805252));
     if typing {
@@ -127,9 +127,9 @@ fn main() {
     let task = asy watch(news);
     fin task.stop();
     let state = news.next() ?? ret;
-    let past: [][]num;
+    let past: [][]f64;
     lop state.busy.len { past.push([]); }
-    let used: []num;
+    let used: []f64;
     let fresh = tru;
     // The selected process, and the first one that is shown.
     let (at, from) = (0, 0);

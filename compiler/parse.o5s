@@ -21,7 +21,7 @@ con Decl = Ast.Decl;
 
 // Binary operators from loose to tight. Unlike C, `&`, `|` and `??` bind
 // tighter than comparisons: `x & 1 == 0` tests the bit.
-fn level(k: Tok): int => jmp k {
+fn level(k: Tok): i64 => jmp k {
     .OrOr => 1,
     .AndAnd => 2,
     .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge => 3,
@@ -44,7 +44,7 @@ pub fn compound(k: Tok): Tok => jmp k {
 };
 
 // `a?.b = r` only happens when there is an `a`, and so does `r`.
-fn assigns(op: Tok, l: Ex, r: Ex, pos: int): St {
+fn assigns(op: Tok, l: Ex, r: Ex, pos: i64): St {
     jmp l.k {
         .If(c, cap, a, b) => { if cap == There { ret St { pos, StK.Expr(Ex { l.pos, ExK.If(c, cap, Block { pos: a.pos, end: a.end, sts: [assigns(op, a.tail!, r, pos)] }, nul, fls) }) }; } }
         _ => {}
@@ -90,7 +90,7 @@ fn sign_of(n: str): str => jmp n {
 stu Parser {
     src: Source,
     toks: []Token,
-    at: int,
+    at: i64,
     t: Token,
     m: Module,
     // Set where `name {` starts a body, not a struct: `if x == y { }`.
@@ -103,9 +103,9 @@ stu Parser {
     gives: bool,
     // The names in the current function, for one that is a value.
     names: []str,
-    depth: int,
+    depth: i64,
     // How high the tree for the current expression is so far.
-    height: int,
+    height: i64,
     // Methods that stand outside of their type.
     far: []FunD,
 
@@ -113,15 +113,15 @@ stu Parser {
         $at += 1;
         $t = $toks[$at];
     }
-    fn ahead(n: int): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn ahead(n: i64): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
     fn is(k: Tok): bool => $t.k == k,
     fn eat(k: Tok): bool {
         if $t.k != k { ret fls; }
         $adv();
         ret tru;
     }
-    fn fail(at: int, what: str, near: ?Lex.Spot = nul): ! { Lex.fail($src, at, what, near); }
-    fn at_first(pos: int): Lex.Spot => Lex.Spot { $src, pos, "this is the first one" },
+    fn fail(at: i64, what: str, near: ?Lex.Spot = nul): ! { Lex.fail($src, at, what, near); }
+    fn at_first(pos: i64): Lex.Spot => Lex.Spot { $src, pos, "this is the first one" },
     fn need(k: Tok) {
         if $t.k == k { $adv(); ret; }
         // A forgotten `;` belongs to the end of the line before.
@@ -134,7 +134,7 @@ stu Parser {
         lop |t| [$t, $toks[($at - 1).max(0)]] {
             if t.k == Tok.Id { if |x| Lex.here(t.s) { ret "; `{t.s}` is `{x}` here"; } }
         }
-        // `fun(x: int): int => x`
+        // `fun(x: i64): i64 => x`
         let i = $at;
         lop i > 0 && $toks[i].k != Tok.Semi {
             i -= 1;
@@ -195,7 +195,7 @@ stu Parser {
     fn type_kind(): TyK {
         if $eat(Tok.Quest) { ret TyK.Opt($type()); }
         if $is(Tok.Bang) {
-            // `!int`, and not the `! {` of a function that never comes back.
+            // `!i64`, and not the `! {` of a function that never comes back.
             let more = $toks[$at + 1].pos == $t.end && Lex.is_res($ahead(1));
             $adv();
             if !more { ret TyK.Never; }
@@ -258,7 +258,7 @@ stu Parser {
 
     // ---- Expressions ----
 
-    fn ex(pos: int, k: ExK): Ex => Ex { pos: pos, k: k },
+    fn ex(pos: i64, k: ExK): Ex => Ex { pos: pos, k: k },
 
     fn expr(): Ex {
         $deeper();
@@ -299,7 +299,7 @@ stu Parser {
         let b = $expr();
         ret $ex(c.pos, ExK.If(c, "", $as_block(a), b, tru));
     }
-    fn binary(min: int): Ex {
+    fn binary(min: i64): Ex {
         let l = $unary();
         lop tru {
             let op = $t.k;
@@ -391,7 +391,7 @@ stu Parser {
         }
     }
     // The body of a function without a name; `d.names` has those of its head.
-    fn lambda(pos: int, d: FunD): Ex {
+    fn lambda(pos: i64, d: FunD): Ex {
         let saved = $gives;
         let names = $names;
         $gives = fls;
@@ -449,7 +449,7 @@ stu Parser {
                     let a: ?Ex;
                     if !$is(Tok.DotDot) { a = $inner(); }
                     if $is(Tok.Comma) {
-                        // `Pair[int, str] { }`
+                        // `Pair[i64, str] { }`
                         let more = [a!];
                         lop $eat(Tok.Comma) { more.push($inner()); }
                         a = $ex(a!.pos, ExK.List(more));
@@ -570,7 +570,7 @@ stu Parser {
             .Out => { $adv(); ret $ex(pos, ExK.Out($label())); }
             .Skp => { $adv(); ret $ex(pos, ExK.Skp($label())); }
             _ => {
-                let twice = fn(k: Tok, a: int, b: int) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
+                let twice = fn(k: Tok, a: i64, b: i64) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
                 if twice(Tok.Plus, $at - 1, $at) || twice(Tok.Plus, $at, $at + 1) || twice(Tok.Minus, $at - 2, $at - 1) { $fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
                 $fail(pos, "expected an expression but found {$found()}{$abroad()}");
             }
@@ -632,7 +632,7 @@ stu Parser {
         }
         ret $ex(pos, ExK.Nul);
     }
-    // `[1, 2]` is a list, `[2]int{ 1, 2 }` a fixed array.
+    // `[1, 2]` is a list, `[2]i64{ 1, 2 }` a fixed array.
     fn list(): Ex {
         let pos = $t.pos;
         if $typed_array() {
@@ -679,7 +679,7 @@ stu Parser {
     // Looks for a type and `{` after the matching bracket.
     fn typed_array(): bool => !$no_new && $ahead($after_type(0)) == Tok.LBrace,
     // How far ahead a type that begins at `n` would end.
-    fn after_type(n: int): int => jmp $ahead(n) {
+    fn after_type(n: i64): i64 => jmp $ahead(n) {
         .Quest => $after_type(n + 1),
         .LBrack => $after_type($after_pair(n)),
         .LBrace | .LParen => $after_pair(n),
@@ -690,7 +690,7 @@ stu Parser {
         _ => n,
     },
     // How far ahead the bracket at `n` is closed.
-    fn after_pair(n: int): int {
+    fn after_pair(n: i64): i64 {
         let from = $ahead(n);
         let to = from == Tok.LParen ? Tok.RParen : from == Tok.LBrace ? Tok.RBrace : Tok.RBrack;
         let open = 0;
@@ -739,7 +739,7 @@ stu Parser {
         ret p;
     }
     // `|a, b|` in front of what the names stand for.
-    fn caught(most: int): []Param {
+    fn caught(most: i64): []Param {
         let list: []Param;
         if !$is(Tok.Pipe) { ret list; }
         $adv();
@@ -1042,7 +1042,7 @@ stu Parser {
         $need(Tok.RParen);
         ret ps;
     }
-    fn fun_head(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+    fn fun_head(pos: i64, recv: str, n: str, pub_: bool, ext_: bool): FunD {
         let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: pub_, ext_: ext_, ps: $params(ext_) };
         if $eat(Tok.Colon) { d.ret_ = $type(); }
         ret d;
@@ -1050,7 +1050,7 @@ stu Parser {
     // From the parameter list on.
     // `virt` is that of FunD, for one that may be without a body.
     // `inside`: it stands in the braces of its type.
-    fn fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls, inside: bool = fls): FunD {
+    fn fun_rest(pos: i64, recv: str, n: str, pub_: bool, ext_: bool, virt: i64 = 0, op: bool = fls, inside: bool = fls): FunD {
         let saved = $slf_;
         $slf_ = fls;
         $gives = fls;
@@ -1113,7 +1113,7 @@ stu Parser {
     // Whether an operator begins here.
     fn op_ahead(): bool => Lex.is_op($t, $ahead(1), $ahead(2)),
     // How many tokens its sign has.
-    fn signs(): int => Lex.sign_len($t.k, $ahead(1), $ahead(2)),
+    fn signs(): i64 => Lex.sign_len($t.k, $ahead(1), $ahead(2)),
     // The operator behind `op`, as `n` of FunD has it.
     fn op_name(): str {
         let t = $t;
@@ -1140,14 +1140,14 @@ stu Parser {
         if d.types.len > 0 { $fail(d.pos, "an operator cannot have type names"); }
         jmp d.n {
             "op -" => { if n > 1 { $fail(d.pos, "{what} takes what is on the right side, or nothing for `-x`"); } }
-            "op []" => { if n == 0 { $fail(d.pos, "{what} takes what stands in the brackets: `op [](i: int)`"); } }
-            "op []=" => { if n < 2 { $fail(d.pos, "{what} takes what stands in the brackets, and the new value: `op []=(i: int, v: str)`"); } }
+            "op []" => { if n == 0 { $fail(d.pos, "{what} takes what stands in the brackets: `op [](i: i64)`"); } }
+            "op []=" => { if n < 2 { $fail(d.pos, "{what} takes what stands in the brackets, and the new value: `op []=(i: i64, v: str)`"); } }
             "show" | "next" | "wait" => { if d.ps.any(fn(p) => p.init == nul) { $fail(d.pos, "{what} takes nothing, since the language calls it"); } }
             _ => { if n != 1 { $fail(d.pos, "{what} takes one value, the right side: `{Ast.title(d)}(o: {d.recv})`"); } }
         }
     }
     // `op +(o: V): V => ...`, from the sign on. `inside`: it stands in its type.
-    fn op_(pos: int, recv: str, inside: bool, virt: int = 0): FunD {
+    fn op_(pos: i64, recv: str, inside: bool, virt: i64 = 0): FunD {
         let n = $op_name();
         if n != "op ==" || $is(Tok.LParen) { ret $fun_rest(pos, recv, n, tru, fls, virt, tru, inside); }
         // Without a body it compares all fields.
@@ -1158,9 +1158,9 @@ stu Parser {
         $has_fun(d);
         ret d;
     }
-    // `asm fn name(x: int): int => "mov rax, x; ret";`. The text is one
+    // `asm fn name(x: i64): i64 => "mov rax, x; ret";`. The text is one
     // string of assembly, assembled by the C compiler with the program.
-    fn asm_fun(pos: int, n: str, pub_: bool): FunD {
+    fn asm_fun(pos: i64, n: str, pub_: bool): FunD {
         let d = FunD { pos: pos, n: n, m: $m, pub_: pub_, ext_: tru };
         let types = $type_names();
         if types.len > 0 { $fail(pos, "an `asm fn` cannot have type names"); }
@@ -1202,7 +1202,7 @@ stu Parser {
         $need(Tok.RBrace);
         ret d;
     }
-    // `itf Shape { fn area(): num, fn twice(): num => $area() * 2 }`.
+    // `itf Shape { fn area(): f64, fn twice(): f64 => $area() * 2 }`.
     fn itf_(pub_: bool): Ast.ItfD {
         $adv();
         let d = Ast.ItfD { pos: $t.pos, n: $type_name(), pub_: pub_, m: $m };
@@ -1267,7 +1267,7 @@ stu Parser {
         $need(Tok.Semi);
         ret d;
     }
-    fn declare(pos: int, n: str, d: Decl) {
+    fn declare(pos: i64, n: str, d: Decl) {
         if $m.decls.has(n) { $fail(pos, "`{n}` is already declared in this file", $at_first(jmp $m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Itf(x) => x.pos, .Var(x) => x.pos })); }
         $m.decls[n] = d;
     }

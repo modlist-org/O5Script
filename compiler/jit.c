@@ -46,7 +46,7 @@ _Static_assert(sizeof(Jit) <= J_GLOBALS, "jit.o5s counts on this");
 #define F(c) (&((Jit *)(c))->f)
 
 // Kinds of elements: 0 eight bytes, 1 a reference, then u8, u16, u32, i8, i16, i32
-// and f32. In a message 0 is an int and 9 a u64.
+// and f32. In a message 0 is an i64 and 9 a u64.
 static const u8 j_sizes[] = {8, 8, 1, 2, 4, 1, 2, 4, 4};
 #define ETYPE(k) ((k) == 1 ? T_REFS : T_RAW)
 #define ESIZE(k) j_sizes[k]
@@ -87,7 +87,7 @@ static void j_over(O5 *c, uint32_t pos, u64 *a) {
     o5_over(c, pos, j_any(&to, a[0], a[1]), a[2], j_any(&from, a[3], a[4]), a[5], a[6], ETYPE(k), ESIZE(k));
 }
 COLD static void j_unfit(O5 *c, uint32_t pos, i64 v, u64 k) {
-    static const char *const names[] = {"an int", "", "a u8", "a u16", "a u32", "an i8", "an i16", "an i32", "", "a u64"};
+    static const char *const names[] = {"an i64", "", "a u8", "a u16", "a u32", "an i8", "an i16", "an i32", "", "a u64"};
     if (k & 16) o5_unfitu(c, pos, v, names[k & 15]); else o5_unfit(c, pos, v, names[k]);
 }
 static void j_append(O5 *c, void *l, void *from, u64 k) {

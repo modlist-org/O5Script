@@ -15,10 +15,10 @@ A script says what it takes from the host and what it gives back:
 
 ```text
 // Values the host sets.
-ext Bpm: num;
-ext Combo: int;
+ext Bpm: f64;
+ext Combo: i64;
 // A function the host provides.
-ext fn beep(hz: num);
+ext fn beep(hz: f64);
 
 // Stays from call to call.
 sta shown = 0.0;
@@ -40,7 +40,7 @@ pub fn Hit(good: bool) { if !good { beep(220); } }
 - `pub fn` is a function the host can call.
 - What stands outside of functions is the main program. Its last expression is
   its value.
-- `int`, `num`, `bool` and `str` can cross the border.
+- `i64`, `f64`, `bool` and `str` can cross the border.
 
 ## Scripts in a .NET program
 
@@ -80,7 +80,7 @@ long as the text stays the same. A call takes some 20 ns.
 | :--- | :--- |
 | `O5ScriptEngine.Compile(source, name)` | Throws `O5CompileException` with all `Errors` |
 | `O5ScriptEngine.Eval(source)` | The value of a main program |
-| `SetInput(name or index, value)` | Refuses values of the wrong type; `int` fits `num` |
+| `SetInput(name or index, value)` | Refuses values of the wrong type; `i64` fits `f64` |
 | `Run()`, `Call(name or index, args)` | Throw `O5RunException` when the script fails |
 | `TryCall`, `TryCallText` | Return `false` instead; `LastError` has the reason |
 | `Bind(name, function)` | Provides an `ext fn`. An exception in it fails the script |
@@ -108,7 +108,7 @@ makes both, and needs `zig` for it.
 #include <string.h>
 
 int main(void) {
-    const char *text = "ext Bpm: num;\npub fn Pace(): str => Bpm >= 200 ? \"FAST\" : \"NORMAL\";";
+    const char *text = "ext Bpm: f64;\npub fn Pace(): str => Bpm >= 200 ? \"FAST\" : \"NORMAL\";";
     o5s_program *p = o5s_compile(text, strlen(text), "hud.o5s");
     for (int i = 0; i < o5s_notes(p); i++) {
         int line, col;
@@ -154,7 +154,7 @@ The machine code needs x86-64. Elsewhere `Compile` reports an error.
 
 ```text
 ext "tools.c";
-ext fn twice(x: int): int;
+ext fn twice(x: i64): i64;
 ext fn hello(name: str): str;
 ```
 
@@ -169,7 +169,7 @@ static void *hello(O5 *c, void *name) {
 }
 ```
 
-Every function gets the runtime `c` first. `int` and `bool` are `i64`, `num` is
+Every function gets the runtime `c` first. `i64` and `bool` are `i64`, `f64` is
 `double`, and `str` is a `void *` to an `O5Str` with the length `n` and the bytes
 `b`. `o5_str(c, bytes, length)` makes a new text. A `fn` parameter gets the
 address of the code, and takes only the name of a function or one that uses
@@ -189,14 +189,14 @@ file that needs C code brings it along, so whoever imports it notices nothing.
 A function of a C library can be declared with its library in front of `fn`:
 
 ```text
-ext "c" fn strlen(s: str): int;     // libc, linked anyway
-ext "m" fn cos(x: num): num;        // libm, linked as -lm
-ext "GL" fn glClear(mask: int);     // libGL, linked as -lGL
+ext "c" fn strlen(s: str): i64;     // libc, linked anyway
+ext "m" fn cos(x: f64): f64;        // libm, linked as -lm
+ext "GL" fn glClear(mask: i64);     // libGL, linked as -lGL
 ```
 
 The library name is what goes behind `-l` for the C compiler; a name with `.so`
-or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `int` is a 64-bit C integer,
-`num` is a `double`, `bool` is a 64-bit 0 or 1, and `str` is passed as a
+or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `i64` is a 64-bit C integer,
+`f64` is a `double`, `bool` is a 64-bit 0 or 1, and `str` is passed as a
 NUL-terminated `char *` (the bytes behind the text). A `str` that comes back
 from C is copied into a new O5Script text, and a null pointer becomes `""`.
 Other types are refused. Calls are made by the C compiler, so a program with
@@ -207,7 +207,7 @@ assembly. It follows the same C calling convention as a C library function
 and can be called from O5Script like any other function:
 
 ```text
-asm fn sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+asm fn sys_write(fd: i64, buf: str, n: i64): i64 => "mov rax, 1\nsyscall\nret";
 
 let s = "hello\n";
 let n = sys_write(1, s, s.len);
@@ -226,7 +226,7 @@ no `ret`, and no other registers than those in its text. It has to follow the co
 same, and nothing else about it changes.
 
 On a [chip](chips.md) the text is what its assembler takes, in the unified syntax for
-ARM. There an `int` takes two registers and a `u32` one: `asm fn f(a: int, b: u32)`
+ARM. There an `i64` takes two registers and a `u32` one: `asm fn f(a: i64, b: u32)`
 gets `a` in `r0` and `r1`, and `b` in `r2`. Addresses have 32 bits, but each word of an
 object still has 64, so a C file declares references in a struct as `O5_WORD void *name;`.
 
@@ -238,7 +238,7 @@ the program up, and each `pub fn name` is there as `o5x_name`.
 ```text
 // fib.o5s
 ext "fib.c";
-pub fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+pub fn fib(n: i64): i64 => n < 2 ? n : fib(n - 1) + fib(n - 2);
 ```
 
 ```c

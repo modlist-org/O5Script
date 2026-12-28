@@ -10,8 +10,8 @@
 con Io = @("std.io");
 con Chr = @("std.chr");
 con Ter = @("std.ter");
-ext fn sys_tty(fd: int): bool;
-ext fn sys_key(ms: int): int;
+ext fn sys_tty(fd: i64): bool;
+ext fn sys_key(ms: i64): i64;
 ext fn sys_undo(text: ?str);
 
 // ---- Looks ----
@@ -39,29 +39,29 @@ con Color = (1 << 25) - 1;
 con Styles = 50;
 
 // Any colour: `Tui.rgb(0xFF8800)`.
-pub fn rgb(color: int): int => Rgb | color & 0xFFFFFF;
+pub fn rgb(color: i64): i64 => Rgb | color & 0xFFFFFF;
 // A colour for what is behind the text.
-pub fn on(color: int): int => (color & Color) << 25;
+pub fn on(color: i64): i64 => (color & Color) << 25;
 // The colour at a place from 0 to 1 on the way through others: `Tui.Heat`.
-pub fn blend(colors: []int, part: num): int {
+pub fn blend(colors: []i64, part: f64): i64 {
     let at = share(part) * (colors.len - 1);
-    let i = int(at);
+    let i = i64(at);
     let a = colors[i];
     let b = colors[(i + 1).min(colors.len - 1)];
     let to = 0;
     lop |by| 0..=16 by 8 {
         let from = a >> by & 255;
-        to |= int(from + ((b >> by & 255) - from) * (at - i) + 0.5) << by;
+        to |= i64(from + ((b >> by & 255) - from) * (at - i) + 0.5) << by;
     }
     ret rgb(to);
 }
 // From green over yellow to red.
 pub con Heat = [0x77CA9B, 0xCBC06C, 0xDC4C4C];
 // Between 0 and 1, also for what 0 / 0 gives.
-fn share(x: num): num => x > 0 ? x.min(1) : 0;
+fn share(x: f64): f64 => x > 0 ? x.min(1) : 0;
 
 // What a terminal has to be told to go from one look to another.
-fn change(old: int, new: int): str {
+fn change(old: i64, new: i64): str {
     if new == 0 { ret "\x1b[m"; }
     let codes: []str;
     let old = old;
@@ -71,7 +71,7 @@ fn change(old: int, new: int): str {
     if (new ^ old) >> 25 & Color != 0 { codes.push(color(new >> 25 & Color, 40)); }
     ret "\x1b[{codes.join(";")}m";
 }
-fn color(c: int, base: int): str {
+fn color(c: i64, base: i64): str {
     if c == 0 { ret "{base + 9}"; }
     if c <= 16 { ret "{c <= 8 ? base + c - 1 : base + 51 + c}"; }
     if c <= 256 { ret "{base + 8};5;{c - 1}"; }
@@ -79,7 +79,7 @@ fn color(c: int, base: int): str {
 }
 // The other way round: a look after the codes of `Ter.red` and the like. 0 goes
 // back to the one that the text began with.
-fn follow(codes: []int, first: int, look: int): int {
+fn follow(codes: []i64, first: i64, look: i64): i64 {
     let look = look;
     let i = 0;
     lop i < codes.len {
@@ -107,7 +107,7 @@ fn follow(codes: []int, first: int, look: int): int {
 
 // A sign is what one sees as one: mostly a character, but accents, the parts of
 // a Korean letter and what makes one emoji out of several belong to it.
-fn sign_end(cs: []int, i: int): int {
+fn sign_end(cs: []i64, i: i64): i64 {
     let last = cs[i];
     let flag = is_flag(last);
     let end = i + 1;
@@ -121,20 +121,20 @@ fn sign_end(cs: []int, i: int): int {
     }
     ret end;
 }
-fn is_flag(c: int): bool => c >= 0x1F1E6 && c <= 0x1F1FF;
-fn is_control(c: int): bool => c < 32 || c >= 127 && c < 160;
+fn is_flag(c: i64): bool => c >= 0x1F1E6 && c <= 0x1F1FF;
+fn is_control(c: i64): bool => c < 32 || c >= 127 && c < 160;
 
 // Text that is ready to be drawn: the sign, the columns and the look of each
 // place. A new line is a sign too.
 stu Line {
-    signs: []int,
-    wide: []int,
-    looks: []int,
+    signs: []i64,
+    wide: []i64,
+    looks: []i64,
 
-    fn push(sign: int, wide: int, look: int) { $signs.push(sign); $wide.push(wide); $looks.push(look); }
+    fn push(sign: i64, wide: i64, look: i64) { $signs.push(sign); $wide.push(wide); $looks.push(look); }
     // Where the lines of at most `w` columns begin and end.
-    fn wrap(w: int): [](int, int) {
-        let to: [](int, int);
+    fn wrap(w: i64): [](i64, i64) {
+        let to: [](i64, i64);
         let from = 0;
         let used = 0;
         // Behind the last space, where the line can be broken.
@@ -160,44 +160,44 @@ stu Line {
 // ---- The screen ----
 
 pub stu Screen {
-    w: int,
-    h: int,
+    w: i64,
+    h: i64,
     // The picture that is being drawn, and the one that the terminal shows. A
     // sign is a character, 0 for the right half of a wide one, or below 0 the
     // place in `joined` of one that has several characters.
-    signs: []int,
-    looks: []int,
-    old_signs: []int,
-    old_looks: []int,
+    signs: []i64,
+    looks: []i64,
+    old_signs: []i64,
+    old_looks: []i64,
     joined: []str,
-    places: {str: int},
+    places: {str: i64},
     // Whether the terminal shows something else.
     fresh: bool,
-    cursor: ?(int, int),
-    old_cursor: ?(int, int),
+    cursor: ?(i64, i64),
+    old_cursor: ?(i64, i64),
     colors: bool = tru,
     // The seconds between two rounds, if they do not only wait for keys.
-    every: ?num,
+    every: ?f64,
     mouse: bool,
     // When the next round is due, and when the last picture was shown.
-    due: num,
-    shown: num,
+    due: f64,
+    shown: f64,
     begun: bool,
     was_key: bool,
 
     fn area(): Area => Area { slf, 0, 0, $w, $h },
     // The text of a line, and the look at a place.
-    fn row(y: int): str {
+    fn row(y: i64): str {
         let to: []u8;
         lop |sign| $signs[y * $w..(y + 1) * $w] { $write(to, sign); }
         ret to.str();
     }
-    fn look(x: int, y: int): int => $looks[y * $w + x],
-    fn write(to: []u8, sign: int) {
+    fn look(x: i64, y: i64): i64 => $looks[y * $w + x],
+    fn write(to: []u8, sign: i64) {
         if sign > 0 { Chr.put(to, sign); }
         lf sign < 0 { to.append($joined[-sign - 1]); }
     }
-    fn resize(w: int, h: int) {
+    fn resize(w: i64, h: i64) {
         ($w, $h) = (w, h);
         lop |l| [$signs, $old_signs] { l.clear(); l.resize(w * h, ' '); }
         lop |l| [$looks, $old_looks] { l.clear(); l.resize(w * h, 0); }
@@ -206,7 +206,7 @@ pub stu Screen {
     // Everything drawn so far is gone.
     fn clear() { $signs.fill(' '); $looks.fill(0); $cursor = nul; }
 
-    fn set(x: int, y: int, sign: int, wide: int, look: int) {
+    fn set(x: i64, y: i64, sign: i64, wide: i64, look: i64) {
         let i = y * $w + x;
         let end = i + wide;
         // Half of a wide sign cannot stay.
@@ -221,7 +221,7 @@ pub stu Screen {
     }
     // Takes a text apart. Colours in it count; whatever else could command the
     // terminal is left out.
-    fn read(s: str, look: int): Line {
+    fn read(s: str, look: i64): Line {
         let to = Line { };
         let cs = s.chars();
         let first = look;
@@ -346,7 +346,7 @@ pub stu Screen {
                 if now >= $due { $due = ($due + every).max(now); $was_key = fls; ret ""; }
                 wait = wait.min($due - now);
             }
-            c = sys_key(int(wait * 1000) + 1);
+            c = sys_key(i64(wait * 1000) + 1);
         }
     }
     fn start() {
@@ -368,27 +368,27 @@ pub stu Screen {
 // Takes the terminal; fails when there is none. The loop runs for each key, and
 // also every so many seconds if that is said. With `mouse` clicks are keys too,
 // but the terminal does not mark text any more.
-pub fn open(every: ?num = nul, mouse: bool = fls): !Screen {
+pub fn open(every: ?f64 = nul, mouse: bool = fls): !Screen {
     if !sys_tty(0) || !sys_tty(1) { ret !"this needs a terminal"; }
     let s = Screen { every: every, mouse: mouse, colors: Ter.has_colors() };
     s.start();
     ret s;
 }
 // A screen without a terminal: `frame` gives what one would be sent.
-pub fn screen(w: int, h: int): Screen { let s = Screen { }; s.resize(w, h); ret s; }
+pub fn screen(w: i64, h: i64): Screen { let s = Screen { }; s.resize(w, h); ret s; }
 
 // ---- Areas ----
 
 // The length of each part: from 1 on in cells, below that a share of all, and
 // parts with 0 get what is left.
-fn split(all: int, sizes: []num): []int {
-    let to: []int;
+fn split(all: i64, sizes: []f64): []i64 {
+    let to: []i64;
     let left = all;
     let part = 0.0;
     lop |n| sizes {
-        let size = int(n.max(0));
+        let size = i64(n.max(0));
         // Shares that make a whole leave nothing over.
-        if n > 0 && n < 1 { size = int((part + n) * all + 0.5) - int(part * all + 0.5); part += n; }
+        if n > 0 && n < 1 { size = i64((part + n) * all + 0.5) - i64(part * all + 0.5); part += n; }
         size = size.min(left);
         left -= size;
         to.push(size);
@@ -400,44 +400,44 @@ fn split(all: int, sizes: []num): []int {
 }
 // Which part of a long list is shown: the first one of `h`, so that number `at`
 // is in the middle where that is possible.
-pub fn first(len: int, at: int, h: int): int => (at - h ~/ 2).min(len - h).max(0);
+pub fn first(len: i64, at: i64, h: i64): i64 => (at - h ~/ 2).min(len - h).max(0);
 
 // A rectangle of the screen. Places in it count from 0, and nothing gets out.
 pub stu Area {
     s: Screen,
-    x: int,
-    y: int,
-    w: int,
-    h: int,
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
 
     // Side by side and below each other: `area.rows([1, 0.3, 0])` are one line,
     // three tenths and the rest.
-    fn cols(sizes: []num): []Area {
+    fn cols(sizes: []f64): []Area {
         let to: []Area;
         let x = 0;
         lop |n| split($w, sizes) { to.push($part(x, 0, n, $h)); x += n; }
         ret to;
     }
-    fn rows(sizes: []num): []Area {
+    fn rows(sizes: []f64): []Area {
         let to: []Area;
         let y = 0;
         lop |n| split($h, sizes) { to.push($part(0, y, $w, n)); y += n; }
         ret to;
     }
     // As much of a rectangle as is inside of this one.
-    fn part(x: int, y: int, w: int, h: int): Area {
+    fn part(x: i64, y: i64, w: i64, h: i64): Area {
         let a = x.clamp(0, $w);
         let b = y.clamp(0, $h);
         ret Area { $s, $x + a, $y + b, (x + w).clamp(a, $w) - a, (y + h).clamp(b, $h) - b };
     }
-    fn middle(w: int, h: int): Area => $part(($w - w).max(0) ~/ 2, ($h - h).max(0) ~/ 2, w, h),
+    fn middle(w: i64, h: i64): Area => $part(($w - w).max(0) ~/ 2, ($h - h).max(0) ~/ 2, w, h),
 
     // Spaces everywhere, over whatever was there.
-    fn fill(look: int = 0) {
+    fn fill(look: i64 = 0) {
         lop |y| $h { lop |x| $w { $s.looks[($y + y) * $s.w + $x + x] = 0; $dot(x, y, ' ', look); } }
     }
-    fn dot(x: int, y: int, sign: int, look: int) { $s.set($x + x, $y + y, sign, 1, look); }
-    fn paint(l: Line, from: int, to: int, x: int, y: int): int {
+    fn dot(x: i64, y: i64, sign: i64, look: i64) { $s.set($x + x, $y + y, sign, 1, look); }
+    fn paint(l: Line, from: i64, to: i64, x: i64, y: i64): i64 {
         let x = x;
         if y < 0 || y >= $h || $w == 0 { ret x; }
         lop |i| from..to {
@@ -452,12 +452,12 @@ pub stu Area {
         ret x;
     }
     // Text on one line. Gives the column behind it, for more.
-    fn put(x: int, y: int, text: str, look: int = 0): int {
+    fn put(x: i64, y: i64, text: str, look: i64 = 0): i64 {
         let l = $s.read(text, look);
         ret $paint(l, 0, l.signs.len, x, y);
     }
     // The same, with "…" where it had to be cut.
-    fn line(y: int, text: str, look: int = 0) {
+    fn line(y: i64, text: str, look: i64 = 0) {
         let l = $s.read(text, look);
         if l.wide.sum() <= $w { $paint(l, 0, l.signs.len, 0, y); ret; }
         let end = 0;
@@ -467,14 +467,14 @@ pub stu Area {
         if $w > 0 && y >= 0 && y < $h { $dot(used, y, '…', l.looks[end]); }
     }
     // Text in as many lines as it takes, from line `from` on. Gives their number.
-    fn text(text: str, look: int = 0, from: int = 0): int {
+    fn text(text: str, look: i64 = 0, from: i64 = 0): i64 {
         let l = $s.read(text, look);
         let lines = l.wrap($w.max(1));
         lop |(a, b), i| lines { $paint(l, a, b, 0, i - from); }
         ret lines.len;
     }
     // A frame with a title. Gives what is inside.
-    fn box(title: str = "", look: int = Gray): Area {
+    fn box(title: str = "", look: i64 = Gray): Area {
         let (r, b) = ($w - 1, $h - 1);
         if r < 1 || b < 1 { ret $part(0, 0, 0, 0); }
         lop |x| 1..r { $dot(x, 0, '─', look); $dot(x, b, '─', look); }
@@ -488,7 +488,7 @@ pub stu Area {
     }
     // One thing on each line, and number `at` marked. Gives the number of the
     // first one that is shown.
-    fn list(items, at: int = -1, mark: int = Invert): int {
+    fn list(items, at: i64 = -1, mark: i64 = Invert): i64 {
         let from = first(items.len, at, $h);
         lop |y| $h.min(items.len - from) {
             let row = $part(0, y, $w, 1);
@@ -500,12 +500,12 @@ pub stu Area {
     }
     // Rows with columns of these sizes below their names, else like `list`.
     // Numbers go to the right with a format: `"{n:6}"`.
-    fn table(names: []str, sizes: []num, rows: [][]str, at: int = -1, mark: int = Invert): int {
+    fn table(names: []str, sizes: []f64, rows: [][]str, at: i64 = -1, mark: i64 = Invert): i64 {
         let cols = $cols(sizes);
         let body = $part(0, 1, $w, $h - 1);
         let from = first(rows.len, at, body.h);
         // The last column of each stays empty, but for the one at the edge.
-        let cell = fn(i: int, y: int, s: str, look: int) {
+        let cell = fn(i: i64, y: i64, s: str, look: i64) {
             if i < cols.len { let c = cols[i]; c.part(0, y, c.x + c.w < $x + $w ? c.w - 1 : c.w, 1).line(0, s, look); }
         };
         lop |s, i| names { cell(i, 0, s, Bold); }
@@ -518,8 +518,8 @@ pub stu Area {
     }
 
     // How much of something there is, from 0 to 1.
-    fn meter(part: num, colors: []int = Heat) {
-        let n = int(share(part) * $w + 0.5);
+    fn meter(part: f64, colors: []i64 = Heat) {
+        let n = i64(share(part) * $w + 0.5);
         if $h == 0 { ret; }
         lop |x| $w {
             if x < n { $dot(x, 0, '■', blend(colors, x / ($w - 1).max(1))); }
@@ -528,10 +528,10 @@ pub stu Area {
     }
     // The last of these values as a graph as high as the area, two in each
     // column. `most` is the one that reaches the top.
-    fn graph(values: []num, most: num = 1, colors: []int = Heat) {
+    fn graph(values: []f64, most: f64 = 1, colors: []i64 = Heat) {
         let high = $h * 4;
         // A value of 0 has a dot too: there it is, and it is 0.
-        let dots = fn(i: int): int => i < 0 ? 0 : int(share(values[i] / most) * high + 0.5).max(1);
+        let dots = fn(i: i64): i64 => i < 0 ? 0 : i64(share(values[i] / most) * high + 0.5).max(1);
         lop |x| $w {
             let i = values.len - ($w - x) * 2;
             let (a, b) = (dots(i), dots(i + 1));
@@ -547,15 +547,15 @@ pub stu Area {
 
     // Where the cursor of the terminal is to be seen. Korean and the like is put
     // together there.
-    fn cursor(x: int, y: int) { if x >= 0 && x < $w && y >= 0 && y < $h { $s.cursor = ($x + x, $y + y); } }
+    fn cursor(x: i64, y: i64) { if x >= 0 && x < $w && y >= 0 && y < $h { $s.cursor = ($x + x, $y + y); } }
     // The place of the last click or turn of the wheel, if it was in here.
-    fn mouse(): ?(int, int) {
+    fn mouse(): ?(i64, i64) {
         let (x, y) = Ter.mouse();
         let (x, y) = (x - 1 - $x, y - 1 - $y);
         ret x >= 0 && x < $w && y >= 0 && y < $h ? (x, y) : nul;
     }
     // A line that is being typed, with the cursor in it.
-    fn input(i: Input, look: int = 0) {
+    fn input(i: Input, look: i64 = 0) {
         let l = $s.read(i.text, look);
         let x = $s.read(Chr.join(i.text.chars()[..i.at]), look).wide.sum();
         let from = ($w - 1 - x).min(0);
@@ -573,7 +573,7 @@ con Right = [0, 0x80, 0xA0, 0xB0, 0xB8];
 pub stu Input {
     text: str,
     // How many characters are in front of the cursor.
-    at: int,
+    at: i64,
 
     fn of(text: str): Input => Input { text, text.char_count() },
     // Whether the key had something to do with the text.
@@ -607,5 +607,5 @@ pub stu Input {
         }
         ret tru;
     }
-    fn cut(cs: []int, from: int, to: int) { $text = Chr.join(cs[..from]) + Chr.join(cs[to..]); $at = from; }
+    fn cut(cs: []i64, from: i64, to: i64) { $text = Chr.join(cs[..from]) + Chr.join(cs[to..]); $at = from; }
 }

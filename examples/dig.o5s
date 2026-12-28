@@ -21,20 +21,20 @@ con Air = 60;
 con Ways = [-1, -Wide, 1, Wide];
 con Around = [-Wide - 1, -Wide, -Wide + 1, -1, 0, 1, Wide - 1, Wide, Wide + 1];
 
-stu Bat { at: int, way: int }
+stu Bat { at: i64, way: i64 }
 
 stu Cave {
     rock: []u8,
-    you: int,
+    you: i64,
     bats: []Bat,
-    need: int,
-    got: int,
-    air: num = Air,
+    need: i64,
+    got: i64,
+    air: f64 = Air,
     dead: bool,
     done: bool,
 
     // Everything makes one step. `way` is one of `Ways`, or 0 to stay.
-    fn step(way: int) {
+    fn step(way: i64) {
         $walk(way);
         // From the bottom up, so that nothing falls twice.
         lop |i| $rock.len - Wide..Wide by -1 { $fall(i); }
@@ -43,7 +43,7 @@ stu Cave {
         $air -= Tick;
         if $air <= 0 { $die(); }
     }
-    fn walk(way: int) {
+    fn walk(way: i64) {
         let to = $you + way;
         jmp $rock[to] {
             ' ' => {}
@@ -63,7 +63,7 @@ stu Cave {
         $you = to;
     }
     // A stone or a gem falls, rolls off another one, or lies still.
-    fn fall(i: int) {
+    fn fall(i: i64) {
         // The small letter, which is what lies still.
         let it = $rock[i] | 32;
         let fell = $rock[i] != it;
@@ -102,7 +102,7 @@ stu Cave {
 }
 
 // Cave number `n`. One that is too hard is thrown away, and another one is tried.
-fn cave(n: int): Cave {
+fn cave(n: i64): Cave {
     let rng = Rng.gen(n);
     lop {
         let c = Cave { need: (7 + n).min(16), you: Wide * 2 + 2 };
@@ -129,11 +129,11 @@ fn cave(n: int): Cave {
     }
 }
 // How many gems there is a way to without moving a stone. All that it passes becomes wall.
-fn flood(rock: []u8, at: int): int {
+fn flood(rock: []u8, at: i64): i64 {
     let c = rock[at];
     if c == '#' || c == 'o' { ret 0; }
     rock[at] = '#';
-    ret int(c == 'v') + Ways.map(fn(way) => flood(rock, at + way)).sum();
+    ret i64(c == 'v') + Ways.map(fn(way) => flood(rock, at + way)).sum();
 }
 
 // ---- What it looks like ----
@@ -155,12 +155,12 @@ con Earths = [[0x5A3E28, 0x74522F], [0x3B4A2F, 0x51663C], [0x4A3550, 0x63476B], 
 con Sheets = Earths.map(fn(two) => Draw.sprite(Tiles, "EeWwSszGgtYfUPBR", [two, Colors].flat()));
 
 // Where the picture starts, so that `at` is in the middle of it or the cave ends there.
-fn begin(at: int, all: int, room: int): int => (at * Size + (Size - room) ~/ 2).clamp(0, (all * Size - room).max(0));
+fn begin(at: i64, all: i64, room: i64): i64 => (at * Size + (Size - room) ~/ 2).clamp(0, (all * Size - room).max(0));
 
-fn show(d: Draw.Pen, c: Cave, n: int, time: num) {
+fn show(d: Draw.Pen, c: Cave, n: i64, time: f64) {
     let left = begin(c.you % Wide, Wide, d.width);
     let top = begin(c.you ~/ Wide, High, d.height - Head) - Head;
-    let beat = int(time * 6);
+    let beat = i64(time * 6);
     d.clear(0x14121A);
     lop |what, i| c.rock {
         let k = jmp what {
@@ -179,18 +179,18 @@ fn show(d: Draw.Pen, c: Cave, n: int, time: num) {
         if k == 3 && (i * 7 + beat) % 17 == 0 { d.box(x + 2, y + 1, 2, 2, 0xFFFFFF); }
     }
 }
-fn tile(d: Draw.Pen, n: int, k: int, x: int, y: int) { d.copy(Sheets[n % 4], x, y, k * Size, 0, Size, Size, Draw.Clear); }
+fn tile(d: Draw.Pen, n: i64, k: i64, x: i64, y: i64) { d.copy(Sheets[n % 4], x, y, k * Size, 0, Size, Size, Draw.Clear); }
 // Gems, tries that are left, points, and a line for the air.
-fn show_head(d: Draw.Pen, c: Cave, tries: int, score: int) {
+fn show_head(d: Draw.Pen, c: Cave, tries: i64, score: i64) {
     d.box(0, 0, d.width, Head, 0x14121A);
     tile(d, 0, 3, 1, 1);
     d.text(9, 1, "{c.got}/{c.need}", c.got >= c.need ? 0xF6C945 : 0xFFFFFF);
     lop |i| tries - 1 { tile(d, 0, 4, 41 + i * 7, 1); }
     d.text(d.width - 1 - Draw.text_width("{score}"), 1, "{score}", 0xFFFFFF);
-    d.box(0, Head - 1, int(d.width * c.air / Air), 1, c.air < 15 ? 0xF56565 : 0x4299E1);
+    d.box(0, Head - 1, i64(d.width * c.air / Air), 1, c.air < 15 ? 0xF56565 : 0x4299E1);
 }
-fn show_note(d: Draw.Pen, note: str, y: int) {
-    let middle = fn(s: str, down: int, color: int) { d.text((d.width - Draw.text_width(s)) ~/ 2, y + down, s, color); };
+fn show_note(d: Draw.Pen, note: str, y: i64) {
+    let middle = fn(s: str, down: i64, color: i64) { d.text((d.width - Draw.text_width(s)) ~/ 2, y + down, s, color); };
     d.box(0, y, d.width, 23, 0x14121A);
     middle(note, 3, 0xF6C945);
     middle("press space", 13, 0xA3ADB8);
@@ -200,7 +200,7 @@ fn show_note(d: Draw.Pen, note: str, y: int) {
 
 con Keys = ["left a", "up w", "right d", "down s"];
 
-fn play(win: Win.Window, first: int) {
+fn play(win: Win.Window, first: i64) {
     let d = Draw.on(win);
     let n = first;
     let c = cave(n);
@@ -239,7 +239,7 @@ fn play(win: Win.Window, first: int) {
         }
         if c.done {
             Snd.play("c5 e g c6:3", 600, 0.25, "square");
-            score += c.got * 10 + int(c.air);
+            score += c.got * 10 + i64(c.air);
             n += 1;
             c = cave(n);
             note = "Cave {n}";
@@ -259,7 +259,7 @@ play(args.get(1) == "term" ? term() : Win.try_open(Wide * Size, High * Size + He
 // ---- Tests ----
 
 // What becomes of a small cave: its rows with a `/` between them, and all the rest is wall.
-fn after(rows: str, ways: []int): str {
+fn after(rows: str, ways: []i64): str {
     let c = Cave { need: 1 };
     let all = "/{rows}/".split("/");
     lop |row| all { c.rock.append(row.pad_end(Wide, "#")); }

@@ -30,21 +30,21 @@ static void Check(bool ok, string what) {
 }
 
 const string Source = """
-    ext Bpm: num;
-    ext Acc: num;
+    ext Bpm: f64;
+    ext Acc: f64;
     ext Title: str;
-    fn half(n: num): num => n / 2;
-    pub fn Number(): num => Bpm * 2 + 1;
-    pub fn Calls(): num => half(Bpm) + half(Acc);
+    fn half(n: f64): f64 => n / 2;
+    pub fn Number(): f64 => Bpm * 2 + 1;
+    pub fn Calls(): f64 => half(Bpm) + half(Acc);
     pub fn Label(): str => Bpm > 300 ? "FAST" : "NORMAL";
     pub fn Text(): str => "{Title} @ {Bpm}";
-    pub fn Args(a: num, b: int, c: bool): num => c ? a + b : a;
-    pub fn Size(a: str): int => a.len;
-    ext fn next(x: num): num;
+    pub fn Args(a: f64, b: i64, c: bool): f64 => c ? a + b : a;
+    pub fn Size(a: str): i64 => a.len;
+    ext fn next(x: f64): f64;
     ext fn play(name: str);
-    pub fn Host(): num => next(Bpm);
+    pub fn Host(): f64 => next(Bpm);
     pub fn HostText() { play("hit.wav"); }
-    pub fn Loop(): num { let s = 0.0; lop |i| 1000 { s += i * 2; } ret s; }
+    pub fn Loop(): f64 { let s = 0.0; lop |i| 1000 { s += i * 2; } ret s; }
     """;
 
 using var p = O5ScriptEngine.Compile(Source);

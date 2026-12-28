@@ -44,9 +44,9 @@ pub stu Request {
     peer: str,
     // For asking: how long to wait for an answer, how large it may be, and how
     // often it may point somewhere else.
-    seconds: num = 30.0,
-    most: int = 1000000000,
-    jumps: int = 10,
+    seconds: f64 = 30.0,
+    most: i64 = 1000000000,
+    jumps: i64 = 10,
     // A file with the certificates to trust, instead of those of the system.
     trust: str,
 
@@ -72,7 +72,7 @@ pub stu Request {
 fn pairs(s: str): {str: str} => Url.read_query(s) ?? {};
 
 pub stu Reply {
-    status: int = 200,
+    status: i64 = 200,
     headers: {str: str},
     body: str,
     // Each as the server sent it: "name=value; Path=/".
@@ -100,7 +100,7 @@ con Names = {
     500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout",
 };
 // "Not Found" for 404.
-pub fn status_name(status: int): str => Names.get(status) ?? "Status";
+pub fn status_name(status: i64): str => Names.get(status) ?? "Status";
 
 // Letters, digits and what else a name in a header may have.
 fn is_name(s: str): bool => s != "" && s.bytes().all(fn(c) => jmp c {
@@ -121,15 +121,15 @@ fn add_header(l: str, to: {str: str}, cookies: []str): bool {
     ret tru;
 }
 // The number of bytes, or -1.
-fn size_of(s: str, base: int): int => s == "" || s.len > 15 || s[0] == '-' || s[0] == '+' ? -1 : s.int(base) ?? -1;
+fn size_of(s: str, base: i64): i64 => s == "" || s.len > 15 || s[0] == '-' || s[0] == '+' ? -1 : s.int(base) ?? -1;
 
 // ---- Asking ----
 
 // Whatever the server answers is a reply, a 404 too. Fails when none came. Many
 // at once: `wat urls.map(fn(u) => asy Web.get(u))`.
-pub fn get(url: str, headers: {str: str} = {}, seconds: num = 30.0): !Reply => send(Request { url: url, headers: headers, seconds: seconds });
+pub fn get(url: str, headers: {str: str} = {}, seconds: f64 = 30.0): !Reply => send(Request { url: url, headers: headers, seconds: seconds });
 // Sends something: `post(url, Jsn.text(x), "application/json")`.
-pub fn post(url: str, body: str, type: str = "text/plain; charset=utf-8", headers: {str: str} = {}, seconds: num = 30.0): !Reply {
+pub fn post(url: str, body: str, type: str = "text/plain; charset=utf-8", headers: {str: str} = {}, seconds: f64 = 30.0): !Reply {
     let all = { "content-type": type };
     all.merge(headers);
     ret send(Request { method: "POST", url: url, headers: all, body: body, seconds: seconds });
@@ -256,13 +256,13 @@ fn answer(c: Net.Conn, r: Request): !Reply {
 // A body of `n` bytes, and what is wrong with it: 0, the status that a server
 // has for that, or that the other side is gone.
 con Gone = 1;
-fn whole(c: Net.Conn, n: int, most: int): (str, int) {
+fn whole(c: Net.Conn, n: i64, most: i64): (str, i64) {
     if n < 0 || n > most { ret ("", n < 0 ? 400 : 413); }
     if |s| c.take(n) { ret (s, 0); }
     ret ("", Gone);
 }
 // The same for one that comes in parts, each after a line with its length.
-fn parts(c: Net.Conn, most: int): (str, int) {
+fn parts(c: Net.Conn, most: i64): (str, i64) {
     let to: []u8;
     lop {
         let l = c.line(1000) ?? ret ("", c.bad.has("bytes") ? 400 : Gone);
@@ -278,7 +278,7 @@ fn parts(c: Net.Conn, most: int): (str, int) {
     ret ("", 400);
 }
 // The number in "HTTP/1.1 200 OK", or 0.
-fn status_of(l: str): int => (l.words().get(1) ?? "").int() ?? 0;
+fn status_of(l: str): i64 => (l.words().get(1) ?? "").int() ?? 0;
 
 // What to do is in a file, so that neither a shell nor the list of processes
 // gets to see it.
@@ -324,14 +324,14 @@ fn quoted(s: str): str => "\"{s.replace("\\", "\\\\").replace("\"", "\\\"")}\"";
 // ---- Answering ----
 
 // What `f` can answer with: text, or a page in HTML.
-pub fn text(s: str, status: int = 200): Reply => typed("text/plain; charset=utf-8", s, status);
-pub fn page(html: str, status: int = 200): Reply => typed("text/html; charset=utf-8", html, status);
+pub fn text(s: str, status: i64 = 200): Reply => typed("text/plain; charset=utf-8", s, status);
+pub fn page(html: str, status: i64 = 200): Reply => typed("text/html; charset=utf-8", html, status);
 // Any value as JSON.
-pub fn json(x, status: int = 200): Reply => typed("application/json", Jsn.text(x), status);
+pub fn json(x, status: i64 = 200): Reply => typed("application/json", Jsn.text(x), status);
 // Anything else, with its type: `typed("image/png", bytes)`.
-pub fn typed(type: str, body: str, status: int = 200): Reply => Reply { status: status, headers: { "content-type": type }, body: body };
+pub fn typed(type: str, body: str, status: i64 = 200): Reply => Reply { status: status, headers: { "content-type": type }, body: body };
 // Only a status with its name: `fail(404)`.
-pub fn fail(status: int): Reply => text("{status} {status_name(status)}\n", status);
+pub fn fail(status: i64): Reply => text("{status} {status_name(status)}\n", status);
 // Sends the browser to another address.
 pub fn go(url: str): Reply => Reply { status: 303, headers: { "location": url } };
 
@@ -360,11 +360,11 @@ pub fn file(dir: str, path: str): Reply {
 pub stu Server {
     s: Net.Server,
     // The port where it can be found.
-    port: int,
+    port: i64,
     // The largest body of a request, and after how many quiet seconds a
     // connection ends.
-    most: int = 10000000,
-    idle: num = 60.0,
+    most: i64 = 10000000,
+    idle: f64 = 60.0,
     // With one, everything is encrypted.
     cert: ?Net.Cert,
 
@@ -386,7 +386,7 @@ pub stu Server {
     }
     fn close() { $s.close(); }
 }
-fn visit(c: Net.Conn, f: fn(Request): Reply, most: int, idle: num, cert: ?Net.Cert) {
+fn visit(c: Net.Conn, f: fn(Request): Reply, most: i64, idle: f64, cert: ?Net.Cert) {
     // Here, where one who takes his time holds up nobody else.
     if |k| cert { c.encrypt_as(k, 10) ?? ret; }
     let upgraded = Tsk.Count { };
@@ -404,7 +404,7 @@ fn visit(c: Net.Conn, f: fn(Request): Reply, most: int, idle: num, cert: ?Net.Ce
     c.close();
 }
 // Answers one visitor after the other request, as long as there are any.
-fn talk(c: Net.Conn, f: fn(Request): Reply, most: int, idle: num, upgraded: Tsk.Count) {
+fn talk(c: Net.Conn, f: fn(Request): Reply, most: i64, idle: f64, upgraded: Tsk.Count) {
     c.limit(idle);
     let more = tru;
     lop more {
@@ -427,7 +427,7 @@ fn talk(c: Net.Conn, f: fn(Request): Reply, most: int, idle: num, upgraded: Tsk.
 }
 // Reads a request into `r`. Gives 0 or what is wrong with it, and whether
 // another one may follow.
-fn hear(c: Net.Conn, r: Request, most: int): (int, bool) {
+fn hear(c: Net.Conn, r: Request, most: i64): (i64, bool) {
     let lines: []str;
     let room = 65536;
     lop {
@@ -486,13 +486,13 @@ fn flat(s: str): str {
 
 // A server at a port; 0 is any that is free. With the host "localhost" only this machine can reach it, with "" everyone. With the
 // files of a certificate and its key, see `Net.cert`, it answers `https://`.
-pub fn listen(host: str, port: int, cert: str = "", key: str = ""): !Server {
+pub fn listen(host: str, port: i64, cert: str = "", key: str = ""): !Server {
     let id: ?Net.Cert = cert == "" ? nul : try Net.cert(cert, key);
     let s = try Net.listen(host, port);
     ret Server { s: s, port: s.port, cert: id };
 }
 // The same, and answers for ever. It only returns when that did not work.
-pub fn serve(host: str, port: int, f: fn(Request): Reply, cert: str = "", key: str = ""): !() {
+pub fn serve(host: str, port: i64, f: fn(Request): Reply, cert: str = "", key: str = ""): !() {
     let s = try listen(host, port, cert, key);
     s.run(f);
 }
@@ -507,15 +507,15 @@ pub stu Socket {
     // Whether this side has called.
     asked: bool,
     // The largest message it takes.
-    most: int = 10000000,
+    most: i64 = 10000000,
     // After so many quiet seconds it asks whether the other side is still there,
     // and gives up after as many more; 0 is never.
-    quiet: num = 60.0,
+    quiet: f64 = 60.0,
     // Whether the last message was any bytes and no text.
     binary: bool,
     // How it ended, and why: 1000 is well, 1005 without a word, 1006 when it was
     // cut off. 0 as long as it goes on.
-    code: int,
+    code: i64,
     reason: str,
 
     // Sends a text, or any bytes if it is `binary`.
@@ -566,7 +566,7 @@ pub stu Socket {
     }
     // Tells the other side that this is the end, and why, and waits a moment for
     // it to see that. The task that receives may be another one.
-    fn close(code: int = 1000, reason: str = "") {
+    fn close(code: i64 = 1000, reason: str = "") {
         if !$c.open { ret; }
         if $code == 0 { $code = code; $reason = reason; }
         let s = reason[..reason.len.min(123)];
@@ -585,7 +585,7 @@ pub stu Socket {
     fn peer(): str => $c.peer(),
 
     // Sends one piece: 1 is a text, 2 bytes, 8 the end, 9 a ping and 10 its answer.
-    fn frame(kind: int, s: str): !() {
+    fn frame(kind: i64, s: str): !() {
         let to: []u8;
         let hides = $asked ? 0x80 : 0;
         to.push(0x80 | kind);
@@ -606,7 +606,7 @@ pub stu Socket {
     // The first two bytes of what comes next.
     fn head(): ?str {
         $c.limit($quiet);
-        let most: ?num = $quiet > 0 ? $quiet : nul;
+        let most: ?f64 = $quiet > 0 ? $quiet : nul;
         if !$c.waits() && Net.ready([$c], most).len == 0 {
             $frame(9, "") ?? {};
             if Net.ready([$c], most).len == 0 { $c.bad = "the other side is not there any more"; ret nul; }
@@ -620,7 +620,7 @@ pub stu Socket {
         $c.close();
         ret nul;
     }
-    fn wrong(code: int, why: str): ?str { $close(code, why); ret nul; }
+    fn wrong(code: i64, why: str): ?str { $close(code, why); ret nul; }
     fn ended(s: str): ?str {
         let code = s == "" ? 1005 : s.len == 1 ? 0 : s[0] << 8 | s[1];
         // 1004 to 1006 are not for sending.
@@ -634,7 +634,7 @@ pub stu Socket {
         ret nul;
     }
 }
-fn mask(to: []u8, from: int, key: str): []u8 {
+fn mask(to: []u8, from: i64, key: str): []u8 {
     let k = [key[0], key[1], key[2], key[3]];
     lop |i| 0..to.len - from { to[from + i] ^= k[i & 3]; }
     ret to;
@@ -658,7 +658,7 @@ pub fn upgrade(r: Request, f: fn(Socket), origins: []str = []): Reply {
     ret Reply { status: 101, headers: { "upgrade": "websocket", "sec-websocket-accept": proof(key) }, then: f };
 }
 // Calls a web socket: "ws://..." or "wss://...", where `trust` is as in a request.
-pub fn socket(url: str, headers: {str: str} = {}, seconds: num = 30.0, trust: str = ""): !Socket {
+pub fn socket(url: str, headers: {str: str} = {}, seconds: f64 = 30.0, trust: str = ""): !Socket {
     let u = Url.parse(url) ?? ret !"`{url}` is no address";
     if u.scheme != "ws" && u.scheme != "wss" { ret !"`{u}` starts with neither ws:// nor wss://"; }
     let r = try prepared(Request { headers: headers, seconds: seconds, trust: trust });

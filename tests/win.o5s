@@ -17,7 +17,7 @@ sta failed = 0;
 fn bad(what: str) { Io.out("win: {what}"); failed += 1; }
 fn same(what: str, got: str, want: str) { if got != want { bad("{what}: `{got}` instead of `{want}`"); } }
 fn has(tool: str): bool => Os.sh("command -v {tool}").ok();
-fn until(seconds: num, f: fn(): bool): bool {
+fn until(seconds: f64, f: fn(): bool): bool {
     let end = Io.clock() + seconds;
     lop !f() { if Io.clock() > end { ret fls; } Tim.sleep(0.01); }
     ret tru;
@@ -25,24 +25,24 @@ fn until(seconds: num, f: fn(): bool): bool {
 
 // ---- What talks to the X server ----
 
-fn le(n: int, size: int): str {
+fn le(n: i64, size: i64): str {
     let to: []u8;
     lop |i| size { to.push(n >> i * 8 & 255); }
     ret to.str();
 }
-fn words(list: []int): str => list.map(fn(n) => le(n, 4)).join("");
-fn word(s: str, at: int): int => s[at] | s[at + 1] << 8 | s[at + 2] << 16 | s[at + 3] << 24;
+fn words(list: []i64): str => list.map(fn(n) => le(n, 4)).join("");
+fn word(s: str, at: i64): i64 => s[at] | s[at + 1] << 8 | s[at + 2] << 16 | s[at + 3] << 24;
 con Key = "0123456789abcdef";
 // An entry of ~/.Xauthority for every server.
 fn entry(key: str): str => "\xFF\xFF\0\0\0\0\0\x12MIT-MAGIC-COOKIE-1\0\x10{key}";
 stu X {
-    num: int,
+    num: i64,
     c: Net.Conn,
-    root: int,
+    root: i64,
     // The number of the extension that presses keys.
-    test: int,
+    test: i64,
 
-    fn ask(op: int, detail: int, body: str) {
+    fn ask(op: i64, detail: i64, body: str) {
         let all = body + "\0".times(-body.len & 3);
         $c.write(le(op, 1) + le(detail, 1) + le(1 + all.len ~/ 4, 2) + all)!;
     }
@@ -53,33 +53,33 @@ stu X {
             if head[0] == 1 { let n = word(head, 4) * 4; ret n > 0 ? head + $c.take(n)! : head; }
         }
     }
-    fn atom(name: str): int { $ask(16, 0, le(name.len, 4) + name); ret word($answer(), 8); }
-    fn prop(win: int, name: str): str {
+    fn atom(name: str): i64 { $ask(16, 0, le(name.len, 4) + name); ret word($answer(), 8); }
+    fn prop(win: i64, name: str): str {
         $ask(20, 0, words([win, $atom(name), 0, 0, 1000]));
         let s = $answer();
         ret s[32..32 + word(s, 16) * s[1] ~/ 8];
     }
     // The window that came last, if there is one.
-    fn window(): ?int {
+    fn window(): ?i64 {
         $ask(15, 0, words([$root]));
         let s = $answer();
         let n = s[16] | s[17] << 8;
         ret n > 0 ? word(s, 28 + n * 4) : nul;
     }
     // From the dot `at`, which is x | y << 16.
-    fn image(win: int, w: int, h: int, at: int = 0): str { $ask(73, 2, words([win, at, w | h << 16, -1])); ret $answer()[32..]; }
-    fn send(win: int, event: str) { $ask(25, 0, words([win, 0]) + event); }
+    fn image(win: i64, w: i64, h: i64, at: i64 = 0): str { $ask(73, 2, words([win, at, w | h << 16, -1])); ret $answer()[32..]; }
+    fn send(win: i64, event: str) { $ask(25, 0, words([win, 0]) + event); }
     // A key or a button, at a time and a place.
-    fn event(win: int, kind: int, code: int, time: int, x: int = 0, y: int = 0) {
+    fn event(win: i64, kind: i64, code: i64, time: i64, x: i64 = 0, y: i64 = 0) {
         $send(win, words([kind | code << 8, time, $root, win, 0, 0, x & 0xFFFF | y << 16, 1 << 16]));
         Tim.sleep(0.08);
     }
     // The same as if it came from a keyboard or a mouse.
-    fn real(kind: int, code: int, x: int = 0, y: int = 0) { $ask($test, 2, words([kind | code << 8, 0, 0, 0, 0, x | y << 16, 0, 0])); }
-    fn close(win: int) { $send(win, words([33 | 32 << 8, win, $atom("WM_PROTOCOLS"), $atom("WM_DELETE_WINDOW"), 0, 0, 0, 0])); }
+    fn real(kind: i64, code: i64, x: i64 = 0, y: i64 = 0) { $ask($test, 2, words([kind | code << 8, 0, 0, 0, 0, x | y << 16, 0, 0])); }
+    fn close(win: i64) { $send(win, words([33 | 32 << 8, win, $atom("WM_PROTOCOLS"), $atom("WM_DELETE_WINDOW"), 0, 0, 0, 0])); }
 }
 // Starts a server, which ends with its last client.
-fn server(bits: int): X {
+fn server(bits: i64): X {
     let num = "{dir}/num{bits}";
     Io.write("{dir}/server", entry(Key))!;
     Os.sh("Xvfb -displayfd 3 -screen 0 1280x1024x{bits} -listen tcp -terminate -auth {dir}/server 3> {num} > {num}.log 2>&1 &");
@@ -147,15 +147,15 @@ con Keys = [`).replace("lop |k| Keys", "lop |k, i| Keys").replace(`"{k} {win`, `
 // Texts that are more than the names of keys stay what they are: what comes first, what asks
 // for them, what shows them, and how.
 con Kept = [
-    (`con First = "left a"; con All = [First, "b"];`, `lop |k| All { n += int(win.key(k)); }`, "First", "left a"),
+    (`con First = "left a"; con All = [First, "b"];`, `lop |k| All { n += i64(win.key(k)); }`, "First", "left a"),
     (`let k = "left a";`, `if win.key(k) { k = "b"; }`, "k.len", "6"),
-    (`stu P { k: str } let all = [P { "left a" }, P { "b" }];`, `lop |p| all { n += int(win.key(p.k)); }`, "all", `[P { k: left a }, P { k: b }]`),
+    (`stu P { k: str } let all = [P { "left a" }, P { "b" }];`, `lop |p| all { n += i64(win.key(p.k)); }`, "all", `[P { k: left a }, P { k: b }]`),
 ];
 // Programs that want to know only a part of it, and what they say to the same events.
 con Parts = [
-    ("hit", `n += int(win.hit("a")) + 10 * int(win.hit("left x")) + 100 * int(win.hit("b"));`, "211"),
+    ("hit", `n += i64(win.hit("a")) + 10 * i64(win.hit("left x")) + 100 * i64(win.hit("b"));`, "211"),
     ("key", `if win.key("x a b") != was { was = !was; n += 1; }`, "8"),
-    ("mouse", `n += int(win.hit("mouse1")) + 10 * int(win.hit("mouse2 mouse3")); if win.hit("mouse2") { Io.out("{win.mouse_x} {win.mouse_y}"); }`, "319 199\n21"),
+    ("mouse", `n += i64(win.hit("mouse1")) + 10 * i64(win.hit("mouse2 mouse3")); if win.hit("mouse2") { Io.out("{win.mouse_x} {win.mouse_y}"); }`, "319 199\n21"),
     ("wheel", `n += win.wheel; if win.key("mouse3") != was { was = !was; n += 10; }`, "21"),
 ];
 fn part(line: str): str => `con Win = @("std.win");
@@ -249,15 +249,15 @@ fn on_wine(x: X, how: str) {
     let end = Io.clock() + 60;
     lop at < 0 && Io.clock() < end && p.within(0.05) == nul {
         let all = x.image(x.root, 200, 200);
-        let dot = fn(i: int): int => word(all, i * 4) & 0xFFFFFF;
+        let dot = fn(i: i64): i64 => word(all, i * 4) & 0xFFFFFF;
         lop |i| 200 * 190 { if dot(i) == 0 && dot(i + 3) == 77 && dot(i + 6) == 154 { at = i; out; } }
     }
     if at < 0 { bad("{how}: no window comes: {Io.read(out_)}{Io.read("{out_}.err")}"); ret; }
     let (left, top) = (at % 200, at ~/ 200);
     at = left | top << 16;
     if !until(5, fn() => shows(x.image(x.root, 960, 600, at)) == 0) { bad("{how}: {shows(x.image(x.root, 960, 600, at))} dots are wrong"); }
-    let move = fn(a: int, b: int) { x.real(6, 0, left + a, top + b); };
-    let press = fn(kind: int, code: int) { x.real(kind, code); Tim.sleep(0.08); x.real(kind + 1, code); Tim.sleep(0.08); };
+    let move = fn(a: i64, b: i64) { x.real(6, 0, left + a, top + b); };
+    let press = fn(kind: i64, code: i64) { x.real(kind, code); Tim.sleep(0.08); x.real(kind + 1, code); Tim.sleep(0.08); };
     move(640, 512); press(4, 7); press(2, 38); press(2, 113);
     move(30, 60); press(4, 1);
     move(959, 599); press(4, 3);
@@ -277,11 +277,11 @@ fn on_wine(x: X, how: str) {
 // On Windows itself nobody else can press a key. This one sends all of it to its own window.
 let posted = `con Win = @("std.win");
 con Io = @("std.io");
-ext "user32" fn GetActiveWindow(): int;
-ext "user32" fn PostMessageW(w: int, m: int, a: int, b: int): i32;
-ext "user32" fn GetDC(w: int): int;
-ext "user32" fn GetWindowTextW(w: int, to: []u16, n: int): i32;
-ext "gdi32" fn GetPixel(dc: int, x: int, y: int): i32;
+ext "user32" fn GetActiveWindow(): i64;
+ext "user32" fn PostMessageW(w: i64, m: i64, a: i64, b: i64): i32;
+ext "user32" fn GetDC(w: i64): i64;
+ext "user32" fn GetWindowTextW(w: i64, to: []u16, n: i64): i32;
+ext "gdi32" fn GetPixel(dc: i64, x: i64, y: i64): i32;
 let win = Win.try_open(40, 30, "Größe ★", 5) ?? |why| { Io.out("none: {why}"); Io.exit(0); };
 let w = GetActiveWindow();
 let title: []u16 = [];
@@ -291,9 +291,9 @@ Io.out(title[..n]);
 win.pixels[41] = 0x123456;
 win.frame();
 Io.out("{GetPixel(GetDC(w), 5, 5):x} {GetPixel(GetDC(w), 9, 9):x} {GetPixel(GetDC(w), 10, 9):x}");
-let send = fn(m: int, a: int, b: int) { PostMessageW(w, m, a, b); };
+let send = fn(m: i64, a: i64, b: i64) { PostMessageW(w, m, a, b); };
 // A key and its number, and what else comes with that.
-let key = fn(code: int, more: int) { send(more >> 31 == 1 ? 0x101 : 0x100, 0, code << 16 | more | 1); };
+let key = fn(code: i64, more: i64) { send(more >> 31 == 1 ? 0x101 : 0x100, 0, code << 16 | more | 1); };
 con Later = 1 << 24;
 con Up = 3 << 30;
 key(30, 0);
@@ -332,7 +332,7 @@ let posted_too = ["key", "hit"].fold(posted, fn(s, f) => s.replace("Keys.keep(fn
 // one, which stays, and the X server with it.
 con Silent = "WINEDEBUG=-all DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=/nonexistent PULSE_SERVER=/nonexistent ALSA_CONFIG_PATH=silent.conf WINEDLLOVERRIDES='winepulse.drv,winealsa.drv,wineoss.drv,winewayland.drv='";
 // How many dots of the picture are not what the program has painted.
-fn shows(s: str): int {
+fn shows(s: str): i64 {
     let n = 0;
     lop |i| 960 * 600 { if word(s, i * 4) & 0xFFFFFF != (i ~/ 2880 * 320 + i % 960 ~/ 3) * 77 & 0xFFFFFF { n += 1; } }
     ret n;
@@ -432,8 +432,8 @@ fn typed(run: str, keys: []str): str {
     ret Os.sh("cd {dir} && rm -f seen && ({until("1049h")}; sleep 0.1; {press} {until("0ver")}) | NO_COLOR=1 TERM=xterm script -qefc 'stty cols 40 rows 12; {run}; echo $((0))ver' seen").out.split("0ver")[0];
 }
 // The dots of a terminal with 40 columns and 12 rows after all of this.
-fn screen(s: str): []int {
-    let dots: []int;
+fn screen(s: str): []i64 {
+    let dots: []i64;
     dots.resize(40 * 24, -1);
     let at = 0;
     let front = 0;

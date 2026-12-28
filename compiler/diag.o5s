@@ -9,7 +9,7 @@ con Txt = @("std.txt");
 con Chr = @("std.chr");
 con Source = Lex.Source;
 
-fn is_word(c: int): bool => Lex.is_word(c);
+fn is_word(c: i64): bool => Lex.is_word(c);
 // Of a line with more bytes only a part is looked at.
 con Long = 2000;
 
@@ -58,14 +58,14 @@ pub fn highlight(s: str): str {
         let member = from > 0 && (s[from - 1] == '.' || s[from - 1] == '$');
         if Lex.is_digit(c) || word == "tru" || word == "fls" || word == "nul" { to.append(Ui.orange(word)); }
         lf !member && (Lex.is_keyword(word) || word == "slf") { to.append(Ui.accent(word)); }
-        lf c >= 'A' && c <= 'Z' || word == "str" || word == "bool" || Hir.number(word) != nul { to.append(Ui.cyan(word)); }
+        lf c >= 'A' && c <= 'Z' || word == "str" || word == "bool" || Hir.number(word) != nul || Hir.renamed(word) != nul { to.append(Ui.cyan(word)); }
         lf i < s.len && s[i] == '(' { to.append(Ui.blue(word)); }
         el { to.append(word); }
     }
     ret to.str();
 }
 // The bracket that closes the one at `at`, or the end.
-fn closing(s: str, at: int): int {
+fn closing(s: str, at: i64): i64 {
     let last = s[at] == '{' ? '}' : ']';
     let depth = 0;
     let i = at;
@@ -78,7 +78,7 @@ fn closing(s: str, at: int): int {
     ret s.len;
 }
 // Behind the string that starts at `at`.
-fn quoted(s: str, at: int): int {
+fn quoted(s: str, at: i64): i64 {
     let i = at + 1;
     lop i < s.len && s[i] != '"' {
         let two = s[i] == '\\' || s[i] == '{' && i + 1 < s.len && s[i + 1] == '{';
@@ -89,7 +89,7 @@ fn quoted(s: str, at: int): int {
 
 // The end of what starts at `at`: a word, a string, something in brackets, or
 // an operator.
-pub fn span(s: str, at: int): int {
+pub fn span(s: str, at: i64): i64 {
     if at >= s.len { ret at + 1; }
     let i = at;
     if s[at] == '"' { ret quoted(s, at); }
@@ -108,11 +108,11 @@ pub fn span(s: str, at: int): int {
 
 // A byte of the source with a line under it, and what to say about that. `long`:
 // how many bytes the line is for, or 0 to find out.
-stu Mark { at: int, what: str, paint: fn(str): str, long: int }
+stu Mark { at: i64, what: str, paint: fn(str): str, long: i64 }
 // Lines of one file.
 stu Part { src: Source, title: str, marks: []Mark }
 
-fn place(src: Source, at: int, more: str = ""): str {
+fn place(src: Source, at: i64, more: str = ""): str {
     let tail = ":{src.line(at)}:{src.col(at)}";
     // A path tells more at its end.
     let path = Ui.plain(src.path).chars();
@@ -121,7 +121,7 @@ fn place(src: Source, at: int, more: str = ""): str {
     lop from > 0 && left > 0 { from -= 1; left -= Chr.width(path[from]); }
     ret "{Ui.blue((from == 0 ? "" : "…") + Chr.join(path[from..]))}{Ui.dim(tail)} {more}".trim_end();
 }
-fn digits(p: Part): int {
+fn digits(p: Part): i64 {
     let most = 0;
     lop |m| p.marks { most = most.max(p.src.line(m.at)); }
     ret "{most}".len;
@@ -153,13 +153,13 @@ fn draw(parts: []Part) {
     Io.err("{gap}{Ui.faint("╵")}");
 }
 // How many columns there are for the source.
-fn room(w: int): int => Ui.cols() - w - 7;
-fn number(n: int, w: int, here: bool) {
+fn room(w: i64): i64 => Ui.cols() - w - 7;
+fn number(n: i64, w: i64, here: bool) {
     let s = " {"{n}".pad_start(w + 1)}";
     Io.err_put("{here ? Ui.bold(s) : Ui.faint(s)} {Ui.faint("│")} ");
 }
 // Line `n` as two places in the text, or what is around `at` if it is very long.
-fn piece(src: Source, n: int, at: int): (int, int) {
+fn piece(src: Source, n: i64, at: i64): (i64, i64) {
     let from = src.start(n);
     let stop = src.stop(n);
     if stop > from && src.text[stop - 1] == '\r' { stop -= 1; }
@@ -173,7 +173,7 @@ fn piece(src: Source, n: int, at: int): (int, int) {
 }
 // As much of a line with colours as fits into `room` columns, so that column `at`
 // can be seen; and how many columns are missing in front of it.
-fn crop(s: str, at: int, room: int): (int, str) {
+fn crop(s: str, at: i64, room: i64): (i64, str) {
     let all = Ui.width(s).max(at + 1);
     if all <= room { ret (0, s); }
     let from = (at - room ~/ 2).min(all - room + 2);
@@ -199,13 +199,13 @@ fn crop(s: str, at: int, room: int): (int, str) {
 }
 // Marks that start at the same place: from which column on, how wide the line
 // below the source is, and where the texts hang.
-stu Bar { marks: []Mark, lead: int, long: int, at: int, fn says(): []Mark => $marks.keep(fn(m) => m.what != "") }
+stu Bar { marks: []Mark, lead: i64, long: i64, at: i64, fn says(): []Mark => $marks.keep(fn(m) => m.what != "") }
 // Line `n`, the line below it, and what the marks say. Gives how many marks it
 // took: those that have no space beside the first one get the line once more.
-fn under(src: Source, n: int, marks: []Mark, room: int, rail: str): int {
+fn under(src: Source, n: i64, marks: []Mark, room: i64, rail: str): i64 {
     let (from, stop) = piece(src, n, marks[0].at);
     let s = src.text[from..stop];
-    let column = fn(at: int): int => Ui.width(Ui.plain(s[..(at - from).clamp(0, s.len)]));
+    let column = fn(at: i64): i64 => Ui.width(Ui.plain(s[..(at - from).clamp(0, s.len)]));
     let (off, line) = crop(highlight(Ui.plain(s).trim_end()), column(marks[0].at), room);
     let bars: []Bar;
     let took = 0;
@@ -259,7 +259,7 @@ fn under(src: Source, n: int, marks: []Mark, room: int, rail: str): int {
     ret took;
 }
 // Whether a text can hang where so many columns are left.
-fn fits(what: str, space: int): bool => space - 3 >= 28 || Ui.width(Ui.prose(Ui.plain(what))) <= space - 3;
+fn fits(what: str, space: i64): bool => space - 3 >= 28 || Ui.width(Ui.prose(Ui.plain(what))) <= space - 3;
 
 // What a message starts with, next to the word for its kind.
 pub fn title(kind: str, what: str) {
@@ -268,7 +268,7 @@ pub fn title(kind: str, what: str) {
 }
 
 // Advice comes after the first semicolon of a message.
-fn advice(what: str): int {
+fn advice(what: str): i64 {
     let quoted = fls;
     lop |c, i| what {
         if c == '`' { quoted = !quoted; }
@@ -278,7 +278,7 @@ fn advice(what: str): int {
 }
 
 // Prints all of them and says how many were errors.
-pub fn show(list: []Lex.Diag, as_json: bool): int {
+pub fn show(list: []Lex.Diag, as_json: bool): i64 {
     let errors = 0;
     lop |d| list {
         let kind = d.warn ? "warning" : "error";
@@ -306,7 +306,7 @@ pub fn show(list: []Lex.Diag, as_json: bool): int {
     }
     ret errors;
 }
-fn spot(src: Source, at: int): str => "\"file\":{Jsn.text(src.path)},\"line\":{src.line(at)},\"column\":{src.col(at)},\"offset\":{at}";
+fn spot(src: Source, at: i64): str => "\"file\":{Jsn.text(src.path)},\"line\":{src.line(at)},\"column\":{src.col(at)},\"offset\":{at}";
 pub fn summary(list: []Lex.Diag) {
     if !Ui.rich || list.len == 0 { ret; }
     let errors = list.count(fn(d) => !d.warn);
@@ -335,7 +335,7 @@ fn asserted(srcs: []Source, what: str, steps: []Step): ?Mark {
 }
 
 // A step on the way to a failure while running.
-pub stu Step { name: str, pos: int }
+pub stu Step { name: str, pos: i64 }
 
 // `what` is the runtime's message, `steps` the calls from the inside out.
 pub fn crash(srcs: []Source, what: str, steps: []Step) {

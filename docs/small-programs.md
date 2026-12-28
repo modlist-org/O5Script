@@ -39,7 +39,7 @@ library of the system, and is some 7 to 10 KB larger.
 
 Whole programs with one feature each. Those that need a number the compiler cannot foresee have
 a function for it, and most print something so that nothing can be left out. What a row has more
-than ``prints an `int` `` is about what the feature costs. Several of them together cost less than
+than ``prints an `i64` `` is about what the feature costs. Several of them together cost less than
 their sum, as they share parts.
 
 <!-- sizes -->
@@ -50,25 +50,25 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | empty | 191 | 191 |
 | prints "Hello, world!" | 242 | 242 |
 | fails with `panic` | 720 | 680 |
-| prints an `int` | 1,224 | 720 |
+| prints an `i64` | 1,224 | 720 |
 | prints a `bool` | 872 | 720 |
 | prints a list | 2,624 | 1,704 |
 | prints a struct | 1,640 | 1,224 |
-| template with an `int` | 1,248 | 752 |
+| template with an `i64` | 1,248 | 752 |
 | template with `{n:06}` | 1,888 | 904 |
 | template with a `str` | 1,144 | 768 |
-| template with a `num` | 3,024 | 1,976 |
+| template with an `f64` | 3,024 | 1,976 |
 | template with `{x:.0}` | 1,680 | 1,288 |
 | template with `{x:.1}` | 1,720 | 1,320 |
-| `num` to `int` | 1,288 | 776 |
-| `num` to `f32` | 944 | 792 |
-| `int` to `u8` | 1,640 | 832 |
+| `f64` to `i64` | 1,288 | 776 |
+| `f64` to `f32` | 944 | 792 |
+| `i64` to `u8` | 1,640 | 832 |
 | array with a checked index | 1,512 | 904 |
-| list of `int` | 1,888 | 1,192 |
+| list of `i64` | 1,888 | 1,192 |
 | list of structs | 1,968 | 1,256 |
 | `keep` with a function | 2,072 | 1,416 |
 | `sort` | 3,176 | 2,056 |
-| map of `int` | 2,744 | 1,544 |
+| map of `i64` | 2,744 | 1,544 |
 | map of `str` | 2,824 | 1,776 |
 | joins text in a loop | 1,264 | 1,128 |
 | bytes of a text | 1,728 | 1,144 |
@@ -86,7 +86,7 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | `Mat.atan2` | 1,672 | 1,400 |
 | `Mat.exp` | 1,344 | 1,184 |
 | `Mat.pow` | 3,208 | 2,760 |
-| rest of a `num` | 1,448 | 1,112 |
+| rest of an `f64` | 1,448 | 1,112 |
 | `std.jsn`, reads and prints | 18,824 | 11,824 |
 | a window, with keys | 4,568 | 3,608 |
 | the same in a terminal | 10,608 | 5,576 |
@@ -103,8 +103,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 
 ## Rules
 
-- **Print whole numbers, or `{x:.1}`.** `{x}` of a `num` finds the shortest text that gives
-  exactly this number again, and carries tables for that. `{x:.1}` and `{int(x)}` do without.
+- **Print whole numbers, or `{x:.1}`.** `{x}` of an `f64` finds the shortest text that gives
+  exactly this number again, and carries tables for that. `{x:.1}` and `{i64(x)}` do without.
 - **Lists of structs instead of maps.** A list is needed anyway, and searching ten elements takes no
   time. A map brings hashing and a table that grows.
 - **One number for a color,** `0x4FD1C5`, instead of three or four.
@@ -147,7 +147,7 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   100 bytes each.
 - **`Sys.call` instead of an `asm fn` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest. An
-  `asm fn` that takes an `int` is enough for texts and arrays too: `f(Sys.at(text))`.
+  `asm fn` that takes an `i64` is enough for texts and arrays too: `f(Sys.at(text))`.
 - **Fields may stay that only some programs need.** With `--bare` one that nobody reads takes no
   room, and what is worked out only for it is not there: `win.fps` and the mouse of a window cost
   something once a program asks for them.
@@ -231,7 +231,7 @@ con Tiles = Draw.sprite("
     #-## .oo. ..g.
 ", "#-og", [0x76849A, 0x465166, 0xA3ADB8, 0x38D9C0]);
 let d = Draw.sheet(64, 48);
-fn tile(d: Draw.Pen, k: int, x: int, y: int) { d.copy(Tiles, x, y, k * 4, 0, 4, 4, Draw.Clear); }
+fn tile(d: Draw.Pen, k: i64, x: i64, y: i64) { d.copy(Tiles, x, y, k * 4, 0, 4, 4, Draw.Clear); }
 tile(d, 2, 10, 10);
 Io.out("{d.pixels[10 * 64 + 11]:x}"); // => 38d9c0
 ```

@@ -20,24 +20,24 @@ The examples leave out `con Io = @("std.io");`, which the file needs at its top.
 let level = 5;
 level += 1;
 con Name = "Ada";
-let best: num;
+let best: f64;
 Io.out("{Name} {level} {best}"); // => Ada 6 0
 ```
 
 - `let` declares a variable, `con` something that never changes. Both live until
   the end of the block.
-- The type comes from the first value. Write it down as in `best: num` when there
+- The type comes from the first value. Write it down as in `best: f64` when there
   is no value; the variable then starts as `0`, `fls`, `""`, `nul` or an empty
   list or map.
 - A variable keeps its type:
 
 ```o5s
 let level = 5;
-level = "high"; // error: expected `int`, but this is `str`
+level = "high"; // error: expected `i64`, but this is `str`
 ```
 
 A whole number is the one exception: a variable that starts as a plain integer
-becomes a `num` when a fraction is stored in it later.
+becomes an `f64` when a fraction is stored in it later.
 
 ```o5s
 let sum = 0;
@@ -58,8 +58,8 @@ program. A `sta` inside of a function keeps its value between calls:
 
 ```o5s
 sta score = 0;
-fn add(n: int) { score += n; }
-fn next_id(): int { sta id = 0; id += 1; ret id; }
+fn add(n: i64) { score += n; }
+fn next_id(): i64 { sta id = 0; id += 1; ret id; }
 add(5);
 add(2);
 next_id();
@@ -70,8 +70,8 @@ Io.out("{score} {next_id()}"); // => 7 2
 
 | Type | |
 | :--- | :--- |
-| `int` | Whole numbers with 64 bits |
-| `num` | Floating point with 64 bits |
+| `i64` | Whole numbers with 64 bits |
+| `f64` | Floating point with 64 bits |
 | `bool` | `tru` or `fls` |
 
 ```o5s
@@ -83,10 +83,10 @@ Io.out(6 & 3 | 8); // => 10
 Io.out(1 << 10); // => 1024
 ```
 
-- `/` always gives a `num`. `~/` divides whole numbers and drops the rest.
-- An `int` turns into a `num` where one is needed. The other way round is written
-  down: `int(x)` drops the fraction.
-- Overflow, division by zero and `int(1e300)` stop the program. `+%`, `-%` and
+- `/` always gives an `f64`. `~/` divides whole numbers and drops the rest.
+- An `i64` turns into an `f64` where one is needed. The other way round is written
+  down: `i64(x)` drops the fraction.
+- Overflow, division by zero and `i64(1e300)` stop the program. `+%`, `-%` and
   `*%` wrap around instead, for hashes and the like.
 
 ```o5s
@@ -95,19 +95,19 @@ Io.out(big +% 1); // => -9223372036854775808
 Io.out(big + 1); // error: integer overflow
 ```
 
-`'a'` is an `int` too: the number of a character. `c.char()` is the text of it.
+`'a'` is an `i64` too: the number of a character. `c.char()` is the text of it.
 
 ### Numbers with a size
 
-`int` and `num` are right almost everywhere; the compiler finds out by itself where
+`i64` and `f64` are right almost everywhere; the compiler finds out by itself where
 fewer bits would do. For files, networks, hardware and large tables there are
 numbers that say how large they are:
 
 | Type | |
 | :--- | :--- |
 | `u8` `u16` `u32` `u64` | From 0 up to 255, 65535, 4294967295, 18446744073709551615 |
-| `i8` `i16` `i32` `i64` | With a sign: -128 to 127 and so on. `i64` is another name for `int` |
-| `f32` `f64` | Floating point. `f64` is another name for `num` |
+| `i8` `i16` `i32` `i64` | With a sign: -128 to 127 and so on |
+| `f32` `f64` | Floating point, with 32 and 64 bits |
 
 ```o5s
 let red: u8 = 200;
@@ -117,7 +117,7 @@ Io.out("{red + 100} {red & mask} {half * 3}"); // => 300 200 1.5
 Io.out("{u8.max} {i16.min} {u64.max}"); // => 255 -32768 18446744073709551615
 ```
 
-One can calculate with them as with any `int`: `red + 100` is an `int` and does not
+One can calculate with them as with any `i64`: `red + 100` is an `i64` and does not
 overflow. Only what is stored has to fit, and that is checked:
 
 ```o5s
@@ -142,9 +142,9 @@ fn hash(text: str): u32 {
 Io.out("{hash("hello"):08x}"); // => 4f9f2cab
 ```
 
-`u8(x)`, `i32(x)` and so on convert any number and fail if it does not fit, as `int(x)`
-does. A `u64` can be larger than any `int`, so the two do not mix by accident:
-`u64(n)` turns an `int` into one.
+`u8(x)`, `i32(x)` and so on convert any number and fail if it does not fit, as `i64(x)`
+does. A `u64` can be larger than any `i64`, so the two do not mix by accident:
+`u64(n)` turns an `i64` into one.
 
 ## Text
 
@@ -263,7 +263,7 @@ queue and follows a chain:
 
 ```o5s
 con Col = @("std.col");
-let todo: Col.Queue[int];
+let todo: Col.Queue[i64];
 todo.push(3);
 lop |n| todo.pop() { Io.put("{n} "); if n > 0 { todo.push(n - 1); } }
 Io.out(""); // => 3 2 1 0 
@@ -281,8 +281,8 @@ that is `nul`:
 
 ```o5s
 stu Countdown {
-    n: int,
-    op next(): ?int { $n -= 1; ret $n < 0 ? nul : $n; }
+    n: i64,
+    op next(): ?i64 { $n -= 1; ret $n < 0 ? nul : $n; }
 }
 lop |x| (Countdown { 3 }) { Io.put("{x} "); }
 Io.out("go"); // => 2 1 0 go
@@ -293,7 +293,7 @@ for itself, so every `x` has the type of its field. The standard library reads
 JSON and command lines that way.
 
 ```o5s
-stu Player { name: str, hp: int }
+stu Player { name: str, hp: i64 }
 let p = Player { "Ada", 7 };
 lop |name, x| p { Io.put("{name}: {x}; "); }
 Io.out(p.hp); // => name: Ada; hp: 7; 7
@@ -304,7 +304,7 @@ Io.out(p.hp); // => name: Ada; hp: 7; 7
 `jmp` picks the first arm that fits:
 
 ```o5s
-fn grade(acc: num): str => jmp acc {
+fn grade(acc: f64): str => jmp acc {
     100 => "PP",
     95..100 => "S",
     90..95 => "A",
@@ -329,7 +329,7 @@ A name takes the rest too, and stands for the value from there on. With `if` an 
 gets a condition:
 
 ```o5s
-fn size(n: int): str => jmp n {
+fn size(n: i64): str => jmp n {
     0 => "nothing",
     n if n < 0 => "{-n} too few",
     1..10 => "some",
@@ -342,7 +342,7 @@ Io.out([0, -2, 5, 70].map(size).join("; ")); // => nothing; 2 too few; some; 70,
 as needed:
 
 ```o5s
-fn fizz(n: int): str => jmp (n % 3, n % 5) {
+fn fizz(n: i64): str => jmp (n % 3, n % 5) {
     (0, 0) => "FizzBuzz",
     (0, _) => "Fizz",
     (_, 0) => "Buzz",
@@ -358,7 +358,7 @@ fn run(args: []str): str => jmp args {
 };
 Io.out(run(["add", "a", "b", "c"])); // => add a and 2 more
 
-fn add(a: ?int, b: ?int): int => jmp (a, b) {
+fn add(a: ?i64, b: ?i64): i64 => jmp (a, b) {
     (nul, nul) => 0,
     (x, nul) | (nul, x) => x,
     (a, b) => a + b,
@@ -385,8 +385,8 @@ if |(name, value)| "speed=5".split_once("=") { Io.out("{name}: {value}"); } // =
 ## Functions
 
 ```o5s
-fn area(w: num, h: num): num { ret w * h; }
-fn square(x: int): int => x * x;
+fn area(w: f64, h: f64): f64 { ret w * h; }
+fn square(x: i64): i64 => x * x;
 fn hello(name: str) { Io.out("hello {name}"); }
 hello("you"); // => hello you
 Io.out(area(2, 1.5) + square(3)); // => 12
@@ -416,13 +416,13 @@ A parameter with a value of its own can be left out. In a call, arguments can ha
 the name of their parameter:
 
 ```o5s
-fn box(text: str, width: int = 10, fill: str = "."): str => text.pad_end(width, fill);
+fn box(text: str, width: i64 = 10, fill: str = "."): str => text.pad_end(width, fill);
 Io.out(box("a")); // => a.........
 Io.out(box("a", 4)); // => a...
 Io.out(box("a", fill: "-")); // => a---------
 ```
 
-The value is worked out anew in each call, so `list: []int = []` is a new list
+The value is worked out anew in each call, so `list: []i64 = []` is a new list
 every time.
 
 A parameter is a variable of the function. `con` before the name keeps it from
@@ -446,26 +446,26 @@ the same object:
 
 ```o5s
 let step = 1;
-let add = fn(x: int) => x + step;
+let add = fn(x: i64) => x + step;
 step = 100;
 Io.out(add(1)); // => 2
 
-let seen: []int;
-let note = fn(x: int) { seen.push(x); };
+let seen: []i64;
+let note = fn(x: i64) { seen.push(x); };
 note(4);
 note(5);
 Io.out(seen); // => [4, 5]
 ```
 
-The type of a function is written `fn(int): int`. A value of that type can hold
+The type of a function is written `fn(i64): i64`. A value of that type can hold
 any function with these parameters and this result:
 
 ```o5s
-fn adder(k: int): fn(int): int => fn(x) => x + k;
-fn twice(x: int): int => x * 2;
+fn adder(k: i64): fn(i64): i64 => fn(x) => x + k;
+fn twice(x: i64): i64 => x * 2;
 stu Button { label: str, press: fn() }
 
-let steps: []fn(int): int = [adder(1), twice, fn(x) => x * x];
+let steps: []fn(i64): i64 = [adder(1), twice, fn(x) => x * x];
 let x = 3;
 lop |f| steps { x = f(x); }
 Io.out(x); // => 64
@@ -479,7 +479,7 @@ than that of a named function. That is how `map` and `sort_by` do it.
 
 ## Lists
 
-`[]int` is a list that grows. All elements have one type.
+`[]i64` is a list that grows. All elements have one type.
 
 ```o5s
 let xs = [3, 1, 2];
@@ -516,17 +516,17 @@ Io.out([1, ..some, 4, ..some]); // => [1, 2, 3, 4, 2, 3]
 
 ## Arrays
 
-`[3]int` has a fixed length, a constant. Its elements lie side by side, also in
+`[3]i64` has a fixed length, a constant. Its elements lie side by side, also in
 several dimensions:
 
 ```o5s
 con Size = 3;
-let a: [Size]int;
+let a: [Size]i64;
 a[1] = 5;
-let grid = [2][3]num{ 1, 2, 3, 4, 5, 6 };
+let grid = [2][3]f64{ 1, 2, 3, 4, 5, 6 };
 grid[1][2] *= 10;
 Io.out("{a} {a.len} {grid[1][2]}"); // => [0, 5, 0] 3 60
-let ones = [4]int{ 1 };
+let ones = [4]i64{ 1 };
 Io.out(ones.sum()); // => 4
 ```
 
@@ -536,7 +536,7 @@ found while compiling.
 
 Elements take only the space of their type: one byte for `[]u8` and `[]bool`, two
 for `[]i16`, four for `[]f32`. Writing keeps the lowest bits, so that a buffer can be
-filled without a word about it; reading a small one gives an `int`.
+filled without a word about it; reading a small one gives an `i64`.
 
 ```o5s
 let bytes: []u8 = [1, 2, 3];
@@ -555,12 +555,12 @@ Io.out(ages.get("Bob") ?? 0); // => 0
 ages.del("Alan");
 Io.out(ages); // => {Ada: 37, Grace: 85}
 
-let count: {str: int};
+let count: {str: i64};
 lop |w| "a b a".split(" ") { count[w] = (count.get(w) ?? 0) + 1; }
 Io.out(count); // => {a: 2, b: 1}
 ```
 
-Keys are `str`, `int`, `bool` or a plain enum. `m[k]` stops the program when the
+Keys are `str`, `i64`, `bool` or a plain enum. `m[k]` stops the program when the
 key is missing; `m.get(k)` gives `nul` instead. A map keeps the order in which its
 keys came in.
 
@@ -570,7 +570,7 @@ Parentheses put a few values together that do not need a name. This is how a
 function gives back more than one:
 
 ```o5s
-fn min_max(list: []int): (int, int) => (list.min(), list.max());
+fn min_max(list: []i64): (i64, i64) => (list.min(), list.max());
 
 let r = min_max([3, 9, 4]);
 Io.out("{r} {r.0} {r.1}"); // => (3, 9) 3 9
@@ -609,13 +609,13 @@ is better.
 
 ```o5s
 stu Vec {
-    x: num,
-    y: num = 1,
+    x: f64,
+    y: f64 = 1,
 
-    fn len2(): num => $x * $x + $y * $y,
+    fn len2(): f64 => $x * $x + $y * $y,
     fn add(o: Vec): Vec => Vec { $x + o.x, $y + o.y },
-    fn grow(k: num): slf { $x *= k; $y *= k; ret slf; }
-    fn dot(o: Vec): num => $x * o.x + $y * o.y,
+    fn grow(k: f64): slf { $x *= k; $y *= k; ret slf; }
+    fn dot(o: Vec): f64 => $x * o.x + $y * o.y,
     fn unit(): slf => Vec { x: 1, y: 0 },
 }
 
@@ -635,7 +635,7 @@ Io.out(Vec.unit().dot(v)); // => 3
 - `..` makes a new one that differs only in the fields that are given:
 
 ```o5s
-stu Style { color: str, size: int = 12, bold: bool }
+stu Style { color: str, size: i64 = 12, bold: bool }
 let plain = Style { "black" };
 let title = Style { ..plain, size: 20, bold: tru };
 Io.out("{title.color} {title.size} {plain.size}"); // => black 20 12
@@ -647,10 +647,10 @@ A method that the language itself uses starts with `op`: `op +` `op -` `op *` `o
 
 ```o5s
 stu Money {
-    cents: int,
+    cents: i64,
     op +(o: Money): Money => Money { $cents + o.cents },
-    op *(k: int): Money => Money { $cents * k },
-    op cmp(o: Money): int => $cents - o.cents,
+    op *(k: i64): Money => Money { $cents * k },
+    op cmp(o: Money): i64 => $cents - o.cents,
     op ==(o: Money): bool => $cents == o.cents,
     op show(): str => "${$cents ~/ 100}.{$cents % 100:02}",
 }
@@ -663,8 +663,8 @@ Io.out(price + price == price * 2); // => tru
 ```o5s
 stu Board {
     cells: []str = [0..9].map(fn(_) => "."),
-    op [](x: int, y: int): str => $cells[y * 3 + x],
-    op []=(x: int, y: int, to: str) { $cells[y * 3 + x] = to; }
+    op [](x: i64, y: i64): str => $cells[y * 3 + x],
+    op []=(x: i64, y: i64, to: str) { $cells[y * 3 + x] = to; }
 }
 let b = Board { };
 b[1, 1] = "x";
@@ -688,7 +688,7 @@ starts the block there: `if v == (Vec { 1, 2 }) { }`.
 ```o5s
 enm Color { Red, Green = 5, Blue }
 let c = Color.Blue;
-Io.out("{c} {int(c)} {Color(5)}"); // => Blue 6 Green
+Io.out("{c} {i64(c)} {Color(5)}"); // => Blue 6 Green
 Io.out(c == .Blue); // => tru
 ```
 
@@ -699,8 +699,8 @@ Where the type is known, `.Blue` is enough. `<` and sorting go by the numbers, a
 Variants may carry fields, and `jmp` takes them out:
 
 ```o5s
-enm Shape { Dot, Circle(r: num), Rect(w: num, h: num) }
-fn Shape.area(): num => jmp slf {
+enm Shape { Dot, Circle(r: f64), Rect(w: f64, h: f64) }
+fn Shape.area(): f64 => jmp slf {
     .Dot => 0,
     .Circle(r) => 3.14 * r * r,
     .Rect(w, h) => w * h,
@@ -716,7 +716,7 @@ place that has to know about it.
 In a variant there can be more [patterns](#pattern-matching):
 
 ```o5s
-enm Ex { Num(v: num), Neg(of: Ex), Mul(a: Ex, b: Ex) }
+enm Ex { Num(v: f64), Neg(of: Ex), Mul(a: Ex, b: Ex) }
 fn Ex.simple(): Ex => jmp slf {
     .Neg(.Neg(x)) => x.simple(),
     .Mul(.Num(0), _) | .Mul(_, .Num(0)) => .Num(0),
@@ -734,12 +734,12 @@ has them, so different ones fit in one list:
 
 ```o5s
 itf Shape {
-    fn area(): num,
+    fn area(): f64,
     fn name(): str,
     fn about(): str => "{$name()} of {$area()}",
 }
-stu Circle { r: num, fn area(): num => 3 * $r * $r, fn name(): str => "circle" }
-stu Square { a: num, fn area(): num => $a * $a, fn name(): str => "square" }
+stu Circle { r: f64, fn area(): f64 => 3 * $r * $r, fn name(): str => "circle" }
+stu Square { a: f64, fn area(): f64 => $a * $a, fn name(): str => "square" }
 
 let shapes: []Shape = [Circle { 1 }, Square { 2 }];
 lop |s| shapes { Io.out(s.about()); } // => circle of 3
@@ -750,7 +750,7 @@ Io.out(shapes.sum_by(fn(s) => s.area())); // => square of 4
 - A type says nowhere that it is a `Shape`. It becomes one where a `Shape` is wanted.
   If a method is missing, the compiler names it there.
 - A method with a body, such as `about`, is there for all of them. More can be added
-  outside: `fn Shape.twice(): num => $area() * 2;`.
+  outside: `fn Shape.twice(): f64 => $area() * 2;`.
 - It stays the same object: what a method changes, everyone sees.
 - The way back does not exist. When all types are known, an [enum](#enums) is the
   better choice: `jmp` can tell its variants apart, and it is faster. When only one type
@@ -785,10 +785,10 @@ made like this.
 
 ## Values that may be missing
 
-`?int` is an `int` or `nul`. Every other type is never `nul`.
+`?i64` is an `i64` or `nul`. Every other type is never `nul`.
 
 ```o5s
-fn half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fn half(n: i64): ?i64 => n % 2 == 0 ? n ~/ 2 : nul;
 
 Io.out(half(8) ?? 0); // => 4
 if |h| half(6) { Io.out("half is {h}"); } // => half is 3
@@ -809,7 +809,7 @@ Io.out(half(4)! + 1); // => 3
 The right side of `??` may leave the function or go on with the loop:
 
 ```o5s
-fn sum(text: str): ?int {
+fn sum(text: str): ?i64 {
     let total = 0;
     lop |part| text.split("+") { total += part.trim().int() ?? ret nul; }
     ret total;
@@ -834,10 +834,10 @@ people.get("Eve")?.pet = Pet { "Tom" }; // there is no Eve
 
 ## Things that can fail
 
-`!int` is an `int`, or the reason why there is none. `bad` makes one of those:
+`!i64` is an `i64`, or the reason why there is none. `bad` makes one of those:
 
 ```o5s
-fn port(text: str): !int {
+fn port(text: str): !i64 {
     let n = text.int() ?? ret !"`{text}` is no number";
     ret n < 65536 ? n : !"{n} is too large";
 }
@@ -851,8 +851,8 @@ Io.out(port("99999").why()); // => 99999 is too large
 there and fails for the same reason:
 
 ```o5s
-fn port(text: str): !int => text.int() ?? !"`{text}` is no number";
-fn range(text: str): !(int, int) {
+fn port(text: str): !i64 => text.int() ?? !"`{text}` is no number";
+fn range(text: str): !(i64, i64) {
     let (from, to) = text.split_once("-") ?? ret !"there is no `-`";
     let a = try port(from);
     let b = try port(to);
@@ -864,8 +864,8 @@ Io.out("{range("80-90")} {range("80")} {range("80-x")}"); // => Ok((80, 90)) Bad
 `?? |why|` has the reason for what is done instead, for example to say more about it:
 
 ```o5s
-fn port(text: str): !int => text.int() ?? !"`{text}` is no number";
-fn line(n: int, text: str): !int => port(text) ?? |why| ret !"line {n}: {why}";
+fn port(text: str): !i64 => text.int() ?? !"`{text}` is no number";
+fn line(n: i64, text: str): !i64 => port(text) ?? |why| ret !"line {n}: {why}";
 Io.out(line(3, "x").why()); // => line 3: `x` is no number
 
 let p = port("http") ?? |why| { Io.out("{why}, so it is 80"); 80 }; // => `http` is no number, so it is 80
@@ -889,7 +889,7 @@ ends it. Only a [task](#tasks) can fail without the rest of the program.
 happens. Write it right after what it undoes:
 
 ```o5s
-fn work(n: int): str {
+fn work(n: i64): str {
     Io.put("open ");
     fin Io.put("close ");
     if n == 0 { ret "nothing"; }
@@ -948,7 +948,7 @@ file.
 end and is what the function gave:
 
 ```o5s
-fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(n: i64): i64 => n < 2 ? n : fib(n - 1) + fib(n - 2);
 
 let a = asy fib(20);
 let b = asy { ret fib(21) + 1; };
@@ -1009,8 +1009,8 @@ closed and empty:
 
 ```o5s
 con Tsk = @("std.tsk");
-let jobs: Tsk.Chan[int];
-let results: Tsk.Chan[(int, int)];
+let jobs: Tsk.Chan[i64];
+let results: Tsk.Chan[(i64, i64)];
 lop 4 {
     asy { lop |n| jobs { results.send((n, n * n)); } };
 }
@@ -1020,7 +1020,7 @@ lop 5 { let (_, square) = results.next()!; sum += square; }
 Io.out(sum); // => 55
 ```
 
-A plain `Chan` hands a value over when both sides are there. `Tsk.chan[int](100)`
+A plain `Chan` hands a value over when both sides are there. `Tsk.chan[i64](100)`
 has room for 100, so that the sender can go on.
 
 ### When it ends, and when it fails
@@ -1032,7 +1032,7 @@ A failure ends the task, and those it has started. `wat` passes it on to whoever
 waits; `t.ok()` looks at it instead:
 
 ```o5s
-fn risky(n: int): int { if n > 2 { panic "{n} is too much"; } ret n; }
+fn risky(n: i64): i64 { if n > 2 { panic "{n} is too much"; } ret n; }
 
 let t = asy risky(5);
 if t.ok() { Io.out(wat t); } el { Io.out("failed: {t.why()}"); } // => failed: 5 is too much
@@ -1052,7 +1052,7 @@ Every file is a module. `pub` makes a name visible outside:
 ```text
 // shop.o5s
 pub con Max = 3;
-pub stu Item { name: str, price: num }
+pub stu Item { name: str, price: f64 }
 pub fn cheap(i: Item): bool => i.price < 10;
 
 // main.o5s
@@ -1082,19 +1082,19 @@ Shop.cheap(tea);
 ## C libraries and assembly
 
 `ext "lib" fn name(params): type;` takes a function from a C library. The
-library is linked as `-l<lib>`, as in `ext "m" fn cos(x: num): num;`. With
+library is linked as `-l<lib>`, as in `ext "m" fn cos(x: f64): f64;`. With
 `"c"` it is the C library, which is linked anyway. The C compiler makes the
 program (`o5s run` takes its native path), not the JIT.
 
 ```text
-ext "c" fn strlen(s: str): int;
-ext "m" fn cos(x: num): num;
+ext "c" fn strlen(s: str): i64;
+ext "m" fn cos(x: f64): f64;
 Io.out(strlen("hello")); // 5
 Io.out(cos(0.0));        // 1
 ```
 
-Arguments and results are passed as the C ABI of the machine says. `int` is a
-64-bit C integer, `num` a `double`, `bool` a 64-bit 0 or 1, and `str` a
+Arguments and results are passed as the C ABI of the machine says. `i64` is a
+64-bit C integer, `f64` a `double`, `bool` a 64-bit 0 or 1, and `str` a
 NUL-terminated `char *`; a `str` that a C function gives back is copied into
 an O5Script text. Of a list or an array of numbers the function gets the address
 of the first one and may write there, so its length has to go along as another
@@ -1105,7 +1105,7 @@ assembly, called like any other function and following the C calling
 convention. The text is assembled by the C compiler in Intel syntax:
 
 ```text
-asm fn sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+asm fn sys_write(fd: i64, buf: str, n: i64): i64 => "mov rax, 1\nsyscall\nret";
 
 let s = "hello\n";
 let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
@@ -1120,7 +1120,7 @@ libraries such as `"user32"`. On Linux it speaks to the system only through syst
 ## Tests
 
 ```o5s
-fn double(x: int): int => x * 2;
+fn double(x: i64): i64 => x * 2;
 
 tst "double" {
     asr double(4) == 8;

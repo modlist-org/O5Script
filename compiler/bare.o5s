@@ -38,23 +38,23 @@ fn needs(os: str): []Need {
 
 // A mistake at a place, by that place. `first`: nothing before it had to go wrong, as
 // for a method of something that cannot be made either.
-stu Bad { pos: int, name: str, why: str, first: bool }
+stu Bad { pos: i64, name: str, why: str, first: bool }
 stu Look {
     p: Hir.Program,
     list: []Need,
     os: str,
     // The functions that a part of the program gets to.
-    seen: {int: bool},
+    seen: {i64: bool},
     fns: []Fn,
     bad: []Bad,
 
-    fn std(pos: int): bool => $p.srcs[Hir.file_of(pos)].path.starts("std."),
+    fn std(pos: i64): bool => $p.srcs[Hir.file_of(pos)].path.starts("std."),
     fn own(f: Fn): bool => !f.ext_ && !$std(f.pos),
     // What is wrong with a function that is not O5Script, or nothing.
     fn alien(f: Fn): str => $os == "" ? "" : f.asm_ != nul ? ($os == "wasi" ? "is for a processor, and WebAssembly is none: a page can have such a function with `ext \"env\" fn`" : "")
         : f.cabi == "" || Target.lends($os, f.cabi) ? "" : "comes from the C library `{f.cabi}`, and `--bare` links none",
     // Which of `list` a function is, or -1.
-    fn need(f: Fn): int {
+    fn need(f: Fn): i64 {
         if !f.ext_ || f.cabi != "" || f.asm_ != nul { ret -1; }
         lop |x, i| $list { if f.n.starts(x.start) { ret x.why == "" ? -1 : i; } }
         ret -1;
@@ -98,12 +98,12 @@ stu Look {
         if !$bad.any(fn(b) => b.name == bad.name && b.why == why) { $bad.push(bad); }
     }
     // What a function that is called at `pos` is called there.
-    fn named(f: Fn, pos: int): Bad {
+    fn named(f: Fn, pos: i64): Bad {
         let text = $p.srcs[Hir.file_of(pos)].text;
         let from = pos & 0xFFFFFFFF;
-        let back = fn(at: int): int { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
+        let back = fn(at: i64): i64 { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
         if f.n == "tsk_go" { lop from > 0 && !text[from..].starts("asy") { from -= 1; } }
-        // `Tsk.chan[int](1)`
+        // `Tsk.chan[i64](1)`
         lf from < text.len && text[from] == '[' { from = back(from); if from > 0 && text[from - 1] == '.' { from -= 1; } }
         let to = from;
         let method = fls;
@@ -154,7 +154,7 @@ pub fn refuse(p: Hir.Program, os: str) {
     lop |b| list { mistake(p, b.pos, "`{b.name}` {b.why}"); }
     stop();
 }
-fn mistake(p: Hir.Program, pos: int, text: str) { Lex.note(p.srcs[Hir.file_of(pos)], pos & 0xFFFFFFFF, text, fls); }
+fn mistake(p: Hir.Program, pos: i64, text: str) { Lex.note(p.srcs[Hir.file_of(pos)], pos & 0xFFFFFFFF, text, fls); }
 fn stop() {
     let shown = Lex.diags.keep(fn(d) => !d.warn);
     Diag.show(shown, fls);
@@ -186,16 +186,16 @@ fn ends(h: HE): bool {
 fn leaves(h: HE): bool => jmp h.k { .Out | .Skp | .Ret => tru, _ => Hir.kids(h).any(leaves) };
 pub stu Ways {
     // How often it writes something at most, and `Many` for any number.
-    writes: int,
+    writes: i64,
     // The same for what ends the program afterwards: only one of these ever runs.
-    last: int,
+    last: i64,
     // The functions that a call of a value can get to.
     values: []Fn,
     // The writes of each function; -1 while that is being found out, and -2 when it has
     // called itself meanwhile.
-    fns: {int: int},
+    fns: {i64: i64},
 
-    fn of(h: ?HE): int {
+    fn of(h: ?HE): i64 {
         let e = h ?? ret 0;
         let sum = 0;
         lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += $of(k); }
@@ -210,7 +210,7 @@ pub stu Ways {
         };
         ret sum.min(Many);
     }
-    fn fun_(f: Fn): int {
+    fn fun_(f: Fn): i64 {
         if f.ext_ { ret f.n == "o5_write" ? 1 : 0; }
         if |n| $fns.get(f.id) {
             if n >= 0 { ret n; }
@@ -229,7 +229,7 @@ pub stu Ways {
 pub stu Sounds {
     // One bit for each wave, as snd.c counts them, or all when there is a name that only shows
     // while it runs. 0: it makes neither.
-    waves: int,
+    waves: i64,
     // All tunes are texts of the program, which stay where they are.
     stay: bool,
 }
@@ -254,7 +254,7 @@ stu Search {
     waves: []HE,
     tunes: []HE,
     // All that a variable or a parameter ever gets, by its id.
-    gets: {int: []HE},
+    gets: {i64: []HE},
 
     fn look(h: HE) {
         jmp h.k {
@@ -274,7 +274,7 @@ stu Search {
         let to: []str;
         ret $find(h, to, {}) ? to : nul;
     }
-    fn find(h: HE, to: []str, seen: {int: bool}): bool => jmp h.k {
+    fn find(h: HE, to: []str, seen: {i64: bool}): bool => jmp h.k {
         .Str(s) => { to.push(s); tru }
         .Var(v) => {
             if seen.has(v.id) { ret tru; }

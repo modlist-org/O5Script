@@ -30,11 +30,11 @@ pub enm Tok {
 pub stu Token {
     k: Tok,
     // Byte offsets into the source.
-    pos: int,
-    end: int,
+    pos: i64,
+    end: i64,
     s: str,
-    i: int,
-    f: num,
+    i: i64,
+    f: f64,
     // The type that a number ends in: `u8` for `10u8`. `0x` and `10` are for one
     // without, written in hexadecimal or decimal, that only fits in a `u64`.
     of: str,
@@ -43,23 +43,23 @@ pub stu Token {
 pub stu Source {
     path: str,
     text: str,
-    id: int,
+    id: i64,
     // Offsets just past each newline, made when first needed.
-    lines: ?[]int,
+    lines: ?[]i64,
 
     // Where line `n` starts, counted from 1, and where it ends.
-    fn start(n: int): int => n < 2 ? 0 : $ends()[n - 2],
-    fn stop(n: int): int => n - 1 < $ends().len ? $ends()[n - 1] - 1 : $text.len,
-    fn ends(): []int {
+    fn start(n: i64): i64 => n < 2 ? 0 : $ends()[n - 2],
+    fn stop(n: i64): i64 => n - 1 < $ends().len ? $ends()[n - 1] - 1 : $text.len,
+    fn ends(): []i64 {
         if $lines == nul {
-            let made: []int;
+            let made: []i64;
             lop |i| $text.len { if $text[i] == '\n' { made.push(i + 1); } }
             $lines = made;
         }
         ret $lines!;
     }
     // 1-based line of a byte offset.
-    fn line(at: int): int {
+    fn line(at: i64): i64 {
         let lines = $ends();
         let lo = 0;
         let hi = lines.len;
@@ -70,17 +70,17 @@ pub stu Source {
         ret lo + 1;
     }
     // 1-based column, counting characters.
-    fn col(at: int): int {
+    fn col(at: i64): i64 {
         let n = 1;
         lop |i| $start($line(at))..at.min($text.len) { if ($text[i] & 0xC0) != 0x80 { n += 1; } }
         ret n;
     }
     // Line and column in one number, the way the runtime takes them.
-    fn place(at: int): int => $line(at) << 10 | $col(at).min(1023),
+    fn place(at: i64): i64 => $line(at) << 10 | $col(at).min(1023),
 
     // "path:line:col: kind: what", all in one line for editors, the line itself
     // and a marker under it.
-    fn report(at: int, kind: str, what: str): str {
+    fn report(at: i64, kind: str, what: str): str {
         let beg = at < $text.len ? at : $text.len;
         lop beg > 0 && $text[beg - 1] != '\n' { beg -= 1; }
         let end = beg;
@@ -101,16 +101,16 @@ pub stu Source {
 ext fn o5_fail(msg: str): !;
 
 // Another place that has to do with a mistake.
-pub stu Spot { src: Source, at: int, what: str }
+pub stu Spot { src: Source, at: i64, what: str }
 // Something to tell about the source.
-pub stu Diag { src: Source, at: int, what: str, warn: bool, near: ?Spot }
+pub stu Diag { src: Source, at: i64, what: str, warn: bool, near: ?Spot }
 pub sta diags: []Diag;
 // How often something failed because of the source, also the same twice.
 pub sta told = 0;
 // Every file read for the program, also after mistakes.
 pub sta files: []str;
 
-pub fn note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
+pub fn note(src: Source, at: i64, what: str, warn: bool, near: ?Spot = nul) {
     // Copies of a generic function all have the same mistake.
     lop |d| diags { if d.src === src && d.at == at && d.what == what { ret; } }
     diags.push(Diag { src, at, what, warn, near });
@@ -123,15 +123,15 @@ pub fn is_res(next: Tok): bool => jmp next { .Id | .Quest | .LBrack | .LBrace | 
 pub fn is_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Colon | .LParen => fls, .LBrack => b == Tok.RBrack, _ => tru };
 // Whether the `op` with these two tokens behind it stands outside of its type, as in
 // `op V.+(o: V): V`: nowhere else do two names follow each other. The library has some
-// for all types of a kind, as in `op stu.cmp(o: slf): int`.
+// for all types of a kind, as in `op stu.cmp(o: slf): i64`.
 pub fn is_far_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Id => tru, .Stu | .Enm | .Itf => b == Tok.Dot, _ => fls };
 // How many tokens the sign behind an `op` has, as in `[]=`, or 0 when it is none.
-pub fn sign_len(a: Tok, b: Tok, c: Tok): int => jmp a {
+pub fn sign_len(a: Tok, b: Tok, c: Tok): i64 => jmp a {
     .Plus | .Minus | .Star | .Slash | .Percent | .EqEq => 1,
     .LBrack => b != Tok.RBrack ? 0 : c == Tok.Eq ? 3 : 2,
     _ => 0,
 };
-pub fn fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
+pub fn fail(src: Source, at: i64, what: str, near: ?Spot = nul): ! {
     note(src, at, what, fls, near);
     told += 1;
     o5_fail(src.report(at, "error", what));
@@ -141,7 +141,7 @@ pub con Brace = "a value for the text begins here; as a character the brace is `
 
 fn keywords(): {str: Tok} {
     let m: {str: Tok};
-    lop |i| int(Tok.Let)..=int(Tok.Asm) { m["{Tok(i)}"] = Tok(i); }
+    lop |i| i64(Tok.Let)..=i64(Tok.Asm) { m["{Tok(i)}"] = Tok(i); }
     ret m;
 }
 sta kw = keywords();
@@ -154,24 +154,24 @@ con Abroad = {
     "interface": "itf", "trait": "itf", "protocol": "itf",
     "fun": "fn", "func": "fn", "function": "fn", "def": "fn", "var": "let", "const": "con", "static": "sta", "assert": "asr",
     "defer": "fin", "async": "asy", "await": "wat", "and": "&&", "or": "||", "not": "!",
-    "string": "str", "String": "str", "float": "num", "double": "num", "char": "int", "boolean": "bool",
-    "usize": "int", "isize": "int", "byte": "u8",
+    "string": "str", "String": "str", "float": "f64", "double": "f64", "char": "i64", "boolean": "bool",
+    "usize": "i64", "isize": "i64", "byte": "u8",
 };
 pub fn here(word: str): ?str => Abroad.get(word);
 // Whether `.x` behind this word is a member of the value that a method belongs to: `$x`.
 pub fn is_self(word: str): bool => word == "slf" || Abroad.get(word) == "slf";
 
-pub fn is_digit(c: int): bool => c >= '0' && c <= '9';
-pub fn is_word(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
+pub fn is_digit(c: i64): bool => c >= '0' && c <= '9';
+pub fn is_word(c: i64): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
 
-fn hex_value(c: int): int {
+fn hex_value(c: i64): i64 {
     if is_digit(c) { ret c - '0'; }
     if c >= 'a' && c <= 'f' { ret c - 'a' + 10; }
     if c >= 'A' && c <= 'F' { ret c - 'A' + 10; }
     ret 99;
 }
 
-pub fn push_utf8(to: []u8, c: int) {
+pub fn push_utf8(to: []u8, c: i64) {
     if c < 0x80 { to.push(c); }
     lf c < 0x800 { to.push(0xC0 | c >> 6); to.push(0x80 | c & 63); }
     lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
@@ -181,14 +181,14 @@ pub fn push_utf8(to: []u8, c: int) {
 stu Lexer {
     src: Source,
     text: str,
-    at: int,
+    at: i64,
     toks: []Token,
     // Where the number begins that is being read, or -1.
-    number_at: int = -1,
+    number_at: i64 = -1,
     // For every open `{`: whether it belongs to a string.
     braces: []bool,
 
-    fn peek(n: int): int => $at + n < $text.len ? $text[$at + n] : 0,
+    fn peek(n: i64): i64 => $at + n < $text.len ? $text[$at + n] : 0,
 
     // Whether the last token ends right here and may be a value.
     fn behind_value(): bool {
@@ -198,7 +198,7 @@ stu Lexer {
         if n > 1 && $toks[n - 1].k == Tok.Quest && $toks[n - 2].end == $toks[n - 1].pos { ret tru; }
         ret jmp $toks.last().k { .Id | .Label | .RParen | .RBrack | .Bang => tru, _ => fls };
     }
-    fn add(k: Tok, pos: int) { $toks.push(Token { k: k, pos: pos, end: $at }); }
+    fn add(k: Tok, pos: i64) { $toks.push(Token { k: k, pos: pos, end: $at }); }
 
     // One character after a backslash, already skipped.
     fn escape(to: []u8) {
@@ -240,7 +240,7 @@ stu Lexer {
 
     // Text up to the closing quote or the next `{`. `first`: right after the
     // opening quote.
-    fn string(pos: int, first: bool) {
+    fn string(pos: i64, first: bool) {
         let to: []u8;
         lop tru {
             if $at >= $text.len { fail($src, pos, "this string is never closed", $brace()); }
@@ -403,7 +403,7 @@ stu Lexer {
     // The first `{` in a text that is still open, which may be the real mistake:
     // from there on the lexer takes text for code and code for text.
     fn brace(): ?Spot {
-        let open: []int;
+        let open: []i64;
         lop |t| $toks { if t.k == Tok.StrBeg { open.push(t.end - 1); } lf t.k == Tok.StrEnd { open.pop(); } }
         ret open.len == 0 ? nul : Spot { $src, open[0], Brace };
     }
@@ -480,7 +480,7 @@ stu Lexer {
     }
 
     // 'a' is the number of that character.
-    fn char(pos: int) {
+    fn char(pos: i64) {
         $at += 1;
         let to: []u8;
         if $peek(0) == '\\' { $at += 1; $escape(to); }
@@ -494,7 +494,7 @@ stu Lexer {
         } lf to.len > 1 { fail($src, pos, "a character needs exactly one character between quotes"); }
         $add(Tok.Int, pos);
         $toks[$toks.len - 1].i = v;
-        $toks[$toks.len - 1].f = num(v);
+        $toks[$toks.len - 1].f = f64(v);
     }
 }
 

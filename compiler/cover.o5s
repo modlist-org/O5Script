@@ -18,9 +18,9 @@ stu Marker {
     p: Hir.Program,
     hit: Hir.Fn = Hir.Fn { n: Hir.Hit, ext_: tru, ret_: Hir.Void },
     // The number of each line, by file << 32 | line.
-    lines: {int: int},
+    lines: {i64: i64},
 
-    fn own(pos: int): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[pos >> 32].path.starts("std."),
+    fn own(pos: i64): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[pos >> 32].path.starts("std."),
     // Whether a line begins to run with `h`. Behind an `el`, an `if` may only stand
     // for the next arm of a `jmp`: then nothing but its comparison has run.
     fn counts(h: HE, other: bool): bool => $own(h.pos) && jmp h.k {
@@ -28,7 +28,7 @@ stu Marker {
         .If => !other || ["if", "asr", "?"].any(fn(s) => $text(h.pos, s.len) == s),
         _ => tru,
     },
-    fn text(pos: int, n: int): str {
+    fn text(pos: i64, n: i64): str {
         let all = $p.srcs[pos >> 32].text;
         let at = (pos & 0xFFFFFFFF).min(all.len);
         ret all[at..(at + n).min(all.len)];
@@ -73,7 +73,7 @@ stu Marker {
     }
 }
 // Where `h` starts: `a.b(c)` has the place of its last part.
-fn first(h: HE): int {
+fn first(h: HE): i64 {
     let list = jmp h.k { .Seq | .Loop | .Mem => [], .If(c, a, b) => [c], .Switch(e, arms, other) => [e], _ => Hir.kids(h) };
     let at = h.pos;
     lop |k| list {
@@ -83,7 +83,7 @@ fn first(h: HE): int {
     ret at;
 }
 // Changes the program, and gives the lines by their number: file << 32 | line.
-pub fn mark(p: Hir.Program): []int {
+pub fn mark(p: Hir.Program): []i64 {
     let m = Marker { p: p };
     p.main.body = m.branch(p.main.body!);
     // The tests themselves stay as they are: all of their lines run.
@@ -91,10 +91,10 @@ pub fn mark(p: Hir.Program): []int {
     ret m.lines.keys();
 }
 
-stu File { src: Lex.Source, ran: {int: bool},
+stu File { src: Lex.Source, ran: {i64: bool},
     // The lines that never ran, from the first to the last one of each stretch.
-    fn gaps(): [](int, int) {
-        let to: [](int, int);
+    fn gaps(): [](i64, i64) {
+        let to: [](i64, i64);
         let open = fls;
         lop |n| $ran.keys().sorted() {
             if $ran[n] { open = fls; skp; }
@@ -125,7 +125,7 @@ pub stu Seen {
     files: {str: File},
 
     // What the tests of one program got to. `lines`: from `mark`.
-    fn add(l: Exec.Loaded, lines: []int) {
+    fn add(l: Exec.Loaded, lines: []i64) {
         lop |src, id| l.p.srcs {
             if src.path.starts("std.") { skp; }
             let f = $files.get_or_set(Fs.full(src.path) ?? src.path, File { src: src });
@@ -168,10 +168,10 @@ pub stu Seen {
         lop |f| list { if f.src.path == only && f.gaps().len > 0 { f.source(); } }
     }
 }
-fn row(name: str, w: int, n: int, all: int, gaps: [](int, int)) {
+fn row(name: str, w: i64, n: i64, all: i64, gaps: [](i64, i64)) {
     let part = n / all;
     // Everything or not: 99.9% is not 100%.
-    let text = "{int(part * 100)}%".pad_start(4);
+    let text = "{i64(part * 100)}%".pad_start(4);
     let head = "  {Ui.pad(name, w)}  {Ui.rich ? "{Ui.meter(part, 16, Ui.Good)}  " : ""}{part == 1 ? Ui.green(text) : part < 0.5 ? Ui.red(text) : Ui.yellow(text)}  {Ui.dim("{n} of {all}".pad_start(12))}";
     let left = gaps.map(fn((a, b)) => a == b ? "{a}" : "{a}-{b}").join(", ");
     if left == "" { Io.err(head); ret; }

@@ -4,26 +4,26 @@
 //     let win = Win.open(320, 200, "Stars", 3);
 //     lop win.frame() {
 //         if win.key("left") { x -= 90 * win.dt; }
-//         win.pixels[y * win.width + int(x)] = 0xFFFFFF;
+//         win.pixels[y * win.width + i64(x)] = 0xFFFFFF;
 //     }
 con Io = @("std.io");
-ext fn win_open(w: int, h: int, scale: int, title: str): bool;
+ext fn win_open(w: i64, h: i64, scale: i64, title: str): bool;
 ext fn win_why(): str;
 ext fn win_none(): !;
-ext fn win_show(pixels: []u32, seconds: num): bool;
-ext fn win_mouse(): int;
-ext fn win_point(at: int);
-ext fn win_key(name: str, bits: int): bool;
-ext fn win_asks(): int;
-ext fn win_char(c: int): int;
-ext fn win_press(n: int, bits: int);
-ext fn win_wait(seconds: num);
+ext fn win_show(pixels: []u32, seconds: f64): bool;
+ext fn win_mouse(): i64;
+ext fn win_point(at: i64);
+ext fn win_key(name: str, bits: i64): bool;
+ext fn win_asks(): i64;
+ext fn win_char(c: i64): i64;
+ext fn win_press(n: i64, bits: i64);
+ext fn win_wait(seconds: f64);
 ext fn win_put(text: []u8);
-ext fn sys_tty(fd: int): bool;
-ext fn sys_size(): int;
+ext fn sys_tty(fd: i64): bool;
+ext fn sys_size(): i64;
 ext fn sys_raw(on: bool);
 ext fn sys_undo(text: ?str);
-ext fn sys_key(ms: int): int;
+ext fn sys_key(ms: i64): i64;
 
 // How many pictures there are in a second.
 con Rate = 60;
@@ -37,28 +37,28 @@ con Place = 16;
 con Wheel = 32;
 
 pub stu Window {
-    width: int,
-    height: int,
+    width: i64,
+    height: i64,
     // A dot is 0xRRGGBB. Row by row from the top left; always the same list, and as long.
     pixels: []u32,
     // Shows the pixels, waits for so many seconds and takes what happened. `fls` without a
     // window. Less than 0 seconds close it.
-    turn: fn([]u32, num): bool,
+    turn: fn([]u32, f64): bool,
     // Where the mouse is, always inside of the picture, and how far its wheel was turned
     // since the last frame: up is more than 0.
-    mouse_x: int,
-    mouse_y: int,
-    wheel: int,
+    mouse_x: i64,
+    mouse_y: i64,
+    wheel: i64,
     // The seconds since the last frame, at most 0.05, and since the window was opened.
-    dt: num,
-    time: num,
+    dt: f64,
+    time: f64,
     // How many frames the last second had.
-    fps: int = Rate,
-    begin: num = Io.clock(),
+    fps: i64 = Rate,
+    begin: f64 = Io.clock(),
     // When the next frame is due, those of this second, and when it is over.
-    due: num,
-    count: int,
-    second: num = 1,
+    due: f64,
+    count: i64,
+    second: f64 = 1,
 
     // Whether a key is down, or was pressed since the last frame: "left", "space", "a",
     // "mouse1". A name that there is not never is. Of several with a space between them, as
@@ -96,16 +96,16 @@ pub stu Window {
 
 // Opens a window for `w` times `h` dots, of which each is `scale` dots of the screen wide
 // and high. Without a screen the program ends with a message. There is one window at a time.
-pub fn open(w: int, h: int, title: str, scale: int = 1): Window {
+pub fn open(w: i64, h: i64, title: str, scale: i64 = 1): Window {
     if !win_open(w, h, scale, title) { win_none(); }
     ret make(w, h, show);
 }
 // The same, but gives the reason when there is no window to be had.
-pub fn try_open(w: int, h: int, title: str, scale: int = 1): !Window {
+pub fn try_open(w: i64, h: i64, title: str, scale: i64 = 1): !Window {
     if !win_open(w, h, scale, title) { ret !"{win_why()}"; }
     ret make(w, h, show);
 }
-fn show(pixels: []u32, seconds: num): bool => win_show(pixels, seconds);
+fn show(pixels: []u32, seconds: f64): bool => win_show(pixels, seconds);
 // Piece by piece: a small program may have nothing else that puts texts together.
 fn fail(why: str): ! {
     Io.err_put("there is no window: ");
@@ -113,7 +113,7 @@ fn fail(why: str): ! {
     Io.err_put("\n");
     Io.exit(1);
 }
-fn make(w: int, h: int, turn: fn([]u32, num): bool): Window {
+fn make(w: i64, h: i64, turn: fn([]u32, f64): bool): Window {
     let pixels: []u32;
     pixels.resize(w * h, 0);
     ret Window { w, h, pixels, turn };
@@ -125,9 +125,9 @@ fn make(w: int, h: int, turn: fn([]u32, num): bool): Window {
 // seen. With 0 it is as wide or as high as the terminal. Few terminals tell when a key goes
 // up. In the others `key` is true for a short while after each press, which a held key
 // repeats. ctrl-c closes it.
-pub fn term(w: int, h: int, title: str): Window => @os == "wasi" ? fail("a page has no terminal") : in_term(w, h, title);
+pub fn term(w: i64, h: i64, title: str): Window => @os == "wasi" ? fail("a page has no terminal") : in_term(w, h, title);
 con Most = 16384;
-fn in_term(w: int, h: int, title: str): Window {
+fn in_term(w: i64, h: i64, title: str): Window {
     if !sys_tty(0) || !sys_tty(1) { fail("this is not a terminal"); }
     let size = room();
     if w == 0 { w = size >> 32; }
@@ -145,7 +145,7 @@ fn in_term(w: int, h: int, title: str): Window {
     ret make(w, h, fn(pixels, seconds) => t.turn(pixels, seconds));
 }
 // The columns and the rows, in the upper and the lower half.
-fn room(): int { let size = sys_size(); ret size > 0 ? size : 80 << 32 | 24; }
+fn room(): i64 { let size = sys_size(); ret size > 0 ? size : 80 << 32 | 24; }
 // The other screen without a cursor; all that the mouse does, and when the focus goes; keys
 // with their way up, where the terminal can do that, and the question whether it does; at
 // last the title, after keeping the one from before.
@@ -156,23 +156,23 @@ con Held = 0.12;
 con Forever = 1e18;
 
 // The numbers of what came last, each below 1 << 20: nothing that is added to them is too much.
-sta told: [3]int;
+sta told: [3]i64;
 
 stu Tty {
-    w: int,
-    h: int,
+    w: i64,
+    h: i64,
     // What goes to the terminal, and what each letter there shows: two colors.
     to: []u8,
-    old: []int,
-    size: int,
+    old: []i64,
+    size: i64,
     // Until when each key is down.
-    until: []num,
+    until: []f64,
     tells: bool,
-    x: int,
-    y: int,
-    wheel: int,
+    x: i64,
+    y: i64,
+    wheel: i64,
 
-    fn turn(pixels: []u32, seconds: num): bool {
+    fn turn(pixels: []u32, seconds: f64): bool {
         if $w == 0 { ret fls; }
         if seconds >= 0 {
             $paint(pixels);
@@ -191,12 +191,12 @@ stu Tty {
     // ---- What it shows ----
 
     fn text(s: str) { lop |c| s { $to.push(c); } }
-    fn number(n: int) {
+    fn number(n: i64) {
         if n > 9 { $number(n ~/ 10); }
         $to.push('0' + n % 10);
     }
     // "38" is for the letter, and "48" for what is behind it.
-    fn color(what: str, c: int) {
+    fn color(what: str, c: i64) {
         $text(what);
         lop |at| [16, 8, 0] { $to.push(';'); $number(c >> at & 255); }
         $to.push('m');
@@ -253,13 +253,13 @@ stu Tty {
         }
     }
     // The key with number `n` went down.
-    fn down(n: int) {
+    fn down(n: i64) {
         let now = Io.clock();
         win_press(n, $until[n] > now ? Down : Down | New);
         $until[n] = $tells || n <= 3 ? Forever : now + Held;
     }
     // The number that the key with this byte has in screen.c, as all of those below.
-    fn named(c: int): int => jmp c {
+    fn named(c: i64): i64 => jmp c {
         10 | 13 => 31,
         9 => 18,
         8 | 127 => 17,
@@ -272,7 +272,7 @@ stu Tty {
     },
     // What comes behind an escape. Gives a byte that has to be looked at like any other, or
     // -1.
-    fn escape(): int {
+    fn escape(): i64 {
         let c = sys_key(30);
         if c < 0 { ret 27; }
         if c != '[' && c != 'O' { ret c; }
@@ -327,7 +327,7 @@ stu Tty {
         if n > 0 { if v[2] == 3 { $until[n] = 0; } lf v[2] < 2 { $down(n); } }
         ret -1;
     }
-    fn mouse(what: int, x: int, y: int, down: bool) {
+    fn mouse(what: i64, x: i64, y: i64, down: bool) {
         $x = (x - 1).clamp(0, $w - 1);
         $y = (y * 2 - 2).clamp(0, $h - 1);
         // The bits that are left out are Shift, Alt and Ctrl.

@@ -8,8 +8,8 @@ con Io = @("std.io");
 
 stu Song {
     title: str,
-    bpm: num,
-    plays: int = 0,
+    bpm: f64,
+    plays: i64 = 0,
 
     fn pace(): str => jmp $bpm {
         0..100 => "slow",
@@ -43,7 +43,7 @@ Io.out("{known.len} of {songs.len} were played {least} times or more");
 Any call can run beside the others, on all processors:
 
 ```o5s
-fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(n: i64): i64 => n < 2 ? n : fib(n - 1) + fib(n - 2);
 
 let large = asy fib(27);
 let small = wat [10, 11, 12].map(fn(n) => asy fib(n));
@@ -56,7 +56,7 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 - **Two ways to run.** `o5s run` turns the program into machine code in about a
   millisecond, without a C compiler. `o5s build` makes a small executable through
   C.
-- **No surprises in numbers.** `int` has 64 bits and overflow is an error, not a
+- **No surprises in numbers.** `i64` has 64 bits and overflow is an error, not a
   wrong result. `7 / 2` is `3.5`, `7 ~/ 2` is `3`.
 - **No garbage collector.** Memory is taken by moving a pointer. A `mem { }`
   block gives back everything it used, except what is still needed.

@@ -7,19 +7,19 @@ namespace O5Script.Tests;
 // The language itself is tested in tests/lang; this is about the way in and out.
 public class ProgramTests {
     private const string Hud = """
-        ext Bpm: num;
+        ext Bpm: f64;
         ext Title: str;
         ext Alive: bool;
-        ext Hits: int;
+        ext Hits: i64;
         sta total = 0;
         sta last = "";
 
         pub fn Label(): str => "{Title} @ {Bpm:.1}";
-        pub fn Total(): int { total += Hits; ret total; }
+        pub fn Total(): i64 { total += Hits; ret total; }
         pub fn Swap(): str { let was = last; last = Title; ret was; }
-        pub fn Mix(a: num, b: int, c: str, d: bool): str => "{a + b} {c} {d}";
+        pub fn Mix(a: f64, b: i64, c: str, d: bool): str => "{a + b} {c} {d}";
         pub fn Dead(): bool => !Alive;
-        pub fn Half(): num => Bpm / 2;
+        pub fn Half(): f64 => Bpm / 2;
         Bpm * 2
         """;
 
@@ -57,11 +57,11 @@ public class ProgramTests {
     [Fact]
     public void Stored_Functions_Count_As_Using_Inputs() {
         using var p = O5ScriptEngine.Compile("""
-            ext A: int;
-            sta last: fn(): int = fn() => A;
-            pub fn Set(k: int) { last = fn() => A * k; }
-            pub fn Get(): int => last();
-            pub fn One(): int => 1;
+            ext A: i64;
+            sta last: fn(): i64 = fn() => A;
+            pub fn Set(k: i64) { last = fn() => A * k; }
+            pub fn Get(): i64 => last();
+            pub fn One(): i64 => 1;
             """);
         Assert.True(p.UsesInput(p.FindFunction("Get"), 0));
         Assert.False(p.UsesInput(p.FindFunction("One"), 0));
@@ -113,7 +113,7 @@ public class ProgramTests {
     [InlineData(-9223372036854777856.0, null)]
     [InlineData(double.PositiveInfinity, null)]
     public void Whole_Numbers_Up_To_The_Border(double value, long? want) {
-        using var p = O5ScriptEngine.Compile("pub fn F(a: int): int => a;");
+        using var p = O5ScriptEngine.Compile("pub fn F(a: i64): i64 => a;");
         if (want == null) Assert.Throws<ArgumentException>(() => p.Call("F", value));
         else Assert.Equal(want, p.Call("F", value).Int);
         Assert.Equal(long.MaxValue, p.Call("F", long.MaxValue).Int);
@@ -174,9 +174,9 @@ public class ProgramTests {
     [Fact]
     public void Failures_Say_Why_And_Where() {
         using var p = O5ScriptEngine.Compile("""
-            ext I: int;
-            fn get(l: []int): int => l[I];
-            pub fn Get(): int => get([1, 2, 3]);
+            ext I: i64;
+            fn get(l: []i64): i64 => l[I];
+            pub fn Get(): i64 => get([1, 2, 3]);
             pub fn Loop() { lop { } }
             """, "hud.o5s");
         p.SetInput(0, 5);
@@ -196,7 +196,7 @@ public class ProgramTests {
 
     [Fact]
     public void Compile_Errors_Come_Together() {
-        var e = Assert.Throws<O5CompileException>(() => O5ScriptEngine.Compile("let a = 1;\nlet b = nope;\nlet c: int = \"x\";\n", "hud.o5s"));
+        var e = Assert.Throws<O5CompileException>(() => O5ScriptEngine.Compile("let a = 1;\nlet b = nope;\nlet c: i64 = \"x\";\n", "hud.o5s"));
         Assert.Equal([2, 3], e.Errors.Select(x => x.Line));
         Assert.Equal((2, 9), (e.Line, e.Column));
         Assert.StartsWith("hud.o5s:2:9: error: ", e.Message);
@@ -207,7 +207,7 @@ public class ProgramTests {
     [Theory]
     [InlineData("con Io = @(\"std.io\"); Io.write(\"x\", \"y\"); 1", "reaches outside")]
     [InlineData("con Io = @(\"std.io\"); Io.run(\"true\")", "reaches outside")]
-    [InlineData("ext fn o5_system(c: str): int; let s = @str(\"/etc/passwd\"); s", "cannot read files")]
+    [InlineData("ext fn o5_system(c: str): i64; let s = @str(\"/etc/passwd\"); s", "cannot read files")]
     [InlineData("ext \"x.c\"; 1", "C files")]
     public void Scripts_Cannot_Leave_The_Host(string source, string why) =>
         Assert.Contains(why, Assert.Throws<O5CompileException>(() => O5ScriptEngine.Compile(source)).Message);
@@ -223,7 +223,7 @@ public class ProgramTests {
     [Fact]
     public void Host_Functions() {
         using var p = O5ScriptEngine.Compile("""
-            ext fn add(a: num, b: int): num;
+            ext fn add(a: f64, b: i64): f64;
             ext fn name(s: str, up: bool): str;
             ext fn hush();
             pub fn Go(): str { hush(); ret name("{add(1.5, 2)}한", tru) + name("B", fls); }
@@ -253,9 +253,9 @@ public class ProgramTests {
     [Fact]
     public void Faults_Of_The_Host_Stay_In_The_Host() {
         using var p = O5ScriptEngine.Compile("""
-            ext fn a(): int;
-            fn down(n: int): int => n == 0 ? a() : down(n - 1) + 1;
-            pub fn F(n: int): int => down(n);
+            ext fn a(): i64;
+            fn down(n: i64): i64 => n == 0 ? a() : down(n - 1) + 1;
+            pub fn F(n: i64): i64 => down(n);
             """);
         // .NET turns a signal into this one, below machine code it does not know.
         p.Bind("a", _ => ((string)null!).Length);
@@ -283,7 +283,7 @@ public class ProgramTests {
             Parallel.For(0, 4, t => {
                 for (int round = 0; round < 10; round++) {
                     // Nobody disposes it.
-                    var p = O5ScriptEngine.Compile("ext S: str; ext fn e(s: str, n: int): str; pub fn F(s: str, n: int): str => e(s + S, n) + \"!\";");
+                    var p = O5ScriptEngine.Compile("ext S: str; ext fn e(s: str, n: i64): str; pub fn F(s: str, n: i64): str => e(s + S, n) + \"!\";");
                     p.Bind("e", a => a[0].Str + a[1].Int);
                     p.SetInput(0, "한" + t);
                     for (int i = 0; i < 300; i++) Assert.Equal($"x{i}한{t}{i}!", p.Call("F", "x" + i, i).Str);
@@ -324,9 +324,9 @@ public class ProgramTests {
     [Fact]
     public void Arguments_Names_And_Host_Functions_Do_Not_Allocate() {
         using var p = O5ScriptEngine.Compile("""
-            ext X: num;
-            ext fn play(name: str, volume: num): bool;
-            pub fn F(a: num, b: int, c: bool, d: str): bool => play("hit.wav", a + b + X) && c && d.len > 0;
+            ext X: f64;
+            ext fn play(name: str, volume: f64): bool;
+            pub fn F(a: f64, b: i64, c: bool, d: str): bool => play("hit.wav", a + b + X) && c && d.len > 0;
             """);
         int heard = 0;
         p.Bind("play", a => { heard += a[0].Str!.Length; return a[1].Num == 6; });
@@ -344,7 +344,7 @@ public class ProgramTests {
 
     [Fact]
     public void Text_Of_Any_Result() {
-        using var p = O5ScriptEngine.Compile("ext X: num; pub fn N(): num => X; pub fn B(): bool => X > 1; pub fn V() { } pub fn S(): str => \"s{X}\"; X");
+        using var p = O5ScriptEngine.Compile("ext X: f64; pub fn N(): f64 => X; pub fn B(): bool => X > 1; pub fn V() { } pub fn S(): str => \"s{X}\"; X");
         foreach (double x in new[] { 2, 2.5, -0.0, 0.0 }) {
             p.SetInput(0, x);
             Assert.True(p.TryCallText(1, out string n) && n == x.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -387,7 +387,7 @@ public class ProgramTests {
     [Fact]
     public void Compile_Run_And_Dispose_Race() {
         Parallel.For(0, 100, round => {
-            var p = O5ScriptEngine.Compile("sta s = \"\"; pub fn F(a: int): str { s = \"v{a}\"; ret s + s; }");
+            var p = O5ScriptEngine.Compile("sta s = \"\"; pub fn F(a: i64): str { s = \"v{a}\"; ret s + s; }");
             Parallel.For(0, 4, worker => {
                 for (int i = 0; i < 200; i++) {
                     if (worker == 0 && i == 100) p.Dispose();

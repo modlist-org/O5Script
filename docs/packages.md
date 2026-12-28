@@ -101,7 +101,7 @@ git push origin 1.0.0
 
 ```o5s
 // lib.o5s
-pub fn lerp(a: num, b: num, t: num): num => a + (b - a) * t;
+pub fn lerp(a: f64, b: f64, t: f64): f64 => a + (b - a) * t;
 
 tst "in the middle" { asr lerp(0, 10, 0.5) == 5; }
 ```

@@ -12,8 +12,8 @@ con Each = 24;
 // How many of a hundred statements are about the length of something.
 con Lists = 22;
 sta o5s = Io.args().len > 0 ? Io.args()[0] : "bin/o5s";
-fn roll(n: int): int => Rng.between(0, n - 1);
-fn chance(percent: int): bool => roll(100) < percent;
+fn roll(n: i64): i64 => Rng.between(0, n - 1);
+fn chance(percent: i64): bool => roll(100) < percent;
 fn one(list) => list[roll(list.len)];
 
 con Small = ["0", "1", "2", "3", "5", "7", "8", "15", "16", "31", "32", "63", "64", "100", "127", "128", "255", "256", "-1", "-2", "-7", "-8", "-128", "-129"];
@@ -21,15 +21,15 @@ con Large = ["65535", "65536", "2147483647", "2147483648", "4294967295", "429496
 
 stu Gen {
     o: []u8,
-    pad: int,
+    pad: i64,
     // Those that may be changed, and those that only can be read.
     vars: []str,
     fixed: []str,
-    names: int,
-    left: int,
-    loops: int,
+    names: i64,
+    left: i64,
+    loops: i64,
     // The functions so far that may be called, and what is not to be called from itself.
-    helps: int,
+    helps: i64,
 
     fn line(s: str) { $o.append("{"    ".times($pad)}{s}\n"); }
     fn name(): str { $names += 1; ret "v{$names}"; }
@@ -42,7 +42,7 @@ stu Gen {
         if n < $vars.len + $fixed.len { ret $fixed[n - $vars.len]; }
         ret jmp roll(9) { 0 => "s0", 1 => "s1", 2 => "p.x", 3 => "p.y", 4 => "words[{roll(6)}]", 5 => "list[{roll(5)}]", 6 => "few[{roll(4)}]", 7 => "Table[{roll(5)}]", _ => $num() };
     }
-    fn ex(deep: int): str {
+    fn ex(deep: i64): str {
         $left -= 1;
         if deep <= 0 || $left < 0 || chance(15) { ret chance(65) ? $any() : $num(); }
         let d = deep - 1;
@@ -67,7 +67,7 @@ stu Gen {
         };
     }
     // An index is mostly one that is right, or nearly.
-    fn at(n: int, d: int): str => jmp roll(5) {
+    fn at(n: i64, d: i64): str => jmp roll(5) {
         0 => $any(),
         1 => "({$ex(d)}).mod({n})",
         2 => "({$ex(d)} & {n - 1})",
@@ -192,14 +192,14 @@ stu Gen {
         $line("}");
         $use(o, v);
     }
-    fn index(d: int): str => jmp roll(4) { 0 => "words[{$at(16, d)}]", 1 => "list[{$at(8, d)}]", 2 => "few[{$at(4, d)}]", _ => "Table[{$at(5, d)}]" },
-    fn cond(deep: int): str {
+    fn index(d: i64): str => jmp roll(4) { 0 => "words[{$at(16, d)}]", 1 => "list[{$at(8, d)}]", 2 => "few[{$at(4, d)}]", _ => "Table[{$at(5, d)}]" },
+    fn cond(deep: i64): str {
         let d = deep - 1;
         if deep > 0 && chance(20) { ret "({$cond(d)} {one(["&&", "||"])} {$cond(d)})"; }
         if deep > 0 && chance(6) { ret "!({$cond(d)})"; }
         ret "{chance(70) ? $any() : $ex(d)} {one(["<", "<=", ">", ">=", "==", "!="])} {chance(60) ? $num() : $ex(d)}";
     }
-    fn block(n: int) {
+    fn block(n: i64) {
         let (vars, fixed) = ($vars.len, $fixed.len);
         $pad += 1;
         lop n { $st(); }
@@ -282,11 +282,11 @@ stu Gen {
         if named { $fixed.pop(); }
         $line("}");
     }
-    fn fun_(n: str, size: int) {
+    fn fun_(n: str, size: i64) {
         $vars = ["a", "b"];
         $fixed = ["c"];
         $left = size;
-        $line("fn {n}(x: int, c: int): int \{");
+        $line("fn {n}(x: i64, c: i64): i64 \{");
         $line("    let (a, b) = ({one(["x", "x", "0", "1"])}, {$num()});");
         $line("    let l = {one(["gl", "w.l", "[5, 6, 7]", "[x, c, 1, 2, 3, 4]"])};");
         $line("    let (m, t) = ({one(["l", "gl", "[8, 9]"])}, {one(["gt", "w.t", "\"hello\""])});");
@@ -296,7 +296,7 @@ stu Gen {
     }
     // Adds a function to the program so far. What is known to go wrong is a mistake for the
     // checker already, so some take a few tries.
-    fn add(n: str, size: int, file: str) {
+    fn add(n: str, size: i64, file: str) {
         let mark = $o.len;
         lop {
             $fun_(n, size);
@@ -314,27 +314,27 @@ fn list.to_str(): str => $str();
 con Head = "con Io = @(\"std.io\");
 sta fuel = 3000;
 fn tick(): bool \{ fuel -= 1; ret fuel < 0; }
-stu P \{ x: int, y: int }
-con Table = [5]int\{3, -1, 40, 7, 1000};
+stu P \{ x: i64, y: i64 }
+con Table = [5]i64\{3, -1, 40, 7, 1000};
 sta words: [16]i32;
 sta few = [4]u8\{0, 9, 200, 255};
-stu In \{ l: []int, n: int, t: str }
-stu W \{ l: []int, n: int, t: str, in_: In }
+stu In \{ l: []i64, n: i64, t: str }
+stu W \{ l: []i64, n: i64, t: str, in_: In }
 sta gl = [10, 20, 30, 40];
 sta gt = \"some text\";
 sta w = W \{ gl, 0, \"wide\", In \{ [1, 2, 3], 1, \"in\" } };
 sta other = W \{ [4, 5], 2, \"o\", In \{ gl, 0, \"other\" } };
-fn less(n: int): int \{ if gl.len > 1 \{ gl.pop(); } w.in_.l.clear(); ret n; }
-fn swap(n: int): int \{ w.l = [n]; w.n += 1; gt = \"s\"; ret 1; }
-fn grow(n: int): int \{ gl.push(n); gl.push(1); gt += \"abc\"; ret 2; }
+fn less(n: i64): i64 \{ if gl.len > 1 \{ gl.pop(); } w.in_.l.clear(); ret n; }
+fn swap(n: i64): i64 \{ w.l = [n]; w.n += 1; gt = \"s\"; ret 1; }
+fn grow(n: i64): i64 \{ gl.push(n); gl.push(1); gt += \"abc\"; ret 2; }
 fn call(f: fn()) \{ f(); }
-sta nums = [4]int\{1, 2, 3, 4};
+sta nums = [4]i64\{1, 2, 3, 4};
 ";
 
 fn make(file: str): str {
     let g = Gen {};
     g.line("sta s0 = {one(Small)};\nsta s1 = {g.num()};\nsta p = P \{ {one(Small)}, {g.num()} };\nsta q = P \{ 1, 2 };\nsta list = [1, 2, 3, 4, 5, 6, 7, {one(Small)}];");
-    g.line("sta g = p;\nfn move(n: int): int \{ p.x = n; q.x -= 1; words[3] = -5; nums[2] = n; s0 = n; ret 1; }\nsta seen = 0;\nfn note(n: int) \{ seen = seen *% 31 +% n; }");
+    g.line("sta g = p;\nfn move(n: i64): i64 \{ p.x = n; q.x -= 1; words[3] = -5; nums[2] = n; s0 = n; ret 1; }\nsta seen = 0;\nfn note(n: i64) \{ seen = seen *% 31 +% n; }");
     // Those that others call, which may change what these have read before.
     lop |k| 3 { g.add("h{k}", 10, file); g.helps = k + 1; }
     lop |k| Each { g.add("f{k}", 40, file); }
@@ -427,7 +427,7 @@ let k = n; lop |i| 6 { if i > n { k += 2; } el { k += 3; } } note(few[k - 1]);
 let k = 12; lop k > n { k -= 5; note(few[k]); }
 let k = 11; lop k >= 0 { note(few[k]); k -= 5; }
 let i: i32 = i32.max - 2; lop 2 { i += 1; } note(i); i += i32(n + 2); note(i);
-let i: u8 = 250; lop |k| 3 { i += 2; } note(i); note(few[int(i) - 250]);
+let i: u8 = 250; lop |k| 3 { i += 2; } note(i); note(few[i64(i) - 250]);
 note((Least + n) ~/ -1);
 note(-(Least + n));
 note((Least + 1 + n) * -1);
@@ -439,10 +439,10 @@ lop |i| 0..Most by 1 << 62 { note(i); note(i + (1 << 62)); }`;
 fn edges(): str {
     let list = Edges.split("\n");
     let g = Gen {};
-    g.line("con Io = @(\"std.io\");\ncon Most = 9223372036854775807;\ncon Least = -Most - 1;\nstu W \{ l: []int, n: int }\nsta gl = [1, 2, 3, 4];\nsta w = W \{ [1, 2, 3, 4], 0 };");
-    g.line("sta few = [12]int\{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};\nsta seen = 0;\nfn note(n: int) \{ seen = seen *% 31 +% n; Io.out(n); }\nfn note_(l: []int): bool \{ l.pop(); ret tru; }\nfn shrink() \{ gl.pop(); w.l = gl; }");
+    g.line("con Io = @(\"std.io\");\ncon Most = 9223372036854775807;\ncon Least = -Most - 1;\nstu W \{ l: []i64, n: i64 }\nsta gl = [1, 2, 3, 4];\nsta w = W \{ [1, 2, 3, 4], 0 };");
+    g.line("sta few = [12]i64\{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};\nsta seen = 0;\nfn note(n: i64) \{ seen = seen *% 31 +% n; Io.out(n); }\nfn note_(l: []i64): bool \{ l.pop(); ret tru; }\nfn shrink() \{ gl.pop(); w.l = gl; }");
     lop |e, k| list {
-        g.line("fn f{k}(n: int) \{\n    let l = [5, 6, 7, 8]; let m = l; let t = \"text\";\n    {e}\n    if n > 1 \{ note(l.len + m.len + t.len); }\n}");
+        g.line("fn f{k}(n: i64) \{\n    let l = [5, 6, 7, 8]; let m = l; let t = \"text\";\n    {e}\n    if n > 1 \{ note(l.len + m.len + t.len); }\n}");
     }
     g.line("let k = Io.args()[0].int()!;\njmp k \{");
     lop |k| list.len { g.line("    {k} => f{k}(Io.args().len - 1),"); }
@@ -467,7 +467,7 @@ sta bad = 0;
 sta failed = 0;
 sta runs = 0;
 // Whether all runs of a program are the same in both ways.
-fn same(what: str, file: str, all: int) {
+fn same(what: str, file: str, all: i64) {
     let made = result("{o5s} build {file}.o5s {flags} -o {file}.exe", file);
     if !made.starts("0\n") { bad += 1; Io.out("{what} cannot be built: {made}"); ret; }
     let wrong = "";

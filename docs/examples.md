@@ -48,7 +48,7 @@ con Io = @("std.io");
 con Fs = @("std.fs");
 con Tsk = @("std.tsk");
 
-fn count(path: str): {str: int} {
+fn count(path: str): {str: i64} {
     let text = Fs.read(path)!;
     ret text.lower().words().map(fn(w) => w.trim_of(".,!?")).tally();
 }
@@ -58,7 +58,7 @@ let dir = Fs.temp_dir()!;
 fin Fs.remove_all(dir)!;
 lop |i| 200 { Fs.write("{dir}/{i}.txt", "Day {i}. The sun, the sea, and the wind!\n".times(50))!; }
 
-let total: {str: int};
+let total: {str: i64};
 lop |one| Tsk.map(Fs.glob("{dir}/*.txt"), count) {
     lop |word, n| one { total.add(word, n); }
 }
@@ -85,7 +85,7 @@ con Io = @("std.io");
 con Tsk = @("std.tsk");
 con Web = @("std.web");
 
-stu Score { name: str, points: int }
+stu Score { name: str, points: i64 }
 sta scores = Tsk.cell([Score { "Ada", 70 }]);
 
 fn answer(r: Web.Request): Web.Reply {
@@ -138,7 +138,7 @@ con Io = @("std.io");
 con Arg = @("std.arg");
 con Tim = @("std.tim");
 
-stu Flags { year: int = 2026, month: int = 12, sunday: bool }
+stu Flags { year: i64 = 2026, month: i64 = 12, sunday: bool }
 let f = Arg.read(Flags {}, "Shows a month.", { "sunday": "weeks begin on Sunday" });
 if f.month < 1 || f.month > 12 { panic "there is no month {f.month}"; }
 
@@ -186,7 +186,7 @@ con Width = 48;
 con Height = 13;
 con Most = 60;
 
-fn escape(cx: num, cy: num): int {
+fn escape(cx: f64, cy: f64): i64 {
     let x = 0.0;
     let y = 0.0;
     lop |i| Most {
@@ -234,19 +234,19 @@ con Io = @("std.io");
 
 stu Parser {
     text: str,
-    at: int,
+    at: i64,
 
     // The next byte, without spaces, or 0 at the end.
-    fn peek(): int {
+    fn peek(): i64 {
         lop $at < $text.len && $text[$at] == ' ' { $at += 1; }
         ret $at < $text.len ? $text[$at] : 0;
     }
-    fn eat(c: int): bool {
+    fn eat(c: i64): bool {
         if $peek() != c { ret fls; }
         $at += 1;
         ret tru;
     }
-    fn sum(): ?num {
+    fn sum(): ?f64 {
         let v = $product() ?? ret nul;
         lop {
             if $eat('+') { v += $product() ?? ret nul; }
@@ -254,7 +254,7 @@ stu Parser {
             el { ret v; }
         }
     }
-    fn product(): ?num {
+    fn product(): ?f64 {
         let v = $value() ?? ret nul;
         lop {
             if $eat('*') { v *= $value() ?? ret nul; }
@@ -262,7 +262,7 @@ stu Parser {
             el { ret v; }
         }
     }
-    fn value(): ?num {
+    fn value(): ?f64 {
         if $eat('-') { ret -($value() ?? ret nul); }
         if $eat('(') {
             let v = $sum() ?? ret nul;
@@ -274,7 +274,7 @@ stu Parser {
         ret $text[from..$at].num();
     }
 }
-fn calc(text: str): ?num {
+fn calc(text: str): ?f64 {
     let p = Parser { text };
     let v = p.sum() ?? ret nul;
     ret p.peek() == 0 ? v : nul;
@@ -297,12 +297,12 @@ lop |s| ["1 + 2 * 3", "(1 + 2) * -3 / 4", "2 * (3", "7 7"] {
 ```o5s
 con Io = @("std.io");
 
-stu Node { key: str, val: int, l: ?Node, r: ?Node }
+stu Node { key: str, val: i64, l: ?Node, r: ?Node }
 stu Tree {
     root: ?Node,
-    size: int,
+    size: i64,
 
-    fn set(key: str, val: int) {
+    fn set(key: str, val: i64) {
         let at = $root ?? { $root = Node { key, val }; $size = 1; ret; };
         lop {
             if key == at.key { at.val = val; ret; }
@@ -385,12 +385,12 @@ A script for a [host](embedding.md) that sets `Hits`, `Misses` and `Bpm` and ask
 for `Status` once per frame:
 
 ```text
-ext Hits: int;
-ext Misses: int;
-ext Bpm: num;
+ext Hits: i64;
+ext Misses: i64;
+ext Bpm: f64;
 sta shown = 0.0;
 
-fn accuracy(): num => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
+fn accuracy(): f64 => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
 
 pub fn Grade(): str => jmp accuracy() {
     100 => "SS",

@@ -17,7 +17,7 @@ con Large = 4000;
 // The same for one that is called from a single place, since that leaves nothing twice.
 con Once = 400;
 
-fn node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
+fn node(ty: Type, pos: i64, k: HK): HE => HE { ty, pos, k };
 // `x` in place of a node of type `ty`. Whole numbers of several types share their
 // bits, and the node says which one is meant.
 fn as(x: HE, ty: Type): HE => Hir.whole(ty) && Hir.whole(x.ty) ? Hir.same_bits(x, ty) : x;
@@ -87,17 +87,17 @@ pub fn rebuild(h: HE, ks: []HE): HE => node(h.ty, h.pos, jmp h.k {
 
 // How a function looks once it stands in place of a call. `body` is nul when
 // it cannot.
-stu Shape { body: ?HE, size: int, busy: bool, assigned: {int: bool} }
+stu Shape { body: ?HE, size: i64, busy: bool, assigned: {i64: bool} }
 
 // Copies a body, with variables and loops of its own.
 stu Copier {
     o: Opt,
     // What parameters stand for.
-    args: {int: HE},
-    vars: {int: Var},
-    loops: {int: int},
+    args: {i64: HE},
+    vars: {i64: Var},
+    loops: {i64: i64},
     // The number of this copy, in the high bits of every position.
-    tag: int,
+    tag: i64,
 
     fn go(h: HE): HE {
         jmp h.k {
@@ -129,25 +129,25 @@ stu Copier {
         ret w;
     }
     // A copy of a copy hangs below its own place in the list.
-    fn at(h: HE): int => h.pos >> 48 == 0 ? h.pos | $tag << 48 : $o.again(h.pos, $tag),
+    fn at(h: HE): i64 => h.pos >> 48 == 0 ? h.pos | $tag << 48 : $o.again(h.pos, $tag),
 }
 
 stu Opt {
     p: Hir.Program,
-    ids: int,
-    shapes: {int: Shape},
-    moved: {int: int},
-    size: int,
+    ids: i64,
+    shapes: {i64: Shape},
+    moved: {i64: i64},
+    size: i64,
     // How many functions deep `shape` is.
-    deep: int,
+    deep: i64,
     // How many places call each function.
-    calls: {int: int},
+    calls: {i64: i64},
 
-    fn id(): int { $ids += 1; ret $ids; }
+    fn id(): i64 { $ids += 1; ret $ids; }
     fn copy(v: Var): Var => Var { id: $id(), n: v.n, ty: v.ty, k: v.k, con_: v.con_, region: v.region, assigned: v.assigned },
     fn temp(ty: Type, n: str): Var => Var { id: $id(), n: n, ty: ty, k: Hir.VarKind.Local },
     // The place `pos` inside copy `outer`, where it was a copy already.
-    fn again(pos: int, outer: int): int {
+    fn again(pos: i64, outer: i64): i64 {
         let key = pos >> 48 << 24 | outer;
         let tag = $moved.get(key) ?? {
             let old = $p.inlines[(pos >> 48) - 1];
@@ -241,7 +241,7 @@ stu Opt {
 }
 
 // Counts the nodes; anything that cannot be moved counts as too many.
-fn count(h: HE, s: Shape): int {
+fn count(h: HE, s: Shape): i64 {
     let n = jmp h.k { .Ret | .Loop | .Mem | .Trap => 1 << 20, .Seq => 0, _ => 1 };
     jmp h.k { .Set(v) => { s.assigned[v.id] = tru; } _ => {} }
     lop |k| Hir.kids(h) { n += count(k, s); }
@@ -259,17 +259,17 @@ fn list.any_mention(v: Var): bool {
 // ---- Structs into variables ----
 
 // A variable with a struct: how often it is made anew, how often it is needed
-// as a whole, and where and how often it is copied to. A `?int` counts as a struct of whether there is
-// one and which, and a `!int` as one of why there is none, or nul, and the value.
-stu Whole { v: Var, made: int, needed: int, to: [](Var, int), parts: []Var, off: bool }
+// as a whole, and where and how often it is copied to. A `?i64` counts as a struct of whether there is
+// one and which, and a `!i64` as one of why there is none, or nul, and the value.
+stu Whole { v: Var, made: i64, needed: i64, to: [](Var, i64), parts: []Var, off: bool }
 
 stu Split {
     o: Opt,
-    all: {int: Whole},
+    all: {i64: Whole},
 
     fn known(h: HE): ?Whole => jmp h.k { .Var(v) => $all.get(v.id), _ => nul },
     // `weight` grows inside loops.
-    fn look(h: HE, weight: int) {
+    fn look(h: HE, weight: i64) {
         jmp h.k {
             .Let(v, e) => { if Hir.val_words(v.ty) > 0 || may(v.ty) { $all[v.id] = Whole { v: v }; $value(e, v, weight); ret; } }
             .Set(v, e) => { if $all.has(v.id) { $value(e, v, weight); ret; } }
@@ -282,7 +282,7 @@ stu Split {
         lop |k| Hir.kids(h) { $look(k, inner); }
     }
     // The statements before a value, when only one field of that is used.
-    fn tail(h: HE, weight: int) {
+    fn tail(h: HE, weight: i64) {
         jmp h.k {
             .Seq(sts, val) => {
                 lop |s| sts { $look(s, weight); }
@@ -292,7 +292,7 @@ stu Split {
         }
     }
     // What a variable gets.
-    fn value(h: HE, to: Var, weight: int) {
+    fn value(h: HE, to: Var, weight: i64) {
         if |w| $known(h) { w.to.push((to, weight)); $all[to.id].made += weight; ret; }
         if |vals| makes(h) { $all[to.id].made += weight; lop |x| vals { $look(x, weight); } ret; }
         jmp h.k {
@@ -375,7 +375,7 @@ stu Split {
     // Leaves a whole variable for `pick` to take apart.
     fn go_inner(h: HE): HE => jmp h.k { .Var => h, _ => $go(h) },
     // One field of a struct.
-    fn pick(o: HE, f: int, h: HE): HE {
+    fn pick(o: HE, f: i64, h: HE): HE {
         jmp o.k {
             .Var(v) => { if |w| $split(v) { ret node(h.ty, h.pos, HK.Var(w.parts[f])); } }
             .New(vals) => {
@@ -397,8 +397,8 @@ stu Split {
         to.push($go(s));
     }
     // `let` for the parts of `w`, with the struct `e`, in which nothing can mean them.
-    fn begin(w: Whole, e: HE, pos: int, to: []HE) {
-        let start = fn(i: int, x: HE) { to.push(node(Hir.Void, pos, HK.Let(w.parts[i], x))); };
+    fn begin(w: Whole, e: HE, pos: i64, to: []HE) {
+        let start = fn(i: i64, x: HE) { to.push(node(Hir.Void, pos, HK.Let(w.parts[i], x))); };
         if |vals| makes(e) { lop |x, i| vals { start(i, $go(x)); } ret; }
         if |old| $whole(e) { lop |p, i| old.parts { start(i, read(p, pos)); } ret; }
         jmp e.k {
@@ -424,7 +424,7 @@ stu Split {
         lop |p, i| w.parts { start(i, part(t, p.ty, i, pos)); }
     }
     // A variable with the object `e`.
-    fn held(w: Whole, e: HE, pos: int, to: []HE): Var {
+    fn held(w: Whole, e: HE, pos: i64, to: []HE): Var {
         jmp e.k { .Var(v) => { if v.k == Hir.VarKind.Local { ret v; } } _ => {} }
         let t = $o.temp(w.v.ty, "t");
         to.push(node(Hir.Void, pos, HK.Let(t, $go(e))));
@@ -432,7 +432,7 @@ stu Split {
     }
     fn whole(e: HE): ?Whole => jmp e.k { .Var(v) => $split(v), _ => nul },
     // Stores the struct `e` in the parts of `w`.
-    fn fill(w: Whole, e: HE, pos: int): HE {
+    fn fill(w: Whole, e: HE, pos: i64): HE {
         let sts: []HE;
         if |old| $whole(e) {
             if old !== w { lop |p, i| w.parts { sts.push(set(p, read(old.parts[i], pos), pos)); } }
@@ -495,7 +495,7 @@ fn together(h: HE, vals: []HE, t: Type): HE => jmp t.k {
 };
 fn read_again(h: HE): HE => node(h.ty, h.pos, h.k);
 // Part `i`, of the type `ty`, of an object in the variable `t`.
-fn part(t: Var, ty: Type, i: int, pos: int): HE {
+fn part(t: Var, ty: Type, i: i64, pos: i64): HE {
     let all = read(t, pos);
     let bit = fn(k: HK) => node(Hir.Bool, pos, k);
     jmp t.ty.k {
@@ -510,9 +510,9 @@ fn part(t: Var, ty: Type, i: int, pos: int): HE {
         _ => { ret node(ty, pos, HK.Field(all, i)); }
     }
 }
-fn read(v: Var, pos: int): HE => node(v.ty, pos, HK.Var(v));
-fn set(v: Var, e: HE, pos: int): HE { v.assigned = tru; ret node(Hir.Void, pos, HK.Set(v, e)); }
-fn list.map_read(pos: int): []HE {
+fn read(v: Var, pos: i64): HE => node(v.ty, pos, HK.Var(v));
+fn set(v: Var, e: HE, pos: i64): HE { v.assigned = tru; ret node(Hir.Void, pos, HK.Set(v, e)); }
+fn list.map_read(pos: i64): []HE {
     let to: []HE;
     lop |v| slf { to.push(read(v, pos)); }
     ret to;

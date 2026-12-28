@@ -46,30 +46,30 @@ fn without(s: str, words: []str): str {
 
 // ---- What is in it ----
 
-stu Sec { n: str, kind: int, flags: int, at: int, off: int, size: int, link: int, info: int }
-stu Sym { n: str, at: int, size: int, sec: int }
+stu Sec { n: str, kind: i64, flags: i64, at: i64, off: i64, size: i64, link: i64, info: i64 }
+stu Sym { n: str, at: i64, size: i64, sec: i64 }
 // A part of the file that is loaded: where it is in memory and in the file.
-stu Load { at: int, off: int, size: int }
+stu Load { at: i64, off: i64, size: i64 }
 con Loaded = 2;
 con Code = 4;
 con NoBits = 8;
 
 stu Elf {
-    text: str, b: []u8, wide: bool, machine: int,
+    text: str, b: []u8, wide: bool, machine: i64,
     // Of the file: the headers in front, the table of sections, and all of it.
-    head: int, table: int,
+    head: i64, table: i64,
     secs: []Sec, syms: []Sym, loads: []Load,
 
     // The text at `at`, up to the zero behind it.
-    fn name(at: int): str => $text[at..$text.find("\0", at) ?? at],
+    fn name(at: i64): str => $text[at..$text.find("\0", at) ?? at],
     // Where in the file the address `at` is, or -1.
-    fn place(at: int): int {
+    fn place(at: i64): i64 {
         lop |l| $loads { if at >= l.at && at < l.at + l.size { ret l.off + at - l.at; } }
         ret -1;
     }
     // Pairs of where something refers to, and to what.
-    fn refs(): [](int, int) {
-        let to: [](int, int);
+    fn refs(): [](i64, i64) {
+        let to: [](i64, i64);
         lop |s| $secs {
             // With the number to add beside it, or in the place itself.
             if s.kind != 4 && s.kind != 9 || s.info >= $secs.len || $secs[s.info].flags & Loaded == 0 { skp; }
@@ -100,8 +100,8 @@ stu Elf {
     // The same out of the code of x86-64, where an assembler settles calls within a section
     // on its own and tells nobody. Four bytes that lead right to the start of something in
     // `starts` are not there by chance.
-    fn calls(starts: {int: bool}): [](int, int) {
-        let to: [](int, int);
+    fn calls(starts: {i64: bool}): [](i64, i64) {
+        let to: [](i64, i64);
         if $machine != 62 { ret to; }
         lop |s| $secs {
             if s.flags & Loaded == 0 || s.flags & Code == 0 || s.kind == NoBits { skp; }
@@ -125,7 +125,7 @@ fn elf(path: str): ?Elf {
     let wide = b[4] == 2;
     let e = Elf { text, b, wide, le(b, 18, 2) };
     let w = wide ? 8 : 4;
-    let half = fn(at: int): int => le(b, at, 2);
+    let half = fn(at: i64): i64 => le(b, at, 2);
     let tail = wide ? 52 : 40;
     let (ph, sh) = (le(b, wide ? 32 : 28, w), le(b, wide ? 40 : 32, w));
     e.head = half(tail) + half(tail + 2) * half(tail + 4);
@@ -162,15 +162,15 @@ fn elf(path: str): ?Elf {
 
 // A line of the report. `parts`: how large what is in there by its name in C. `bits`: what
 // is left of it when it is packed.
-stu Row { n: str, size: int, why: str, parts: {str: int}, bits: num,
+stu Row { n: str, size: i64, why: str, parts: {str: i64}, bits: f64,
     fn largest(): str { let list = $parts.pairs(); ret list.len == 0 ? "" : list.max_by(fn((_, n)) => n).0; }
 }
-stu Group { n: str, size: int, rows: {str: Row}, bits: num }
+stu Group { n: str, size: i64, rows: {str: Row}, bits: f64 }
 // `packed`: how many bytes the file has that unpacks itself, or 0, and `costs` how they came
 // about. `left`: what is still checked while it runs, and in which lines.
-pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str, packed: int, costs: ?Pack.Costs, left: []str,
+pub stu Report { title: str, total: i64, groups: {str: Group}, notes: []str, packed: i64, costs: ?Pack.Costs, left: []str,
     // `at`: where in memory it is.
-    fn add(g: str, n: str, size: int, sym: str = "", at: int = 0) {
+    fn add(g: str, n: str, size: i64, sym: str = "", at: i64 = 0) {
         if size <= 0 { ret; }
         let to = $groups.get_or_set(g, Group { n: g });
         to.size += size;
@@ -183,14 +183,14 @@ pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str, pac
     fn show() {
         let all = $groups.vals();
         // How much of the file something is.
-        let of = fn(size: int, bits: num): int => $packed > 0 ? int(bits / 8 + 0.5) : size;
+        let of = fn(size: i64, bits: f64): i64 => $packed > 0 ? i64(bits / 8 + 0.5) : size;
         let whole = of($total, $packed * 8.0);
         all.sort_by(fn(a, b) => (a.n == Shell) != (b.n == Shell) ? b.n == Shell : of(a.size, a.bits) > of(b.size, b.bits));
         // What is rounded comes together again in the last one.
         if $packed > 0 && all.len > 0 { all.last().bits += ($packed - all.sum_by(fn(g) => of(g.size, g.bits))) * 8.0; }
         let total = "{Txt.commas(whole)} bytes{$packed > 0 ? ", {Txt.commas($total)} before it was packed" : ""}";
-        let first = fn(size: int, bits: num): str => $packed > 0 ? "{Txt.commas(of(size, bits)):>9}" : "{Txt.commas(size):>9}";
-        let second = fn(size: int): str => $packed > 0 ? "{Txt.commas(size):>9}" : "";
+        let first = fn(size: i64, bits: f64): str => $packed > 0 ? "{Txt.commas(of(size, bits)):>9}" : "{Txt.commas(size):>9}";
+        let second = fn(size: i64): str => $packed > 0 ? "{Txt.commas(size):>9}" : "";
         Io.out(Ui.rich ? "\n  {Ui.shine("◆ sizes")}  {$title}  {Ui.bold(total)}\n" : "sizes: {$title}, {total}\n");
         lop |g| all {
             let size = of(g.size, g.bits);
@@ -213,10 +213,10 @@ pub stu Report { title: str, total: int, groups: {str: Group}, notes: []str, pac
         lop |s| $notes { Io.out(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
     }
     // The largest rows of all that somebody can do something about.
-    fn most(n: int): []str {
+    fn most(n: i64): []str {
         let rows: [](Row, str);
         lop |g| $groups.vals() { if g.n != Shell { lop |r| g.rows.vals() { rows.push((r, g.n)); } } }
-        let size = fn(r: Row): int => $packed > 0 ? int(r.bits / 8 + 0.5) : r.size;
+        let size = fn(r: Row): i64 => $packed > 0 ? i64(r.bits / 8 + 0.5) : r.size;
         rows.sort_by(fn(a, b) => size(a.0) > size(b.0));
         ret rows.take(n).map(fn((r, g)) {
             let (name, at) = called(r);
@@ -235,9 +235,9 @@ con Types = "types of objects";
 stu Look {
     p: Hir.Program,
     // What each function in C names, see `Cgen.why`.
-    notes: {str: {str: int}},
+    notes: {str: {str: i64}},
     defs: {str: Cread.Def},
-    fns: {int: Hir.Fn},
+    fns: {i64: Hir.Fn},
     e: Elf,
     r: Report,
     // What refers to what, by the names of functions and tables; empty when nobody tells.
@@ -246,10 +246,10 @@ stu Look {
     there: {str: bool},
     // What the runtime needs for itself, and for the rest which place of the program asked.
     always: {str: bool},
-    asked: {str: int},
+    asked: {str: i64},
     // Where the first of the pieces that no name covers are used, and whether the linker
     // has told of all of them.
-    users: {int: str},
+    users: {i64: str},
     told: bool,
 
     // ---- Names ----
@@ -258,11 +258,11 @@ stu Look {
         let d = n.starts("o5a_") ? n[4..] : n.starts("bare") ? n[4..] : n.starts("f") ? n[1..] : "";
         ret d == "" ? nul : $fns.get(d.int() ?? ret nul);
     }
-    fn own(pos: int): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[Hir.file_of(pos)].path.starts("std."),
+    fn own(pos: i64): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[Hir.file_of(pos)].path.starts("std."),
     // The program itself, and what stands outside of its functions. Without a C library that is
     // in what the system calls.
     fn mine(n: str): bool { if Starts.has(n) || n == "o5_init" { ret tru; } let f = $fn_of(n) ?? ret fls; ret f.id == $p.main.id || $own(f.pos); }
-    fn line(pos: int): str { let s = $p.srcs[Hir.file_of(pos)]; ret "{s.path}:{s.line(pos & 0xFFFFFFFF)}"; }
+    fn line(pos: i64): str { let s = $p.srcs[Hir.file_of(pos)]; ret "{s.path}:{s.line(pos & 0xFFFFFFFF)}"; }
     // The group of something, and what its row there is called.
     fn home(n: str): (str, str) {
         if |f| $fn_of(n) {
@@ -298,17 +298,17 @@ stu Look {
 
     // The place in the program that `pos` came from: code of a function that has taken the
     // place of its call counts for the call.
-    fn from(pos: int): int {
+    fn from(pos: i64): i64 {
         let at = pos;
         lop !$own(at) { if at >> 48 == 0 || at >= 1 << 62 { ret pos; } at = $p.inlines[(at >> 48) - 1].pos; }
         ret at;
     }
     // Everything that these functions of the program lead to, and from which place.
     // `by`: only over names that start like this.
-    fn reach(from: []str, by: str = ""): {str: int} {
-        let to: {str: int};
+    fn reach(from: []str, by: str = ""): {str: i64} {
+        let to: {str: i64};
         let list: []str;
-        let add = fn(n: str, pos: int) { if !to.has(n) { to[n] = pos; list.push(n); } };
+        let add = fn(n: str, pos: i64) { if !to.has(n) { to[n] = pos; list.push(n); } };
         lop |f| from {
             // A constant of the library stands where the program needs it, which is behind
             // what was named last.
@@ -356,7 +356,7 @@ stu Look {
         // another one.
         lop |n| near { if |of| $notes.get(n) { lop |x, pos| of { if !$mine(x) && !$asked.has(x) && $links[n].has(x) && $own($from(pos)) { $asked[x] = $from(pos); } } } }
         lop |n| near {
-            let to: ?{str: int};
+            let to: ?{str: i64};
             lop |x| $links[n].keys() {
                 if $mine(x) || $asked.has(x) { skp; }
                 if to == nul { to = $reach(Starts.has(n) ? ["f{$p.main.id}", "o5_init"] : [n]); }
@@ -373,7 +373,7 @@ stu Look {
         lop |n, pos| all { if !$asked.has(n) { $asked[n] = pos; } }
     }
     // What stands in the source at `pos`, short enough for a line.
-    fn words(pos: int): str {
+    fn words(pos: i64): str {
         let s = $p.srcs[Hir.file_of(pos)];
         let at = pos & 0xFFFFFFFF;
         let l = s.line(at);
@@ -390,7 +390,7 @@ stu Look {
 
     // The names in a section, one behind the other, without those that only stand for
     // another one.
-    fn names(sec: int): []Sym {
+    fn names(sec: i64): []Sym {
         let list = $e.syms.keep(fn(s) => s.sec == sec);
         // Of several names the one that C code uses.
         list.sort_by(fn(a, b) => a.at != b.at ? a.at < b.at : a.size != b.size ? a.size > b.size : !a.n.has(".") && b.n.has("."));
@@ -416,19 +416,19 @@ stu Look {
         lop |s, i| $e.secs { if s.flags & Loaded != 0 { all.append($names(i)); } }
         all.sort_on(fn(s) => s.at);
         lop |s| all { $there[s.n] = tru; }
-        let find = fn(at: int): ?Sym {
+        let find = fn(at: i64): ?Sym {
             let (lo, hi) = (0, all.len);
             lop lo < hi { let mid = (lo + hi) ~/ 2; if all[mid].at <= at { lo = mid + 1; } el { hi = mid; } }
             ret lo > 0 && at < all[lo - 1].at + all[lo - 1].size ? all[lo - 1] : nul;
         };
         let refs = $e.refs();
         $told = refs.len > 0;
-        let starts: {int: bool};
+        let starts: {i64: bool};
         lop |s| all { starts[s.at] = tru; }
         refs.append($e.calls(starts));
         refs.sort_by(fn(a, b) => a.0 < b.0);
         // What a table that nobody can name refers to counts for whoever uses the table.
-        let later: [](int, str);
+        let later: [](i64, str);
         lop |(from, to)| refs {
             let b = find(to);
             if |a| find(from) {
@@ -444,7 +444,7 @@ stu Look {
         }
     }
     // Bytes from `a` to `b` in a section that no name covers.
-    fn gap(a: int, b: int, sec: Sec, starts: []int) {
+    fn gap(a: i64, b: i64, sec: Sec, starts: []i64) {
         let at = a;
         let user = "";
         lop |s| starts {
@@ -455,7 +455,7 @@ stu Look {
         }
         $nameless(user, b - at, sec, at);
     }
-    fn nameless(user: str, size: int, sec: Sec, at: int) {
+    fn nameless(user: str, size: i64, sec: Sec, at: i64) {
         // Nothing but zeros in front of what wants a round address, or what stops the
         // processor: 0x90 and 0xCC for x86-64, 0xD4 for ARM.
         let from = $e.place(at);
@@ -520,7 +520,7 @@ fn part_of(sec: str): str {
 // Looks into `path`, by way of the same program with names in `named`. `flash`: for a chip,
 // how much of that it takes. `packed` and `costs`: see `Report`. `checks`: what is checked in
 // the C code, and `tells`: whether a failure says where it was.
-pub fn look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: str, named: str, flash: int, packed: int, costs: ?Pack.Costs, checks: []Cgen.Left, tells: bool): ?Report {
+pub fn look(p: Hir.Program, c: str, notes: {str: {str: i64}}, cs: []str, path: str, named: str, flash: i64, packed: i64, costs: ?Pack.Costs, checks: []Cgen.Left, tells: bool): ?Report {
     let dirs = p.srcs.keep(fn(s) => !s.path.starts("std.")).map(fn(s) => Pth.dir(s.path)).uniq();
     let e = elf(named) ?? ret nul;
     let real = elf(path) ?? ret nul;
@@ -539,7 +539,7 @@ pub fn look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: s
     }
     let sum = r.groups.vals().sum_by(fn(g) => g.size);
     r.add(Shell, "gaps", r.total - sum);
-    let loaded = fn(e: Elf): int => e.loads.sum_by(fn(l) => l.size);
+    let loaded = fn(e: Elf): i64 => e.loads.sum_by(fn(l) => l.size);
     // The program with names can be a few bytes larger than the one without, by gaps or by
     // code: they come off the largest part.
     let over = sum - r.total;
@@ -572,15 +572,15 @@ fn left(p: Hir.Program, checks: []Cgen.Left, e: Elf, tells: bool): []str {
         let code = e.secs.keep(fn(s) => s.flags & Loaded != 0 && s.flags & Code != 0 && s.kind != NoBits).map(fn(s) => e.text[s.off..s.off + s.size]);
         there = checks.keep(fn(x) { let n: []u8 = [x.note & 255, x.note >> 8 & 255, x.note >> 16 & 255, x.note >> 24]; ret code.any(fn(s) => s.has(n.str())); });
     }
-    let kinds: {str: {str: []int}};
+    let kinds: {str: {str: []i64}};
     let far = 0;
     lop |x| there {
         let f = Hir.file_of(x.pos);
         if f >= p.srcs.len || p.srcs[f].path.starts("std.") { far += 1; skp; }
-        let none: {str: []int};
+        let none: {str: []i64};
         kinds.get_or_set(x.kind, none).get_or_set(p.srcs[f].path, []).push(p.srcs[f].line(x.pos & 0xFFFFFFFF));
     }
-    let rows: [](int, str);
+    let rows: [](i64, str);
     lop |k, files| kinds {
         let list = files.pairs().map(fn((f, lines)) => "{f}:{lines.sorted().uniq().join(", ")}");
         rows.push((files.vals().sum_by(fn(l) => l.len), "{k}\t{list.join("  ")}"));
@@ -592,8 +592,8 @@ fn left(p: Hir.Program, checks: []Cgen.Left, e: Elf, tells: bool): []str {
 
 // The part of the line `s` that belongs to what is at `at`: of a template a part with its
 // form, of a call all of `a.b(c)[0].d`.
-fn piece(s: str, at: int): str {
-    let is = fn(i: int, set: str): bool => i >= 0 && i < s.len && set.has(s[i..i + 1]);
+fn piece(s: str, at: i64): str {
+    let is = fn(i: i64, set: str): bool => i >= 0 && i < s.len && set.has(s[i..i + 1]);
     let open = at;
     lop open > 0 && !is(open - 1, "\{}\"`") { open -= 1; }
     if |shut| s.find("}", at) { if is(open - 1, "\{") && s[..open].has("\"") { ret s[open - 1..shut + 1]; } }
@@ -622,7 +622,7 @@ fn piece(s: str, at: int): str {
 
 // ---- Showing it ----
 
-fn percent(n: int, all: int): str => "{int(n * 100 / all + 0.5)}%";
+fn percent(n: i64, all: i64): str => "{i64(n * 100 / all + 0.5)}%";
 fn row(r: Row, size: str) {
     let (n, at) = called(r);
     Io.out("  {size}     {Ui.pad(Txt.short(n, 34), at == "" ? 0 : 34)}{at == "" ? "" : "  {Ui.dim(at)}"}");
@@ -638,7 +638,7 @@ fn called(r: Row): (str, str) {
     ret (plain ? n : "{n}: {few(names, 32 - Txt.width(n))}", at);
 }
 // As many of them as there is room for, and at least one.
-fn few(names: []str, room: int): str {
+fn few(names: []str, room: i64): str {
     let to = names[0];
     lop |n, i| names[1..] { if to.len + n.len + 2 + (i + 2 < names.len ? 5 : 0) > room { ret to.len + 5 > room ? to : "{to}, ..."; } to += ", {n}"; }
     ret to;

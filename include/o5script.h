@@ -66,7 +66,7 @@ O5S_API int o5s_functions(const o5s_program *);
 O5S_API const char *o5s_function(const o5s_program *, int fun, o5s_type *type, int *params);
 O5S_API o5s_type o5s_param(const o5s_program *, int fun, int param);
 
-/* `ext Name: num;` is an input. Set it through the array, one value for each,
+/* `ext Name: f64;` is an input. Set it through the array, one value for each,
  * whenever it changes; a text has to stay where it is until it is replaced. The
  * array stays until o5s_free, and is 0 for a program with errors. */
 O5S_API int o5s_inputs(const o5s_program *);
@@ -75,7 +75,7 @@ O5S_API o5s_value *o5s_input_values(o5s_program *);
 /* Whether calling `fun` may read the input: if not, there is no need to set it. */
 O5S_API int o5s_uses(const o5s_program *, int fun, int input);
 
-/* `ext fn beep(hz: num): bool;` is a function that the host provides. Calling
+/* `ext fn beep(hz: f64): bool;` is a function that the host provides. Calling
  * one that is not bound fails, and so does one that returns something other
  * than 0. It may use other programs, but not the one that calls it, and has to
  * return: no longjmp and no exception may pass through the script. */

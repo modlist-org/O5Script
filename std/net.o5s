@@ -11,42 +11,42 @@
 // where the other side has proven to be the host.
 con Io = @("std.io");
 ext fn net_lookup(host: str): ?[]str;
-ext fn net_dial(host: str, port: int, seconds: num): int;
-ext fn net_open(host: str, port: int, kind: int): int;
-ext fn net_accept(h: int): int;
-ext fn net_send_to(h: int, host: str, port: int, text: str): bool;
-ext fn net_recv_from(h: int): ?str;
+ext fn net_dial(host: str, port: i64, seconds: f64): i64;
+ext fn net_open(host: str, port: i64, kind: i64): i64;
+ext fn net_accept(h: i64): i64;
+ext fn net_send_to(h: i64, host: str, port: i64, text: str): bool;
+ext fn net_recv_from(h: i64): ?str;
 ext fn net_from(): str;
-ext fn net_from_port(): int;
-ext fn net_peer(h: int): str;
-ext fn net_port(h: int): int;
-ext fn net_limit(h: int, seconds: num);
-ext fn net_ready(list: []int, seconds: num): []int;
-ext fn net_close(h: int);
-ext fn con_new(h: int): int;
-ext fn con_fd(h: int): int;
-ext fn con_limit(h: int, seconds: num);
-ext fn con_send(h: int, text: str, last: bool): bool;
-ext fn con_done(h: int);
-ext fn con_recv(h: int, most: int): ?str;
-ext fn con_reads(h: int): bool;
-ext fn con_waits(h: int, plain: bool): bool;
+ext fn net_from_port(): i64;
+ext fn net_peer(h: i64): str;
+ext fn net_port(h: i64): i64;
+ext fn net_limit(h: i64, seconds: f64);
+ext fn net_ready(list: []i64, seconds: f64): []i64;
+ext fn net_close(h: i64);
+ext fn con_new(h: i64): i64;
+ext fn con_fd(h: i64): i64;
+ext fn con_limit(h: i64, seconds: f64);
+ext fn con_send(h: i64, text: str, last: bool): bool;
+ext fn con_done(h: i64);
+ext fn con_recv(h: i64, most: i64): ?str;
+ext fn con_reads(h: i64): bool;
+ext fn con_waits(h: i64, plain: bool): bool;
 ext fn con_can(): bool;
-ext fn con_ask(h: int, host: str, trust: str, seconds: num, early: bool): bool;
-ext fn con_answer(h: int, cert: int, seconds: num, early: bool): bool;
-ext fn con_cert(cert: str, key: str): int;
-ext fn con_close(h: int);
+ext fn con_ask(h: i64, host: str, trust: str, seconds: f64, early: bool): bool;
+ext fn con_answer(h: i64, cert: i64, seconds: f64, early: bool): bool;
+ext fn con_cert(cert: str, key: str): i64;
+ext fn con_close(h: i64);
 
 ext fn o5_why(): str;
 fn done(ok: bool): !() { if !ok { ret !"{o5_why()}"; } }
 
 pub stu Conn {
     // What the system knows it by, and whether it was not closed yet.
-    h: int,
+    h: i64,
     open: bool = tru,
     // What arrived last. Everything before `at` has been asked for.
     got: str,
-    at: int,
+    at: i64,
     // Why reading failed; "" when the other side was simply done.
     bad: str,
 
@@ -60,7 +60,7 @@ pub stu Conn {
     }
     // One line without its end. nul when there is none any more, and when it
     // is longer than `most` bytes.
-    fn line(most: int = 1000000): ?str {
+    fn line(most: i64 = 1000000): ?str {
         let to: []u8;
         lop $waits() || $more() {
             let end = $got.find("\n", $at);
@@ -76,7 +76,7 @@ pub stu Conn {
         ret to.len == 0 ? nul : to.str();
     }
     // Exactly `n` bytes, or nul when it ends before that.
-    fn take(n: int): ?str {
+    fn take(n: i64): ?str {
         let to: []u8;
         lop to.len < n {
             if !$waits() && !$more() { ret nul; }
@@ -96,7 +96,7 @@ pub stu Conn {
         ret $got != "";
     }
     // What has arrived up to byte `end` of `got`.
-    fn part(end: int): str {
+    fn part(end: i64): str {
         let s = $at == 0 && end == $got.len ? $got : $got[$at..end];
         $at = end;
         ret s;
@@ -108,7 +108,7 @@ pub stu Conn {
         ret to.str();
     }
     // Reading and writing give up after so many seconds; 0 waits for ever.
-    fn limit(seconds: num) { con_limit($h, seconds); }
+    fn limit(seconds: f64) { con_limit($h, seconds); }
     // Tells the other side that nothing more will come, but still listens.
     fn done() { if $open { con_done($h); } }
     // The address of the other side.
@@ -120,20 +120,20 @@ pub stu Conn {
     // file, with one that those in the file vouch for. There is no way without
     // that proof: when it fails the connection is closed. For what begins in the
     // open, as some mail servers do; otherwise `tls` is shorter.
-    fn encrypt(host: str, seconds: num = 30.0, trust: str = ""): !() => $sealed(con_ask($h, host, trust, seconds, $waits())),
+    fn encrypt(host: str, seconds: f64 = 30.0, trust: str = ""): !() => $sealed(con_ask($h, host, trust, seconds, $waits())),
     // The same for the side that was called, which shows its certificate.
-    fn encrypt_as(cert: Cert, seconds: num = 30.0): !() => $sealed(con_answer($h, cert.id, seconds, $waits())),
+    fn encrypt_as(cert: Cert, seconds: f64 = 30.0): !() => $sealed(con_answer($h, cert.id, seconds, $waits())),
     // What failed half way is of no use.
     fn sealed(ok: bool): !() { let r = done(ok); if !ok { $close(); } ret r; }
 }
 
 // Connects to a host, or gives up after so many seconds.
-pub fn dial(host: str, port: int, seconds: num = 30.0): !Conn {
+pub fn dial(host: str, port: i64, seconds: f64 = 30.0): !Conn {
     let h = con_new(net_dial(host == "" ? "localhost" : host, port, seconds));
     ret h < 0 ? !"`{host}:{port}`: {o5_why()}" : Conn { h };
 }
 // The same, encrypted (TLS), see `encrypt`.
-pub fn tls(host: str, port: int, seconds: num = 30.0, trust: str = ""): !Conn {
+pub fn tls(host: str, port: i64, seconds: f64 = 30.0, trust: str = ""): !Conn {
     let c = try dial(host, port, seconds);
     c.encrypt(host == "" ? "localhost" : host.strip_start("[").strip_end("]"), seconds, trust) ?? |why| ret !"`{host}:{port}`: {why}";
     ret c;
@@ -143,7 +143,7 @@ pub fn can_encrypt(): bool => con_can();
 // What a server proves with who it is, for `encrypt_as`: files with its
 // certificate, followed by those between it and one that everybody knows, and
 // with its key, both as PEM. Without a second name both are in the first file.
-pub stu Cert { id: int }
+pub stu Cert { id: i64 }
 pub fn cert(file: str, key: str = ""): !Cert {
     let id = con_cert(file, key == "" ? file : key);
     ret id == 0 ? !"{o5_why()}" : Cert { id };
@@ -153,8 +153,8 @@ pub fn lookup(host: str): ![]str => (net_lookup(host) ?? ret !"`{host}`: {o5_why
 
 // A port at which others call.
 pub stu Server {
-    h: int,
-    port: int,
+    h: i64,
+    port: i64,
     open: bool = tru,
 
     // Waits for the next one who calls. Fails when it is closed, too.
@@ -167,7 +167,7 @@ pub stu Server {
 }
 // Waits for calls at a port; 0 takes one that is free, see `port` of the
 // result. With the host "localhost" only this machine can call.
-pub fn listen(host: str, port: int): !Server {
+pub fn listen(host: str, port: i64): !Server {
     let h = net_open(host, port, 0);
     ret h < 0 ? !"`{host}:{port}`: {o5_why()}" : Server { h, net_port(h) };
 }
@@ -175,7 +175,7 @@ pub fn listen(host: str, port: int): !Server {
 // Which of the connections have something to read, or have ended. Without a
 // limit it waits as long as it takes. A task for each connection is simpler,
 // but this also works where there are none.
-pub fn ready(list: []Conn, seconds: ?num = nul): []Conn {
+pub fn ready(list: []Conn, seconds: ?f64 = nul): []Conn {
     // What was read already needs no waiting.
     let now = list.keep(fn(c) => c.waits() || con_waits(c.h, fls));
     let until = Io.clock() + (seconds ?? 0.0);
@@ -190,30 +190,30 @@ pub fn ready(list: []Conn, seconds: ?num = nul): []Conn {
     ret now;
 }
 // Whether someone calls at the server.
-pub fn called(s: Server, seconds: ?num = nul): bool => net_ready([s.h], seconds ?? -1.0).len > 0;
+pub fn called(s: Server, seconds: ?f64 = nul): bool => net_ready([s.h], seconds ?? -1.0).len > 0;
 
 // ---- Packets ----
 
 // A packet arrives whole or not at all, and nobody hears about the latter
 // (UDP).
-pub stu Packet { host: str, port: int, text: str }
+pub stu Packet { host: str, port: i64, text: str }
 // A port that packets come to and leave from.
 pub stu Box {
-    h: int,
-    port: int,
-    fn send(host: str, port: int, text: str): !() => done(net_send_to($h, host, port, text)),
+    h: i64,
+    port: i64,
+    fn send(host: str, port: i64, text: str): !() => done(net_send_to($h, host, port, text)),
     // Waits for the next packet. Fails after a `limit`.
     fn read(): !Packet {
         let s = net_recv_from($h) ?? ret !"{o5_why()}";
         ret Packet { net_from(), net_from_port(), s };
     }
     // `read` gives up after so many seconds; 0 waits for ever.
-    fn limit(seconds: num) { net_limit($h, seconds); }
+    fn limit(seconds: f64) { net_limit($h, seconds); }
     // Gives the port back.
     fn close() { net_close($h); }
 }
 // Takes a port for packets, as `listen` does for calls.
-pub fn packets(host: str, port: int): !Box {
+pub fn packets(host: str, port: i64): !Box {
     let h = net_open(host, port, 1);
     ret h < 0 ? !"`{host}:{port}`: {o5_why()}" : Box { h, net_port(h) };
 }

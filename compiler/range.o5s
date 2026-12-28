@@ -44,12 +44,12 @@ fn join(a: Span, b: Span): Span => Span { a.lo.min(b.lo), a.hi.max(b.hi) };
 fn meet(a: Span, b: Span): Span => Span { a.lo.max(b.lo), a.hi.min(b.hi) };
 fn within(a: Span, b: Span): bool => none(a) || a.lo >= b.lo && a.hi <= b.hi;
 fn of(t: Type): Span => jmp t.k { .Small => Span { Hir.lo(t), Hir.hi(t) }, _ => Full };
-pub fn low(s: Span): int => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
-fn ins(a: Span, b: Span): int => (low(a) & low(b)) << 2;
-ext fn o5_num_bits(x: num): int;
-fn bits(x: num): Span { let b = o5_num_bits(x); ret x == x ? Span { b, b } : Full; }
+pub fn low(s: Span): i64 => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
+fn ins(a: Span, b: Span): i64 => (low(a) & low(b)) << 2;
+ext fn o5_num_bits(x: f64): i64;
+fn bits(x: f64): Span { let b = o5_num_bits(x); ret x == x ? Span { b, b } : Full; }
 // The next step of a bound that keeps moving, so that it comes to rest soon.
-fn widen(was: Span, now: Span, step: int): Span {
+fn widen(was: Span, now: Span, step: i64): Span {
     let lo = was.lo.min(now.lo);
     let hi = was.hi.max(now.hi);
     if none(was) || step < 2 || within(now, was) { ret Span { lo, hi }; }
@@ -61,9 +61,9 @@ fn widen(was: Span, now: Span, step: int): Span {
 // ---- How far something moves ----
 
 // A number that is what the variable in the place `v` had when the round of the loop at hand
-// began, and one of `by` more; nobody knows for a `v` of -1. This can be more than an `int`
+// began, and one of `by` more; nobody knows for a `v` of -1. This can be more than an `i64`
 // has room for, so an end of `by` that is one of all numbers stands for any number at all.
-stu Move { v: int, by: Span }
+stu Move { v: i64, by: Span }
 con Lost = Move { -1, Full };
 con Zero = Span { 0, 0 };
 fn further(a: Span, b: Span): Span => Span { a.lo == Least || b.lo == Least ? Least : plus(a.lo, b.lo), a.hi == Most || b.hi == Most ? Most : plus(a.hi, b.hi) };
@@ -71,10 +71,10 @@ fn back(s: Span): Span => Span { s.hi == Most ? Least : minus(0, s.hi), minus(0,
 fn either(a: Move, b: Move): Move => a.v == b.v && a.v >= 0 ? Move { a.v, join(a.by, b.by) } : Lost;
 // A variable that is only ever set to itself and something more or less, in a loop.
 // `ways`: 1 up, 2 down.
-stu Counter { v: Var, ways: int }
-fn sign(h: HE): int => jmp h.k { .Int(v) => v > 0 ? 1 : v < 0 ? 2 : 0, _ => 3 };
+stu Counter { v: Var, ways: i64 }
+fn sign(h: HE): i64 => jmp h.k { .Int(v) => v > 0 ? 1 : v < 0 ? 2 : 0, _ => 3 };
 // Which ways `v` goes when it becomes `h`; -1 when that is something else.
-fn ways(v: Var, h: HE): int => jmp h.k {
+fn ways(v: Var, h: HE): i64 => jmp h.k {
     .Var(w) => w === v ? 0 : -1,
     .Bin(op, l, r) => {
         if op != Tok.Plus && op != Tok.PlusW && op != Tok.Minus && op != Tok.MinusW { ret -1; }
@@ -88,7 +88,7 @@ fn ways(v: Var, h: HE): int => jmp h.k {
     .If(c, a, b) => { let (x, y) = (ways(v, a), b == nul ? -1 : ways(v, b!)); x < 0 || y < 0 ? -1 : x | y }
     _ => -1,
 };
-fn counters(h: HE, to: {int: Counter}) {
+fn counters(h: HE, to: {i64: Counter}) {
     jmp h.k {
         .Set(v, e) => {
             if v.k == Hir.VarKind.Local && Hir.whole(v.ty) && v.ty !== Hir.U64 {
@@ -104,19 +104,19 @@ fn counters(h: HE, to: {int: Counter}) {
 
 // ---- Calculating with spans ----
 
-// Whether one of the last results was too large for an `int`; it stays at the end then.
+// Whether one of the last results was too large for an `i64`; it stays at the end then.
 sta over = fls;
-fn plus(a: int, b: int): int {
+fn plus(a: i64, b: i64): i64 {
     let s = a +% b;
     if (a < 0) == (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
     ret s;
 }
-fn minus(a: int, b: int): int {
+fn minus(a: i64, b: i64): i64 {
     let s = a -% b;
     if (a < 0) != (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
     ret s;
 }
-fn times(a: int, b: int): int {
+fn times(a: i64, b: i64): i64 {
     if a == 0 || b == 0 { ret 0; }
     let p = a *% b;
     // The least number by -1 comes out as itself.
@@ -124,9 +124,9 @@ fn times(a: int, b: int): int {
     over = tru;
     ret (a < 0) != (b < 0) ? Least : Most;
 }
-fn size(s: Span): int => s.lo == Least ? Most : s.hi.max(-s.lo);
+fn size(s: Span): i64 => s.lo == Least ? Most : s.hi.max(-s.lo);
 // The least 2^k - 1 that is not below `v`, which is not below 0.
-fn ones(v: int): int { let k = 1; lop k < 63 && v >> k > 0 { k += 1; } ret Most >> 63 - k; }
+fn ones(v: i64): i64 { let k = 1; lop k < 63 && v >> k > 0 { k += 1; } ret Most >> 63 - k; }
 fn products(a: Span, b: Span): Span {
     let p = times(a.lo, b.lo);
     let q = times(a.lo, b.hi);
@@ -157,7 +157,7 @@ fn calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
             let s = jmp op { .Plus | .PlusW => Span { plus(a.lo, b.lo), plus(a.hi, b.hi) }, .Star | .StarW => products(a, b), _ => Span { minus(a.lo, b.hi), minus(a.hi, b.lo) } };
             let wraps = jmp op { .PlusW | .MinusW | .StarW => tru, _ => fls };
             if wide && op == Tok.Minus { ret (Span { s.lo.max(0), s.hi }, s.lo >= 0); }
-            // The sum of two that an `int` has room for is always a `u64`.
+            // The sum of two that an `i64` has room for is always a `u64`.
             if over && (wide || wraps) || wide && s.lo < 0 { ret (Full, op == Tok.Plus); }
             ret (s, !over);
         }
@@ -210,24 +210,24 @@ stu Env {
     under: []Under,
     fn copy(): Env => Env { $at[0..], $dead, $moves[0..], $under[0..] },
     // Of two that say the same about one more or one less, the stronger stays.
-    fn add(v: int, k: int, o: int) {
+    fn add(v: i64, k: i64, o: i64) {
         if !near(k) { ret; }
         lop |x, i| $under { if x.v == v && x.o == o { if k > x.k { $under[i] = Under { v, k, o }; } ret; } }
         if $under.len < 24 { $under.push(Under { v, k, o }); }
     }
-    fn below(v: int, k: int, o: int): bool => $under.any(fn(x) => x.v == v && x.o == o && x.k >= k),
+    fn below(v: i64, k: i64, o: i64): bool => $under.any(fn(x) => x.v == v && x.o == o && x.k >= k),
 }
 // `v + k` is less than the length of `o`: both are places, see there, and `v` can be `Nought`
 // for a number alone.
-stu Under { v: int, k: int, o: int }
+stu Under { v: i64, k: i64, o: i64 }
 // Further away than any length that counts.
 con Near = 1 << 32;
-fn near(k: int): bool => k > -Near && k < Near;
+fn near(k: i64): bool => k > -Near && k < Near;
 con Nought = 0;
 // A variable, or a field of what is in one (`base`). `far`: others can change it, too.
-stu Place { v: int, base: int, field: int, far: bool, list: bool }
+stu Place { v: i64, base: i64, field: i64, far: bool, list: bool }
 // The place and what is added to it, or to its length.
-stu Term { at: int, k: int, len: bool }
+stu Term { at: i64, k: i64, len: bool }
 con Dead = Env { [], tru };
 // Of two that are the same object, neither may change.
 fn merge(a: Env, b: Env): Env {
@@ -247,7 +247,7 @@ fn merge(a: Env, b: Env): Env {
 // ends. One that moves by at least `k` in each and never passes some end says how often
 // that can be.
 fn rounds(start: []Span, end: Env): []Span {
-    let far = fn(i: int): ?Span { let m = end.moves.get(i) ?? ret nul; ret m.v == i ? m.by : nul; };
+    let far = fn(i: i64): ?Span { let m = end.moves.get(i) ?? ret nul; ret m.v == i ? m.by : nul; };
     let most = end.dead ? 0 : Most;
     lop |s, i| start {
         let by = far(i) ?? skp;
@@ -266,51 +266,51 @@ fn rounds(start: []Span, end: Env): []Span {
 // All values that a parameter, a global or a field has in the whole program, or that a
 // function gives. `who`: the functions that count on it. `first`: what it begins with, and
 // `parts` what each function has added to that when it was looked at last.
-stu Fact { at: Span, steps: int, who: {int: bool}, first: Span, parts: {int: Added} }
-stu Added { turn: int, at: Span }
+stu Fact { at: Span, steps: i64, who: {i64: bool}, first: Span, parts: {i64: Added} }
+stu Added { turn: i64, at: Span }
 
 pub stu Ranges {
     p: Hir.Program,
     // How long something in memory can be.
-    far: int,
-    fns: {int: Fn},
-    vars: {int: Fact},
-    gives: {int: Fact},
-    parts: {int: Fact},
+    far: i64,
+    fns: {i64: Fn},
+    vars: {i64: Fact},
+    gives: {i64: Fact},
+    parts: {i64: Fact},
     // Functions that are also called from elsewhere, and types that C code makes.
-    open: {int: bool},
-    loose: {int: bool},
+    open: {i64: bool},
+    loose: {i64: bool},
     // What each local variable has had.
-    held: {int: Span},
+    held: {i64: Span},
     // The facts that a large step was taken for, and that now can only become less.
     rough: []Fact,
     last: bool,
-    turns: int,
-    todo: []int,
-    waits: {int: bool},
-    seen: {int: bool},
+    turns: i64,
+    todo: []i64,
+    waits: {i64: bool},
+    seen: {i64: bool},
 
     // The function at hand, and where its variables are in an `Env`.
-    f: int,
+    f: i64,
     env: Env,
-    slots: {int: int},
+    slots: {i64: i64},
     // What holds at the start of each round, and where a loop is left or goes on.
-    heads: {int: Env},
-    outs: {int: Env},
-    skps: {int: Env},
+    heads: {i64: Env},
+    outs: {i64: Env},
+    skps: {i64: Env},
     // What the variables of this function have had, by their places.
     had: []Span,
     // Where the last value comes from; how many loops there are around, and how many of those
     // only try what they start with.
     from: Move,
-    loops: int,
-    tries: int,
+    loops: i64,
+    tries: i64,
     // The counters of each loop.
-    counts: {int: []Counter},
+    counts: {i64: []Counter},
     // All places so far, and where each is. Interrupts could change them between a comparison
     // and what comes after it.
     places: []Place,
-    spots: {int: int},
+    spots: {i64: i64},
     breaks: bool,
 
     // ---- Facts ----
@@ -328,7 +328,7 @@ pub stu Ranges {
         lop |id| x.who { $again(id); }
     }
     fn read(x: Fact): Span { x.who[$f] = tru; ret x.at; }
-    fn again(id: int) { if !$waits.has(id) { $waits[id] = tru; $todo.push(id); } }
+    fn again(id: i64) { if !$waits.has(id) { $waits[id] = tru; $todo.push(id); } }
     fn of_var(v: Var): Fact => $vars.get(v.id) ?? {
         // Somebody might look at one before the program gets to where it starts.
         let x = $fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
@@ -337,11 +337,11 @@ pub stu Ranges {
     },
     fn of_fn(f: Fn): Fact => $gives.get_or_set(f.id, $fact(f.body == nul ? of(f.ret_) : None)),
     // Field `f` of a struct, or of variant `v`.
-    fn part(t: Type, v: int, f: int, ty: Type): Fact => $parts.get_or_set(t.id << 24 | v + 1 << 12 | f, $fact($loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
+    fn part(t: Type, v: i64, f: i64, ty: Type): Fact => $parts.get_or_set(t.id << 24 | v + 1 << 12 | f, $fact($loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
 
     // What a variable, a field or a function is known to have, for the C type of it.
     fn var_(v: Var): Span => jmp v.k { .Local => $held.get(v.id) ?? $of_var(v).at, _ => $of_var(v).at },
-    fn field(t: Type, v: int, f: int, ty: Type): Span => $part(t, v, f, ty).at,
+    fn field(t: Type, v: i64, f: i64, ty: Type): Span => $part(t, v, f, ty).at,
     fn gives_(f: Fn): Span => $open.has(f.id) ? Full : $of_fn(f).at,
 
     // ---- Variables ----
@@ -391,16 +391,16 @@ pub stu Ranges {
     // ---- What is less than a length ----
 
     // The number of the place that `h` reads, or -1.
-    fn place(h: HE): int => jmp h.k { .Var(v) => $place_of(v), .Field(o, f) => $field_of(o, f, h.ty), _ => -1 },
-    fn place_of(v: Var): int => v.env != nul || v.k == Hir.VarKind.Input || $breaks && v.k != Hir.VarKind.Local ? -1 : $spot(v.id, Place { v.id, -1, -1, v.k != Hir.VarKind.Local, $is_list(v.ty) }),
-    fn field_of(o: HE, f: int, t: Type): int {
+    fn place(h: HE): i64 => jmp h.k { .Var(v) => $place_of(v), .Field(o, f) => $field_of(o, f, h.ty), _ => -1 },
+    fn place_of(v: Var): i64 => v.env != nul || v.k == Hir.VarKind.Input || $breaks && v.k != Hir.VarKind.Local ? -1 : $spot(v.id, Place { v.id, -1, -1, v.k != Hir.VarKind.Local, $is_list(v.ty) }),
+    fn field_of(o: HE, f: i64, t: Type): i64 {
         let base = $place(o);
         if base < 0 || $breaks || f > 4095 { ret -1; }
         let field = o.ty.id << 12 | f;
         ret $spot(1 << 62 | base << 36 | field, Place { $places[base].v, base, field, tru, $is_list(t) });
     }
     fn is_list(t: Type): bool => jmp t.k { .List => tru, _ => fls },
-    fn spot(key: int, p: Place): int => $spots.get(key) ?? {
+    fn spot(key: i64, p: Place): i64 => $spots.get(key) ?? {
         if $places.len == 0 { $places.push(Place { -1, -1, -1 }); }
         $places.push(p);
         $spots[key] = $places.len - 1;
@@ -426,7 +426,7 @@ pub stu Ranges {
         }
     }
     // `l`, or one more when `one`, is at most `r`.
-    fn most(env: Env, l: HE, r: HE, one: int) {
+    fn most(env: Env, l: HE, r: HE, one: i64) {
         let a = $term(l) ?? ret;
         let b = $term(r) ?? ret;
         if a.len || env.dead || !near(a.k) || !near(b.k) { ret; }
@@ -446,7 +446,7 @@ pub stu Ranges {
         }
     }
     // The place `at`, a variable or a field, becomes `e`.
-    fn moved(at: int, v: int, field: int, e: HE) {
+    fn moved(at: i64, v: i64, field: i64, e: HE) {
         let add: []Under;
         let note = fn(e: HE) {
             let t = $term(e) ?? ret;
@@ -464,7 +464,7 @@ pub stu Ranges {
         lop |x| add { if !$within_(x.o, v, field) { $env.add(x.v, x.k, x.o); } }
     }
     // Whether a place is the variable `v`, or read through it or through the field.
-    fn within_(at: int, v: int, field: int): bool {
+    fn within_(at: i64, v: i64, field: i64): bool {
         lop at > 0 {
             let p = $places[at];
             if v >= 0 && p.v == v || field >= 0 && p.field == field { ret tru; }
@@ -479,7 +479,7 @@ pub stu Ranges {
         $env.under = $env.under.keep(fn(x) => !$places[x.o].list && (!all || !$places[x.o].far && (x.v == Nought || !$places[x.v].far)));
     }
     // The place of `o`, of which `i` is an index that is checked, or -1.
-    fn counted(o: HE, i: HE): int {
+    fn counted(o: HE, i: HE): i64 {
         let (yes, list) = jmp o.ty.k { .Str => (tru, fls), .List => (tru, tru), _ => (fls, fls) };
         ret !yes || list && $breaks || Hir.fx(i) ? -1 : $place(o);
     }
@@ -578,18 +578,18 @@ pub stu Ranges {
 
     fn all(hs: []HE) { lop |h| hs { $go(h); } }
     // Notes what the parts of a new object are.
-    fn fill(t: Type, v: int, vals: []HE) {
+    fn fill(t: Type, v: i64, vals: []HE) {
         let got: []Span;
         lop |x| vals { got.push($go(x)); }
         if $env.dead { ret; }
         lop |x, i| vals { $grow($part(t, v, i, x.ty), Hir.whole(x.ty) ? got[i] : $same(x)); }
     }
     // For a field that holds something else only one question counts: is it the same
-    // everywhere? So a `num` and a `bool` stand here for their bits, and all that is not
+    // everywhere? So an `f64` and a `bool` stand here for their bits, and all that is not
     // known yet is `Full`.
     fn same(x: HE): Span => jmp x.k {
         .Num(v) => bits(v),
-        .Bool(v) => Span { int(v), int(v) },
+        .Bool(v) => Span { i64(v), i64(v) },
         .ToNum(e) => jmp e.k { .Int(v) => bits(v), _ => Full },
         .Field(o, f) => $read($part(o.ty, -1, f, x.ty)),
         _ => Full,
@@ -873,11 +873,11 @@ pub stu Ranges {
             }
         }
     }
-    fn loop(id: int, c: ?HE, body: HE, step: ?HE) {
+    fn loop(id: i64, c: ?HE, body: HE, step: ?HE) {
         let start = $env;
         let head = start;
         let known = $counts.get(id) ?? {
-            let all: {int: Counter};
+            let all: {i64: Counter};
             counters(body, all);
             if |x| c { counters(x, all); }
             if |x| step { counters(x, all); }
@@ -987,7 +987,7 @@ pub stu Ranges {
         lop |v| f.ps { $vars[v.id] = $fact(of(v.ty)); }
         $again(f.id);
     }
-    fn turn(id: int) {
+    fn turn(id: i64) {
         $turns += 1;
         $waits.del(id);
         $seen[id] = tru;
@@ -1051,7 +1051,7 @@ pub stu Ranges {
 }
 
 // `far`: the largest number of elements that memory has room for.
-pub fn look(p: Hir.Program, far: int, lib: bool): Ranges {
+pub fn look(p: Hir.Program, far: i64, lib: bool): Ranges {
     let r = Ranges { p: p, far: far, env: Dead };
     r.run(lib);
     ret r;
@@ -1061,8 +1061,8 @@ pub fn look(p: Hir.Program, far: int, lib: bool): Ranges {
 // but a few values: `part(a, b, deep - 1)` when `deep` is from 0 to 5. No call of one comes
 // deeper than there are values, and what those take of the stack is not worth a look: of
 // that there is always more than ten times as much left.
-pub fn shallow(p: Hir.Program, r: Ranges): {int: bool} {
-    let to: {int: bool};
+pub fn shallow(p: Hir.Program, r: Ranges): {i64: bool} {
+    let to: {i64: bool};
     lop |f| p.fns {
         let x = Hir.facts(f);
         if f.ref || !x.again { skp; }
@@ -1077,7 +1077,7 @@ pub fn shallow(p: Hir.Program, r: Ranges): {int: bool} {
 }
 // Whether each call of `f` in `h` gets the parameter `i` of the function around it with
 // something taken away, or added.
-fn steps(h: HE, f: Fn, i: int, down: bool): bool => jmp h.k {
+fn steps(h: HE, f: Fn, i: i64, down: bool): bool => jmp h.k {
     .Call(g, args) => g !== f || step(args[i], f.ps[i], down),
     _ => tru,
 } && Hir.kids(h).all(fn(k) => steps(k, f, i, down));

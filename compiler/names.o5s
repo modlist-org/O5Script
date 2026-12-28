@@ -10,9 +10,9 @@ pub enm Kind { Let, Con, Sta, Par, Bind, Type, Slf, Fun, Method, Stu, Enm, Itf, 
 pub stu Def {
     n: str, k: Kind,
     // Where the name is, and the place that the checker knows it by.
-    pos: int, id: int,
+    pos: i64, id: i64,
     // The declaration, where its body or value starts, and where all of it ends.
-    from: int, head: int, to: int,
+    from: i64, head: i64, to: i64,
     // Fields, variants, methods, or parameters.
     kids: []Def,
     // The type that this is a part of.
@@ -27,7 +27,7 @@ pub stu Def {
 pub enm How { Name, Member, Field, Arg, Path }
 // `dot`: where the dot in front of a member is. `of`: the number of the use that
 // this one belongs to: what is left of the dot, the type, or the function.
-pub stu Use { n: str, pos: int, end: int, how: How, def: ?Def, dot: int = -1, of: int = -1 }
+pub stu Use { n: str, pos: i64, end: i64, how: How, def: ?Def, dot: i64 = -1, of: i64 = -1 }
 // What is around the end of the text, for one that ends at the cursor.
 pub stu Spot {
     found: bool,
@@ -35,9 +35,9 @@ pub stu Spot {
     // What would have to follow to make the code complete.
     needs: []str,
     // The innermost call, the number of the argument, and its name if it has one.
-    call: int = -1, arg: int, arg_name: str,
+    call: i64 = -1, arg: i64, arg_name: str,
     // The type of the struct whose fields are being written.
-    lit: int = -1,
+    lit: i64 = -1,
     // Whether a type belongs here.
     typing: bool,
 }
@@ -48,25 +48,25 @@ pub stu Names {
     uses: []Use,
     tops: []Def,
     // By the place that the checker knows them by.
-    all: {int: Def},
+    all: {i64: Def},
     by_name: {str: Def},
     spot: Spot,
 }
 
-stu Call { f: int, arg: int, name: str }
+stu Call { f: i64, arg: i64, name: str }
 stu Walker {
     to: Names,
     toks: []Token,
-    at: int,
+    at: i64,
     t: Token,
     scope: []Def,
     needs: []str,
     calls: []Call,
-    lits: []int,
+    lits: []i64,
     typing: bool,
 
     // A declaration at the start of a line ends whatever is still open.
-    fn starts(i: int): bool {
+    fn starts(i: i64): bool {
         let t = $toks[i];
         if t.pos > 0 && $to.src.text[t.pos - 1] != '\n' { ret fls; }
         ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => $toks[i + 1].k != Tok.LParen, .Id => i + 2 < $toks.len && Lex.is_far_op(t, $toks[i + 1].k, $toks[i + 2].k), _ => fls };
@@ -87,19 +87,19 @@ stu Walker {
         $look();
         $t = $starts($at) ? Token { k: Tok.Eof, pos: $toks[$at].pos, end: $toks[$at].pos } : $toks[$at];
     }
-    fn ahead(n: int): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn ahead(n: i64): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
     fn is(k: Tok): bool => $t.k == k,
     fn eat(k: Tok): bool { if $t.k != k { ret fls; } $adv(); ret tru; }
     // After a dot and for fields, keywords are names too.
     fn word(): bool => $t.s != "" && !$is(Tok.Str) && !$is(Tok.StrBeg) && !$is(Tok.StrMid) && !$is(Tok.StrEnd),
     // Where the last token ended.
-    fn end(): int => $at == 0 ? 0 : $toks[$at - 1].end,
+    fn end(): i64 => $at == 0 ? 0 : $toks[$at - 1].end,
     fn closes(): bool => jmp $t.k { .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Eof => tru, _ => fls },
 
     // ---- Names ----
 
     // The current token as a use; gives its number.
-    fn use(how: How, dot: int = -1, of: int = -1): int {
+    fn use(how: How, dot: i64 = -1, of: i64 = -1): i64 {
         let u = Use { n: $t.s, pos: $t.pos, end: $t.end, how: how, dot: dot, of: of };
         if how == How.Name {
             let i = $scope.len;
@@ -110,7 +110,7 @@ stu Walker {
         ret $to.uses.len - 1;
     }
     // `$name`: a use of `slf`, which is the `$`, and one of its member.
-    fn mine(): int {
+    fn mine(): i64 {
         let t = $t;
         let u = Use { n: "slf", pos: t.pos, end: t.pos + 1, how: How.Name };
         lop |d| $scope { if d.n == "slf" { u.def = d; } }
@@ -120,7 +120,7 @@ stu Walker {
         ret $to.uses.len - 1;
     }
     // The current token as the name of something new.
-    fn def(k: Kind, from: int): Def {
+    fn def(k: Kind, from: i64): Def {
         let d = Def { n: $t.s, k: k, pos: $t.pos, id: $t.pos, from: from, head: $t.end, to: $t.end };
         $to.uses.push(Use { n: d.n, pos: d.pos, end: $t.end, how: How.Name, def: d });
         $to.all[d.id] = d;
@@ -128,7 +128,7 @@ stu Walker {
         ret d;
     }
     // A name, or several in parentheses.
-    fn new_names(k: Kind, from: int, to: []Def) {
+    fn new_names(k: Kind, from: i64, to: []Def) {
         if $is(Tok.Id) { to.push($def(k, from)); ret; }
         if !$eat(Tok.LParen) { ret; }
         lop $is(Tok.Id) || $is(Tok.LParen) { $new_names(k, from, to); if !$eat(Tok.Comma) { out; } }
@@ -295,7 +295,7 @@ stu Walker {
         $needs.pop();
         $eat(close);
     }
-    fn call(f: int) {
+    fn call(f: i64) {
         let c = Call { f };
         $calls.push(c);
         $needs.push(")");
@@ -316,7 +316,7 @@ stu Walker {
         $eat(Tok.RParen);
     }
     // `{ x: 1, y: 2 }` behind the type with the number `of`.
-    fn fields(of: int) {
+    fn fields(of: i64) {
         $needs.push("}");
         $lits.push(of);
         $adv();
@@ -454,7 +454,7 @@ stu Walker {
         $eat(close);
     }
     // `.Circle(r)`; `of` is the use in front of the dot.
-    fn variant(names: []Def, of: int) {
+    fn variant(names: []Def, of: i64) {
         let dot = $t.pos;
         $adv();
         if !$word() { ret; }
@@ -493,7 +493,7 @@ stu Walker {
         ret to;
     }
     // Gives the number of the path.
-    fn import(): int {
+    fn import(): i64 {
         $adv();
         let type = $is(Tok.Id) && $t.s == "type";
         let file = $eat(Tok.Id);
@@ -613,7 +613,7 @@ stu Walker {
         $scope = main;
     }
     // From its name on.
-    fn global(k: Kind, from: int) {
+    fn global(k: Kind, from: i64) {
         if !$is(Tok.Id) { ret; }
         let d = $def(k, from);
         $top(d);
@@ -627,7 +627,7 @@ stu Walker {
         $eat(Tok.Semi);
     }
     // The sign of an operator, as in `[]=`, as the name of something new.
-    fn sign(from: int): Def {
+    fn sign(from: i64): Def {
         let d = Def { k: Kind.Method, pos: $t.pos, id: $t.pos, from: from };
         lop Lex.sign_len($t.k, $ahead(1), $ahead(2)) { d.n += "{$t.k}"; $adv(); }
         d.head = $end();
@@ -636,7 +636,7 @@ stu Walker {
         ret d;
     }
     // `owner`: the type whose braces this is in.
-    fn fun_(from: int, owner: ?Def, op: bool = fls): Def {
+    fn fun_(from: i64, owner: ?Def, op: bool = fls): Def {
         let mark = $scope.len;
         let id = $t.pos;
         let type = owner;

@@ -605,11 +605,11 @@ enum { F_END, F_STR, F_INT, F_UINT, F_IW, F_UW, F_BOOL, F_NUM, F_FLT, F_FIX, F_H
 #ifndef O5_F
 #define O5_F (-1)
 #endif
-// `int(x)` and `u64(x)` of a `num` for which there is no such number. To show it takes four
+// `i64(x)` and `u64(x)` of an `f64` for which there is no such number. To show it takes four
 // times as much code as all else about this, and what is so large is hardly ever a
 // number that somebody would know again. A negative one for a `u64` may be.
 #define O5_BEYOND(v, what) ((v) != (v) ? "nan does not fit in " what : (v) - (v) != 0 ? "infinity does not fit in " what : "a number this large does not fit in " what)
-O5_FAILS o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an int")); }
+O5_FAILS o5_badint(O5 *c, uint32_t pos, double v) { o5_trap(c, pos, O5_BEYOND(v, "an i64")); }
 O5_FAILS o5_badu64(O5 *c, uint32_t pos, double v) {
     if (v > -0x1p63 && v < 0) O5_TRAP_NUM(c, pos, "", (i64)v, " does not fit in a u64");
     o5_trap(c, pos, O5_BEYOND(v, "a u64"));

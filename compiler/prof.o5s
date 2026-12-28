@@ -10,13 +10,13 @@ con Jit = @("jit.o5s");
 con Ui = @("ui.o5s");
 
 ext "prof.c";
-ext fn prof_start(h: int, starts: []int): int;
-ext fn prof_take(): []int;
+ext fn prof_start(h: i64, starts: []i64): i64;
+ext fn prof_take(): []i64;
 
 // One call on the way to a sample. `at`: where the function was declared, which
 // also tells one from another; `pos`: where it was just then.
-stu Call { name: str, at: int, pos: int }
-stu Row { name: str, at: int, here: int, all: int }
+stu Call { name: str, at: i64, pos: i64 }
+stu Row { name: str, at: i64, here: i64, all: i64 }
 // What is no function of the program.
 con Globals = -1;
 con Outside = -2;
@@ -24,20 +24,20 @@ con Outside = -2;
 stu Report {
     l: Exec.Loaded,
     // Pairs of where the code of a function starts and its number.
-    starts: []int,
-    calls: {int: []Call},
-    rows: {int: Row},
+    starts: []i64,
+    calls: {i64: []Call},
+    rows: {i64: Row},
     // By file << 32 | line.
-    lines: {int: int},
+    lines: {i64: i64},
     // What `--stacks` writes.
-    folded: {str: int},
+    folded: {str: i64},
     // What `--save` writes: here a body that replaced a call counts for both.
-    took: {str: int},
-    ms: int,
+    took: {str: i64},
+    ms: i64,
 
     // What the code at `pc` belongs to, from the inside out: bodies that replaced
     // calls count as calls.
-    fn at(pc: int): []Call => $calls.get(pc) ?? {
+    fn at(pc: i64): []Call => $calls.get(pc) ?? {
         let im = $l.im;
         let list: []Call;
         let pos = im.lines[Jit.last(im.lines, pc) + 1];
@@ -54,8 +54,8 @@ stu Report {
         list
     },
     // `ms` milliseconds at the end of these calls.
-    fn add(way: []Call, ms: int) {
-        let seen: []int;
+    fn add(way: []Call, ms: i64) {
+        let seen: []i64;
         let line = -1;
         $ms += ms;
         lop |c, i| way {
@@ -70,18 +70,18 @@ stu Report {
         }
         if line >= 0 { $lines.add(line, ms); }
     }
-    fn own(pos: int): bool => Hir.file_of(pos) < $l.p.srcs.len && !$l.p.srcs[pos >> 32].path.starts("std."),
-    fn line(pos: int): int => pos >> 32 << 32 | $l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF),
-    fn place(key: int): str => "{$l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}",
+    fn own(pos: i64): bool => Hir.file_of(pos) < $l.p.srcs.len && !$l.p.srcs[pos >> 32].path.starts("std."),
+    fn line(pos: i64): i64 => pos >> 32 << 32 | $l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF),
+    fn place(key: i64): str => "{$l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}",
     fn where(r: Row): str => r.at <= 0 ? "" : $place($line(r.at)),
     // As the tools for flame graphs want it: from the outside in.
-    fn fold(way: []Call, ms: int) {
+    fn fold(way: []Call, ms: i64) {
         let names = way.map(fn(c) => c.name == "fn" ? "fn {$place($line(c.at))}" : c.name);
         names.reverse();
         $folded.add(names.join(";"), ms);
     }
 
-    fn read(d: []int) {
+    fn read(d: []i64) {
         let i = 3;
         lop i < d.len {
             let way: []Call;
@@ -93,12 +93,12 @@ stu Report {
             i += d[i + 1] + 2;
         }
     }
-    fn share(ms: int): str => "{int(ms * 100 / $ms + 0.5)}%",
-    fn time(ms: int): str => ms == 0 ? "" : Ui.time(ms / 1000),
+    fn share(ms: i64): str => "{i64(ms * 100 / $ms + 0.5)}%",
+    fn time(ms: i64): str => ms == 0 ? "" : Ui.time(ms / 1000),
     // How much of the time a function takes itself, and with all that it calls.
-    fn bar(here: int, all: int, n: int): str {
-        let a = int(here * n / $ms + 0.5).max(here.min(1));
-        let b = int(all * n / $ms + 0.5).max(a);
+    fn bar(here: i64, all: i64, n: i64): str {
+        let a = i64(here * n / $ms + 0.5).max(here.min(1));
+        let b = i64(all * n / $ms + 0.5).max(a);
         let to = "";
         lop |i| b { to += i < a ? Ui.tint(i / (n - 1), Ui.Load, "━") : Ui.dim(Ui.color ? "━" : "─"); }
         ret to + Ui.meter(0, n - b, Ui.Load);

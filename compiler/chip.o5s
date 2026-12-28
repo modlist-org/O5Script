@@ -8,13 +8,13 @@ con Check = @("check.o5s");
 pub stu Chip {
     name: str,
     // `m0` to `m33`, with `f` or `d` for those that calculate with `f32` or also with
-    // `num`; or `rv32imac` and the like.
+    // `f64`; or `rv32imac` and the like.
     cpu: str,
     // Where a program is kept and where it works, and how much of both there is.
-    flash: int, flash_size: int, ram: int, ram_size: int,
+    flash: i64, flash_size: i64, ram: i64, ram_size: i64,
     // How many interrupts there are, and how often the processor ticks each second
     // when it starts.
-    irqs: int, clock: int,
+    irqs: i64, clock: i64,
     // `boot2`: starts with a small program of its own; `image`: with a note of what
     // it is. `uf2=...`: takes that format, with this number. `nrf`: has the timers of
     // Nordic. `mtime=...`: how fast the clock of a RISC-V is. `guard`: something is
@@ -22,10 +22,10 @@ pub stu Chip {
     how: str,
     // Registers to set first of all.
     first: str,
-    out: str = "rtt", stack: int = 2048, handler: int = 256, fail: str = "halt",
+    out: str = "rtt", stack: i64 = 2048, handler: i64 = 256, fail: str = "halt",
     // Only of a firmware that is there already, and that knows all the rest: what the
     // program may have for its objects.
-    heap: int = 16384,
+    heap: i64 = 16384,
 
     fn riscv(): bool => $cpu.starts("rv"),
     fn has(what: str): bool => $how.split("+").any(fn(x) => x == what || x.starts("{what}=")),
@@ -84,18 +84,18 @@ pub fn table(): [][]str => rows().map(fn(r) {
     let k = r.len - 8;
     ret [r[..k].join(", "), r[k].starts("rv") ? r[k] : "cortex-{r[k]}", r[k + 2] == "0" ? "-" : r[k + 2], r[k + 4]];
 });
-fn hex(s: str): ?int => s.starts("0x") || s.starts("0X") ? s[2..].int(16) : s.int();
+fn hex(s: str): ?i64 => s.starts("0x") || s.starts("0X") ? s[2..].int(16) : s.int();
 // `64K` and the like.
-pub fn size(s: str): ?int {
+pub fn size(s: str): ?i64 {
     let by = jmp s == "" ? ' ' : s[s.len - 1] { 'K' | 'k' => 1 << 10, 'M' | 'm' => 1 << 20, _ => 1 };
     let n = hex(by == 1 ? s : s[..s.len - 1]) ?? ret nul;
     ret n < 0 || n > 1 << 31 ? nul : n * by;
 }
 // `64M` for a speed is a round number.
-fn speed(s: str): ?int {
+fn speed(s: str): ?i64 {
     let by = jmp s == "" ? ' ' : s[s.len - 1] { 'K' | 'k' => 1000, 'M' | 'm' => 1000000, _ => 1 };
     let n = (by == 1 ? s : s[..s.len - 1]).num() ?? ret nul;
-    ret n * by >= 1000 && n * by < 4e9 ? int(n * by) : nul;
+    ret n * by >= 1000 && n * by < 4e9 ? i64(n * by) : nul;
 }
 
 con Cpus = ["m0", "m0+", "m3", "m4", "m4f", "m7", "m7f", "m7d", "m23", "m33", "m33f"];
@@ -266,7 +266,7 @@ fn quoted(s: str): str => s.lines().map(fn(l) => "\"{l.replace("\"", "\\\"")}\\n
 pub fn extra(c: Chip): str => (c.has("boot2") ? "__asm__({quoted(Boot2)});\n" : "") + (c.has("image") ? Note : "");
 
 // CRC-32 with the highest bit first, as the RP2040 checks it.
-fn crc(b: []u8): int {
+fn crc(b: []u8): i64 {
     let x = 0xFFFFFFFF;
     lop |v| b {
         x ^= v << 24;
@@ -280,8 +280,8 @@ fn crc(b: []u8): int {
 // What of an ELF file goes into the chip: where, and the bytes there. Also how much
 // memory it takes.
 // `elf` is the file itself, when something in it had to be put right.
-pub stu Image { at: int, b: []u8, flash: int, ram: int, elf: ?[]u8 }
-pub fn le(b: []u8, at: int, n: int): int {
+pub stu Image { at: i64, b: []u8, flash: i64, ram: i64, elf: ?[]u8 }
+pub fn le(b: []u8, at: i64, n: i64): i64 {
     let v = 0;
     lop |i| 0..n { v |= b[at + i] << i * 8; }
     ret v;
@@ -291,7 +291,7 @@ pub fn read(path: str, c: Chip): ?Image {
     if b.len < 52 || b[4] != 1 { ret nul; }
     let im = Image { at: -1 };
     let end = 0;
-    let parts: [](int, int, int);
+    let parts: [](i64, i64, i64);
     lop |i| 0..le(b, 44, 2) {
         let p = le(b, 28, 4) + i * le(b, 42, 2);
         if le(b, p, 4) != 1 { skp; }
@@ -319,7 +319,7 @@ pub fn read(path: str, c: Chip): ?Image {
 pub fn hex_file(im: Image): str {
     let to: []str;
     let high = -1;
-    let line = fn(kind: int, at: int, b: []u8): str {
+    let line = fn(kind: i64, at: i64, b: []u8): str {
         let sum = b.len + (at >> 8 & 0xFF) + (at & 0xFF) + kind;
         let s = ":{b.len:02x}{at & 0xFFFF:04x}{kind:02x}";
         lop |x| b { s += "{x:02x}"; sum += x; }
@@ -337,9 +337,9 @@ pub fn hex_file(im: Image): str {
     ret to.join("\n") + "\n";
 }
 // The one of boards that look like a disk: 256 bytes in each block of 512.
-pub fn uf2_file(im: Image, family: int): []u8 {
+pub fn uf2_file(im: Image, family: i64): []u8 {
     let to: []u8;
-    let word = fn(v: int) { lop |i| 0..4 { to.push(v >> i * 8 & 0xFF); } };
+    let word = fn(v: i64) { lop |i| 0..4 { to.push(v >> i * 8 & 0xFF); } };
     let n = (im.b.len + 255) ~/ 256;
     lop |i| 0..n {
         lop |v| [0x0A324655, 0x9E5D5157, 0x2000, im.at + i * 256, 256, i, n, family] { word(v); }
@@ -348,4 +348,4 @@ pub fn uf2_file(im: Image, family: int): []u8 {
     }
     ret to;
 }
-pub fn family(c: Chip): ?int => hex(c.of("uf2"));
+pub fn family(c: Chip): ?i64 => hex(c.of("uf2"));
