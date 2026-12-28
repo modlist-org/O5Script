@@ -23,7 +23,7 @@ o5s build --bare --small --terse --squeeze  # the same, tried in many ways
 | `--hot <file>` | Fast where the time goes, small elsewhere. [`o5s run --profile --save` writes the file](cli.md#fast-and-small) |
 | `--terse` | A failure only says `runtime error`: 0.5 to 0.8 KB less, and [every check stays](cli.md#without-the-words-of-failures) |
 | `--pack` | Half to three quarters of the size, for a start that takes some milliseconds longer. [What else it costs](cli.md#programs-that-unpack-themselves) |
-| `--squeeze` | `--pack`, and [some 30 flags of the C compiler tried](cli.md#the-smallest-file) for 10 seconds and longer: another 1 to 5% |
+| `--squeeze` | `--pack`, and [some 30 flags of the C compiler tried](cli.md#the-smallest-file) for 5 seconds and longer: another 1 to 5% |
 | `--sizes` | [Which parts there are](cli.md#what-a-program-is-made-of), and which line of the program asked for each |
 | `--max-size 16K` | Fails when the program is larger. As `max-size` below `[build]` in `o5s.ini` it holds for each build |
 

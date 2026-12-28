@@ -381,10 +381,20 @@ stu Search { set: Set, bits: num, most: int, seed: int,
     }
 }
 
+// `f` of 0, 1, 2 and so on below `n`, up to the first one that is less than `stop`.
+pub fun in_turn(n: int, stop: num, f: fun(int): num): []num {
+    let all: []num;
+    lop |i| n {
+        all.push(f(i));
+        if all.last() < stop { out; }
+    }
+    ret all;
+}
 // The same program as one that unpacks itself, or why there is none. `ways`: what is tried for
 // the addresses in code. `tries`: how many bytes go through the model to find what fits this
 // program. `costs`: gets those of the one that it gives.
-pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tries, costs: ?Costs = nul): !str => mem {
+// `each`: what calls a function for some numbers, as `in_turn` does.
+pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tries, costs: ?Costs = nul, each: fun(int, num, fun(int): num): []num = in_turn): !str => mem {
     let p = try read(elf);
     let full = p.list.keep(fun(s) => s.b.len > 0);
     let last = p.list.last();
@@ -402,22 +412,44 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
         let bits = code(full, set, table, p.entry) ?? |x| { why[0] = |x|; ret 1e9 };
         num(bits.len + set.contexts.len * 8 + (set.ways == .Plain ? 0 : set.ways == .Calls ? 9 : 21) * 8)
     };
+    // To share the work takes longer than what is done in some milliseconds.
+    let sizes = fun(sets: []Set, stop: num): []num {
+        let one = fun(i: int): num => size(sets[i]);
+        ret sets.len * n > 50000 ? each(sets.len, stop, one) : in_turn(sets.len, stop, one);
+    };
     // The factors can make a guess so certain that nothing else can be said any more.
     let larges = n < 12000 ? [fls] : [tru, fls];
     lop |large| larges {
         if best != nul { out; }
-        lop |way| ways { lop |k| first {
-            let set = Set { [Small[..], Large[..], Wide[..]][k].map(fun(x) => u8(x)), Hash, Speeds[k], bits_for(n), way, large };
-            let bits = size(set);
-            if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, small ? 20 : set.contexts.len, 1 }; }
-        } }
+        let sets: []Set;
+        lop |way| ways { lop |k| first { sets.push(Set { [Small[..], Large[..], Wide[..]][k].map(fun(x) => u8(x)), Hash, Speeds[k], bits_for(n), way, large }); } }
+        lop |bits, i| sizes(sets, 0.0) {
+            if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { sets[i], bits, small ? 20 : sets[i].contexts.len, 1 }; }
+        }
     }
     if best == nul { ret bad(why[0]); }
     let b = best!;
-    lop |_| tries ~/ n {
-        let set = b.next();
-        let bits = size(set);
-        if bits < b.bits { b.set = set; b.bits = bits; }
+    let left = tries ~/ n;
+    let some = 8;
+    lop left > 0 {
+        // What comes next as long as nothing is better. From the first that is, it goes on. The
+        // longer there is none, the more are worth to be tried at once.
+        let sets: []Set;
+        let seeds: []int;
+        lop |_| left.min(some) {
+            sets.push(b.next());
+            seeds.push(b.seed);
+        }
+        let all = sizes(sets, b.bits);
+        let i = all.len - 1;
+        some *= 2;
+        if all[i] < b.bits {
+            some = 8;
+            b.set = sets[i];
+            b.bits = all[i];
+            b.seed = seeds[i];
+        }
+        left -= all.len;
     }
     let bits = try code(full, b.set, table, p.entry, costs);
     let front = stub(p.list, room, b.set, p.runs);

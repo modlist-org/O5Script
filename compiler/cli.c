@@ -5,6 +5,7 @@
 #include <pthread.h>
 #ifndef __wasi__
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <termios.h>
 #endif
@@ -70,8 +71,15 @@ static void on_signal(int sig, void (*f)(int)) { if (signal(sig, f) == SIG_IGN) 
 static const int stops[] = {SIGINT, SIGTERM, SIGHUP};
 // The command that `cli_run` waits for.
 static volatile pid_t helper;
+// And the processes that `cli_split` has made, or whether this is one of them.
+static volatile pid_t workers[256];
+static int works;
 static void temps_stop(int sig) {
     if (helper > 0) kill(helper, sig);
+    for (int i = 0; i < 256; i++) if (workers[i] > 0) kill(-workers[i], SIGTERM);
+    // A file that is still being written would be there again.
+    if (works && helper > 0) waitpid(helper, 0, 0);
+    for (int i = 0; i < 256; i++) if (workers[i] > 0) waitpid(workers[i], 0, 0);
     temps_remove();
     signal(sig, SIG_DFL);
     raise(sig);
@@ -111,6 +119,94 @@ static void cli_temp(O5 *c, void *path) {
     }
     free(temps[temp_n % 16]);
     temps[temp_n++ % 16] = strdup(TEXT(path));
+}
+
+// ---- Work for all processors ----
+
+#if !defined _WIN32 && !defined __wasi__
+// What the processes that share the work know of each other: which number is next, and what was
+// found out for each.
+static struct { i64 n, next, size, from; double told[]; } *shared;
+static int cli_cores(void) {
+    const char *s = getenv("O5S_THREADS");
+    int n = s ? atoi(s) : 0;
+#ifdef __linux__
+    cpu_set_t set;
+    if (n < 1 && !sched_getaffinity(0, sizeof set, &set)) n = CPU_COUNT(&set);
+#endif
+    if (n < 1) n = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    return n < 1 ? 1 : n > 256 ? 256 : n;
+}
+#endif
+// Copies this process, once for each processor, and gives 1 in the copies. They ask `cli_next` for
+// numbers below `n` until there is none. Here it gives 0 when they are through. Where that does
+// not work nothing is told, and all is left to do.
+static i64 cli_split(O5 *c, i64 n) {
+#if !defined _WIN32 && !defined __wasi__
+    if (shared) munmap(shared, shared->size);
+    shared = 0;
+    int all = cli_cores();
+    if (all > n) all = (int)n;
+    if (all < 2) return 0;
+    i64 size = sizeof *shared + n * 8;
+    void *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    shared = p;
+    shared->n = n;
+    shared->size = size;
+    shared->from = getpid();
+    for (i64 i = 0; i < n; i++) shared->told[i] = NAN;
+    o5_flush(c);
+    // Whoever stops this process meanwhile stops all that are there.
+    sigset_t block, was;
+    sigemptyset(&block);
+    for (int i = 0; i < 3; i++) sigaddset(&block, stops[i]);
+    sigprocmask(SIG_BLOCK, &block, &was);
+    // The first ones may be through with all of it before the last one is there.
+    for (int i = 0; i < all && __atomic_load_n(&shared->next, __ATOMIC_RELAXED) < n; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            // A group of its own, with all that it starts, so that all of it can be stopped.
+            setpgid(0, 0);
+            works = 1;
+            // The files of the others are not for this one to remove.
+            memset((void *)workers, 0, sizeof workers);
+            memset(temps, 0, sizeof temps);
+            sigprocmask(SIG_SETMASK, &was, 0);
+            return 1;
+        }
+        if (pid > 0) setpgid(pid, pid);
+        workers[i] = pid;
+    }
+    sigprocmask(SIG_SETMASK, &was, 0);
+    for (int i = 0; i < all; i++) {
+        if (workers[i] > 0) while (waitpid(workers[i], 0, 0) < 0 && errno == EINTR) {}
+        workers[i] = 0;
+    }
+#endif
+    return 0;
+}
+static i64 cli_next(O5 *c) {
+#if !defined _WIN32 && !defined __wasi__
+    i64 i = __atomic_fetch_add(&shared->next, 1, __ATOMIC_RELAXED);
+    if (i < shared->n && getppid() == shared->from) return i;
+    temps_remove();
+    _exit(0);
+#endif
+    return 0;
+}
+// `last`: the numbers that nobody has yet are of no interest any more.
+static void cli_tell(O5 *c, i64 i, double x, i64 last) {
+#if !defined _WIN32 && !defined __wasi__
+    shared->told[i] = x;
+    if (last) __atomic_store_n(&shared->next, shared->n, __ATOMIC_RELAXED);
+#endif
+}
+static double cli_told(O5 *c, i64 i) {
+#if !defined _WIN32 && !defined __wasi__
+    if (shared) return shared->told[i];
+#endif
+    return NAN;
 }
 
 // ---- Tests that end the whole program ----

@@ -69,6 +69,11 @@ ext fun cli_poll(): int;
 ext fun cli_stop();
 // A shell command that ends with this process.
 ext fun cli_run(cmd: str): int;
+// Work for all processors, see `spread`.
+ext fun cli_split(n: int): bool;
+ext fun cli_next(): int;
+ext fun cli_tell(i: int, x: num, last: bool);
+ext fun cli_told(i: int): num;
 // Files that go at the end, and the test that runs from now on.
 ext fun cli_temp(path: str);
 ext fun cli_testing(name: str);
@@ -702,51 +707,67 @@ fun for_pack(o: Opts) {
     let t = Target.of(cc);
     if t.os != "linux" || t.cpu != "x86-64" { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
 }
+// What `Pack.in_turn` gives, but where the system can copy this process all processors work on it. Which
+// one is ready first changes nothing: they get the numbers in their order, so before the
+// first result that is good enough there is no other.
+fun spread(n: int, stop: num, f: fun(int): num): []num {
+    if cli_split(n) { lop {
+        let i = cli_next();
+        let x = f(i);
+        cli_tell(i, x, x < stop);
+    } }
+    // What nobody has told is left to do.
+    ret Pack.in_turn(n, stop, fun(i) {
+        let x = cli_told(i);
+        ret x == x ? x : f(i);
+    });
+}
 // Those of `others` with which the program at `path` is smallest when it is packed, or "". `line`
 // makes the command for some flags and a file.
 fun squeeze(path: str, others: []str, line: fun(str, str): str): str {
     // For what is tried here one way to pack has to do, and no search for more.
-    let size = fun(at: str, way: Pack.Ways): int => mem { (Pack.pack(Io.read(at) ?? "", [way], 0) ?? "").len };
+    let size = fun(at: str, way: Pack.Ways): num => mem { num((Pack.pack(Io.read(at) ?? "", [way], 0) ?? ret 1e9).len) };
     let way = Pack.Ways.Plain;
     let best = size(path, way);
     lop |w| [Pack.Ways.Calls, .Places] {
         let n = size(path, w);
-        if n > 0 && n < best { best = n; way = w; }
+        if n < best { best = n; way = w; }
     }
     let list = "";
-    // The size with each of some flags more, or 0 where that does not work. Eight at once.
-    let sizes = fun(some: []str, list: str, way: Pack.Ways): []int {
-        let all: []int;
-        lop |k| 0..some.len by 8 {
-            let to = [k..(k + 8).min(some.len)].map(fun(_) => temp());
-            let cmds: []str;
-            lop |t, i| to { cmds.push("{line("{list} {some[k + i]}", t)} > {nowhere()} 2>&1"); }
-            if !windows() { cmds = ["{cmds.join(" & ")} & wait"]; }
-            lop |c| cmds { if cli_run(c) == 130 { Io.exit(130); } }
-            lop |t| to { all.push(size(t, way)); Io.remove(t) ?? {}; }
-        }
-        ret all;
-    };
+    // The size with each of some flags more, up to the first below `stop`.
+    let sizes = fun(some: []str, list: str, way: Pack.Ways, stop: num): []num => spread(some.len, stop, fun(i) {
+        let to = temp();
+        let code = cli_run("{line("{list} {some[i]}", to)} > {nowhere()} 2>&1");
+        if code == 130 { Io.exit(130); }
+        let n = code == 0 ? size(to, way) : 1e9;
+        Io.remove(to) ?? {};
+        ret n;
+    });
     lop {
         // Those that help alone, the best first. Each stays if it also helps together with those before.
         let was = best;
         let left = others.keep(fun(f) => !" {list} ".has(" {f} "));
-        let found: [](int, str);
-        lop |n, i| sizes(left, list, way) { if n > 0 && n < best { found.push((n, left[i])); } }
+        let found: [](num, str);
+        lop |n, i| sizes(left, list, way, 0.0) { if n < best { found.push((n, left[i])); } }
         found.sort_on(fun(x) { let (n, _) = x; ret n; });
-        lop |(_, f), i| found {
-            Ui.busy("Trying flags of the C compiler, {Txt.commas(best)} bytes, {found.len - i} left");
-            let n = sizes([f], list, way)[0];
-            if n > 0 && n < best { best = n; list += " {f}"; }
+        let flags = found.map(fun(x) { let (_, f) = x; ret f; });
+        lop flags.len > 0 {
+            Ui.busy("Trying flags of the C compiler, {Txt.commas(int(best))} bytes, {flags.len} left");
+            let all = sizes(flags, list, way, best);
+            if all.last() < best {
+                best = all.last();
+                list += " {flags[all.len - 1]}";
+            }
+            flags = flags[all.len..];
         }
         if best == was { ret list; }
     }
 }
 // The program at `path` as one that unpacks itself, or "" if that is not smaller, and what to
-// say about it. `costs`: see `Pack.pack`.
-fun packed(path: str, o: Opts, costs: ?Pack.Costs): (str, str) {
+// say about it. `to`: how it will be called. `costs`: see `Pack.pack`.
+fun packed(path: str, to: str, o: Opts, costs: ?Pack.Costs): (str, str) {
     let old = Io.read(path) ?? |why| die("cannot read {why}", "");
-    let new = Pack.pack(old, tries: o.squeeze ? Pack.Tries * 10 : Pack.Tries, costs: costs) ?? |why| die("`{path}` cannot be packed: {why}", "without `--pack` it works");
+    let new = Pack.pack(old, tries: o.squeeze ? Pack.Tries * 10 : Pack.Tries, costs: costs, each: spread) ?? |why| die("`{to}` cannot be packed: {why}", "without `--pack` it works");
     if new.len >= old.len { ret ("", "packed it would take {new.len} bytes instead of {old.len}, so it stays as it is"); }
     ret (new, "packed, from {Ui.size(old.len)}");
 }
@@ -809,12 +830,20 @@ fun build(o: Opts) {
     }
     if |x| chip { link_chip(p, x, c, base, o); ret; }
     let to = target(o.output != "" ? o.output : "{base}{Target.ending(Check.target!, o.lib)}");
-    link(p, c, to, o);
+    // What is there under this name is complete at any time, and never the program that is not packed.
+    let made = to;
+    if o.pack && (Fs.is_file(to) || !Fs.exists(to)) {
+        made = "{to}.{Os.pid():x}";
+        cli_temp(made);
+    }
+    link(p, c, made, o);
     let costs = o.pack && o.named != "" ? Pack.Costs { 0, [], 0 } : nul;
-    let (small, how) = o.pack ? packed(to, o, costs) : ("", "");
+    let (small, how) = o.pack ? packed(made, to, o, costs) : ("", "");
     // Nobody can look into it once it is packed.
-    let r = look(p, c, to, 0, o, small.len, small == "" ? nul : costs);
-    if small != "" { save(to, small); }
+    let r = look(p, c, made, 0, o, small.len, small == "" ? nul : costs);
+    if |x| r { x.title = to; }
+    if small != "" { save(made, small); }
+    if made != to { Fs.rename(made, to) ?? |why| die("cannot write {why}", ""); }
     if page { save(to, Lib.text(Lib.Page).replace("@TITLE", Enc.html(Pth.stem(to))).replace("@PROGRAM", Enc.base64(Zip.gzip(Io.read(to)!)))); }
     Ui.done("Built", Ui.bold(to), Ui.size(Fs.size(to) ?? 0), Io.clock() - t);
     if how != "" { Ui.note(how); }

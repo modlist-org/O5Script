@@ -145,14 +145,26 @@ if Os.sh("zig version 2>&1").ok() {
     ways("tables");
 }
 both("trees", Io.read("bench/trees.o5s")!, ["PROGRAM"]);
-// What tries most gives the smallest file. The same program gives the same file each time.
+// What tries most gives the smallest file. The same program gives the same file each time, however
+// many processors work on it.
 if Os.sh("cc --version").out.has("Free Software") {
     Io.write("{dir}/tried.o5s", Io.read("bench/structs.o5s")!)!;
-    let build = fun(flag: str, to: str): int { Os.sh("cd {dir} && {o5s} build tried.o5s --bare --small {flag} -o {to} 2>&1"); ret Fs.size("{dir}/{to}") ?? 0; };
-    let sizes = [build("", "t0"), build("--pack", "t1"), build("--squeeze", "t2"), build("--pack", "t3")];
+    let build = fun(flag: str, to: str, env: str = ""): int { Os.sh("cd {dir} && {env} {o5s} build tried.o5s --bare --small {flag} -o {to} 2>&1"); ret Fs.size("{dir}/{to}") ?? 0; };
+    let sizes = [build("", "t0"), build("--pack", "t1"), build("--squeeze", "t2"), build("--pack", "t3", "O5S_THREADS=1")];
     if sizes[2] == 0 || sizes[2] >= sizes[1] || sizes[1] >= sizes[0] { bad("--squeeze gives these sizes: {sizes}"); }
     if Io.read("{dir}/t1")! != Io.read("{dir}/t3")! { bad("--pack does not give the same twice"); }
+    build("--squeeze", "t3", "O5S_THREADS=1");
+    if Io.read("{dir}/t2")! != Io.read("{dir}/t3")! { bad("--squeeze does not give the same twice"); }
     if Os.sh("{dir}/t2").out != Os.sh("{dir}/t0").out { bad("--squeeze changes what a program does"); }
+    // Who stops it finds nothing, or what was there before.
+    Fs.make_dir("{dir}/left")!;
+    lop |s, i| ["INT", "TERM", "INT"] {
+        let to = i == 2 ? "t0" : "t4";
+        Os.sh("cd {dir} && TMPDIR={dir}/left timeout -s {s} 0.{3 + i * 2} {o5s} build tried.o5s --bare --small --squeeze -o {to} 2>&1; sleep 0.3");
+        let left = Fs.list(dir)!.keep(fun(f) => f.starts("{to}.") || f == "t4");
+        left.append(Fs.list("{dir}/left")!.keep(fun(f) => f.starts("o5s-")));
+        if left.len > 0 || Fs.size("{dir}/t0")! != sizes[0] { bad("--squeeze that was stopped with {s} leaves {left}"); }
+    }
 }
 // GCC puts code on the stack for a function inside of another one.
 Io.write("{dir}/inner.c", "static int twice(int (*f)(int)) \{ return f(f(1)); \}\nstatic i64 inner(O5 *c, i64 k) \{ int add(int x) \{ return x + k; \} int (*volatile f)(int) = add; return twice(f); \}\n")!;
