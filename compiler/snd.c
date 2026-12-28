@@ -145,7 +145,7 @@ typedef struct SndVoice {
 #endif
 #ifdef SND_TUNES
     const char *next;
-    double beat, volume;
+    union { struct { SndReal beat, volume; }; struct { SndBits beat, volume; } tune_bits; };
     int octave;
 #endif
 } SndVoice;
@@ -565,7 +565,7 @@ INL int snd_round(Snd *a, uint32_t now, int gap, int more) {
     return !a->on || snd_send(a, n);
 }
 
-// ---- What a program calls ----
+// ---- Starting and ending sounds ----
 
 UNUSED static void snd_update(O5 *c) {
     SND_ALL(a);
@@ -643,10 +643,8 @@ UNUSED INL i64 snd_tone(O5 *c, double from, double to, double seconds, double vo
     return snd_any_tone(from, to, seconds, volume, wave);
 }
 #ifdef SND_TUNES
-UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void *wave, i64 loop) {
-    (void)c;
+static i64 snd_tune(O5Str *s, SndBits beat, SndBits volume, int wave, i64 loop) {
     SND_ALL(a);
-    O5Str *s = tune;
 #ifdef O5_TUNES_STAY
     char *own = (char *)s->b;
 #else
@@ -659,9 +657,9 @@ UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void 
         v->next = v->own = own;
         v->octave = 4;
         v->loop = loop;
-        v->volume = snd_fit(volume, 0, 1) * SND_ONE / SND_SOFT;
-        v->beat = SND_RATE * 60 / (tempo > 0 ? tempo : 120);
-        SND_WAVE(v, SND_KIND(wave));
+        v->tune_bits.beat = beat;
+        v->tune_bits.volume = volume;
+        SND_WAVE(v, wave);
     }
 #ifndef O5_TUNES_STAY
     else free(own);
@@ -669,6 +667,18 @@ UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void 
     i64 id = v ? a->ids : 0;
     o5_let_go(&snd_all.busy);
     return id;
+}
+INL i64 snd_notes(void *tune, double tempo, double volume, void *wave, i64 loop) {
+    return snd_tune(tune, SND_BITS(SND_RATE * 60 / (tempo > 0 ? tempo : 120)), SND_BITS(snd_fit(volume, 0, 1) * SND_ONE / SND_SOFT), SND_KIND(wave), loop);
+}
+UNUSED static i64 snd_any_notes(void *tune, double tempo, double volume, void *wave, i64 loop) { return snd_notes(tune, tempo, volume, wave, loop); }
+// As with `snd_tone`.
+UNUSED INL i64 snd_play(O5 *c, void *tune, double tempo, double volume, void *wave, i64 loop) {
+    (void)c;
+#ifdef SND_TIGHT
+    if (__builtin_constant_p(tempo + volume)) return snd_notes(tune, tempo, volume, wave, loop);
+#endif
+    return snd_any_notes(tune, tempo, volume, wave, loop);
 }
 #endif
 #ifdef SND_LISTS
