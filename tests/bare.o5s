@@ -13,16 +13,19 @@ fin Fs.remove_all(dir)!;
 sta failed = 0;
 fun bad(what: str) { Io.out("bare: {what}"); failed += 1; }
 
-// Builds a program in both ways, and gives what each one says to the same command.
+// Builds a program in both ways, and also as small as it gets, where what makes texts, lists,
+// maps and `mem` is written differently. Compares what they say to the same commands.
 fun both(name: str, text: str, commands: []str) {
     Io.write("{dir}/{name}.o5s", text)!;
-    let made = Os.sh("cd {dir} && {o5s} build {name}.o5s -o a 2>&1 && {o5s} build {name}.o5s --bare -o b 2>&1");
+    let made = Os.sh("cd {dir} && {o5s} build {name}.o5s -o a 2>&1 && {o5s} build {name}.o5s --bare -o b 2>&1 && {o5s} build {name}.o5s --bare --small -o c 2>&1");
     if !made.ok() { bad("`{name}` cannot be built: {made.out.trim()}"); ret; }
     lop |c| commands {
         let run = fun(n: str) => Os.sh("mkdir {dir}/in && cd {dir}/in && ({c.replace("PROGRAM", "../{n}")}) 2>&1; echo \"code $?\"; for f in *; do [ -f $f ] && cat $f; done; cd ..; rm -rf in").out;
         let a = run("a");
-        let b = run("b");
-        if a != b { bad("`{name}` differs with `{c}`\n{Txt.diff(a, b)}"); }
+        lop |(n, how)| [("b", "--bare"), ("c", "--bare --small")] {
+            let b = run(n);
+            if a != b { bad("`{name}` differs with `{how}` and `{c}`\n{Txt.diff(a, b)}"); }
+        }
     }
 }
 
@@ -69,6 +72,128 @@ con Tim = @("std.tim");
 lop |i| 2000 { Io.out(Tim.local(-2.5e9 + i * 3034567).text("%F %T %z")); }
 `, ["PROGRAM", "TZ= PROGRAM", "TZ=Europe/Berlin PROGRAM", "TZ=:America/New_York PROGRAM", "TZ=Not/There PROGRAM", "TZ=/etc PROGRAM",
     "TZ=XXX-3:30 PROGRAM", "TZ='CET-1CEST,M3.5.0,M10.5.0/3' PROGRAM", "TZ='<-03>3<-02>,M3.5.0/-2,M10.5.0/-1' PROGRAM", "TZ='AAA5BBB,J60/2:15:10,300' PROGRAM", "TZ=XX4 PROGRAM"]);
+
+// Where texts, lists, maps and `mem` begin and end: nothing in them, one more than there is
+// room for, and what is older than a block or comes from one inside of it.
+both("borders", `con Io = @("std.io");
+stu Node { n: int, s: str, next: ?Node, kids: []Node }
+stu Pair { a: ?Node, b: ?Node, m: {str: Node}, l: []str }
+let one = Io.args().len;
+let none: []str;
+let gap = "";
+Io.out("[{none.join(gap)}] [{none.join("-")}] [{["", gap].join(gap)}] [{"abc"[one..one]}] [{gap + gap}] [{gap}{gap}]");
+lop |n| [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 1000, 70000] {
+    let t = "x".times(n);
+    let u = "x".times(n) + gap;
+    Io.out("{t == u} {t == u + "y"} {(t + "y").find("y")} {t.find("y")} {"{t}|{n}|{t}".len} {[t, u, t].join(",").len} {(t + "ab").find("ab")} {t.has(u + "x")}");
+    let m = { t: n };
+    Io.out("{m[u]} {m.get(u + "z")} {m.has(gap)}");
+}
+let far = 9223372036854775807 - one + 1;
+Io.out("{"abcabc".find("c", far)} {"abcabc".find("c", 3)} {"abc".find("", 3)} {"abc".find("", 4)} {"abc".find("", -one)} {gap.find("")} {"ab".starts("abc")} {"ab".ends("abc")} {"ab".ends("")}");
+Io.out("{far} {-far - 1} {far > 0 ? -one : one} {u64(far)} {u8(200)} {1.5 * one:.3} {one:5}|{-one:05}|{"é":<4}|{one:x}|{one:b}|{one == 1}{one == 1:8}");
+// Lists grow in place, elsewhere, and out of themselves.
+let l: []int;
+let o: []int;
+lop |i| 100 { l.push(i); if i % 7 == 0 { o.push(i); } }
+l.append(l);
+l.append([]);
+o.append(l[190..]);
+Io.out("{l.len} {l.sum()} {o}");
+let e: []int;
+e.append(e);
+e.resize(3, one);
+e.resize(1, 0);
+e.insert(0, 5);
+e.insert(2, 6);
+Io.out(e);
+// Maps, also after all has gone from them.
+let m: {int: int};
+lop |r| 3 {
+    lop |i| 200 { m[i * i] = i + r; }
+    lop |i| 200 { if i % 3 != r { m.del(i * i); } }
+    Io.out("{m.len} {m.get(0)} {m.get(1)} {m.get(4)} {m.vals().sum()}");
+}
+let c = |m|;
+m.clear();
+Io.out("{m.len} {m.get(0)} {m.del(1)} {c.len}");
+m[0] = 1;
+let empty: {str: str};
+let d = |empty|;
+d["a"] = gap;
+Io.out("{m} {empty} {d}");
+// What outlives a block: through locals, fields, lists and maps, from two blocks deep.
+let p = Pair { nul, nul, {}, [] };
+let last: ?Node;
+lop |r| 40 {
+    mem {
+        let a = Node { r, "a{r}", last, [] };
+        mem {
+            let b = Node { r, "b{r}", a, [a] };
+            lop |i| r { b.kids.push(Node { i, "k{i}", nul, [] }); }
+            p.a = r % 3 == 0 ? nul : b;
+            p.b = p.a ?? b;
+            p.m["m{r % 11}"] = b;
+            p.l.push("{b.s}{gap}");
+            if r % 5 == 0 { p.l = [b.s]; p.m = { b.s: b }; }
+        }
+        lop |i| 20 { p.l.push("{i}"); }
+        last = r % 8 == 0 ? nul : a;
+    }
+    let junk = "junk{r}".times(50);
+    asr junk.len > 0;
+}
+let sum = 0;
+lop |k, v| p.m { sum += v.n + v.kids.len; Io.out("{k} {v.s} {v.kids.last().s} {v.next?.s}"); }
+let depth = 0;
+let at = last;
+lop at != nul { depth += 1; at = at!.next; }
+Io.out("{sum} {depth} {p.a?.s} {p.b!.s} {p.l.len} {p.l.join("")}");
+`, ["PROGRAM x"]);
+// Every message that has something in it.
+both("words", `con Io = @("std.io");
+con Fs = @("std.fs");
+enm Kind { A = 1, B = 2 }
+let n = Io.args()[0].int()!;
+let l = [1, 2, 3];
+let m = { "a": 1 };
+let k = { 1: 1 };
+Io.out("first");
+jmp n {
+    0 => { Io.out(l[n + 3]); }
+    1 => { Io.out(l[-n]); }
+    2 => { Io.out(m["b{n}"]); }
+    3 => { Io.out(k[-n]); }
+    4 => { l.resize(-n, 0); }
+    5 => { Io.out(u8(n * 100)); }
+    6 => { Io.out(i16(-n * 10000)); }
+    7 => { Io.out(u32(u64(9223372036854775807) + 7)); }
+    8 => { Io.out(u64(-n)); }
+    9 => { Io.out(u64(-1.0 * n)); }
+    10 => { Io.out(int(1e300 * n)); }
+    11 => { Io.out(9223372036854775807 + n); }
+    12 => { Io.out(1 / (n - 12)); }
+    13 => { Io.out(l[n..]); }
+    14 => { asr n == 1, "it is {n}"; }
+    15 => { panic("{n} is too much"); }
+    16 => { Io.out(Fs.read("nope")!); }
+    17 => { Io.out(Kind(n)); }
+    18 => { let x: ?int = n == 1 ? 1 : nul; Io.out(x!); }
+    19 => { Io.out(m[""]); }
+    _ => {}
+}
+`, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19".split(" ").map(fun(n) => "PROGRAM {n}"));
+
+// The keys that are a number for the terminal.
+Io.write("{dir}/keys.o5s", `con Io = @("std.io");
+con Ter = @("std.ter");
+let all: []str;
+lop { all.push(Ter.key(0.2) ?? out); }
+Io.out(all.join(" "));
+`)!;
+let codes = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24].map(fun(n) => "\\033[{n}~").join("");
+let keys = Os.sh("cd {dir} && {o5s} build keys.o5s --bare --small -o keys > log 2>&1; printf '{codes}\\033[5;2~\\033[9~\\033[01~\\033[~\\033[;~\\033[1 ~' | ./keys").out;
+if keys != "home insert delete end page_up page_down home end f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 page_up unknown unknown unknown unknown unknown\n" { bad("keys with numbers: {keys}"); }
 
 // Text comes in the same order, and none of it gets lost.
 let ends = ["none", "index", "panic", "exit", "deep", "gone"];
@@ -374,6 +499,29 @@ Io.out("{l.len} {kept}");
 `)!;
 let maps = Os.sh("cd {dir} && {o5s} build maps.o5s --bare -o maps > log 2>&1 && ./maps && (ulimit -v 5000; ./maps) && (ulimit -v 160; ./maps 2>&1)").out;
 if !maps.starts("10 1\n10 1\nruntime error: ") || !maps.has("out of memory") { bad("the heap in core dumps: {maps}"); }
+// Whatever asks for more than there is says so, and ends.
+Io.write("{dir}/full.o5s", `con Io = @("std.io");
+let n = Io.args()[0].int()!;
+let l: []int;
+let t = "0123456789";
+let s: []str;
+let m: {int: int};
+let b: []u8;
+jmp n {
+    0 => { lop { l.push(1); } }
+    1 => { lop { t += t; } }
+    2 => { l.resize(4611686018427387904 + n, 0); }
+    3 => { b.resize(9223372036854775800 + n, 0); }
+    4 => { lop |i| 1 << 40 { m[i] = i; } }
+    5 => { lop 20 { t += t; } lop 1000 { s.push(t); } Io.out(s.join(t).len); }
+    6 => { mem { lop |i| 1 << 40 { s = ["{i}"]; s.push("{i}"); } } }
+    7 => { lop |i| 1 << 40 { s.push("{i}"); mem { let k = t + "{i}"; s.push(k); } } }
+    8 => { l.resize(5000000, 0); lop { l.append(l); } }
+    _ => { mem { lop |i| 1 << 40 { mem { s.push("{t}{i}"); } } } }
+}
+`)!;
+let full = Os.sh("cd {dir} && for f in '' --small; do {o5s} build full.o5s --bare $f -o full > log 2>&1 || cat log; for i in 0 1 2 3 4 5 6 7 8 9; do (ulimit -v 200000; ./full $i 2>&1; echo $?); done; done").out;
+if full != "runtime error: out of memory (a mem \{ \} block frees what it allocated)\n1\n".times(20) { bad("nothing left: {full}"); }
 let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
 if not.ok() || !not.out.starts("sys.o5s:3:8: error: `Sys.call` is only in programs that `o5s build --bare` makes") { bad("system calls elsewhere: {not.out}"); }
 Io.write("{dir}/sys.o5s", "con Sys = @(\"std.sys\");\nSys.call(1, 1, [\"text\"], 1);\n")!;
@@ -381,8 +529,8 @@ let odd = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1");
 if odd.ok() || !odd.out.has("not `[]str`") { bad("a list of texts for the system: {odd.out}"); }
 
 // All tests of the language that can run like this, and those of the examples.
-let all = Os.sh("{o5s} test --bare tests/lang examples 2>&1");
-if !all.ok() || !all.out.has("skipped") { bad("some tests fail\n{all.out}"); }
+let all = wat ["--bare", "--bare --small"].map(fun(f) => asy Os.sh("{o5s} test {f} tests/lang examples 2>&1"));
+lop |a| all { if !a.ok() || !a.out.has("skipped") { bad("some tests fail\n{a.out}"); } }
 Io.write("{dir}/t.o5s", "con Io = @(\"std.io\");\ntst \"well\" \{ asr 1 == 1; \}\ntst \"badly\" \{ asr 1 == 2; \}\ntst \"the end\" \{ Io.exit(0); \}\ntst \"last\" \{ \}\n")!;
 let some = Os.sh("cd {dir} && {o5s} test --bare t.o5s 2>&1");
 if some.ok() || !some.out.has("✓ well") || !some.out.has("✗ badly") || !some.out.has("\nt.o5s:3:15: runtime error: assertion failed: 1 == 2") || !some.out.has("✗ the end") || !some.out.has("2 passed, 2 failed") { bad("tests that fail: {some.out}"); }
