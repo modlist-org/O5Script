@@ -178,6 +178,10 @@ stack: one program in `bench/` takes a third longer with that, and most are as f
 And on Linux such a program brings a stack of its own, always 8 MB: functions that get back to
 themselves then see by one comparison whether they are too deep, where others let the system
 tell. `ulimit -s` changes nothing for them.
+What makes texts, lists and maps, and what ends a `mem` block, is written differently then: there
+is one way for each thing instead of a fast one for the usual case. Programs do the same with it,
+and those in `bench/` take between 9% less and 13% more time. What costs the most is `find` and
+`has` in texts of many KB, which can take almost twice as long.
 
 For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
 seven measured programs were 13 and 15 percent faster with
@@ -322,6 +326,7 @@ file by itself, or a pipe, shows every test. A test that ends the program, as wi
 | `-w`, `--watch` | Again after every change, and when there is a new file |
 | `--native` | Goes through the C compiler, and shows the same |
 | `--bare` | The same for programs without a C library, as with `o5s build --bare`. Each test is a program that starts anew. Those that need something which is not there are left out and named |
+| `--small` | With `--bare`: as small as `o5s build --bare --small` makes them, where much of the runtime is written differently |
 
 ### check
 
