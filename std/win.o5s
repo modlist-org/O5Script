@@ -150,6 +150,9 @@ con End = "\x1b[23;2t\x1b[<u\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[0m\x1b[?25h\x1
 con Held = 0.12;
 con Forever = 1e18;
 
+// The numbers of what came last, each below 1 << 20: nothing that is added to them is too much.
+sta told: [3]int;
+
 stu Tty {
     w: int,
     h: int,
@@ -267,13 +270,14 @@ stu Tty {
         if c < 0 { ret 27; }
         if c != '[' && c != 'O' { ret c; }
         // Up to three numbers, and what is in front of them.
-        let v = [0, 0, 0];
+        let v = told;
+        v.fill(0);
         let i = 0;
         let kind = 0;
         lop {
             c = sys_key(30);
             if c < 0 || c >= '@' { out; }
-            if c >= '0' && c <= '9' { v[i] = (v[i] * 10 + c - '0') & 0xFFFFF; } lf c == ';' || c == ':' { i = (i + 1).min(2); } el { kind = c; }
+            if c >= '0' && c <= '9' { v[i] = (v[i] *% 10 +% c -% '0') & 0xFFFFF; } lf c == ';' || c == ':' { i = (i + 1).min(2); } el { kind = c; }
         }
         if kind == '<' { if win_asks() & (Buttons | Place | Wheel) != 0 { slf.mouse(v[0], v[1], v[2], c == 'M'); } ret -1; }
         if kind == '?' { slf.tells = v[0] > 0; ret -1; }
@@ -292,9 +296,9 @@ stu Tty {
                 4 | 8 => 110,
                 5 => 107,
                 6 => 112,
-                11..16 => v[0] + 51,
-                17..22 => v[0] + 50,
-                23 | 24 => v[0] + 67,
+                11..16 => v[0] +% 51,
+                17..22 => v[0] +% 50,
+                23 | 24 => v[0] +% 67,
                 _ => 0,
             },
             'u' => jmp v[0] {
@@ -306,7 +310,7 @@ stu Tty {
                 57449 => 103,
                 57358 => 61,
                 // With ctrl.
-                'c' if v[2] < 3 && (v[1] - 1).max(0) & 4 != 0 => { ret 3; }
+                'c' if v[2] < 3 && (v[1] -% 1).max(0) & 4 != 0 => { ret 3; }
                 _ => slf.named(v[0]),
             },
             // The focus is gone, and with it all that could tell about keys.
