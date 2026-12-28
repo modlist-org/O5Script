@@ -48,6 +48,8 @@ file:
     .short 56, COUNT, PAGES, 0, 0  # one header, or two; and how much of the file, 64 KB and more
     .short COUNT, PAGES, 0, 0
 # Here is the second one, if there are two: 8 bytes, and 8 with its kind and its rights.
+.equ step, . - 2                # a float, too: how fast the factors learn, if there are any
+    .short STEP
 contexts:
     .fill CONTEXTS, 1, 0x80
 start:
@@ -59,6 +61,7 @@ here:
 .equ to_control, control - here
 .equ to_even, even - here
 .equ to_speed, speed - here
+.equ to_step, step - here
 .equ to_contexts, contexts - here - 1
     fldcw [rcx+to_control]
     xchg  r8, rcx
@@ -77,6 +80,7 @@ each_bit:
     jns   more
 
     fld   dword ptr [r8+to_even]
+    fldz                        # this instead for a large program
     mov   cl, CONTEXTS
 context:
     mov   bl, [r8+rcx+to_contexts]
@@ -97,6 +101,19 @@ next:
     fadd  dword ptr [rax]
     loop  context
 
+# Only in large programs: the sum is made larger or smaller by what the last byte says, and the bits
+# so far of this one.
+factor:
+    movzx eax, byte ptr [rdi-1]
+    lea   ebx, [rax*4+FACTORS]
+    movzx eax, byte ptr [rdi]
+    lea   ecx, [rax*4+FACTORS+0x400]
+    fld   dword ptr [rbx]
+    fadd  dword ptr [rcx]
+    fmul  st, st(1)
+    fadd  st, st(1)
+    fadd  dword ptr [r8+to_even]
+
     push  rdx
     fild  qword ptr [rsp]
     fxch
@@ -113,10 +130,22 @@ next:
     xchg  eax, edx
     neg   eax                   # and so does this
 1:  rcr   eax, 1                # how wrong the guess was: below 0 for a 1
+    or    al, 1                 # only in large programs, where it can be 0: that is no number to divide by
     push  rax
     fild  dword ptr [rsp]
     pop   rax
     fmul  dword ptr [r8+to_speed]
+# Only in large programs: both factors learn from the sum and from how wrong it was.
+    fmul  st(1), st
+    fxch
+    fmul  dword ptr [r8+to_step]
+    fld   st
+    fadd  dword ptr [rbx]
+    fstp  dword ptr [rbx]
+    fadd  dword ptr [rcx]
+    fstp  dword ptr [rcx]
+    xor   ecx, ecx
+
     mov   cl, CONTEXTS
 learn:
     pop   rbx

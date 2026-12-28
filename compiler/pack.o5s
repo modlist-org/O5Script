@@ -22,11 +22,20 @@ con Begin = `
 // Where the program begins, behind BASE.
 con First = `40b7 FIRST/1`;
 con FirstFar = `66bf FIRST/2`;
-con Loop = `
-0fa335 INPUT 11edffc601d285d279ef41d940 EVEN/1 b1 CONTEXTS/1
-418a5c08 LIST/1 89c857322769c0 HASH ffcf00db72f275f85fc1e8 SHIFT/1 8d04c5 TABLE 50d800e2d8
-52df2c24d9c9db1c24d9e8d80424def9df3c245829c229c5730501c592f7d8d1d850db04245841d848 SPEEDS/1
-b1 CONTEXTS/1 5bd9c0d9e1d84304d95304d9fad8f9d803d91be2ebddd801c0d0177385ae`;
+con Fill = `0fa335 INPUT 11edffc601d285d279ef`;
+con Even = `41d940 EVEN/1`;
+con Contexts = `
+b1 CONTEXTS/1 418a5c08 LIST/1 89c857322769c0 HASH ffcf00db72f275f85fc1e8 SHIFT/1 8d04c5 TABLE 50d800e2d8`;
+con Guess = `52df2c24d9c9db1c24d9e8d80424def9df3c245829c229c5730501c592f7d8d1d8`;
+con Wrong = `50db04245841d848 SPEEDS/1`;
+con Learn = `b1 CONTEXTS/1 5bd9c0d9e1d84304d95304d9fad8f9d803d91be2ebddd801c0d017`;
+con Bit = `73 BIT/1 ae`;
+// What large programs have instead of `Even`, behind `Contexts`, `Guess` and `Wrong`, and instead of `Bit`.
+con Zero = `d9ee`;
+con Factor = `0fb647ff8d1c85 FACTORS 0fb6078d0c85 FACTORS2 d903d801d8c9d8c141d840 EVEN/1`;
+con Never0 = `0c01`;
+con Factors = `dcc9d9c941d848 STEPS/1 d9c0d803d91bd801d91931c9`;
+con BitFar = `0f83 BIT ae`;
 con Calls = `807ffbe87503297ffc`;
 con Places = `8b47fa80fce8740a662545c7663d01057503297ffc`;
 con Part = `81ff ENDS 7505bf BEGINS`;
@@ -47,16 +56,17 @@ con Pages = 58;
 con EvenAt = 46;
 con SpeedAt = 48;
 con ControlAt = 52;
-// From the start of `Begin` to what it counts from, from the start of `Loop` to behind the place of
-// the input, and from where a byte may be complete to the end of `Loop`.
+// From the start of `Begin` to what it counts from, and in `Fill` from the start to behind the place of
+// the input, and from where a bit begins to the end.
 con HereAt = 7;
 con InputAt = 7;
-con ByteEnd = 3;
+con BitAt = 4;
 // How much memory Linux gives a program that begins like this, once.
 con Span = 0x3E0002;
 
-// The parts in front of the input, one after another. `texts`: what is in between `Loop` and `Again`.
-fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str): []u8 {
+// The parts in front of the input, one after another. `loop_`: what is done for each bit, without
+// its last jump, and `texts` for each byte.
+fun join(names: {str: int}, list: []u8, header: []u8, loop_: []str, texts: []str, ends: []str): []u8 {
     let start = fill(Head, names).len + header.len + list.len;
     let here = start + HereAt;
     // Most programs are in the first 64 KB behind BASE.
@@ -64,15 +74,20 @@ fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str)
     let end = "{names["END"] - names["BASE"] < 65536 ? End : EndFar} {Again}";
     names["JUMP"] = start - JumpAt;
     names["CONTEXTS"] = list.len;
-    let loop_ = start + fill(begin, names).len;
     names["CONTROL"] = ControlAt - here;
     names["EVEN"] = EvenAt - here;
     names["SPEEDS"] = SpeedAt - here;
+    names["STEPS"] = start - list.len - 4 - here;
     names["LIST"] = start - list.len - 1 - here;
+    let each = loop_.join(" ");
+    let bit = loop_.has(Factor) ? BitFar : Bit;
+    // Without the byte behind the jump.
+    let jump = fill(bit, names).len - 1;
+    names["BIT"] = fill(Fill, names).len - BitAt - fill(each, names).len - jump;
     let middle = texts.join(" ");
-    names["BACK"] = -ByteEnd - fill("{middle} {end}", names).len;
-    let rest = "{begin} {Loop} {middle} {end} {Leave} {ends.join(" ")} {Jump}";
-    names["INPUT"] = start + fill(rest, names).len - loop_ - InputAt - ((Span << names["MORE"]) >> 3);
+    names["BACK"] = -jump - 1 - fill("{middle} {end}", names).len;
+    let rest = "{begin} {each} {bit} {middle} {end} {Leave} {ends.join(" ")} {Jump}";
+    names["INPUT"] = fill(rest, names).len - fill(begin, names).len - InputAt - ((Span << names["MORE"]) >> 3);
     let to = fill(Head, names);
     to.append(header);
     to.append(list);
@@ -83,7 +98,10 @@ fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str)
 pub fun all(names: {str: int}): []u8 {
     let list: []u8;
     list.resize(names["CONTEXTS"], 0x80);
-    ret join(names, list, [], [Calls, Places, Part], [At, Rights, OnePage, Size, Protect]);
+    let step: []u8;
+    put(step, names["STEP"], 2);
+    names["FACTORS2"] = names["FACTORS"] + 0x400;
+    ret join(names, list, step, [Fill, Even, Zero, Contexts, Factor, Guess, Never0, Wrong, Factors, Learn], [Calls, Places, Part], [At, Rights, OnePage, Size, Protect]);
 }
 
 // The bytes of such a text. A name stands for its number in four bytes, or as many as it says.
@@ -112,14 +130,15 @@ fun base(list: []Segment): int => list[0].at & ~0xFFFF;
 
 // What can be chosen for each program: which bytes the contexts look at, a number for the hash,
 // how fast it learns, the size of the table in bits, and what is done with addresses in code.
-stu Set { contexts: []u8, hash: int, speed: int, bits: int, ways: Ways,
-    copy(): Set => Set { slf.contexts[..], slf.hash, slf.speed, slf.bits, slf.ways },
+// `large`: with the factors that `Factor` and `Factors` are for.
+stu Set { contexts: []u8, hash: int, speed: int, bits: int, ways: Ways, large: bool,
+    copy(): Set => Set { slf.contexts[..], slf.hash, slf.speed, slf.bits, slf.ways, slf.large },
 }
 pub enm Ways { Plain, Calls, Places }
-// How often `Span` has to be doubled for a program and a table of so many bits.
+// How often `Span` has to be doubled for a program, a table of so many bits and the factors.
 fun more(list: []Segment, room: int, bits: int): int {
     let k = 2;
-    lop Span << k < room + (8 << bits) - base(list) { k += 1; }
+    lop Span << k < room + (8 << bits) + 0x800 - base(list) { k += 1; }
     ret k;
 }
 
@@ -130,6 +149,7 @@ fun stub(list: []Segment, room: int, set: Set, runs: bool): []u8 {
     let names = {
         "BASE": base(list), "FIRST": full[0].at & 0xFFFF, "MORE": more(list, room, set.bits), "SPEED": set.speed, "HASH": set.hash,
         "TABLE": room, "SHIFT": 32 - set.bits, "END": full.last().at + full.last().b.len, "COUNT": runs ? 2 : 1, "PAGES": 1,
+        "FACTORS": room + (8 << set.bits), "FACTORS2": room + (8 << set.bits) + 0x400,
     };
     let texts = [];
     if set.ways != .Plain { texts.push(set.ways == .Calls ? Calls : Places); }
@@ -143,7 +163,9 @@ fun stub(list: []Segment, room: int, set: Set, runs: bool): []u8 {
     }
     let header: []u8;
     if runs { put(header, 0, 8); put(header, Stack, 4); put(header, 7, 4); }
-    ret join(names, set.contexts, header, texts, ends);
+    if set.large { put(header, Step, 2); }
+    let each = set.large ? [Fill, Zero, Contexts, Factor, Guess, Never0, Wrong, Factors, Learn] : [Fill, Even, Contexts, Guess, Wrong, Learn];
+    ret join(names, set.contexts, header, each, texts, ends);
 }
 fun fill_in(text: str, names: {str: int}): str => fill(text, names).map(fun(x) => "{x:02x}").join("");
 
@@ -157,7 +179,9 @@ fun add(b: []u8, i: int, x: int) {
     lop |k| 4 { b[i - 3 + k] = v >> k * 8; }
 }
 // The odds of a 1 and a 0 that are the same, with 127 * 2^23 for the logarithm.
-con Even = 1065353216.0;
+con Same = 1065353216.0;
+// How fast the factors learn: the upper half of a float, as `Set.speed` is one.
+con Step = 0x1AAB;
 con Max = 0xFFFFFFFF;
 // The closest whole number, and of two that are as close the even one.
 fun whole(x: num): num => x + 4503599627370496.0 - 4503599627370496.0;
@@ -195,7 +219,11 @@ fun code(list: []Segment, set: Set, table: []f32, entry: int, costs: ?Costs = nu
     let shift = 32 - set.bits;
     let hash = set.hash;
     let n = set.contexts.len;
-    let speed = o5_bits_small(set.speed << 16 | 0x4E7E);
+    let speed = num(o5_bits_small(set.speed << 16 | 0x4E7E));
+    let step = num(o5_bits_small(Step << 16));
+    // One for each last byte, and one for each start of this one.
+    let factors: []f32;
+    factors.resize(512, 0.0);
     // How far back the bytes are that each context looks at.
     let back: []int;
     let backs = [0];
@@ -216,7 +244,7 @@ fun code(list: []Segment, set: Set, table: []f32, entry: int, costs: ?Costs = nu
         let byte = new[at] | 0x100;
         let c = first == 8 ? 0 : 1;
         lop |i| first..=0 by -1 {
-            let sum = Even;
+            let sum = set.large ? 0.0 : Same;
             mem_[at] = c;
             lop |w| n..=1 by -1 {
                 let h = (w ^ c << 8) *% hash & Max;
@@ -225,6 +253,8 @@ fun code(list: []Segment, set: Set, table: []f32, entry: int, costs: ?Costs = nu
                 place[w] = p;
                 sum += table[p];
             }
+            let plain = sum;
+            if set.large { sum = (num(factors[mem_[at - 1]]) + factors[256 + c]) * plain + plain + Same; }
             let x = whole(sum);
             // More than any `float` can be. No program that is one gets here.
             if x < 0.0 || x >= 2139095040.0 { ret bad("its bytes are too strange"); }
@@ -242,10 +272,15 @@ fun code(list: []Segment, set: Set, table: []f32, entry: int, costs: ?Costs = nu
                 low += bound;
                 if low > Max { low -= Max + 1; carry(to); }
             }
-            let off = wrong >> 1;
-            if off == 0 || range == 0 { ret bad("its bytes are too strange"); }
+            let off = wrong >> 1 | (set.large ? 1 : 0);
+            // The unpacker would divide 0 by 0.
+            if range == 0 || off == 0 { ret bad("its bytes are too strange"); }
             let e = off * speed;
             let size = e.abs();
+            if set.large {
+                let d = plain * e * step;
+                lop |f| [int(mem_[at - 1]), 256 + c] { factors[f] = f32(d + factors[f]); }
+            }
             // Two contexts can share a place, so the order counts.
             lop |w| 1..=n {
                 let p = place[w];
@@ -367,11 +402,16 @@ pub fun pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: int = Tr
         let bits = code(full, set, table, p.entry) ?? |x| { why[0] = |x|; ret 1e9 };
         num(bits.len + set.contexts.len * 8 + (set.ways == .Plain ? 0 : set.ways == .Calls ? 9 : 21) * 8)
     };
-    lop |way| ways { lop |k| first {
-        let set = Set { [Small[..], Large[..], Wide[..]][k].map(fun(x) => u8(x)), Hash, Speeds[k], bits_for(n), way };
-        let bits = size(set);
-        if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, small ? 20 : set.contexts.len, 1 }; }
-    } }
+    // The factors can make a guess so certain that nothing else can be said any more.
+    let larges = n < 12000 ? [fls] : [tru, fls];
+    lop |large| larges {
+        if best != nul { out; }
+        lop |way| ways { lop |k| first {
+            let set = Set { [Small[..], Large[..], Wide[..]][k].map(fun(x) => u8(x)), Hash, Speeds[k], bits_for(n), way, large };
+            let bits = size(set);
+            if bits < 1e9 && (best == nul || bits < best!.bits) { best = Search { set, bits, small ? 20 : set.contexts.len, 1 }; }
+        } }
+    }
     if best == nul { ret bad(why[0]); }
     let b = best!;
     lop |_| tries ~/ n {
