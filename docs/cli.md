@@ -189,14 +189,16 @@ about as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these
 
 With `--bare --small` and gcc the instructions also stay in the order in which they were made,
 which `--pack` makes 2% less of, and values that a loop keeps over calls may wait on the
-stack: one program in `bench/` takes a third longer with that, and most are as fast as before.
+stack, which can cost such a loop some time.
 And on Linux such a program brings a stack of its own, always 8 MB: functions that get back to
 themselves then see by one comparison whether they are too deep, where others let the system
 tell. `ulimit -s` changes nothing for them.
 What makes texts, lists and maps, and what ends a `mem` block, is written differently then: there
-is one way for each thing instead of a fast one for the usual case. Programs do the same with it,
-and those in `bench/` take between 9% less and 13% more time. What costs the most is `find` and
-`has` in texts of many KB, which can take almost twice as long.
+is one way for each thing instead of a fast one for the usual case. What costs the most is `find`
+and `has` in texts of many KB, which can take almost twice as long.
+Programs do the same with all of this. Of the eleven in `bench/` seven take at most 9% more time
+than with `--bare` alone, and the others 17 to 47%: those that do little else than call themselves,
+make objects or put texts together.
 
 For WebAssembly `-O2` is worth a try when a program has loops that run very often: two of
 seven measured programs were 13 and 15 percent faster with
