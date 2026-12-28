@@ -590,9 +590,10 @@ tasks. Memory that each frame uses can go back at once with `mem`:
 (right) and `mouse3` (the one in the middle). Any other name is never down, and the compiler
 warns about one that stands in the program.
 
-A name that stands there becomes a number while compiling, also by way of a `con`, of `a ? b : c`
-and of a function that only hands it on. One that is only known when the program runs, as in
-`lop |k| list { win.hit(k) }`, is looked up in a list of all names.
+A name that stands there becomes a number while compiling, also in a `con`, a list as in
+`lop |k| ["left a", "right d"] { win.key(k) }`, a field or what a function takes. Only when the
+program does something else with one of these texts, such as showing it, or gets a name from
+somewhere else, such as a file, are they looked up in a list of all names.
 
 On Windows everything stands still while somebody moves the window. A program that was started by a
 double click loses its console once the window is open. In a browser everything stands

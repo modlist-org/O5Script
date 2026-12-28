@@ -15,6 +15,8 @@ con Fn = Hir.Fn;
 // The functions of screen.c for a key by its names, and for one by its number.
 con ByName = "win_key";
 con ByNumber = "win_state";
+// And for one or more by their numbers in a text.
+con ByCodes = "win_codes";
 
 // The number of each key by its name. They stand in screen.c, one after the other.
 fun numbers(): {str: int} {
@@ -30,11 +32,11 @@ fun numbers(): {str: int} {
     ret to;
 }
 
-// Every node of the program.
-fun nodes(p: Hir.Program): []HE {
+// Every node of the program, apart from those in the functions `but`.
+fun nodes(p: Hir.Program, but: {int: Way} = {}): []HE {
     let to = p.init[..];
     if |b| p.main.body { to.push(b); }
-    lop |f| p.fns { if |b| f.body { to.push(b); } }
+    lop |f| p.fns { if !but.has(f.id) { if |b| f.body { to.push(b); } } }
     let i = 0;
     lop i < to.len { to.append(Hir.kids(to[i])); i += 1; }
     ret to;
@@ -103,9 +105,9 @@ stu Change {
         let n = fun(t: Hir.Type, k: HK) => HE { t, h.pos, k };
         jmp inner(names).k {
             .If(c, a, b) => { ret n(h.ty, HK.If(c, slf.ask(a, bits, h) ?? ret nul, slf.ask(b ?? ret nul, bits, h) ?? ret nul)); }
-            .Str(s) => {
+            .Str => {
                 let all: ?HE;
-                lop |code| s.split(" ").map(fun(w) => slf.names.get(w) ?? 0).keep(fun(c) => c > 0).uniq() {
+                lop |code| known(inner(names), slf.names) {
                     let one = n(Hir.Int, HK.Call(slf.state, [n(Hir.Int, HK.Int(code)), n(Hir.Int, HK.Int(bits))]));
                     all = all == nul ? one : n(Hir.Int, HK.Bin(Tok.Pipe, all!, one));
                 }
@@ -118,18 +120,113 @@ stu Change {
     }
 }
 
+// ---- Names in lists ----
+
+// `lop |k| ["left a", "right d"] { if win.key(k) { ... } }` still knows all of its names. If
+// that holds for every name that the program asks for, and nobody does anything else with them,
+// each of these texts turns into one with the numbers of its keys. So a text has to be followed
+// through variables, fields and what functions take to all places that it gets to.
+stu Follow {
+    // Where a text, or a list of them, can be by name, and everything that is put there.
+    puts: {str: []HE},
+    // How often somebody looks at such a place, and how often that is for a key.
+    looks: {str: int},
+    good: {str: int},
+    texts: []HE,
+    left: []HE,
+
+    // Notes what one node does, `args`: those of functions that can be called with anything.
+    note(h: HE, open: {int: bool}) {
+        let put = fun(at: str, e: HE) { slf.puts.get_or_set(at, []).push(e); };
+        jmp h.k {
+            .Let(v, e) | .Set(v, e) => put("v{v.id}", e),
+            .New(vals) => { lop |x, i| vals { put("f{h.ty.id}.{i}", x); } }
+            .SetField(o, f, e) => put("f{o.ty.id}.{f}", e),
+            .Call(f, args) => { if !open.has(f.id) { lop |x, i| args { if i < f.ps.len { put("v{f.ps[i].id}", x); } } } }
+            // Lists stay as long as they are.
+            .Len(o) => { if o.ty != Hir.Str { if |at| place(o) { slf.looks.add(at, -1); } } }
+            _ => {}
+        }
+        if |at| place(h) { slf.looks.add(at, 1); }
+    }
+    // Goes on with what `h` is made of; `fls` when its names are not known.
+    go(h: HE): bool {
+        if |at| place(h) {
+            slf.good.add(at, 1);
+            // All that is put there matters once.
+            if slf.good[at] == 1 { let all = slf.puts.get(at) ?? ret fls; slf.left.append(all); }
+            ret tru;
+        }
+        jmp h.k {
+            .Str => { slf.texts.push(h); }
+            .List(items) | .Array(items) => slf.left.append(items),
+            .Index(o) => slf.left.push(o),
+            .Seq(sts, val) => slf.left.push(val ?? ret fls),
+            .If(c, a, b) => { slf.left.push(a); slf.left.push(b ?? ret fls); }
+            _ => { ret fls; }
+        }
+        ret tru;
+    }
+    all(args: []HE): bool {
+        slf.left = args[..];
+        lop slf.left.len > 0 { if !slf.go(slf.left.pop()) { ret fls; } }
+        ret slf.good.keys().all(fun(at) => slf.good[at] == slf.looks.get(at));
+    }
+}
+fun place(h: HE): ?str => jmp h.k { .Var(v) => "v{v.id}", .Field(o, f) => "f{o.ty.id}.{f}", _ => nul };
+// Puts numbers into the texts of all `calls`, if that can be done.
+fun follow(p: Hir.Program, calls: []HE, ways: {int: Way}, names: {str: int}) {
+    let to = Follow { };
+    let open: {int: bool};
+    lop |f| p.fns { if f.ref || f.ext_ { open[f.id] = tru; } }
+    lop |f| p.exports { open[f.id] = tru; }
+    let all = nodes(p);
+    lop |h| all { to.note(h, open); }
+    let args: []HE;
+    lop |h| calls { jmp h.k { .Call(f, xs) => { let at = ways[f.id].at; if !others(xs, at) { ret; } args.push(xs[at]); } _ => {} } }
+    if p.tasks || p.goes.len > 0 || !to.all(args) { ret; }
+    // One text of a `con` can stand in several places.
+    let texts: []HE;
+    lop |t| to.texts {
+        if to.texts.count(fun(x) => x == t) != all.count(fun(x) => x == t) { ret; }
+        if !texts.any(fun(x) => x == t) { texts.push(t); }
+    }
+    let kinds = 0;
+    lop |t| texts {
+        let codes: []u8;
+        lop |c| known(t, names) { codes.push(c); kinds |= c > Buttons ? Key : Button; }
+        t.k = HK.Str(str(codes));
+    }
+    let f = own(p, ByCodes, Hir.Bool);
+    lop |h, i| calls {
+        let bits = jmp h.k { .Call(g) => ways[g.id].bits, _ => 0 };
+        h.k = HK.Call(f, [args[i], HE { Hir.Int, h.pos, HK.Int(bits) }, HE { Hir.Int, h.pos, HK.Int(kinds) }]);
+    }
+    p.fns.push(f);
+}
+// The numbers of the keys in a text.
+fun known(t: HE, names: {str: int}): []int => jmp t.k { .Str(s) => s.split(" ").map(fun(w) => names.get(w) ?? 0).keep(fun(c) => c > 0).uniq(), _ => [] };
+// One more function of screen.c.
+fun own(p: Hir.Program, n: str, gives: Hir.Type): Fn => Fn { id: p.fns.map(fun(f) => f.id).max() + 1, n: n, ret_: gives, ext_: tru, pos: p.fns[0].pos };
+
 // Puts numbers in place of names.
 pub fun run(p: Hir.Program) {
     let ways = find(p);
     if ways.len == 0 { ret; }
-    let c = Change { numbers(), Fn { id: p.fns.map(fun(f) => f.id).max() + 1, n: ByNumber, ret_: Hir.Int, ext_: tru, pos: p.fns[0].pos } };
+    let c = Change { numbers(), own(p, ByNumber, Hir.Int) };
     lop |h| nodes(p) {
         let (f, args) = jmp h.k { .Call(f, args) => (f, args), _ => skp };
         let w = ways.get(f.id) ?? skp;
         if others(args, w.at) { if |x| c.ask(args[w.at], w.bits, h) { h.k = x.k; } }
     }
     p.fns.push(c.state);
-    // Those that nobody calls any more would still ask by name.
+    drop(p, ways);
+    // What is left of them has names that come from somewhere else.
+    let calls = nodes(p, ways).keep(fun(h) => jmp h.k { .Call(f) => ways.has(f.id), _ => fls });
+    if calls.len > 0 && !p.fns.any(fun(f) => f.ref && ways.has(f.id)) { follow(p, calls, ways, c.names); drop(p, ways); }
+}
+// Those that nobody calls any more would still ask by name.
+fun drop(p: Hir.Program, ways: {int: Way}) {
     lop {
         let used: {int: bool};
         lop |f| p.exports { used[f.id] = tru; }
@@ -153,10 +250,10 @@ con Buttons = 3;
 // can be left out.
 pub fun asks(p: Hir.Program): int {
     let to = 0;
-    let known = fun(h: HE, or: int): int => jmp h.k { .Int(n) => n, _ => or };
+    let number = fun(h: HE, or: int): int => jmp h.k { .Int(n) => n, _ => or };
     lop |h| nodes(p) {
         to |= jmp h.k {
-            .Call(f, args) => !f.ext_ ? 0 : f.n == ByName ? Names | Key | Button | known(args[1], Any) : f.n == ByNumber ? (known(args[0], 0) > Buttons ? Key : Button) | known(args[1], Any) : 0,
+            .Call(f, args) => !f.ext_ ? 0 : f.n == ByName ? Names | Key | Button | number(args[1], Any) : f.n == ByNumber ? (number(args[0], 0) > Buttons ? Key : Button) | number(args[1], Any) : f.n == ByCodes ? number(args[1], Any) | number(args[2], Key | Button) : 0,
             .Field(o, i) => jmp o.ty.k { .Stu(s) => s.n == "Window" && s.d.m.src.path == "std.win" ? (jmp s.fields[i].n { "mouse_x" | "mouse_y" => Place, "wheel" => Wheel, _ => 0 }) : 0, _ => 0 },
             _ => 0,
         };

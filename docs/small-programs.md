@@ -113,9 +113,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   well, and that is another 100 to 200 bytes.
 - **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
-- **Names of keys right where they are needed.** `win.key("left a")` is a number or two in the
-  program. A single name that is only known when it runs, as in `lop |k| list { win.hit(k) }`,
-  brings all of them and the search for them: some 300 bytes. What a program never asks a window
+- **Names of keys only for asking.** `win.key("left a")` is a number or two in the program, and
+  lists of such names are lists of numbers. A single one that the program also shows, or that it
+  reads from somewhere, brings all names and the search for them: some 300 bytes. What a program never asks a window
   for is not in it either: `win.hit`, the buttons of the mouse, its place and its wheel cost 20 to
   100 bytes each.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program

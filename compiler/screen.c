@@ -64,6 +64,14 @@ UNUSED static i64 win_key(O5 *c, void *names, i64 bits) {
 // These bits of the key with this number: what the compiler makes of a name that it knows, see
 // keys.o5s.
 UNUSED INL i64 win_state(O5 *c, i64 n, i64 bits) { (void)c; return WIN_HAS(n, bits); }
+// The same for a text with the numbers of some keys. `kinds` is only for the compiler.
+UNUSED static i64 win_codes(O5 *c, void *names, i64 bits, i64 kinds) {
+    (void)c, (void)kinds;
+    O5Str *s = names;
+    i64 any = 0;
+    for (i64 i = 0; i < s->n; i++) any |= WIN_HAS(s->b[i], bits);
+    return any != 0;
+}
 
 // ---- For the terminal, which std/win.o5s does on its own ----
 

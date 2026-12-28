@@ -141,6 +141,16 @@ fun constant(text: str, keys: []str): str => text.lines().map(fun(l) {
     let from = l.find(`{ if win.hit(k)`) ?? ret l;
     ret keys.map(fun(k) => l[from + 2..l.len - 2].replace("(k)", "(\"{k}\")").replace(`{k}`, k)).join(" ");
 }).join("\n");
+// And one that has a list of them, but does nothing else with it: numbers as well.
+let listed = look.replace("con Keys = [", `con Names = ["a", "left", "space", "mouse1", "mouse2", "mouse3", "delete", "f12", "", "nothing", "escape"];
+con Keys = [`).replace("lop |k| Keys", "lop |k, i| Keys").replace(`"{k} {win`, `"{Names[i]} {win`);
+// Texts that are more than the names of keys stay what they are: what comes first, what asks
+// for them, what shows them, and how.
+con Kept = [
+    (`con First = "left a"; con All = [First, "b"];`, `lop |k| All { n += int(win.key(k)); }`, "First", "left a"),
+    (`let k = "left a";`, `if win.key(k) { k = "b"; }`, "k.len", "6"),
+    (`stu P { k: str } let all = [P { "left a" }, P { "b" }];`, `lop |p| all { n += int(win.key(p.k)); }`, "all", `[P { k: left a }, P { k: b }]`),
+];
 // Programs that want to know only a part of it, and what they say to the same events.
 con Parts = [
     ("hit", `n += int(win.hit("a")) + 10 * int(win.hit("left x")) + 100 * int(win.hit("b"));`, "211"),
@@ -291,8 +301,13 @@ fun shows(s: str): int {
 }
 Fs.make_dir("{dir}/home")!;
 Io.write("{dir}/look.o5s", look)!;
+lop |(first, asks, shown, want)| Kept {
+    Io.write("{dir}/kept.o5s", `con Win = @("std.win"); con Io = @("std.io"); let n = 0; FIRST if |win| Win.try_open(9, 9, "") { ASKS Io.out(n); } Io.out(SHOWN);`.replace("FIRST", first).replace("ASKS", asks).replace("SHOWN", shown))!;
+    same("`{shown}`", Os.sh("cd {dir} && {o5s} build kept.o5s -o kept > kept.txt 2>&1 && env -u DISPLAY ./kept 2>&1").out.trim(), want);
+}
+Io.write("{dir}/look_list.o5s", listed)!;
 Io.write("{dir}/look_too.o5s", constant(look, ["a", "left", "space", "mouse1", "mouse2", "mouse3", "delete", "f12", "", "nothing", "escape"]))!;
-let ways = [("build", "./look", "./term"), ("constant names", "./look_too", "./term_too")];
+let ways = [("build", "./look", "./term"), ("names in a list", "./look_list", "./term_too")];
 if !Io.args().has("--native") { ways.push(("run", "{o5s} run look.o5s", "{o5s} run term.o5s")); }
 if bare { ways.append([("bare", "./look.bare", "./term.bare"), ("bare, constant names", "./look_too.bare", "./term_too.bare")]); }
 fun build(name: str) {
@@ -303,6 +318,7 @@ fun build(name: str) {
 if has("Xvfb") {
     build("look");
     build("look_too");
+    build("look_list");
     let x = server(24);
     lop |(how, run, _)| ways { window(x, how, run); }
     lop |(name, line, want)| Parts {
