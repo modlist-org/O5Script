@@ -20,23 +20,33 @@
 .intel_syntax noprefix
 .text
 
-start:
+# The file begins with this. What Linux does not look at in the two headers is code: they lie
+# in each other, so that the one for what is loaded begins at the entry of the other. The
+# program is entered at its second byte, where "ELF" are prefixes that change nothing.
+file:
+    .byte 0x7F, 0x45, 0x4C, 0x46
     mov   edi, BASE             # mmap: all of the program and room to work
-    mov   esi, SPAN
     push  3                     # to read and write
     pop   rdx
-    push  0x32                  # private, no file, here and nowhere else
-    pop   r10
-    xor   r9d, r9d
     push  9
     pop   rax
-    syscall
-    mov   r9d, INPUT            # the address of the input in bits
+    .byte 0xBE                  # mov esi, 0x3E0002: how much
+    .short 2, 62                # a program with fixed addresses, for x86-64
+    push  0x32                  # private, no file, here and nowhere else
+    .byte 0xEB, start - 1f      # jmp start
+1:  .long 1, 5                  # is loaded, to be read and executed; and the entry, 0x500000001
+    .quad 24                    # from where in the file; and where these headers begin
+    .quad 0x500000018           # to where
+    .byte 0, 0, 0, 0, 0, 0
+    .short 56, COUNT, PAGES, 0, 0  # one header, or two; and how much of the file, 64 KB and more
+    .short COUNT, PAGES, 0, 0
+    # Here is the second one, if there are two: 8 bytes, and 8 with its kind and its rights.
+start:
+    pop   r10
+    shl   esi, MORE             # only if 4 MB are not enough
+    syscall                     # all other registers are 0 when a program starts
     mov   r8, rsp
-    push  1
-    pop   rbp
-    xor   r13d, r13d
-    xorps xmm7, xmm7
+    inc   ebp
     mov   di, FIRST
 
     mov   eax, 0x3E800000       # 0.25f, twice
@@ -97,7 +107,7 @@ next:
 fill:
     test  ebp, ebp
     js    full
-    bt    [rbx], r9d            # rbx is 0 here
+    bt    [rip+input], r9d
     adc   r13d, r13d
     inc   r9d
     add   ebp, ebp
@@ -183,3 +193,4 @@ leave:
 # What is left of the input is known. If it is damaged, this leads to nowhere.
     lea   eax, [r13+ENTRY]
     jmp   rax
+input:

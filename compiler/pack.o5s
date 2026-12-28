@@ -1,7 +1,7 @@
 // Programs that unpack themselves, for `o5s build --bare --pack`: the finished program goes
 // through a model that guesses each bit from what came before, and an arithmetic coder
 // writes down how much the guesses were off. The program that is made begins with the same
-// model in 415 bytes of machine code, see unpack.s, and calculates it all once more.
+// model in some 350 bytes of machine code, see unpack.s, and calculates it all once more.
 //
 // For small programs this beats LZMA by far: the bytes are 10 to 15% fewer, and what
 // unpacks them is smaller too. The price is time, some 0.4 ms at each start for each KB.
@@ -15,16 +15,20 @@ ext fun o5_bits_small(x: int): num;
 // The bytes that an assembler makes of unpack.s, with names where `fill` puts numbers.
 // `Part`, `Code` and `Protect` are there once for each part of the program that needs it.
 con Head = `
-bf BASE be SPAN 6a035a6a32415a4531c96a09580f0541b9 INPUT 4989e06a015d4531ed0f57ff66
-bf FIRST/2 b8`;
+7f454c46 bf BASE 6a035a 6a0958 be02003e00 6a32 eb JUMP/1 0100000005000000 1800000000000000
+1800000005000000 000000000000 3800 COUNT/2 PAGES/2 00000000 COUNT/2 PAGES/2 00000000`;
+con Begin = `415a`;
+con Grow = `c1e6 MORE/1`;
+con Start = `
+0f054989e0ffc566bf FIRST/2 b80000803e660f6ef00f14f6`;
 con Loop = `
-0000803e660f6ef00f14f6fe0748bb2088c0a0504000804531d20fb6c38a67ff8d3485 WEIGHTS
+fe0748bb2088c0a0504000804531d20fb6c38a67ff8d3485 WEIGHTS
 8a67fe8d0c85 WEIGHTS2 565189d857320769c0b179379effcf00db72f275f85fc1e8 SHIFT/1
 8d0445 TABLE 50660f6e00660f60c7660f61c70f5bc00f58c6660f70c801660ffac1660f7ec0508b36
 033181c600000009f7ee4101d248c1eb087593428d04d50000803e660f6ec0f30f58c6b880ff7f4e660f
-6ec8f30f5ec8f3480f2cc10c0285ed780e440fa30b4511ed41ffc101edebee89c3f7e529d54129d57305
+6ec8f30f5ec8f3480f2cc10c0285ed7812440fa30d INPUT 4511ed41ffc101edebea89c3f7e529d54129d57305
 4101d589d54519dbd1db58f7eb58595e011601114429d8fe007502fe0834018a08d0e9740580d1018808
-4c39c475db01dbd0170f830cffffffffc7`;
+4c39c475db01dbd0170f8308ffffffffc7`;
 con Part = `81ff ENDS 7505bf BEGINS`;
 con Again = `81ff END 0f82 BACK`;
 con Code = `
@@ -32,14 +36,22 @@ bf CODE 8b0725b800c7003d080005007406807f02e87506297f0383c704ffc781ff CODE_END
 72dc`;
 con Protect = `bf PART be SIZE 6a RIGHTS/1 5a6a0a580f05`;
 con Leave = `bf TABLE be ROOM 6a0b580f05418d85 ENTRY ffe0`;
-// From the end of `Head` to where a byte begins.
-con EachByte = 11;
+// How much Linux maps for the program that begins like this: all of a file with less than 64 KB.
+con Span = 0x3E0002;
 // All of it once, in the order of unpack.s, for the test that compares the two.
 pub fun all(names: {str: int}): []u8 {
-    let n = fill([Head, Loop, Part, Again].join(" "), names).len;
-    names["BACK"] = fill(Head, names).len + EachByte - n;
-    ret fill([Head, Loop, Part, Again, Code, Protect, Leave].join(" "), names);
+    let begin = fill([Head, Begin, Grow, Start].join(" "), names).len;
+    let n = fill([Loop, Part, Again].join(" "), names).len;
+    names["JUMP"] = fill(Head, names).len - JumpAt;
+    names["BACK"] = -n;
+    let text = [Head, Begin, Grow, Start, Loop, Part, Again, Code, Protect, Leave].join(" ");
+    names["INPUT"] = fill(text, names).len - begin - InputAt;
+    ret fill(text, names);
 }
+// Behind the jump in `Head`, where that says how much of the file is loaded, and from the start of `Loop` to behind the place of the input.
+con JumpAt = 24;
+con Pages = 58;
+con InputAt = 172;
 
 // The bytes of such a text. A name stands for its number in four bytes, or as many as it says.
 fun fill(text: str, names: {str: int}): []u8 {
@@ -69,19 +81,25 @@ con Page = 4096;
 fun down(x: int): int => x & ~(Page - 1);
 fun up(x: int): int => down(x + Page - 1);
 
-// All of the code in front of the input. `left`: what the coder has left of its input at the
-// end, and `front` how much is in the file before this.
-fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool, front: int): []u8 {
+// All that is in front of the input. `left`: what the coder has left of that at the end.
+// `runs`: with a header that asks for a stack with code in it.
+fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool, runs: bool): []u8 {
     let full = list.keep(fun(s) => s.b.len > 0);
     let names = {
-        "BASE": base(list), "SPAN": r.end() - base(list), "FIRST": full[0].at & 0xFFFF,
-        "TABLE": r.at, "SHIFT": 32 - r.bits, "WEIGHTS": r.weights(), "WEIGHTS2": r.weights() + 0x40000, "ROOM": r.end() - r.at,
-        "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "INPUT": 0,
+        "BASE": base(list), "FIRST": full[0].at & 0xFFFF,
+        "TABLE": r.at, "SHIFT": 32 - r.bits, "WEIGHTS": r.weights(), "WEIGHTS2": r.weights() + 0x40000, "ROOM": base(list) + (Span << more(r.end() - base(list))) - r.at,
+        "END": full.last().at + full.last().b.len, "ENTRY": entry - left, "COUNT": 1, "PAGES": 1, "MORE": more(r.end() - base(list)),
     };
     let to: []u8;
     let add = fun(text: str) { to.append(fill(text, names)); };
+    if runs { names["COUNT"] = 2; }
+    names["JUMP"] = fill(Head, names).len + (runs ? 16 : 0) - JumpAt;
     add(Head);
-    let each_byte = to.len + EachByte;
+    if runs { put(to, 0, 8); put(to, Stack, 4); put(to, 7, 4); }
+    add(Begin);
+    if names["MORE"] > 0 { add(Grow); }
+    add(Start);
+    let each_byte = to.len;
     add(Loop);
     lop |s, i| full[1..] {
         names["ENDS"] = full[i].at + full[i].b.len;
@@ -105,11 +123,11 @@ fun stub(list: []Segment, r: Room, entry: int, left: int, filter: bool, front: i
     }
     add(Leave);
     // The input is right behind this.
-    names["INPUT"] = (r.end() + front + to.len) * 8;
-    let head = fill(Head, names);
-    lop |x, i| head { to[i] = x; }
+    lop |i| 4 { to[each_byte + InputAt - 4 + i] = to.len - each_byte - InputAt >> i * 8; }
     ret to;
 }
+// How often `Span` has to be doubled for so much memory.
+fun more(n: int): int { let k = 0; lop Span << k < n { k += 1; } ret k; }
 // Everything below the first address with the same upper 16 bits is empty.
 fun base(list: []Segment): int => list[0].at & ~0xFFFF;
 fun filtered(s: Segment): bool => s.rights & 1 != 0 && s.b.len > 6;
@@ -260,12 +278,7 @@ con Load = 1;
 con Stack = 0x6474E551;
 
 // `runs`: it wants a stack with code in it.
-stu Program { list: []Segment, entry: int, runs: bool,
-    // The headers in front. The one for what is loaded begins in the last 8 bytes of that of the
-    // file: these count headers, and sections that nobody looks for. There is one for the stack
-    // only when code runs there. Without it nothing on it can be executed from Linux 5.8 on.
-    front(): int => slf.runs ? 64 + 2 * 56 : 56 + 56,
-}
+stu Program { list: []Segment, entry: int, runs: bool }
 fun read(elf: str): !Program {
     let no = "this is no program for Linux on x86-64 with a fixed address";
     if elf.len < 64 || !elf.starts("\x7FELF\x02\x01") || le(elf, 16, 2) != 2 || le(elf, 18, 2) != 62 || le(elf, 54, 2) != 56 { ret bad(no); }
@@ -308,10 +321,10 @@ pub fun pack(elf: str, ways: []bool = [tru, fls], costs: ?Costs = nul): !str => 
             let r = Room { up(last.at + last.all), bits_for(n) };
             let own: ?Costs = costs == nul ? nul : Costs { 0, [], 0 };
             let (bits, left) = try code(p.list.keep(fun(s) => s.b.len > 0), r, own);
-            let front = stub(p.list, r, p.entry, left, filter, p.front());
-            // The input is read by its number of bits from the start of all memory.
-            if r.end() + p.front() + front.len + bits.len ~/ 8 >= 1 << 28 { ret bad("it takes more than 200 MB of memory"); }
-            let made = str(file(p, r, front, bits));
+            let front = stub(p.list, r, p.entry, left, filter, p.runs);
+            // Half of what 32 bits can say, as an address in an instruction can be negative.
+            if base(p.list) + (Span << more(r.end() - base(p.list))) >= 1 << 31 { ret bad("it takes more than 1 GB of memory"); }
+            let made = str(file(front, bits));
             if best == "" || made.len < best.len {
                 best = |made|;
                 if |x| costs { x.at = own!.at; x.bits = own!.bits; x.front = made.len - (bits.len + 7) ~/ 8; }
@@ -320,15 +333,8 @@ pub fun pack(elf: str, ways: []bool = [tru, fls], costs: ?Costs = nul): !str => 
     }
     best
 };
-fun file(p: Program, r: Room, front: []u8, bits: []u8): []u8 {
-    let to: []u8;
-    to.append("\x7FELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
-    lop |(x, n)| [(2, 2), (62, 2), (1, 4), (r.end() + p.front(), 8), (p.runs ? 64 : 56, 8), (0, 8), (0, 4), (64, 2), (56, 2)] { put(to, x, n); }
-    if p.runs { put(to, 2, 8); }
-    let size = to.len + 32;
-    lop |(x, n)| [(Load, 4), (5, 4), (0, 8), (r.end(), 8), (r.end(), 8), (0, 8), (0, 8), (Page, 8)] { put(to, x, n); }
-    if p.runs { lop |(x, n)| [(Stack, 4), (7, 4), (0, 48)] { put(to, x, n); } }
-    to.append(front);
+fun file(front: []u8, bits: []u8): []u8 {
+    let to = front[..];
     let from = to.len;
     lop |i| 0..bits.len by 8 {
         let x = 0;
@@ -337,10 +343,11 @@ fun file(p: Program, r: Room, front: []u8, bits: []u8): []u8 {
     }
     // Behind the end of a file the rest of the page is zeros. The input is read four
     // bytes at a time, and must not end just in front of a page that is not there.
-    let end = r.end() + to.len + 3 & ~3;
+    let end = from + (to.len - from + 3 & ~3);
     let n = to.len;
     lop n > from && to[n - 1] == 0 { n -= 1; }
-    to.resize(up(r.end() + n) >= end ? n : end - r.end(), 0);
-    lop |i| 8 { to[size + i] = to.len >> i * 8; to[size + 8 + i] = to.len >> i * 8; }
+    to.resize(up(n) >= end ? n : end, 0);
+    // How much of the file is loaded: once in a header, and once in the other.
+    lop |i| 2 { to[Pages + i] = 1 + (to.len >> 16) >> i * 8; to[Pages + 8 + i] = to[Pages + i]; }
     ret to;
 }

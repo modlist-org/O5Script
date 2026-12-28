@@ -153,8 +153,10 @@ and it writes no file. No memory is ever open for writing and execution at once,
   cannot be dropped and read again from the file.
 - The file has no header for the stack, which saves 16 bytes. Linux before 5.8 takes that for
   an old program, and lets it execute whatever it can read, also the stack and the heap.
-- `perf`, `gdb`, `objdump` and similar tools see only the part that unpacks. `--debug` is
-  refused for that reason.
+- `perf`, `gdb`, `objdump` and similar tools do not even see the part that unpacks: the two
+  headers of the file lie in each other, and what Linux does not read there is code. `file` calls it
+  damaged, and what runs programs without being Linux, as `qemu-x86_64` and gVisor do, may refuse
+  it. `--debug` is refused for that reason.
 - The code is written first and may be executed afterwards. Where the system forbids that
   too, as `MemoryDenyWriteExecute` of systemd does, the program crashes at its start.
 - Virus scanners distrust packed programs, whatever is in them.
