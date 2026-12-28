@@ -46,10 +46,10 @@ fn watch(to: Tsk.Chan[State]) {
         let state = State { mem: memory(Io.read("/proc/meminfo") ?? "") };
         lop |(all, work), i| now {
             let (all_then, work_then) = old.get(i) ?? (0, 0);
-            state.busy.push((work - work_then) / (all - all_then).max(1));
+            state.busy.push(f64(work - work_then) / (all - all_then).max(1));
         }
         // All processors together make this many ticks in the time of one.
-        let one = old.len == 0 ? 0 : (now[0].0 - old[0].0) / (now.len - 1);
+        let one = old.len == 0 ? 0 : f64(now[0].0 - old[0].0) / (now.len - 1);
         let seen: {i64: i64};
         lop |name| Fs.list("/proc") ?? [] {
             if name.int() == nul { skp; }
@@ -102,7 +102,7 @@ fn ram(a: Tui.Area, m: {str: i64}, past: []f64) {
         parts[0].put(0, y, name, Tui.Bold);
         let size = "{Txt.size(n)} of {Txt.size(of)}";
         parts[0].put(parts[0].w - size.len, y, size, Tui.Gray);
-        parts[0].part(0, y + 1, parts[0].w, 1).meter(n / of, colors);
+        parts[0].part(0, y + 1, parts[0].w, 1).meter(f64(n) / of, colors);
         y += 3;
     }
     parts[1].graph(past, 1, [0x592B26, 0xD9626D, 0xFF4769]);
@@ -140,7 +140,7 @@ fn main() {
             if fresh {
                 fresh = fls;
                 lop |x, i| state.busy { past[i].push(x); if past[i].len > 1000 { past[i].remove(0); } }
-                used.push(1 - (state.mem.get("MemAvailable") ?? 0) / (state.mem.get("MemTotal") ?? 1));
+                used.push(1 - f64(state.mem.get("MemAvailable") ?? 0) / (state.mem.get("MemTotal") ?? 1));
             }
             let procs = state.procs.keep(fn(p) => p.name.lower().has(find.text.lower()));
             jmp order { "cpu" => procs.sort_on(fn(p) => -p.cpu), "memory" => procs.sort_on(fn(p) => -p.mem), "name" => procs.sort_on(fn(p) => p.name.lower()), _ => {} }

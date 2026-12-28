@@ -201,7 +201,7 @@ fn escape(cx: f64, cy: f64): i64 {
 lop |row| Height {
     let line: []u8;
     lop |col| Width {
-        let n = escape(col / (Width - 1) * 3 - 2.1, row / (Height - 1) * 2.4 - 1.2);
+        let n = escape(f64(col) / (Width - 1) * 3 - 2.1, f64(row) / (Height - 1) * 2.4 - 1.2);
         line.push(jmp n { 0..4 => '.', 4..8 => '-', 8..Most => '+', _ => '#' });
     }
     Io.out(line.str());
@@ -390,7 +390,7 @@ ext Misses: i64;
 ext Bpm: f64;
 sta shown = 0.0;
 
-fn accuracy(): f64 => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
+fn accuracy(): f64 => Hits + Misses == 0 ? 100 : f64(Hits) / (Hits + Misses) * 100;
 
 pub fn Grade(): str => jmp accuracy() {
     100 => "SS",

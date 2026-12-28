@@ -29,7 +29,7 @@ public class ProgramTests {
     [Fact]
     public void Eval_Gives_Each_Type() {
         Assert.Equal(new O5Value(7), O5ScriptEngine.Eval("1 + 2 * 3"));
-        Assert.Equal(new O5Value(3.5), O5ScriptEngine.Eval("7 / 2"));
+        Assert.Equal(new O5Value(3.5), O5ScriptEngine.Eval("7 / 2.0"));
         Assert.Equal(new O5Value(true), O5ScriptEngine.Eval("1 < 2"));
         Assert.Equal(new O5Value("a1"), O5ScriptEngine.Eval("\"a{1}\""));
         Assert.Equal(O5Type.None, O5ScriptEngine.Eval("let _ = 1;").Type);

@@ -75,7 +75,7 @@ Io.out("{score} {next_id()}"); // => 7 2
 | `bool` | `tru` or `fls` |
 
 ```o5s
-Io.out(7 / 2); // => 3.5
+Io.out(7 / 2.0); // => 3.5
 Io.out(7 ~/ 2); // => 3
 Io.out(-7 % 3); // => -1
 Io.out(0xFF + 0b11 + 1_000); // => 1258

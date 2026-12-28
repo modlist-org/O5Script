@@ -30,7 +30,7 @@ if hits { Io.out("some"); } // error: compare it, as in `x != 0`
 `/` gives an `f64`:
 
 ```o5s
-let half: i64 = 7 / 2; // error: `~/` divides whole numbers
+let half: i64 = 7 / 2.0; // error: `~/` divides whole numbers
 ```
 
 Text and numbers do not add up. Use braces:

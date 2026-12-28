@@ -767,7 +767,7 @@ con Mat = @("std.mat");
 // A bell: three sines, each of which fades in its own time.
 let bell: []f64;
 lop |i| Snd.rate {
-    let t = i / Snd.rate;
+    let t = f64(i) / Snd.rate;
     let x = 0.0;
     lop |hz| [440, 1108, 2217] { x += Mat.sin(t * hz * Mat.tau) * Mat.exp(-t * hz / 100) / 3; }
     bell.push(x);
