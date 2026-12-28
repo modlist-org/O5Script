@@ -39,7 +39,9 @@ pub enm ExK {
     // `fun(x) => x * 2`.
     Fun(d: FunD),
     // These never yield a value: `x ?? ret;`.
-    Ret(e: ?Ex), Out(label: str), Skp(label: str),
+    Ret(e: ?Ex), Out(label: str), Skp(label: str), Panic(e: Ex),
+    // `!"below 0"`: a `!T` that failed, and why.
+    Bad(e: Ex),
     // `asy f(x)` starts a task, `wat t` waits for it.
     Asy(e: Ex), Wat(e: Ex), Try(e: Ex),
     // `..e` in `[ ]`: all that is in the list.
@@ -116,11 +118,25 @@ pub stu FunD {
     asm_: ?str,
     // For one without a body, in an `itf`: 1 for the first of them, and so on.
     virt: int,
+    // It began with `op`. `n` is `op +` for one with a sign, and only `show` for one with
+    // a name.
+    op: bool,
     // It stands in the main program, not inside of a declared function.
     main: bool,
     // The `sta`s of the function around it, which it can use directly.
     seen: []Hir.Var,
 }
+// What `Module.methods` calls it: `-x` and `x - y` are two methods of one type.
+pub con Neg = "op -x";
+pub fun key(d: FunD): str => d.n == "op -" && d.ps.len == 0 ? Neg : d.n;
+// Whether it is an operator that only its sign can call.
+pub fun sign(d: FunD): bool => d.n.starts("op ");
+// How somebody would write what it is called.
+pub fun title(d: FunD): str => d.op && !sign(d) ? "op {d.n}" : d.n;
+// The operators that have a name.
+pub con Named = ["cmp", "show", "next", "wait"];
+// What `op ==` without a body calls, which nobody can write: whether all fields are the same.
+pub con Fields = "==";
 pub stu FieldD { pos: int, n: str, ty: TyEx, init: ?Ex }
 pub stu StuD { pos: int, n: str, types: []str, fields: []FieldD, funs: []FunD, pub_: bool, m: Module }
 pub stu VariantD { pos: int, n: str, val: ?int, text: ?str, fields: []Param }
@@ -148,7 +164,7 @@ pub stu Module {
     funs: []FunD,
     // Some of it is for another system or chip, and so was not looked at.
     asks: bool,
-    // By "Type.name".
+    // By "Type.name", see `key`.
     methods: {str: FunD},
     main: Block,
     tests: []TestD,

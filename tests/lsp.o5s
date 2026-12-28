@@ -381,10 +381,96 @@ tst "what could follow" {
     asr of.has("max") && of.has("wrap") && of.has("fit") && !of.has("abs"), "{of}";
     asr e.offers("a.o5s", Shapes + "if @c¦").same(["bare", "chip", "cpu", "gz", "os", "str", "type"]);
     asr e.offers("a.o5s", Shapes + "let x: ¦").has("u16") && e.offers("a.o5s", Shapes + "let x = 5u8;\nx.¦\n").has("abs");
+    // A long file costs no more than it has to, however far away the next declaration is.
+    asr e.offers("a.o5s", "fun g(v: []int) \{ v.¦\n" + "    // nothing\n".times(20000) + "fun h() \{ \}\n").has("push");
+    asr held(e) < 100, "{held(e)} MB";
     let code = Shapes + "area(1, ";
     e.write("a.o5s", code);
     let s = e.ask("textDocument/signatureHelp", e.spot("a.o5s", code.len));
     asr text(s, "signatures.0.label").has("area(w: num, h: num, times: int = 1): num") && s.path("activeParameter")!.int()! == 1;
+    asr e.end() == "0";
+}
+
+con Points = `con Io = @("std.io");
+// A point.
+stu Vec {
+    // How far right.
+    x: num, y: num,
+    // Both at once.
+    op +(o: Vec): Vec => Vec { $x + o.x, $y + o.y },
+    op ==,
+    op [](i: int) => i == 0 ? $x : $y,
+    op show(): str => "({$x}, {$y})",
+    // How long.
+    fn len(): num => $x + $y,
+    fn longer(o: Vec): bool => $len() > o.len(),
+    fn grow(by: num) { $x *= by; $y = $y * by; }
+}
+itf Sum { op +(o: int): int, op show(): str, fn total(): int }
+enm Shape { Dot, Circle(r: num) }
+// Whether they look the same.
+op Shape.==;
+// A bigger one.
+op Shape.*(by: num): Shape => jmp slf { .Dot => slf, .Circle(r) => .Circle(r * by) };
+fn Shape.round(): bool => slf == .Dot;
+// Half of it.
+fn half(n: num): !num { if n < 0 { ret !"below"; } if n > 99 { panic "too much"; } ret n / 2; }
+let v = Vec { 3, 4 }; let t = (1, "b");
+v.grow(2); str(t);
+Io.out("{v + v} {v === v} {v[0]} {v.longer(v)} {half(1)} {Shape.Dot.round()} {Shape.Dot * 2}");
+`;
+
+tst "`$name`, `fn`, `op` and `panic`" {
+    let e = started();
+    e.open("a.o5s", Points);
+    asr e.wait("a.o5s") == "";
+    // The `$` belongs to the name.
+    lop |off| [0, 1, 2] { asr e.hover("a.o5s", "$x + o.x", off).has("Vec.x: num") && e.hover("a.o5s", "$x + o.x", off).has("How far right."), "{off}"; }
+    asr e.hover("a.o5s", "$len()").has("fn Vec.len(): num") && e.hover("a.o5s", "$len()").has("How long.");
+    asr e.line(e.about("definition", "a.o5s", "$x *= by")) == "a.o5s:5 x: num, y: num,";
+    asr e.line(e.about("definition", "a.o5s", "$len()", 1)) == "a.o5s:12 fn len(): num => $x + $y,";
+    // Words are shown as they were written.
+    asr e.hover("a.o5s", "half(1)").has("fn half(n: num): !num") && e.hover("a.o5s", "half(1)").has("Half of it.");
+    asr e.hover("a.o5s", "+(o: Vec)").has("op Vec.+(o: Vec): Vec") && e.hover("a.o5s", "+(o: Vec)").has("Both at once.");
+    asr e.hover("a.o5s", "show(): str =>").has("op Vec.show(): str") && e.hover("a.o5s", "[](i").has("op Vec.[](i: int): num");
+    asr e.hover("a.o5s", "*(by: num): Shape").has("op Shape.*(by: num): Shape") && e.hover("a.o5s", "==;").has("Whether they look the same.");
+    asr e.hover("a.o5s", `Sum {`).has(`itf Sum { op +(o: int): int, op show(): str, total(): int }`);
+    asr e.hover("a.o5s", "panic").has("panic x") && e.hover("a.o5s", "panic").has("Ends the program");
+    let names = fun(l: ?[]Json): str => l!.map(fun(x) => text(x, "name")).join(" ");
+    let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
+    asr names(tree) == "Io Vec Sum Shape op Shape.== op Shape.* Shape.round half", names(tree);
+    asr names(tree[1].path("children")!.list()) == "x y op + op == op [] op show len longer grow";
+    // `$x` counts like `slf.x`, for all that looks for it.
+    asr e.about("documentHighlight", "a.o5s", "x: num").list()!.len == Points.count("$x") + 2;
+    let all = e.about("references", "a.o5s", "$len", 0, `,"context":{"includeDeclaration":true}`).list()!;
+    asr all.map(fun(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:12 a.o5s:13 a.o5s:13";
+    let change = e.about("rename", "a.o5s", "$x + o.x", 0, `,"newName":"east"`).get("changes")!.map()![uri_of(e.path("a.o5s"))];
+    asr e.edited("a.o5s", change) == Points.replace("$x", "$east").replace(" x: num,", " east: num,").replace("o.x", "o.east");
+    lop |mark| ["+(o: Vec)", "[](i", "show(): str =>", "*(by"] { asr e.refuses("textDocument/rename", e.spot("a.o5s", Points.find(mark)!, `,"newName":"zork"`)).has("belongs to the language"), mark; }
+    asr e.refuses("textDocument/rename", e.spot("a.o5s", Points.find("$x + o.x")!, `,"newName":"y"`)).has("taken already");
+    asr e.end() == "0";
+}
+
+tst "what could follow a `$` and an `op`" {
+    let e = started();
+    e.open("a.o5s", Points);
+    let own = "x y grow len longer show ";
+    let at = fun(code: str): str => e.offers("a.o5s", Points.replace(`fn grow(by: num) {`, `fn grow(by: num) { ` + code + "\n")).join(" ");
+    lop |code| ["$¦", "$¦;", "let a = $¦;", "$g¦", `if $x > 1 && $¦ { }`, `str("{$¦`] { asr at(code).starts(own), "{code}: {at(code)}"; }
+    // Whatever an editor takes for the word before the cursor, only the name is replaced.
+    e.write("a.o5s", Points.replace("$len() >", "$le() >"));
+    let one = e.about("completion", "a.o5s", "$le()", 3).list()!.first_by(fun(x) => text(x, "label") == "len")!;
+    let start = e.pos(e.texts[e.path("a.o5s")], e.texts[e.path("a.o5s")].find("$le()")! + 1);
+    asr text(one, "textEdit.newText") == "len" && one.path("textEdit.range.start.character")!.int()! == start.character;
+    asr e.about("completion", "a.o5s", "v.grow", 2).list()![0].path("textEdit") == nul;
+    // Those of a loop are no members, and there is no `slf` out here.
+    asr at(`$a: lop { out $¦; }`) == "" && e.offers("a.o5s", Points + "$¦").len == 0;
+    // Signs are no names, but what they do can be used.
+    asr !e.offers("a.o5s", Points + "v.¦").any(fun(n) => n.has("+") || n.has("[") || n.has("=")) && e.offers("a.o5s", Points + "v.¦").has("show");
+    let words = e.offers("a.o5s", Points + "¦");
+    asr words.has("fn") && words.has("op") && words.count(fun(w) => w == "panic") == 1;
+    asr e.offers("a.o5s", Points.replace("op show(): str =>", "op ¦(): str =>")).join(" ").starts("cmp next show wait");
+    asr e.offers("a.o5s", Points + "op ¦").has("Shape") && e.offers("a.o5s", Points + "fn ¦").len == 0;
     asr e.end() == "0";
 }
 
@@ -485,7 +571,7 @@ tst "messages that make no sense" {
 fun framed(s: str): str => "Content-Length: {s.len}\r\n\r\n{s}";
 
 // What somebody who types leaves behind for a moment, and worse.
-con Bits = ["\"", "`", "\{", "\}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "fun ", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B \}", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n\}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
+con Bits = ["\"", "`", "\{", "\}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "$", "$text", "$0", "fun ", "fn ", "op ", "op []=(", "op ==", "===", "panic ", "!\"", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B \}", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n\}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
 
 // The start of the character at `at`.
 fun edge(s: str, at: int): int {

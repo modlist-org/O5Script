@@ -5,10 +5,12 @@ pub enm Tok {
     Eof = "end of file", Int = "integer", Num = "number", Str = "string",
     // "a{x}b{y}c" is StrBeg(a) x StrMid(b) y StrEnd(c).
     StrBeg = "string", StrMid = "string", StrEnd = "end of string",
+    // `$name` is a member of `slf`, and a label behind `out` and `skp` and in front of
+    // `: lop`. The `$` is a part of the text.
     Id = "name", Label = "label",
 
     Let = "let", Sta = "sta", Con = "con", If = "if", Lf = "lf", El = "el", Lop = "lop",
-    Out = "out", Skp = "skp", Fun = "fun", Ret = "ret", Stu = "stu", Enm = "enm", Itf = "itf", Jmp = "jmp",
+    Out = "out", Skp = "skp", Fun = "fun", Ret = "ret", Panic = "panic", Stu = "stu", Enm = "enm", Itf = "itf", Jmp = "jmp",
     Tru = "tru", Fls = "fls", Nul = "nul", Pub = "pub", Ext = "ext", Mem = "mem", Tst = "tst", Asr = "asr",
     Asy = "asy", Wat = "wat", Try = "try", Fin = "fin", Asm = "asm",
 
@@ -16,7 +18,9 @@ pub enm Tok {
     PlusW = "+%", MinusW = "-%", StarW = "*%",
     Amp = "&", Pipe = "|", Caret = "^", Tilde = "~", Shl = "<<", Shr = ">>",
     AndAnd = "&&", OrOr = "||", Bang = "!", Quest = "?", QQ = "??",
-    EqEq = "==", BangEq = "!=", Lt = "<", Le = "<=", Gt = ">", Ge = ">=",
+    EqEq = "==", BangEq = "!=",
+    // Whether both are the same object, or not.
+    Same = "===", Other = "!==", Lt = "<", Le = "<=", Gt = ">", Ge = ">=",
     Eq = "=", PlusEq = "+=", MinusEq = "-=", StarEq = "*=", SlashEq = "/=", PercentEq = "%=", IDivEq = "~/=",
     AmpEq = "&=", PipeEq = "|=", CaretEq = "^=", ShlEq = "<<=", ShrEq = ">>=",
     LParen = "(", RParen = ")", LBrace = "\{", RBrace = "}", LBrack = "[", RBrack = "]",
@@ -118,9 +122,18 @@ pub fun is_res(next: Tok): bool => jmp next { .Id | .Quest | .LBrack | .LBrace |
 // and no copy: then what is done with it follows. `head`: a `{` would start a body.
 pub fun is_why(a: Tok, b: Tok, next: Tok, head: bool): bool => a == Tok.Id && b == Tok.Pipe && jmp next {
     .Id | .Int | .Num | .Str | .StrBeg | .Tru | .Fls | .Nul | .Minus | .Bang | .Tilde | .Dot | .At => tru,
-    .LParen | .LBrack | .Ret | .Out | .Skp | .If | .Jmp | .Mem | .Fun | .Try | .Wat | .Asy => tru,
+    .Label | .LParen | .LBrack | .Ret | .Panic | .Out | .Skp | .If | .Jmp | .Mem | .Fun | .Try | .Wat | .Asy => tru,
     .LBrace => !head,
     _ => fls,
+};
+// Whether `t`, where a member of a type begins, is the `op` of an operator and not a
+// field or a method that is called that. `a` and `b` are the next two tokens.
+pub fun is_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Colon | .LParen => fls, .LBrack => b == Tok.RBrack, _ => tru };
+// How many tokens the sign behind an `op` has, as in `[]=`, or 0 when it is none.
+pub fun sign_len(a: Tok, b: Tok, c: Tok): int => jmp a {
+    .Plus | .Minus | .Star | .Slash | .Percent | .EqEq => 1,
+    .LBrack => b != Tok.RBrack ? 0 : c == Tok.Eq ? 3 : 2,
+    _ => 0,
 };
 pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
     note(src, at, what, fls, near);
@@ -133,6 +146,8 @@ pub con Brace = "a value for the text begins here; as a character the brace is `
 fun keywords(): {str: Tok} {
     let m: {str: Tok};
     lop |i| int(Tok.Let)..=int(Tok.Asm) { m[str(Tok(i))] = Tok(i); }
+    // Two words for the same.
+    m["fn"] = Tok.Fun;
     ret m;
 }
 sta kw = keywords();
@@ -143,7 +158,7 @@ con Abroad = {
     "self": "slf", "this": "slf", "return": "ret", "break": "out", "continue": "skp", "else": "el", "elif": "lf", "elsif": "lf",
     "while": "lop", "for": "lop", "loop": "lop", "match": "jmp", "switch": "jmp", "struct": "stu", "class": "stu", "enum": "enm",
     "interface": "itf", "trait": "itf", "protocol": "itf",
-    "function": "fun", "func": "fun", "fn": "fun", "def": "fun", "var": "let", "const": "con", "static": "sta", "assert": "asr",
+    "function": "fun", "func": "fun", "def": "fun", "var": "let", "const": "con", "static": "sta", "assert": "asr",
     "defer": "fin", "async": "asy", "await": "wat", "and": "&&", "or": "||", "not": "!",
     "string": "str", "String": "str", "float": "num", "double": "num", "char": "int", "boolean": "bool",
     "usize": "int", "isize": "int", "byte": "u8",
@@ -185,7 +200,7 @@ stu Lexer {
         // `pair?.0`
         let n = slf.toks.len;
         if n > 1 && slf.toks[n - 1].k == Tok.Quest && slf.toks[n - 2].end == slf.toks[n - 1].pos { ret tru; }
-        ret jmp slf.toks.last().k { .Id | .RParen | .RBrack | .Bang => tru, _ => fls };
+        ret jmp slf.toks.last().k { .Id | .Label | .RParen | .RBrack | .Bang => tru, _ => fls };
     }
     add(k: Tok, pos: int) { slf.toks.push(Token { k: k, pos: pos, end: slf.at }); }
 
@@ -363,7 +378,7 @@ stu Lexer {
             '/' => { ret slf.with_eq(eq, Tok.SlashEq, Tok.Slash); }
             '%' => { ret slf.with_eq(eq, Tok.PercentEq, Tok.Percent); }
             '^' => { ret slf.with_eq(eq, Tok.CaretEq, Tok.Caret); }
-            '!' => { ret slf.with_eq(eq, Tok.BangEq, Tok.Bang); }
+            '!' => { if eq { slf.at += 1; ret slf.with_eq(three, Tok.Other, Tok.BangEq); } ret Tok.Bang; }
             '~' => {
                 if d != '/' { ret Tok.Tilde; }
                 slf.at += 1;
@@ -372,7 +387,11 @@ stu Lexer {
             '&' => { if d == '&' { slf.at += 1; ret Tok.AndAnd; } ret slf.with_eq(eq, Tok.AmpEq, Tok.Amp); }
             '|' => { if d == '|' { slf.at += 1; ret Tok.OrOr; } ret slf.with_eq(eq, Tok.PipeEq, Tok.Pipe); }
             '?' => { if d == '?' { slf.at += 1; ret Tok.QQ; } ret Tok.Quest; }
-            '=' => { if d == '>' { slf.at += 1; ret Tok.Arrow; } ret slf.with_eq(eq, Tok.EqEq, Tok.Eq); }
+            '=' => {
+                if d == '>' { slf.at += 1; ret Tok.Arrow; }
+                if eq { slf.at += 1; ret slf.with_eq(three, Tok.Same, Tok.EqEq); }
+                ret Tok.Eq;
+            }
             '<' => { if d == '<' { slf.at += 1; ret slf.with_eq(three, Tok.ShlEq, Tok.Shl); } ret slf.with_eq(eq, Tok.Le, Tok.Lt); }
             '>' => { if d == '>' { slf.at += 1; ret slf.with_eq(three, Tok.ShrEq, Tok.Shr); } ret slf.with_eq(eq, Tok.Ge, Tok.Gt); }
             '.' => { if d == '.' { slf.at += 1; ret slf.with_eq(three, Tok.DotDotEq, Tok.DotDot); } ret Tok.Dot; }

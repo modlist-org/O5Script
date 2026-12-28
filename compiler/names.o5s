@@ -19,6 +19,8 @@ pub stu Def {
     owner: str,
     // The path, when it is a module.
     path: str,
+    // A method that begins with `op`. `n` is only the sign, as in `+`.
+    op: bool,
 }
 // How a name is used: `Field` in `Vec { x: 1 }`, `Arg` in `f(x: 1)`, `Path` for
 // what is in quotes after `@`.
@@ -67,7 +69,7 @@ stu Walker {
     starts(i: int): bool {
         let t = slf.toks[i];
         if t.pos > 0 && slf.to.src.text[t.pos - 1] != '\n' { ret fls; }
-        ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => slf.toks[i + 1].k != Tok.LParen, _ => fls };
+        ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => slf.toks[i + 1].k != Tok.LParen, .Id => t.s == "op" && slf.toks[i + 1].k == Tok.Id, _ => fls };
     }
     look() {
         let s = slf.to.spot;
@@ -104,6 +106,16 @@ stu Walker {
             lop i > 0 && u.def == nul { i -= 1; if slf.scope[i].n == u.n { u.def = slf.scope[i]; } }
         }
         slf.to.uses.push(u);
+        slf.adv();
+        ret slf.to.uses.len - 1;
+    }
+    // `$name`: a use of `slf`, which is the `$`, and one of its member.
+    mine(): int {
+        let t = slf.t;
+        let u = Use { n: "slf", pos: t.pos, end: t.pos + 1, how: How.Name };
+        lop |d| slf.scope { if d.n == "slf" { u.def = d; } }
+        slf.to.uses.push(u);
+        slf.to.uses.push(Use { n: t.s[1..], pos: t.pos + 1, end: t.end, how: How.Member, dot: t.pos, of: slf.to.uses.len - 1 });
         slf.adv();
         ret slf.to.uses.len - 1;
     }
@@ -255,7 +267,15 @@ stu Walker {
                 .El => { slf.adv(); let why = slf.caught(); if slf.is(Tok.LBrace) { slf.block(why); } }
                 .Mem | .Asy | .Fin => { slf.adv(); if slf.is(Tok.LBrace) { slf.block([]); } }
                 .At => { last = slf.import(); value = tru; }
-                .Label => { if slf.ahead(1) == Tok.Colon { slf.scope.push(slf.def(Kind.Label, slf.t.pos)); slf.adv(); } el { slf.use(How.Name); } }
+                .Label => {
+                    if slf.ahead(1) == Tok.Colon && slf.ahead(2) == Tok.Lop { slf.scope.push(slf.def(Kind.Label, slf.t.pos)); slf.adv(); skp; }
+                    let to = slf.at > 0 ? slf.toks[slf.at - 1].k : Tok.Eof;
+                    if to == Tok.Out || to == Tok.Skp { slf.use(How.Name); skp; }
+                    last = slf.mine();
+                    value = tru;
+                }
+                // Not like a function: what it takes is an expression.
+                .Panic => { slf.use(How.Name); }
                 .Int | .Num | .Str | .Tru | .Fls | .Nul => { slf.adv(); value = tru; }
                 .Bang => { slf.adv(); value = was; }
                 .QQ => { slf.adv(); if slf.is(Tok.Pipe) && Lex.is_why(slf.ahead(1), slf.ahead(2), slf.ahead(3), head) { slf.scope.append(slf.caught()); } }
@@ -316,7 +336,8 @@ stu Walker {
     starts_map(): bool {
         let k = slf.ahead(1);
         if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
-        let n = 1;
+        if k == Tok.Label && slf.ahead(2) == Tok.Colon { ret slf.ahead(3) != Tok.Lop; }
+        let n = k == Tok.Label ? 2 : 1;
         lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
         ret n > 1 && slf.ahead(n) == Tok.Colon;
     }
@@ -405,6 +426,7 @@ stu Walker {
                 .StrBeg => slf.string(),
                 .LParen => slf.patterns(names, Tok.RParen),
                 .LBrack => slf.patterns(names, Tok.RBrack),
+                .Label => { slf.mine(); }
                 .DotDot => {
                     slf.adv();
                     if !any && !top && slf.is(Tok.Id) { names.push(slf.def(Kind.Bind, slf.t.pos)); }
@@ -572,6 +594,14 @@ stu Walker {
                 if slf.is(Tok.LBrace) { slf.parts(d); }
                 d.to = slf.end();
             }
+            .Id => {
+                // `op V.+(o: V): V => ...`
+                if slf.t.s != "op" || slf.ahead(1) != Tok.Id { slf.stmt(); } el {
+                    slf.adv();
+                    slf.scope = [];
+                    slf.top(slf.fun_(from, nul, tru));
+                }
+            }
             .Con => { slf.adv(); slf.global(Kind.Con, from); }
             .Sta => { slf.adv(); slf.global(Kind.Sta, from); }
             .Asy => { if slf.ahead(1) == Tok.Sta { slf.adv(); slf.adv(); slf.global(Kind.Sta, from); } el { slf.stmt(); } }
@@ -602,8 +632,17 @@ stu Walker {
         d.to = slf.end();
         slf.eat(Tok.Semi);
     }
+    // The sign of an operator, as in `[]=`, as the name of something new.
+    sign(from: int): Def {
+        let d = Def { k: Kind.Method, pos: slf.t.pos, id: slf.t.pos, from: from };
+        lop Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2)) { d.n += str(slf.t.k); slf.adv(); }
+        d.head = slf.end();
+        d.to = d.head;
+        slf.to.uses.push(Use { n: d.n, pos: d.pos, end: d.to, how: How.Name, def: d });
+        ret d;
+    }
     // `owner`: the type whose braces this is in.
-    fun_(from: int, owner: ?Def): Def {
+    fun_(from: int, owner: ?Def, op: bool = fls): Def {
         let mark = slf.scope.len;
         let id = slf.t.pos;
         let type = owner;
@@ -612,7 +651,9 @@ stu Walker {
             slf.use(How.Name);
             slf.adv();
         }
-        let d = slf.def(type == nul ? Kind.Fun : Kind.Method, from);
+        let sign = op && Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2)) > 0;
+        let d = sign ? slf.sign(from) : slf.def(type == nul ? Kind.Fun : Kind.Method, from);
+        d.op = op;
         d.id = id;
         if |o| type { d.owner = o.n; }
         slf.to.all[id] = d;
@@ -639,6 +680,7 @@ stu Walker {
         slf.adv();
         lop !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) {
             let from = slf.t.pos;
+            if d.k != Kind.Enm && Lex.is_op(slf.t, slf.ahead(1), slf.ahead(2)) { slf.adv(); d.kids.push(slf.fun_(from, d, tru)); skp; }
             if slf.is(Tok.Fun) && slf.ahead(1) != Tok.Colon { slf.adv(); }
             if !slf.word() { slf.adv(); skp; }
             let next = slf.ahead(1);

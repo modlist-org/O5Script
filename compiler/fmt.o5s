@@ -43,17 +43,49 @@ fun cut(src: Lex.Source): []Piece {
         to.push(Piece { k, text[from..t.end], fls, lines, gap });
         (at, lines, gap) = (t.end, 0, 0);
     }
+    ret signs(to);
+}
+// What stands behind `op` is a name there, as in `op +(o: V): V` and `op V.[](i: int)`,
+// and only one piece.
+fun signs(all: []Piece): []Piece {
+    let to: []Piece;
+    // For each open bracket, whether the members of a type are in it.
+    let open: []bool;
+    let type = fls;
+    // The last pieces that are no comments.
+    let was: []Piece;
+    let i = 0;
+    let at = fun(n: int): Tok => n < all.len ? all[n].k : Tok.Eof;
+    let is_op = fun(n: int): bool => was.len >= n && was[was.len - n].k == Tok.Id && was[was.len - n].text == "op";
+    lop i < all.len {
+        let p = all[i];
+        let begins = open.len > 0 && open.last() && is_op(1) && (was.len == 1 || jmp was[was.len - 2].k { .LBrace | .RBrace | .Comma | .Semi => tru, _ => fls });
+        // Nowhere else do two names follow each other.
+        let out_ = is_op(3) && was[was.len - 2].k == Tok.Id && was.last().k == Tok.Dot;
+        let size = Lex.sign_len(p.k, at(i + 1), at(i + 2));
+        if (begins || out_) && size > 0 && !p.note {
+            p = Piece { Tok.Id, all[i..i + size].map(fun(x) => x.text).join(""), fls, p.lines, begins ? p.gap.max(1) : p.gap };
+            i += size - 1;
+            if at(i + 1) == Tok.LParen && all[i + 1].lines == 0 { all[i + 1].gap = 0; }
+        }
+        i += 1;
+        to.push(p);
+        if p.note { skp; }
+        was.push(p);
+        if (p.k == Tok.Stu || p.k == Tok.Itf) && at(i) == Tok.Id { type = tru; }
+        if opens(p.k) { open.push(type && p.k == Tok.LBrace); if p.k == Tok.LBrace { type = fls; } } lf closes(p.k) && open.len > 0 { open.pop(); }
+    }
     ret to;
 }
 
 fun opens(k: Tok): bool => k == Tok.LParen || k == Tok.LBrack || k == Tok.LBrace;
 fun closes(k: Tok): bool => k == Tok.RParen || k == Tok.RBrack || k == Tok.RBrace;
 // Whether an expression can end with it.
-fun is_value(k: Tok): bool => jmp k { .Id | .Int | .Num | .Str | .Tru | .Fls | .Nul | .RParen | .RBrack | .RBrace => tru, _ => fls };
+fun is_value(k: Tok): bool => jmp k { .Id | .Label | .Int | .Num | .Str | .Tru | .Fls | .Nul | .RParen | .RBrack | .RBrace => tru, _ => fls };
 // Always between two things.
 fun joins(k: Tok): bool => jmp k {
     .Plus | .Star | .Slash | .Percent | .IDiv | .PlusW | .MinusW | .StarW | .Amp | .Caret | .Shl | .Shr | .AndAnd | .OrOr
-        | .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge | .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .IDivEq
+        | .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge | .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .IDivEq
         | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq | .Arrow => tru,
     _ => fls,
 };

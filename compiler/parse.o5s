@@ -24,7 +24,7 @@ con Decl = Ast.Decl;
 fun level(k: Tok): int => jmp k {
     .OrOr => 1,
     .AndAnd => 2,
-    .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge => 3,
+    .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge => 3,
     .QQ => 4,
     .Pipe => 5,
     .Caret => 6,
@@ -133,7 +133,7 @@ stu Parser {
     }
     found(): str => jmp slf.t.k {
         .Eof | .StrEnd => str(slf.t.k),
-        .Id | .Int | .Num => "`{slf.src.text[slf.t.pos..slf.t.end]}`",
+        .Id | .Int | .Num | .Label | .Fun => "`{slf.src.text[slf.t.pos..slf.t.end]}`",
         .Str | .StrBeg | .StrMid => "a string",
         _ => "`{slf.t.k}`",
     };
@@ -145,7 +145,10 @@ stu Parser {
     }
     // After a dot, keywords are names too: `Io.out(x)`.
     member(): str {
-        if slf.t.s == "" || slf.t.k == Tok.Str { slf.fail(slf.t.pos, "expected a name but found {slf.found()}"); }
+        if slf.t.s == "" || slf.t.k == Tok.Str || slf.t.k == Tok.Label {
+            let sign = slf.at > 0 && slf.toks[slf.at - 1].k == Tok.Fun && slf.signs() > 0;
+            slf.fail(slf.t.pos, "expected a name but found {slf.found()}{sign ? "; what an operator does begins with `op`" : ""}");
+        }
         let s = slf.t.s;
         slf.adv();
         ret s;
@@ -290,6 +293,7 @@ stu Parser {
             // `a ?? b ?? c` tries them in order.
             let r = slf.binary(op == Tok.QQ ? lv : lv + 1);
             if why.len > 0 { l = slf.ex(pos, ExK.Else(l, why[0], r)); skp; }
+            if op == Tok.Plus && jmp l.k { .Bad => tru, _ => fls } { slf.fail(pos, "`!` takes only the text behind it, so all of it has to be in there: `!\"\{a\}\{b\}\"`"); }
             if lv == 3 && level(slf.t.k) == 3 { slf.fail(slf.t.pos, "comparisons do not chain; join them with `&&`"); }
             l = slf.ex(pos, ExK.Bin(op, l, r));
         }
@@ -300,6 +304,12 @@ stu Parser {
         let op = slf.t.k;
         jmp op {
             .Minus | .Bang | .Tilde => {
+                if op == Tok.Bang && slf.toks[slf.at + 1].pos == slf.t.end && (slf.ahead(1) == Tok.Str || slf.ahead(1) == Tok.StrBeg) {
+                    slf.adv();
+                    let e = slf.primary();
+                    // `!"aeiou".has(c)` asks the text for something.
+                    ret slf.is(Tok.Dot) ? slf.ex(pos, ExK.Un(op, slf.postfix(e))) : slf.ex(pos, ExK.Bad(e));
+                }
                 slf.deeper();
                 slf.adv();
                 let e = slf.unary();
@@ -470,6 +480,13 @@ stu Parser {
                 ret slf.ex(pos, ExK.Name(t.s));
             }
             .Dot => { slf.adv(); ret slf.ex(pos, ExK.Variant(slf.member())); }
+            .Label => {
+                // `$name` is `slf.name`.
+                slf.adv();
+                slf.slf_ = tru;
+                slf.names.push("slf");
+                ret slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name("slf")), t.s[1..]));
+            }
             .LParen => {
                 slf.adv();
                 let e = slf.inner();
@@ -501,6 +518,13 @@ stu Parser {
                 if slf.ends_value() { ret slf.ex(pos, ExK.Ret(nul)); }
                 slf.gives = tru;
                 ret slf.ex(pos, ExK.Ret(slf.expr()));
+            }
+            .Panic => {
+                slf.adv();
+                if slf.ends_value() { slf.fail(pos, "`panic` needs a reason: `panic \"why\";`"); }
+                // As a call it ends with its parentheses: `x ?? panic("none") == 1` compares `x`.
+                let call = slf.is(Tok.LParen) && slf.t.pos == t.end;
+                ret slf.ex(pos, ExK.Panic(call ? slf.binary(5) : slf.expr()));
             }
             .Out => { slf.adv(); ret slf.ex(pos, ExK.Out(slf.label())); }
             .Skp => { slf.adv(); ret slf.ex(pos, ExK.Skp(slf.label())); }
@@ -642,7 +666,9 @@ stu Parser {
         let k = slf.ahead(1);
         if k == Tok.Minus { ret slf.ahead(2) == Tok.Int && slf.ahead(3) == Tok.Colon; }
         if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
-        let n = 1;
+        // `{ $a: lop { } }` is a block.
+        if k == Tok.Label && slf.ahead(2) == Tok.Colon { ret slf.ahead(3) != Tok.Lop; }
+        let n = k == Tok.Label ? 2 : 1;
         lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
         ret n > 1 && slf.ahead(n) == Tok.Colon;
     }
@@ -907,7 +933,8 @@ stu Parser {
                 b.sts.push(St { pos, StK.Asr(e, msg, text) });
                 ret;
             }
-            .Lop | .Label => { b.sts.push(St { pos, slf.lop_() }); ret; }
+            .Lop => { b.sts.push(St { pos, slf.lop_() }); ret; }
+            .Label => { if slf.ahead(1) == Tok.Colon { b.sts.push(St { pos, slf.lop_() }); ret; } }
             _ => {}
         }
         let blocky = slf.is(Tok.If) || slf.is(Tok.Jmp) || slf.is(Tok.LBrace) || slf.is(Tok.Mem);
@@ -929,7 +956,8 @@ stu Parser {
     statement(): Ex {
         let pos = slf.t.pos;
         if slf.is(Tok.LBrace) { ret slf.primary(); }
-        jmp slf.t.k { .Let | .Con | .Sta | .Lop | .Label | .Asr | .Fin => { slf.fail(pos, "this needs braces around it: `fin \{ ... \}`"); } _ => {} }
+        let whole = jmp slf.t.k { .Let | .Con | .Sta | .Lop | .Asr | .Fin => tru, .Label => slf.ahead(1) == Tok.Colon, _ => fls };
+        if whole { slf.fail(pos, "this needs braces around it: `fin \{ ... \}`"); }
         let e = slf.expr();
         let op = slf.t.k;
         if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
@@ -981,7 +1009,7 @@ stu Parser {
     }
     // From the parameter list on.
     // `virt` is that of FunD, for one that may be without a body.
-    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0): FunD {
+    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls): FunD {
         let saved = slf.slf_;
         slf.slf_ = fls;
         slf.gives = fls;
@@ -992,6 +1020,8 @@ stu Parser {
         let types = slf.type_names();
         let d = slf.fun_head(pos, recv, n, pub_, ext_);
         d.types = types;
+        d.op = op;
+        if op { slf.takes(d); }
         // The functions behind std.tsk take values of any type as they are.
         if ext_ && types.len > 0 && !slf.src.path.starts("std") { slf.fail(pos, "C code knows nothing of type names"); }
         if ext_ { slf.need(Tok.Semi); }
@@ -1007,14 +1037,67 @@ stu Parser {
         }
         el { slf.fail(slf.t.pos, "expected a body, `\{ \}` or `=> value;`, but found {slf.found()}"); }
         spread_all(d);
-        d.slf_ = slf.slf_;
+        // What an operator does, it does with a value.
+        d.slf_ = slf.slf_ || op;
         d.gives = slf.gives;
         slf.slf_ = saved;
+        slf.has_fun(d);
+        ret d;
+    }
+    has_fun(d: FunD) {
         slf.m.funs.push(d);
-        if recv != "" {
-            if slf.m.methods.has("{recv}.{n}") { slf.fail(pos, "`{recv}.{n}` is already declared", slf.at_first(slf.m.methods["{recv}.{n}"].pos)); }
-            slf.m.methods["{recv}.{n}"] = d;
+        if d.recv == "" { ret; }
+        let key = "{d.recv}.{Ast.key(d)}";
+        if |old| slf.m.methods.get(key) { slf.fail(d.pos, Ast.sign(d) ? "`{d.recv}` already has an `{d.n}`" : "`{key}` is already declared", slf.at_first(old.pos)); }
+        slf.m.methods[key] = d;
+    }
+
+    // Whether an operator begins here.
+    op_ahead(): bool => Lex.is_op(slf.t, slf.ahead(1), slf.ahead(2));
+    // How many tokens its sign has.
+    signs(): int => Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2));
+    // The operator behind `op`, as `n` of FunD has it.
+    op_name(): str {
+        let t = slf.t;
+        let n = slf.signs();
+        if n > 0 {
+            let sign = "op ";
+            lop n { sign += str(slf.t.k); slf.adv(); }
+            ret sign;
         }
+        if t.k == Tok.Id && Ast.Named.has(t.s) { slf.adv(); ret t.s; }
+        let sign = jmp t.s { "add" => "+", "sub" | "neg" => "-", "mul" => "*", "div" => "/", "rem" => "%", "same" => "==", "at" => "[]", "set" => "[]=", _ => "" };
+        if sign != "" { slf.fail(t.pos, "an operator is written as it is used: `op {sign}`"); }
+        slf.fail(t.pos, "expected an operator but found {slf.found()}; {jmp t.k {
+            .BangEq => "`!=` uses `op ==`",
+            .Same | .Other => "`===` and `!==` mean the same for every type",
+            .Lt | .Le | .Gt | .Ge => "`<` and the like use `op cmp`",
+            _ => "there are `+`, `-`, `*`, `/`, `%`, `==`, `[]`, `[]=`, `cmp`, `show`, `next` and `wait`",
+        }}");
+    }
+    // Whether an operator gets what the language gives it.
+    takes(d: FunD) {
+        let n = d.ps.len;
+        let what = "`{Ast.title(d)}`";
+        if d.types.len > 0 { slf.fail(d.pos, "an operator cannot have type names"); }
+        jmp d.n {
+            "op -" => { if n > 1 { slf.fail(d.pos, "{what} takes what is on the right side, or nothing for `-x`"); } }
+            "op []" => { if n == 0 { slf.fail(d.pos, "{what} takes what stands in the brackets: `op [](i: int)`"); } }
+            "op []=" => { if n < 2 { slf.fail(d.pos, "{what} takes what stands in the brackets, and the new value: `op []=(i: int, v: str)`"); } }
+            "show" | "next" | "wait" => { if d.ps.any(fun(p) => p.init == nul) { slf.fail(d.pos, "{what} takes nothing, since the language calls it"); } }
+            _ => { if n != 1 { slf.fail(d.pos, "{what} takes one value, the right side: `{Ast.title(d)}(o: {d.recv})`"); } }
+        }
+    }
+    // `op +(o: V): V => ...`, from the sign on. `inside`: it stands in its type.
+    op_(pos: int, recv: str, inside: bool, virt: int = 0): FunD {
+        let n = slf.op_name();
+        if n != "op ==" || slf.is(Tok.LParen) { ret slf.fun_rest(pos, recv, n, tru, fls, virt, tru); }
+        // Without a body it compares all fields.
+        if virt > 0 { slf.fail(pos, "an `itf` says what it asks for: `op ==(o: slf): bool`"); }
+        if !inside { slf.need(Tok.Semi); } lf !slf.eat(Tok.Semi) && !slf.is(Tok.RBrace) && !slf.is(Tok.Comma) { slf.need(Tok.Comma); }
+        let ask = slf.ex(pos, ExK.Call(slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name("slf")), Ast.Fields)), [slf.ex(pos, ExK.Name("o"))]));
+        let d = FunD { pos: pos, n: n, recv: recv, m: slf.m, pub_: tru, op: tru, slf_: tru, ps: [Param { pos: pos, n: "o", ty: TyEx { pos, TyK.Slf } }], ret_: TyEx { pos, TyK.Name("", "bool", []) }, arrow: ask };
+        slf.has_fun(d);
         ret d;
     }
     // `asm fun name(x: int): int => "mov rax, x; ret";`. The text is one
@@ -1039,6 +1122,12 @@ stu Parser {
         slf.need(Tok.LBrace);
         lop !slf.is(Tok.RBrace) {
             let pos = slf.t.pos;
+            if slf.op_ahead() {
+                slf.adv();
+                d.funs.push(slf.op_(slf.t.pos, d.n, tru));
+                slf.eat(Tok.Comma);
+                skp;
+            }
             if slf.ahead(1) != Tok.Colon && slf.eat(Tok.Fun) || slf.ahead(1) == Tok.LParen || slf.ahead(1) == Tok.LBrack {
                 pos = slf.t.pos;
                 let n = slf.member();
@@ -1062,11 +1151,12 @@ stu Parser {
         if slf.is(Tok.LBrack) { slf.fail(slf.t.pos, "an `itf` cannot have type names"); }
         slf.need(Tok.LBrace);
         lop !slf.is(Tok.RBrace) {
-            if slf.ahead(1) != Tok.LParen { slf.eat(Tok.Fun); }
+            let op = slf.op_ahead();
+            if op { slf.adv(); } lf slf.ahead(1) != Tok.LParen { slf.eat(Tok.Fun); }
             let pos = slf.t.pos;
-            let n = slf.member();
-            if slf.is(Tok.Colon) { slf.fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
-            let f = slf.fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
+            let n = op ? "" : slf.member();
+            if slf.is(Tok.Colon) && !op { slf.fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
+            let f = op ? slf.op_(pos, d.n, tru, d.funs.len + 1) : slf.fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
             if f.virt > 0 { d.funs.push(f); }
             if !slf.eat(Tok.Comma) && f.virt > 0 { out; }
         }
@@ -1099,6 +1189,7 @@ stu Parser {
                 }
             }
             d.vars.push(v);
+            if v.n == "op" && (slf.signs() > 0 || slf.is(Tok.Id)) { slf.fail(v.pos, "an operator of an enum stands outside of it: `op {d.n}.{slf.is(Tok.EqEq) && slf.ahead(1) != Tok.LParen ? "==;" : "{slf.is(Tok.Id) ? slf.t.s : slf.is(Tok.LBrack) ? "[]" : str(slf.t.k)}(...)"}`"); }
             if slf.is(Tok.Colon) || slf.is(Tok.Arrow) || slf.is(Tok.LBrace) { slf.fail(v.pos, "a method of an enum stands outside of it: `fun {d.n}.{v.n}(...)`"); }
             if !slf.eat(Tok.Comma) { out; }
         }
@@ -1207,6 +1298,15 @@ stu Parser {
                     m.tests.push(Ast.TestD { start, n, slf.block() });
                 }
                 _ => {
+                    // `op V.+(o: V): V => ...`: nowhere else do two names follow each other.
+                    if slf.is(Tok.Id) && slf.t.s == "op" && slf.ahead(1) == Tok.Id {
+                        slf.adv();
+                        let pos = slf.t.pos;
+                        let n = slf.name();
+                        if !slf.eat(Tok.Dot) { slf.fail(pos, "outside of a type an operator says whose it is: `op Name.{n}(...)`"); }
+                        slf.op_(pos, n, fls);
+                        ret;
+                    }
                     if pub_ { slf.fail(slf.t.pos, "`pub` goes before a declaration"); }
                     if slf.is(Tok.RBrace) { slf.fail(start, "this `\}` closes nothing"); }
                     slf.stmt(m.main);

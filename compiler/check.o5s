@@ -263,14 +263,17 @@ fun is_opt(t: Type): bool => jmp t.k { .Opt => tru, _ => fls };
 // Types that can have methods of their own for operators.
 fun own_type(t: Type): bool => jmp t.k { .Stu(s) => s.lit == nul, .Enm | .Itf => tru, _ => fls };
 fun is_tuple(t: Type): bool => jmp t.k { .Stu(s) => s.n[0] == '(', _ => fls };
+// What the method for an operator is called, see `n` of FunD.
 fun own_name(op: Tok): str => jmp op {
-    .Plus => "add",
-    .Minus => "sub",
-    .Star => "mul",
-    .Slash => "div",
-    .Percent => "rem",
+    .Plus | .Minus | .Star | .Slash | .Percent => "op {op}",
     .Lt | .Le | .Gt | .Ge => "cmp",
     _ => "",
+};
+// The name that does the same without `op` in front.
+fun old_name(n: str): str => jmp n {
+    "op +" => "add", "op -" => "sub", "op *" => "mul", "op /" => "div", "op %" => "rem", Ast.Neg => "neg",
+    "op ==" => "same", "op []" => "at", "op []=" => "set",
+    _ => n,
 };
 // A number type that has to be named to get it.
 fun is_sized(t: Type): bool => is_numeric(t) && t != Hir.Int && t != Hir.Num;
@@ -559,9 +562,11 @@ pub stu Checker {
         ret jmp slf.cx.m.decls.get(v.n) ?? ret nul { .Var(d) => Lex.Spot { d.m.src, d.pos, what }, _ => nul };
     }
     made(d: FunD): Lex.Spot {
-        // A method starts with its type: `fun Vec.add(...)`.
-        let at = d.recv == "" ? d.pos : d.m.src.text.find(".{d.n}", d.pos) ?? d.pos;
-        ret Lex.Spot { d.m.src, at, d.n == "fun" ? "this is the function" : "`{d.n}` is declared here" };
+        // A method outside of its type starts with that: `fun Vec.add(...)`.
+        let text = d.m.src.text;
+        let out_ = d.recv != "" && text[d.pos..(d.pos + d.recv.len).min(text.len)] == d.recv;
+        let at = out_ ? text.find(".{Ast.sign(d) ? d.n[3..] : d.n}", d.pos) ?? d.pos : d.pos;
+        ret Lex.Spot { d.m.src, at, d.n == "fun" ? "this is the function" : "`{Ast.title(d)}` is declared here" };
     }
     // What a value that does not fit was meant for.
     goal(want: Type): ?Lex.Spot {
@@ -1322,7 +1327,7 @@ pub stu Checker {
         let vals: []HE;
         lop |g, k| d.d.funs {
             let f = slf.codes.get("{key} {k}") ?? {
-                let m = slf.method(t, g.n) ?? slf.fail(pos, "{a(t)} is no `{want.name}`, because it has no method `{g.n}`", slf.made(g));
+                let m = slf.method(t, Ast.key(g)) ?? slf.fail(pos, "{a(t)} is no `{want.name}`, because it has no {g.op ? "" : "method "}`{Ast.title(g)}`", slf.made(g));
                 let ps: []Type = jmp d.funs[k].k { .Fun(ps) => ps, _ => [] };
                 let r = jmp d.funs[k].k { .Fun(ps, r) => r, _ => Hir.Void };
                 let own = stands_for(t, m);
@@ -1590,7 +1595,7 @@ pub stu Checker {
             let same = slf.insts.vals().count(fun(i) => i.running && i.d == d);
             slf.fail_at(d.m, d.pos, same > 100 ? "`{d.n}` calls itself with ever new types" : "a thousand functions wait here for what `{d.n}` returns; write down what some of them return");
         }
-        let f = Fn { id: slf.id(), n: d.recv == "" ? d.n : "{d.recv}.{d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: d.m.src.id << 32 | d.pos, cabi: d.cabi, asm_: d.asm_ };
+        let f = Fn { id: slf.id(), n: d.recv == "" ? d.n : "{d.recv}.{Ast.sign(d) ? d.n[3..] : d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: d.m.src.id << 32 | d.pos, cabi: d.cabi, asm_: d.asm_ };
         f.host = d.ext_ && d.cabi == "" && d.asm_ == nul && slf.host && !d.m.src.path.starts("std.");
         let binds = slf.binds_of(recv);
         if types.len > 0 {
@@ -2604,9 +2609,11 @@ pub stu Checker {
                 ret slf.never(pair) ?? slf.binary(op, pair[0], pair[1], pos);
             }
             .Un(op, x) => {
-                let h = op == Tok.Bang ? slf.test(x) : slf.value(x, want);
+                let h = slf.value(x, op == Tok.Bang ? Hir.Bool : want);
                 if |n| slf.never([h]) { ret n; }
                 if op == Tok.Bang {
+                    if h.ty == Hir.Str { slf.fail(x.pos, "expected `bool`, but this is `str`{slf.hint(h.ty, Hir.Bool)}, or write `!\"\{s\}\"` for what failed because of it"); }
+                    h = slf.to(h, Hir.Bool);
                     ret jmp h.k { .Bool(v) => slf.node(Hir.Bool, pos, HK.Bool(!v)), _ => slf.node(Hir.Bool, pos, HK.Not(h)) };
                 }
                 if op == Tok.Tilde {
@@ -2617,7 +2624,7 @@ pub stu Checker {
                     ret slf.wrap(x, t, pos);
                 }
                 if own_type(h.ty) {
-                    if |d| slf.method(h.ty, "neg") { if d.slf_ && d.ps.len == 0 { ret slf.call(d, h, h.ty, [], want, pos); } }
+                    if |d| slf.method(h.ty, Ast.Neg) { if d.slf_ && d.ps.len == 0 { ret slf.call(d, h, h.ty, [], want, pos); } }
                 }
                 if !is_numeric(h.ty) { slf.fail(pos, "`-` needs a number, but this is `{h.ty.name}`"); }
                 if h.ty == Hir.U64 { slf.fail(pos, "a `u64` is never below 0, so it has no `-`; `0 -% x` wraps around"); }
@@ -2721,6 +2728,19 @@ pub stu Checker {
                 let h = slf.expr(x!, slf.cx.ret_);
                 slf.used(h);
                 ret slf.leaving(slf.ret_he(h, pos), 0);
+            }
+            .Panic(x) => {
+                let h = slf.value(x, nul);
+                if |n| slf.never([h]) { ret n; }
+                let parts: []FmtPart;
+                slf.show(h, nul, parts);
+                ret slf.node(Hir.Never, pos, HK.Trap(slf.node(Hir.Str, pos, HK.Fmt(parts)), tru));
+            }
+            .Bad(x) => {
+                // `!"\{why\}"` is `why` itself.
+                let only = jmp x.k { .Fmt(parts) => parts.len == 1 && parts[0].spec == "" ? parts[0].e : x, _ => x };
+                let h = slf.value(only, nul);
+                ret slf.never([h]) ?? slf.failed(h, pos);
             }
             .Out(label) => {
                 let c = slf.find_loop(label, pos);
@@ -2861,7 +2881,15 @@ pub stu Checker {
             .Ty | .GStu | .GEnm => { slf.fail(pos, "`{n}` is a type; `{n} \{ ... \}` makes a value of it"); }
             .Mod => { slf.fail(pos, "`{n}` is a module, not a value"); }
             .None => {
-                if n == "slf" { slf.fail(pos, "`slf` only exists in methods"); }
+                if n == "slf" {
+                    let text = slf.cx.m.src.text;
+                    if pos < text.len && text[pos] == '$' {
+                        let end = pos + 1;
+                        lop end < text.len && Lex.is_word(text[end]) { end += 1; }
+                        slf.fail(pos, "`{text[pos..end]}` is `slf.{text[pos + 1..end]}`, and `slf` only exists in methods");
+                    }
+                    slf.fail(pos, "`slf` only exists in methods");
+                }
                 // The likeliest reason inside a function.
                 lop |s| slf.cx.m.main.sts {
                     let there = jmp s.k { .Let(m) => m == n, .Lets(names) => names.any(fun(p) => p.n == n), _ => fls };
@@ -2950,9 +2978,9 @@ pub stu Checker {
     // What stands in the brackets of `a[i]` or `a[x, y]`, for a type that says itself what
     // that means.
     places(i: Ex): []Ex => jmp i.k { .List(items) => items.len > 0 && items[0].pos == i.pos ? items : [i], _ => [i] };
-    // `o[i] = r` by way of the methods `at` and `set`.
+    // `o[i] = r` by way of `op []` and `op []=`.
     set_own(o: HE, i: Ex, bin: Tok, r: Ex, pos: int, at: int): HE {
-        if slf.method(o.ty, "set") == nul { slf.fail(at, "{a(o.ty)} has no method `set`, so nothing can be put in with `[ ]`"); }
+        if slf.method(o.ty, "op []=") == nul { slf.fail(at, "{a(o.ty)} has no method `set`, so nothing can be put in with `[ ]`"); }
         let args = slf.places(i)[..];
         let sts: []HE;
         let mark = slf.cx.locals.len;
@@ -2975,15 +3003,15 @@ pub stu Checker {
             r = once(h, "[=");
         }
         args.push(r);
-        let h = slf.call_method(o, "set", args, Hir.Void, pos);
+        let h = slf.call_method(o, "op []=", args, Hir.Void, pos);
         slf.cx.locals.cut(mark);
         ret seq(sts, h);
     }
 
     index(o: HE, i: Ex, pos: int): HE {
         if own_type(o.ty) && !is_tuple(o.ty) {
-            if slf.method(o.ty, "at") == nul { slf.fail(pos, "{a(o.ty)} cannot be indexed; a method `at` can say what that means"); }
-            ret slf.call_method(o, "at", slf.places(i), nul, pos);
+            if slf.method(o.ty, "op []") == nul { slf.fail(pos, "{a(o.ty)} cannot be indexed; a method `at` can say what that means"); }
+            ret slf.call_method(o, "op []", slf.places(i), nul, pos);
         }
         jmp o.ty.k {
             .Map(kt, vt) => {
@@ -3133,7 +3161,7 @@ pub stu Checker {
     num_node(ty: Type, v: num, pos: int): HE => slf.node(ty, pos, HK.Num(ty == Hir.F32 ? Hir.round(v) : v));
 
     // Structs and enums say themselves what an operator does with them: `a + b`
-    // is `a.add(b)`, and `2 * v` is `v.mul(2)` when only the right side knows.
+    // is `op +` of `a`, and `2 * v` is `op *` of `v` when only the right side knows.
     own_op(op: Tok, l: HE, r: HE, pos: int): ?HE {
         let n = own_name(op);
         if n == "" { ret nul; }
@@ -3162,7 +3190,8 @@ pub stu Checker {
         ret t;
     }
     // The method that a type itself has, not one that all structs share.
-    own(t: Type, n: str): ?FunD {
+    own(t: Type, n: str): ?FunD => slf.own_as(t, n) ?? (old_name(n) != n ? slf.own_as(t, old_name(n)) : nul),
+    own_as(t: Type, n: str): ?FunD {
         let d = jmp t.k { .Stu(s) => s.d.m.methods.get("{s.n}.{n}"), .Enm(s) => s.d.m.methods.get("{s.n}.{n}"), .Itf(s) => s.d.m.methods.get("{s.n}.{n}"), _ => nul } ?? ret nul;
         ret d.slf_ && d.ps.len == 1 && d.types.len == 0 ? d : nul;
     }
@@ -3181,6 +3210,7 @@ pub stu Checker {
         if own_type(a) || own_type(b) { if |h| slf.own_op(op, l, r, pos) { ret h; } }
         jmp op {
             .EqEq | .BangEq => { ret slf.equal(op, l, r, pos); }
+            .Same | .Other => { ret slf.identical(op, l, r, pos); }
             .Lt | .Le | .Gt | .Ge => {
                 if a == Hir.Str && b == Hir.Str { ret slf.node(Hir.Bool, pos, HK.Bin(op, l, r)); }
                 if is_numeric(a) && is_numeric(b) { let two = slf.pair(op, l, r, pos); ret slf.node(Hir.Bool, pos, HK.Bin(op, two[0], two[1])); }
@@ -3218,7 +3248,7 @@ pub stu Checker {
         bad = res(a) != nul ? a : res(b) != nul ? b : Hir.Void;
         if bad != Hir.Void { slf.fail(pos, "one side of `{op}` is `{bad.name}`, which may have failed: put `try` in front of it, or add `?? fallback`, or `!` if it never fails"); }
         let mine = own_name(op) == "" ? Hir.Void : own_type(a) && !is_tuple(a) ? a : own_type(b) && !is_tuple(b) ? b : Hir.Void;
-        let more = mine == Hir.Void ? (op == Tok.Plus && family(a) == "list" && a == b ? "; `a.append(b)` puts all of `b` at the end of `a`" : "") : slf.own(mine, own_name(op)) != nul ? "; the `{mine.name}` has to be on the left" : "; a method `{own_name(op)}` of `{mine.name}` can say what it does";
+        let more = mine == Hir.Void ? (op == Tok.Plus && family(a) == "list" && a == b ? "; `a.append(b)` puts all of `b` at the end of `a`" : "") : slf.own(mine, own_name(op)) != nul ? "; the `{mine.name}` has to be on the left" : "; a method `{old_name(own_name(op))}` of `{mine.name}` can say what it does";
         slf.fail(pos, "`{op}` does not work on `{a.name}` and `{b.name}`{more}");
     }
 
@@ -3254,8 +3284,8 @@ pub stu Checker {
                 ret seq(sts, slf.not(slf.node(Hir.Bool, pos, HK.And(there, same)), yes));
             }
             // `big == 5`: a method that takes anything.
-            if |d| slf.own(a, "same") { if d.ps[0].ty == nul { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); } }
-            if |d| slf.own(b, "same") {
+            if |d| slf.own(a, "op ==") { if d.ps[0].ty == nul { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); } }
+            if |d| slf.own(b, "op ==") {
                 if d.ps[0].ty == nul && !own_type(a) {
                     let sts: []HE;
                     let x = slf.hold(l, sts);
@@ -3266,7 +3296,7 @@ pub stu Checker {
         }
         jmp a.k {
             .Opt(x) => {
-                let plain = jmp x.k { .Stu(s) => slf.own(x, "same") == nul && s.n[0] != '(', _ => fls };
+                let plain = jmp x.k { .Stu(s) => slf.own(x, "op ==") == nul && s.n[0] != '(', _ => fls };
                 if !plain {
                     // Both are missing, or both are there and the same.
                     let sts: []HE;
@@ -3281,7 +3311,7 @@ pub stu Checker {
             }
             .Stu(s) => {
                 if s.lit != nul { slf.fail(pos, "functions cannot be compared"); }
-                if |d| slf.own(a, "same") ?? (s.n[0] == '(' ? slf.method(a, "same") : nul) { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
+                if |d| slf.own(a, "op ==") ?? (s.n[0] == '(' ? slf.method(a, "same") : nul) { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
                 s.mut = tru;
             }
             .List | .Map | .Array => { slf.fail(pos, "`{op}` does not compare the contents of a `{a.name}`; use `a.same(b)`"); }
@@ -3291,7 +3321,7 @@ pub stu Checker {
                     let x = l;
                     if c < 0 { c = slf.plain_variant(l); x = r; }
                     if c < 0 {
-                        let same = slf.own(a, "same") ?? (slf.cx.m == slf.core! ? same_fun(d) : nul);
+                        let same = slf.own(a, "op ==") ?? (slf.cx.m == slf.core! ? same_fun(d) : nul);
                         if |d| same { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
                         slf.fail(pos, "`{a.name}` carries fields; look inside with `jmp`, or compare with `a.same(b)`");
                     }
@@ -3300,12 +3330,31 @@ pub stu Checker {
             }
             .Fun | .Item => { slf.fail(pos, "functions cannot be compared"); }
             .Itf => {
-                if |d| slf.own(a, "same") { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
+                if |d| slf.own(a, "op ==") { ret slf.not(slf.to(slf.apply(d, l, r, pos), Hir.Bool), yes); }
                 slf.fail(pos, "two `{a.name}` cannot be compared, unless it has `same(o: {a.name}): bool`");
             }
             _ => {}
         }
         ret slf.node(Hir.Bool, pos, HK.Bin(op, l, r));
+    }
+    // `a === b`: whether both are the same object. That is nothing but a look at two addresses.
+    identical(op: Tok, l: HE, r: HE, pos: int): HE {
+        let yes = op == Tok.Same;
+        if l.ty == Hir.Nul || r.ty == Hir.Nul { slf.fail(pos, "`{op}` compares two objects; `{yes ? "==" : "!="} nul` tells whether there is {yes ? "none" : "one"}"); }
+        let x = slf.inner(l.ty);
+        let y = slf.inner(r.ty);
+        lop |t| [x, y] {
+            if jmp t.k { .Stu(s) => s.lit == nul && !is_tuple(t), .Enm(d) => d.sum && !d.res, .List | .Map | .Array => tru, _ => fls } { skp; }
+            if is_fun(t) { slf.fail(pos, "functions cannot be compared"); }
+            if jmp t.k { .Itf => tru, _ => fls } { slf.fail(pos, "`{op}` compares objects, but {a(t)} is made anew wherever one is wanted"); }
+            slf.fail(pos, "`{op}` compares objects, but {a(t)} is a value{res(t) == nul ? "; `{yes ? "==" : "!="}` compares those" : ""}");
+        }
+        // One that is still empty may turn out to hold anything.
+        let open = is_open(x) || is_open(y);
+        if x != y && !(open && family(x) == family(y)) { slf.fail(pos, "{a(l.ty)} and {a(r.ty)} are never the same object"); }
+        jmp x.k { .Stu(s) => { s.mut = tru; } _ => {} }
+        if l.ty != r.ty && !open { let t = is_opt(l.ty) ? l.ty : r.ty; l = slf.to(l, t); r = slf.to(r, t); }
+        ret slf.node(Hir.Bool, pos, HK.Bin(yes ? Tok.EqEq : Tok.BangEq, l, r));
     }
     // The index of a variant without fields, or -1.
     plain_variant(h: HE): int => jmp h.k { .NewVariant(v, vals) => vals.len == 0 ? v : -1, _ => -1 };
@@ -4103,6 +4152,13 @@ pub stu Checker {
     // ---- Calls ----
 
     method(t: Type, n: str): ?FunD {
+        if n == Ast.Fields { ret jmp t.k { .Enm(d) => same_fun(d), _ => slf.core!.methods["stu.same"] }; }
+        // What is in a list has `op ==` for `a.same(b)`, and so has everything that has no
+        // other method with this name.
+        if n == "same" { if |d| slf.own_as(t, "op ==") { if slf.cx.m == slf.core! || slf.own_as(t, n) == nul { ret d; } } }
+        ret slf.method_as(t, n) ?? (old_name(n) != n ? slf.method_as(t, old_name(n)) : nul);
+    }
+    method_as(t: Type, n: str): ?FunD {
         jmp t.k {
             .Stu(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
             .Enm(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
@@ -4132,7 +4188,7 @@ pub stu Checker {
                 let missing = jmp e { .None => tru, _ => fls };
                 // `T(x)` where `T` stands for a number.
                 jmp e { .Ty(t) => { if args.len == 1 && is_numeric(t) { ret slf.convert(t.name, args[0], pos); } } _ => {} }
-                if missing && args.len == 1 && (n == "str" || n == "panic" || n == "bad" || Hir.number(n) != nul) { ret slf.convert(n, args[0], pos); }
+                if missing && args.len == 1 && (n == "str" || n == "bad" || Hir.number(n) != nul) { ret slf.convert(n, args[0], pos); }
                 ret slf.call_ent(e, n, args, want, pos);
             }
             .Dot(x, n) => {
@@ -4343,7 +4399,7 @@ pub stu Checker {
         let own = "{plain_name(t)}.";
         let all = "{kind(t)}.";
         let m = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, _ => slf.core! };
-        lop |k, d| m.methods { if k.starts(own) && close(k[own.len..], n) { ret "; did you mean `{k[own.len..]}`?"; } }
+        lop |k, d| m.methods { if k.starts(own) && !Ast.sign(d) && close(k[own.len..], n) { ret "; did you mean `{k[own.len..]}`?"; } }
         lop |k, d| slf.core!.methods { if k.starts(all) && close(k[all.len..], n) { ret "; did you mean `{k[all.len..]}`?"; } }
         ret "";
     }
@@ -4353,17 +4409,7 @@ pub stu Checker {
         if |x| slf.never([h]) { ret x; }
         let ty = h.ty;
         jmp n {
-            "panic" => {
-                let parts: []FmtPart;
-                slf.show(h, nul, parts);
-                ret slf.node(Hir.Never, pos, HK.Trap(slf.node(Hir.Str, pos, HK.Fmt(parts)), tru));
-            }
-            "bad" => {
-                if ty == Hir.Str { ret slf.node(slf.res_of(Hir.Never), pos, HK.NewVariant(1, [h])); }
-                let parts: []FmtPart;
-                slf.show(h, nul, parts);
-                ret slf.node(slf.res_of(Hir.Never), pos, HK.NewVariant(1, [slf.node(Hir.Str, pos, HK.Fmt(parts))]));
-            }
+            "bad" => { ret slf.failed(h, pos); }
             "str" => {
                 jmp ty.k { .List(x) => { if x == Hir.U8 { ret slf.node(Hir.Str, pos, HK.Op(Rt.BytesToStr, [h])); } } _ => {} }
                 if ty == Hir.Str { ret h; }
@@ -4385,6 +4431,15 @@ pub stu Checker {
                 ret slf.to(x, want);
             }
         }
+    }
+    // A `!T` that failed because of `h`. A text is the reason as it is.
+    failed(h: HE, pos: int): HE {
+        if h.ty != Hir.Str {
+            let parts: []FmtPart;
+            slf.show(h, nul, parts);
+            h = slf.node(Hir.Str, pos, HK.Fmt(parts));
+        }
+        ret slf.node(slf.res_of(Hir.Never), pos, HK.NewVariant(1, [h]));
     }
     // The type of numbers that `e` names, unless something of the program does.
     number_type(e: Ent): ?Type => jmp e { .Ty(t) => is_numeric(t) ? t : nul, _ => nul };
@@ -4602,6 +4657,7 @@ pub stu Checker {
             }
         }
         let d = p.d!;
+        if d.op { slf.op_of(d, m); }
         if d.types.len > 0 { ret; }
         lop |q| d.ps { if q.ty == nul { ret; } }
         let recv = p.t;
@@ -4620,6 +4676,15 @@ pub stu Checker {
         lop |q| d.ps { if q.init != nul && !slf.stopped() { slf.need(q.init!, slf.type_in(m, recv, q.ty!)); } }
         // What a host can call.
         if m == slf.list[1] && d.pub_ && !d.ext_ && recv == nul { slf.prog().exports.push(f); }
+    }
+    // Whether `op` can stand in front of the method `d`.
+    op_of(d: FunD, m: Module) {
+        let plain = jmp slf.decl(m, d.recv) {
+            .Ty(t) => jmp t.k { .Stu | .Itf => fls, .Enm(e) => !e.sum && d.n == "op ==", _ => tru },
+            .GStu | .GEnm => fls,
+            _ => Ast.sign(d) && (Hir.number(d.recv) != nul || ["str", "list", "map", "bool", "arr", "stu", "enm", "opt"].has(d.recv)),
+        };
+        if plain { slf.fail(d.pos, d.n == "op ==" ? "`==` compares the values of `{d.recv}` already" : "what `{d.n[3..]}` does with `{d.recv}` is a part of the language"); }
     }
     // Whether code for another system or chip may use a name of this file.
     elsewhere(m: Module, n: str): bool => m.asks && m.src.text.count(n) > 1,

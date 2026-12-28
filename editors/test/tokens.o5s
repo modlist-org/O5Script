@@ -1,13 +1,14 @@
 // Reference for the grammar tests: every token as `pos end class`, one per line,
 // with a line `# path` before those of each file. Positions are bytes.
 con Io = @("std.io");
+con Ast = @("../../compiler/ast.o5s");
 con Lex = @("../../compiler/lex.o5s");
 con Parse = @("../../compiler/parse.o5s");
 con Tok = Lex.Tok;
 
 fun ends_value(k: Tok): bool => jmp k { .Id | .Int | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang => tru, _ => fls };
 
-fun class_of(all: []Lex.Token, i: int, text: str, names: {int: bool}): str {
+fun class_of(all: []Lex.Token, i: int, text: str, names: {int: bool}, ops: {int: bool}): str {
     let t = all[i];
     let before = i > 0 ? all[i - 1].k : Tok.Eof;
     let next = i + 1 < all.len ? all[i + 1].k : Tok.Eof;
@@ -27,6 +28,7 @@ fun class_of(all: []Lex.Token, i: int, text: str, names: {int: bool}): str {
             // `@str("file")`
             if before == Tok.At { ret "key"; }
             if t.s == "slf" { ret "slf"; }
+            if t.s == "op" && i + 1 < all.len && ops.has(all[i + 1].pos) { ret "key"; }
             if t.s == "by" && ends_value(before) && (before != Tok.Bang || ends_value(all[i - 2].k)) && next != Tok.Colon { ret "key"; }
             ret "name";
         }
@@ -35,7 +37,8 @@ fun class_of(all: []Lex.Token, i: int, text: str, names: {int: bool}): str {
         if word && next == Tok.Colon && (before == Tok.LBrace || before == Tok.Comma) { ret "name"; }
         ret word ? "key" : "const";
     }
-    ret "op";
+    // The sign of a method is its name.
+    ret names.has(t.pos) ? "name" : "op";
 }
 
 lop |path| Io.args() {
@@ -43,16 +46,25 @@ lop |path| Io.args() {
     let m = Parse.parse(src);
     // Where something is declared, any word is a name.
     let names: {int: bool};
-    lop |f| m.funs { names[f.pos] = tru; }
+    // What stands behind the `op` of an operator.
+    let ops: {int: bool};
+    let add = fun(f: Ast.FunD) { names[f.pos] = tru; if f.op { ops[f.pos] = tru; } };
+    lop |f| m.funs { add(f); }
     lop |_, d| m.decls {
         jmp d {
-            .Stu(s) => { lop |f| s.fields { names[f.pos] = tru; } lop |f| s.funs { names[f.pos] = tru; } }
+            .Stu(s) => { lop |f| s.fields { names[f.pos] = tru; } lop |f| s.funs { add(f); } }
+            .Itf(s) => { lop |f| s.funs { add(f); } }
             .Enm(e) => { lop |v| e.vars { names[v.pos] = tru; } }
             _ => {}
         }
     }
     Io.out("# {path}");
     let all = Lex.scan(src);
+    lop |t, i| all {
+        if t.s != "op" || t.k != Tok.Id || !ops.has(all[i + 1].pos) { skp; }
+        let at = all[i + 2].k == Tok.Dot ? i + 3 : i + 1;
+        lop |k| Lex.sign_len(all[at].k, all[at + 1].k, all[at + 2].k) { names[all[at + k].pos] = tru; }
+    }
     // Inside `{x:08.2}`, from the colon on.
     let asks = [0];
     let spec = fls;
@@ -67,6 +79,6 @@ lop |path| Io.args() {
             if t.k == Tok.Quest { asks[asks.len - 1] += 1; }
             if t.k == Tok.Colon { if asks.last() == 0 { spec = tru; } el { asks[asks.len - 1] -= 1; } }
         }
-        Io.out("{t.pos} {t.end} {spec ? "format" : class_of(all, i, src.text, names)}");
+        Io.out("{t.pos} {t.end} {spec ? "format" : class_of(all, i, src.text, names, ops)}");
     }
 }
