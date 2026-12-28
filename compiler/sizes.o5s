@@ -411,9 +411,10 @@ stu Look {
         slf.nameless(user, b - at, sec, at);
     }
     nameless(user: str, size: int, sec: Sec, at: int) {
-        // Nothing but zeros in front of what wants a round address.
+        // Nothing but zeros in front of what wants a round address, or what stops the
+        // processor: 0x90 and 0xCC for x86-64, 0xD4 for ARM.
         let from = slf.e.place(at);
-        if user == "" && size < 64 && from >= 0 && slf.e.b[from..from + size].all(fun(c) => c == 0 || c == 0x90 || c == 0xCC) { slf.r.add(Shell, "gaps", size, "", at); ret; }
+        if user == "" && size < 64 && from >= 0 && slf.e.b[from..from + size].all(fun(c) => c == 0 || c == 0x90 || c == 0xCC || c == 0xD4) { slf.r.add(Shell, "gaps", size, "", at); ret; }
         if user == "" { slf.r.add(sec.flags & Code != 0 ? "libraries of the C compiler" : Fixed, slf.told && sec.flags & Code == 0 ? "left over, nothing uses them" : "without a name", size, "", at); ret; }
         let (g, n) = slf.home(user);
         slf.r.add(g == Mine ? Fixed : g, g == Mine ? "numbers and tables of the code" : n, size, g == Mine ? "" : user, at);
@@ -493,6 +494,15 @@ pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: 
     }
     let sum = r.groups.vals().sum_by(fun(g) => g.size);
     r.add(Shell, "gaps", r.total - sum);
+    let loaded = fun(e: Elf): int => e.loads.sum_by(fun(l) => l.size);
+    // The program with names can be a few bytes larger than the one without, by gaps or by
+    // code: they come off the largest part.
+    let over = sum - r.total;
+    if over > 0 && over <= loaded(e) - loaded(real) {
+        let most: ?(Group, Row);
+        lop |_, g| r.groups { lop |_, x| g.rows { if most == nul || x.size > most!.1.size { most = (g, x); } } }
+        if |(g, x)| most { g.size -= over; x.size -= over; over = 0; }
+    }
     if |x| costs {
         // Between the parts there are only zeros, which hardly take anything.
         r.add(Shell, "what unpacks it", 1);
@@ -503,8 +513,7 @@ pub fun look(p: Hir.Program, c: str, notes: {str: {str: int}}, cs: []str, path: 
         g.bits += x.front * 8.0;
     }
     r.left = left(p, checks, e, tells);
-    if sum > r.total { r.notes.push("these are {Txt.commas(sum - r.total)} bytes too many, so some of it is wrong"); }
-    let loaded = fun(e: Elf): int => e.loads.sum_by(fun(l) => l.size);
+    if over > 0 { r.notes.push("these are {Txt.commas(over)} bytes too many, so some of it is wrong"); }
     // Some linkers end with other padding when they are asked for more.
     if (loaded(real) - loaded(e)).abs() > 64 { r.notes.push("the C compiler has made other code the second time, so this is not quite the program"); }
     ret r;
