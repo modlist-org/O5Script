@@ -207,8 +207,27 @@ stu Env {
     at: []Span,
     dead: bool,
     moves: []Move,
-    copy(): Env => Env { slf.at[0..], slf.dead, slf.moves[0..] },
+    under: []Under,
+    copy(): Env => Env { slf.at[0..], slf.dead, slf.moves[0..], slf.under[0..] },
+    // Of two that say the same about one more or one less, the stronger stays.
+    add(v: int, k: int, o: int) {
+        if !near(k) { ret; }
+        lop |x, i| slf.under { if x.v == v && x.o == o { if k > x.k { slf.under[i] = Under { v, k, o }; } ret; } }
+        if slf.under.len < 24 { slf.under.push(Under { v, k, o }); }
+    }
+    below(v: int, k: int, o: int): bool => slf.under.any(fun(x) => x.v == v && x.o == o && x.k >= k),
 }
+// `v + k` is less than the length of `o`: both are places, see there, and `v` can be `Nought`
+// for a number alone.
+stu Under { v: int, k: int, o: int }
+// Further away than any length that counts.
+con Near = 1 << 32;
+fun near(k: int): bool => k > -Near && k < Near;
+con Nought = 0;
+// A variable, or a field of what is in one (`base`). `far`: others can change it, too.
+stu Place { v: int, base: int, field: int, far: bool, list: bool }
+// The place and what is added to it, or to its length.
+stu Term { at: int, k: int, len: bool }
 con Dead = Env { [], tru };
 // Of two that are the same object, neither may change.
 fun merge(a: Env, b: Env): Env {
@@ -219,7 +238,9 @@ fun merge(a: Env, b: Env): Env {
     lop |i| a.at.len.min(b.at.len) { to.push(join(a.at[i], b.at[i])); }
     let moves: []Move;
     lop |i| a.moves.len.min(b.moves.len) { moves.push(either(a.moves[i], b.moves[i])); }
-    ret Env { to, fls, moves };
+    let under: []Under;
+    lop |x| a.under { lop |y| b.under { if x.v == y.v && x.o == y.o { under.push(x.k < y.k ? x : y); } } }
+    ret Env { to, fls, moves, under };
 }
 
 // How far each variable gets in all rounds of a loop, from what it starts with and how a round
@@ -286,6 +307,11 @@ pub stu Ranges {
     tries: int,
     // The counters of each loop.
     counts: {int: []Counter},
+    // All places so far, and where each is. Interrupts could change them between a comparison
+    // and what comes after it.
+    places: []Place,
+    spots: {int: int},
+    breaks: bool,
 
     // ---- Facts ----
 
@@ -362,6 +388,111 @@ pub stu Ranges {
         }
     }
 
+    // ---- What is less than a length ----
+
+    // The number of the place that `h` reads, or -1.
+    place(h: HE): int => jmp h.k { .Var(v) => slf.place_of(v), .Field(o, f) => slf.field_of(o, f, h.ty), _ => -1 },
+    place_of(v: Var): int => v.env != nul || v.k == Hir.VarKind.Input || slf.breaks && v.k != Hir.VarKind.Local ? -1 : slf.spot(v.id, Place { v.id, -1, -1, v.k != Hir.VarKind.Local, slf.is_list(v.ty) }),
+    field_of(o: HE, f: int, t: Type): int {
+        let base = slf.place(o);
+        if base < 0 || slf.breaks || f > 4095 { ret -1; }
+        let field = o.ty.id << 12 | f;
+        ret slf.spot(1 << 62 | base << 36 | field, Place { slf.places[base].v, base, field, tru, slf.is_list(t) });
+    }
+    is_list(t: Type): bool => jmp t.k { .List => tru, _ => fls },
+    spot(key: int, p: Place): int => slf.spots.get(key) ?? {
+        if slf.places.len == 0 { slf.places.push(Place { -1, -1, -1 }); }
+        slf.places.push(p);
+        slf.spots[key] = slf.places.len - 1;
+        slf.places.len - 1
+    },
+    term(h: HE): ?Term {
+        if h.ty == Hir.U64 { ret nul; }
+        jmp h.k {
+            .Int(v) => { ret Term { Nought, v }; }
+            .Var | .Field => { let at = slf.place(h); ret at < 0 || !Hir.whole(h.ty) ? nul : Term { at, 0 }; }
+            .Len(o) => { let at = slf.place(o); ret at < 0 ? nul : Term { at, 0, tru }; }
+            .ToInt(e) => { ret Hir.whole(e.ty) ? slf.term(e) : nul; }
+            .Fit(e) => { ret slf.term(e); }
+            .Bin(op, l, r) => {
+                let less = op == Tok.Minus || op == Tok.MinusW;
+                if !less && op != Tok.Plus && op != Tok.PlusW || (op == Tok.PlusW || op == Tok.MinusW) && (h.note & Sure == 0 || Hir.small(h.ty)) { ret nul; }
+                let c = jmp r.k { .Int(v) => v, _ => ret nul };
+                let to = slf.term(l) ?? ret nul;
+                if !near(c) || !near(to.k) { ret nul; }
+                ret Term { to.at, less ? to.k - c : to.k + c, to.len };
+            }
+            _ => { ret nul; }
+        }
+    }
+    // `l`, or one more when `one`, is at most `r`.
+    most(env: Env, l: HE, r: HE, one: int) {
+        let a = slf.term(l) ?? ret;
+        let b = slf.term(r) ?? ret;
+        if a.len || env.dead || !near(a.k) || !near(b.k) { ret; }
+        let k = a.k + one - b.k;
+        if b.len { env.add(a.at, k - 1, b.at); ret; }
+        if b.at == Nought { ret; }
+        lop |x| env.under[..] { if x.v == b.at { env.add(a.at, k + x.k, x.o); } }
+    }
+    ordered(env: Env, op: Tok, l: HE, r: HE) {
+        jmp op {
+            .Lt => slf.most(env, l, r, 1),
+            .Le => slf.most(env, l, r, 0),
+            .Gt => slf.most(env, r, l, 1),
+            .Ge => slf.most(env, r, l, 0),
+            .EqEq => { slf.most(env, l, r, 0); slf.most(env, r, l, 0); }
+            _ => {}
+        }
+    }
+    // The place `at`, a variable or a field, becomes `e`.
+    moved(at: int, v: int, field: int, e: HE) {
+        let add: []Under;
+        let note = fun(e: HE) {
+            let t = slf.term(e) ?? ret;
+            if !near(t.k) { ret; }
+            if t.len { add.push(Under { at, -t.k - 1, t.at }); ret; }
+            lop |x| slf.env.under { if x.v == t.at { add.push(Under { at, x.k - t.k, x.o }); } }
+        };
+        if at > 0 && Hir.whole(e.ty) {
+            note(e);
+            jmp e.k { .Call(f, args) if f.n == "int.min" && !Hir.fx(args[1]) => { note(args[0]); note(args[1]); } _ => {} }
+        }
+        if slf.env.under.len > 0 {
+            slf.env.under = slf.env.under.keep(fun(x) => !slf.within_(x.v, v, field) && !slf.within_(x.o, v, field));
+        }
+        lop |x| add { if !slf.within_(x.o, v, field) { slf.env.add(x.v, x.k, x.o); } }
+    }
+    // Whether a place is the variable `v`, or read through it or through the field.
+    within_(at: int, v: int, field: int): bool {
+        lop at > 0 {
+            let p = slf.places[at];
+            if v >= 0 && p.v == v || field >= 0 && p.field == field { ret tru; }
+            at = p.base;
+        }
+        ret fls;
+    }
+    // Something else has run that can change all but the variables of this function, or
+    // only make lists shorter.
+    shaken(all: bool) {
+        if slf.env.under.len == 0 { ret; }
+        slf.env.under = slf.env.under.keep(fun(x) => !slf.places[x.o].list && (!all || !slf.places[x.o].far && (x.v == Nought || !slf.places[x.v].far)));
+    }
+    // The place of `o`, of which `i` is an index that is checked, or -1.
+    counted(o: HE, i: HE): int {
+        let (yes, list) = jmp o.ty.k { .Str => (tru, fls), .List => (tru, tru), _ => (fls, fls) };
+        ret !yes || list && slf.breaks || Hir.fx(i) ? -1 : slf.place(o);
+    }
+    // Whether an index with this span is known to be there.
+    there(o: HE, i: HE, s: Span): bool {
+        if slf.env.under.len == 0 || s.lo < 0 { ret fls; }
+        let at = slf.counted(o, i);
+        if at < 0 { ret fls; }
+        if slf.env.below(Nought, s.hi, at) { ret tru; }
+        let t = slf.term(i) ?? ret fls;
+        ret !t.len && slf.env.below(t.at, t.k, at);
+    }
+
     // The runtime makes one of these, a `?T` as a struct, so what is in it can be anything.
     made(t: Type) { jmp t.k { .Stu(d) => { lop |f, i| d.fields { slf.grow(slf.part(t, -1, i, f.ty), of(f.ty)); } } _ => {} } }
     // What these give here. Everybody calls them, so what holds for all calls says nothing.
@@ -427,6 +558,10 @@ pub stu Ranges {
         }
         slf.both(yes, op, l, r, a, b);
         slf.both(no, opposite(op), l, r, a, b);
+        if !Hir.fx(r) {
+            slf.ordered(yes, op, l, r);
+            slf.ordered(no, opposite(op), l, r);
+        }
         // `yes` or `no` is empty already when a variable has nothing left.
         if none(limit(op, a, b)) { yes.dead = tru; }
         if none(limit(opposite(op), a, b)) { no.dead = tru; }
@@ -459,9 +594,12 @@ pub stu Ranges {
         .Field(o, f) => slf.read(slf.part(o.ty, -1, f, x.ty)),
         _ => Full,
     };
-    index(h: HE, i: HE, s: Span) {
+    index(h: HE, o: HE, i: HE, s: Span) {
         if slf.env.dead { ret; }
-        h.note = low(s) & (Low | LowU);
+        h.note = low(s) & (Low | LowU) | (slf.there(o, i, s) ? Sure : 0);
+        // It has been checked by then.
+        let at = slf.counted(o, i);
+        if |t| at < 0 ? nul : slf.term(i) { if !t.len && near(t.k) { slf.env.add(t.at, t.k, at); } }
         slf.learn(slf.env, i, Span { 0, slf.far - 1 });
     }
     // Runs `h` in a copy of `env`, and gives its value.
@@ -568,20 +706,28 @@ pub stu Ranges {
             }
             .Let(v, e) => {
                 let s = slf.go(e);
-                if slf.env.dead || !Hir.whole(v.ty) { ret Full; }
+                if slf.env.dead { ret Full; }
+                // Another name for the same object, as in `lop |x, i| list { list[i] = x; }`.
+                if !Hir.whole(v.ty) && !v.assigned { jmp e.k { .Var(o) if o.k == Hir.VarKind.Local && !o.assigned && o.env == nul => { slf.spots[v.id] = slf.place(e); ret Full; } _ => {} } }
+                slf.moved(slf.place_of(v), v.id, -1, e);
+                if !Hir.whole(v.ty) { ret Full; }
                 slf.put(v, s);
                 ret Full;
             }
             .Set(v, e) => {
                 let s = slf.go(e);
-                if slf.env.dead || !Hir.whole(v.ty) { ret Full; }
+                if slf.env.dead { ret Full; }
+                slf.moved(slf.place_of(v), v.id, -1, e);
+                if !Hir.whole(v.ty) { ret Full; }
                 if v.k == Hir.VarKind.Local { slf.put(v, s); } el { slf.grow(slf.of_var(v), s); }
                 ret Full;
             }
             .SetField(o, f, e) => {
                 slf.go(o);
                 let s = slf.go(e);
-                if !slf.env.dead { slf.grow(slf.part(o.ty, -1, f, e.ty), Hir.whole(e.ty) ? s : slf.same(e)); }
+                if slf.env.dead { ret Full; }
+                slf.grow(slf.part(o.ty, -1, f, e.ty), Hir.whole(e.ty) ? s : slf.same(e));
+                slf.moved(slf.field_of(o, f, e.ty), -1, o.ty.id << 12 | f, e);
                 ret Full;
             }
             .Field(o, f) => {
@@ -605,14 +751,14 @@ pub stu Ranges {
             .Tag(e) => { slf.go(e); ret Span { 0, jmp e.ty.k { .Enm(d) => d.vars.len, _ => Most } }; }
             .Index(o, i) => {
                 slf.go(o);
-                slf.index(h, i, slf.go(i));
+                slf.index(h, o, i, slf.go(i));
                 ret jmp o.ty.k { .Str => Span { 0, 255 }, .List(e) => of(e), .Array(_, e) => of(e), _ => of(t) };
             }
             .SetIndex(o, i, e) => {
                 slf.go(o);
                 let s = slf.go(i);
                 slf.go(e);
-                if !Hir.fx(e) { slf.index(h, i, s); } lf !slf.env.dead { h.note = low(s); }
+                if !Hir.fx(e) { slf.index(h, o, i, s); } lf !slf.env.dead { h.note = low(s); }
                 ret Full;
             }
             .Check(i, n) => {
@@ -633,6 +779,7 @@ pub stu Ranges {
                 }
                 if f.ret_ == Hir.Never { slf.env = Dead; ret None; }
                 if |s| slf.common(f, got) { ret s; }
+                slf.shaken(tru);
                 ret Hir.whole(f.ret_) ? slf.read(slf.of_fn(f)) : Full;
             }
             .Op(op, args) => {
@@ -640,6 +787,7 @@ pub stu Ranges {
                 lop |x| args { got.push(slf.go(x)); }
                 if slf.env.dead { ret None; }
                 jmp op {
+                    .Pop | .Clear | .Resize => { slf.shaken(fls); ret of(t); }
                     .Steps => {
                         // `a..b by k`
                         let (a, b, k) = (got[0], got[1], got[2]);
@@ -720,6 +868,7 @@ pub stu Ranges {
             _ => {
                 slf.all(Hir.kids(h));
                 if t == Hir.Never { slf.env = Dead; ret None; }
+                if Hir.fx(h) { slf.shaken(tru); }
                 ret of(t);
             }
         }
@@ -746,6 +895,7 @@ pub stu Ranges {
             }
         }
         let had = slf.had[..];
+        let under = head.under;
         let gets: []Span;
         let n = 0;
         let less = 0;
@@ -755,7 +905,7 @@ pub stu Ranges {
         slf.loops += 1;
         lop {
             slf.had = had[..];
-            slf.env = Env { head.at[..], fls, [0..head.at.len].map(fun(i) => Move { i, Zero }) };
+            slf.env = Env { head.at[..], fls, [0..head.at.len].map(fun(i) => Move { i, Zero }), under[..] };
             slf.outs[id] = Dead;
             slf.skps[id] = Dead;
             if first { slf.tries += 1; }
@@ -773,6 +923,10 @@ pub stu Ranges {
             let next: []Span;
             let more = fls;
             let lower = fls;
+            // What is not so at the end of each round was not at the start of all.
+            let kept = end.dead ? under : under.keep(fun(x) => end.below(x.v, x.k, x.o));
+            let fewer = kept.len < under.len;
+            under = kept;
             lop |s, i| head.at {
                 let now = end.dead ? None : i < end.at.len ? end.at[i] : Full;
                 let to = further(gets[i], start.at[i]);
@@ -790,11 +944,11 @@ pub stu Ranges {
             }
             // Without all that is less, or two of them could change forever.
             if more && n > 0 { lop |s, i| head.at { if within(next[i], s) { next[i] = s; } } }
-            head = Env { next, fls };
+            head = Env { next, fls, [], under };
             n += 1;
             let tried = first && slf.tries == 0;
             first = fls;
-            if more { skp; }
+            if more || fewer { skp; }
             if lower { less += 1; }
             if !tried && (!lower || less > 2) { out; }
         }
@@ -809,7 +963,7 @@ pub stu Ranges {
                 moves.push(was.v < 0 ? Lost : Move { was.v, further(was.by, further(gets[m.v], m.by)) });
             }
         }
-        slf.env = end.dead ? end : Env { end.at, fls, moves };
+        slf.env = end.dead ? end : Env { end.at, fls, moves, end.under };
     }
 
     // ---- The whole of it ----
@@ -858,6 +1012,7 @@ pub stu Ranges {
     }
     run(lib: bool) {
         let p = slf.p;
+        slf.breaks = p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on");
         lop |f| p.fns {
             slf.fns[f.id] = f;
             if f.ref { slf.opens(f); }
