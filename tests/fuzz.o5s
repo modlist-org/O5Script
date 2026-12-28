@@ -43,6 +43,8 @@ stu Gen {
     // Inside a function as a value, which calls nothing unknown: chains of
     // those would take forever.
     calm: bool,
+    // Whether some array of structs gets other elements.
+    loose: bool,
     // Inside of a `fin`, which cannot leave the function.
     in_fin: bool,
 
@@ -263,7 +265,7 @@ stu Gen {
     st() {
         slf.left -= 1;
         if slf.left < 0 { ret; }
-        jmp roll(29) {
+        jmp roll(31) {
             27 => slf.line("put({slf.ex(Ty.Int, 2)}, {slf.ex(Ty.Int, 2)});"),
             28 => {
                 // Mostly inside of the array, and sometimes the last round is not.
@@ -364,6 +366,17 @@ stu Gen {
                 slf.block(1 + roll(5));
                 slf.line("\}");
             }
+            29 | 30 => {
+                let at = fun(): str => chance(60) ? "dots[{slf.ex(Ty.Int, 1)} & 3]" : "pairs[{slf.ex(Ty.Int, 1)} & 1][{slf.ex(Ty.Int, 1)} & 1]";
+                slf.line(jmp roll(slf.loose ? 6 : 5) {
+                    0 => "{at()}.n = {slf.ex(Ty.I32, 2)};",
+                    1 => "{at()}.s = {slf.ex(Ty.Str, 2)};",
+                    2 => "{at()}.to = {at()};",
+                    3 => "if |t| {at()}.to \{ t.n = t.n +% 1; {at()}.to = t.to; \}",
+                    4 => "lop |t, i| dots \{ if t == {at()} \{ t.s = \"\{i\}\"; \} \}",
+                    _ => "{at()} = {at()};",
+                });
+            }
             _ => { if chance(30) && !slf.in_fin { slf.line("if {slf.ex(Ty.Bool, 2)} \{ ret {slf.ex(slf.ret_, 2)}; \}"); } }
         }
     }
@@ -449,6 +462,10 @@ sta wide: [40]i32;
 // Nobody changes these, but some change what is a copy of them.
 con Primes = [2, 3, 5, 7];
 sta lasting = [4]int\{4, 3, 2, 1\};
+// So do those, with their elements side by side, unless one of them is replaced.
+stu Dot \{ n: i32, s: str, to: ?Dot \}
+sta dots: [4]Dot;
+sta pairs: [2][2]Dot;
 fun spin(n: int): int \{ let i = n & 3; row[i + 1] = row[i] +% n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] +% c[1] +% c[0] +% few[..].len; \}
 fun weave(n: int): int \{ let (y, x) = (n & 1, n >> 1 & 3); grid[y + 1][x] = u8.wrap(grid[y][x] +% n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] +% int(halves[0] * 4.0) +% (marks[y] ? 1 : 0); \}
 fun primes(n: int): int \{ let l = |Primes|; l[n & 3] = n; l.push(l[0]); let a = |lasting|; a[n >> 2 & 3] = n; ret l.fold(a[1], fun(a, b) => a *% 31 +% b) +% Primes[n & 3] +% lasting[n >> 2 & 3]; \}
@@ -481,7 +498,7 @@ fun close(text: str): str {
 }
 
 fun make(): str {
-    let g = Gen {};
+    let g = Gen { loose: chance(40) };
     let few = chance(50);
     kinds = few ? [Ty.Int, .Map] : [];
     lop |i| few ? roll(3) : Types { kinds.push(Ty(few ? roll(Types) : i)); }
@@ -495,6 +512,7 @@ fun make(): str {
             lop |p| f.ps { list.push(g.ex(p, 1)); }
             g.line("Io.out(\"{i}.{k} \{{f.n}({list.join(", ")}){f.ret_ == .Fun ? "(5)" : ""}\}\");");
         }
+        g.line("lop |i| 8 \{ let t = i < 4 ? dots[i] : pairs[i >> 1 & 1][i & 1]; Io.put(\"\{t.n\} \{t.s.cut_to(9)\} \{if |o| t.to \{ o.n \} el \{ 0 \}\}, \"); \}");
         g.line("Io.out(\"\{g0\} \{g1\} \{g2\} \{g3\} \{g4\} \{g6\} \{g7\} \{g8\} \{row\} \{few\} \{halves\} \{marks\} \{wide.sum()\}\");");
     }
     let text = str(g.o);
