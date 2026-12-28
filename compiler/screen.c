@@ -9,8 +9,29 @@
 
 // ---- Keys, on every system ----
 
-// Of each key 1 while it is down, and 2 if that is new. Number 0 is no key, and never down.
+// What the program wants to know, as keys.o5s has found out: whether keys are down or new, of
+// the keyboard or the mouse, about the mouse where it is and how its wheel turns, and whether
+// there are names that are only known when it runs. The rest is left out.
+#ifndef O5_ASKS
+#define O5_ASKS -1
+#endif
+enum { WIN_DOWN = O5_ASKS & 1, WIN_NEW = O5_ASKS & 2, WIN_KEY = O5_ASKS & 4, WIN_BUTTON = O5_ASKS & 8, WIN_ANY = O5_ASKS & 12, WIN_PLACE = O5_ASKS & 16, WIN_WHEEL = O5_ASKS & 32, WIN_NAMES = O5_ASKS & 64 };
+UNUSED INL i64 win_asks(O5 *c) { (void)c; return O5_ASKS; }
+// Of each key 1 while it is down, and behind all of them 1 if that is new. Number 0 is no key,
+// and never down. A page has both in one byte. `bits` is 1 for the first and 2 for the other.
+#ifdef __wasi__
 static u8 win_keys[256];
+#define WIN_HAS(n, bits) (win_keys[n] & (bits))
+#define WIN_SET(n, bits) (win_keys[n] = (bits))
+#else
+static u8 win_keys[512];
+#define WIN_HAS(n, bits) win_keys[(n) + ((bits) & 2) * 128]
+#define WIN_SET(n, bits) (win_keys[n] = (bits) & 1, win_keys[(n) + 256] = (bits) >> 1)
+// Before each round of events nothing is new.
+#define WIN_BEGIN() do { if (WIN_NEW) memset(win_keys + 256, 0, 256); } while (0)
+// Nobody knows any more what is down.
+__attribute__((noinline)) UNUSED static void win_forget(void) { memset(win_keys, 0, sizeof win_keys); }
+#endif
 // The names by their numbers: buttons of the mouse, and then the keys in the order in which
 // Linux and the keyboards themselves count them, from 1 on. Those without a name are left out.
 #define WIN_KEYS 3
@@ -36,19 +57,27 @@ UNUSED static i64 win_key(O5 *c, void *names, i64 bits) {
     i64 any = 0;
     for (const u8 *p = s->b, *end = p + s->n, *q; p < end; p = q + 1) {
         for (q = p; q < end && *q != ' ';) q++;
-        any |= win_keys[win_code(p, q - p)] & bits;
+        any |= WIN_HAS(win_code(p, q - p), bits);
     }
     return any != 0;
 }
 // These bits of the key with this number: what the compiler makes of a name that it knows, see
 // keys.o5s.
-UNUSED INL i64 win_state(O5 *c, i64 n, i64 bits) { (void)c; return win_keys[n] & bits; }
+UNUSED INL i64 win_state(O5 *c, i64 n, i64 bits) { (void)c; return WIN_HAS(n, bits); }
 
 // ---- For the terminal, which std/win.o5s does on its own ----
 
-// The number of the key with this sign.
-UNUSED static i64 win_char(O5 *c, i64 sign) { (void)c; u8 b = sign; return win_code(&b, 1); }
-UNUSED static void win_press(O5 *c, i64 n, i64 bits) { (void)c; if (n > 0 && n < 256) win_keys[n] = bits; }
+// The number of the key with this sign, or 0. A program without the names has the signs, from
+// the key `1` on; nobody asks here for those with another name.
+UNUSED static i64 win_char(O5 *c, i64 sign) {
+    (void)c;
+    u8 b = sign;
+    if (WIN_NAMES) return win_code(&b, 1);
+    static const char signs[] = "1234567890-=\n\nqwertyuiop[]\n\nasdfghjkl;'`\n\\zxcvbnm,./";
+    for (int i = 0; signs[i]; i++) if (signs[i] == b) return i + 2 + WIN_KEYS;
+    return 0;
+}
+UNUSED static void win_press(O5 *c, i64 n, i64 bits) { (void)c; if (n > 0 && n < 256) WIN_SET(n, bits); }
 // Writes a list of bytes at once, which takes no memory from frame to frame.
 UNUSED static void win_put(O5 *c, void *text) {
     O5List *l = text;
@@ -132,10 +161,10 @@ static void win_close(void) {
 static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
     // The number of a key or a button, and whether it went down.
     int k = 0, down = 0;
-    if (m >= WM_MOUSEMOVE && m <= WM_MBUTTONUP) {
+    if ((WIN_BUTTON || WIN_PLACE) && m >= WM_MOUSEMOVE && m <= WM_MBUTTONUP) {
         W.x = (int16_t)b;
         W.y = (int16_t)(b >> 16);
-        if (m > WM_MOUSEMOVE) {
+        if (WIN_BUTTON && m > WM_MOUSEMOVE) {
             k = (m - WM_LBUTTONDOWN) / 3 + 1;
             down = (m - WM_LBUTTONDOWN) % 3 == 0;
             // Or nobody would tell when it is let go outside of the window.
@@ -143,7 +172,7 @@ static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
             else if (!(a & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) WIN(ReleaseCapture)();
         }
     }
-    if (m == WM_KEYDOWN || m == WM_KEYUP || m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) {
+    if (WIN_KEY && (m == WM_KEYDOWN || m == WM_KEYUP || m == WM_SYSKEYDOWN || m == WM_SYSKEYUP)) {
         k = b >> 16 & 127;
         // Some keys came later and share a number with another one: these are at the right,
         // and those from `home` to `delete`.
@@ -153,11 +182,11 @@ static LRESULT CALLBACK win_told(HWND h, UINT m, WPARAM a, LPARAM b) {
         // It comes again and again while it is held.
         if (down && b >> 30 & 1) k = 0;
     }
-    if (k && down) win_keys[k] |= 3;
-    else if (k) win_keys[k] &= 2;
-    if (m == WM_MOUSEWHEEL) W.turned += (int16_t)(a >> 16);
+    if (k) win_keys[k] = down;
+    if (k && down) win_keys[k + 256] = 1;
+    if (WIN_WHEEL && m == WM_MOUSEWHEEL) W.turned += (int16_t)(a >> 16);
     // What is let go while another window has the focus nobody tells.
-    if (m == WM_KILLFOCUS) memset(win_keys, 0, sizeof win_keys);
+    if (WIN_ANY && m == WM_KILLFOCUS) win_forget();
     if (m == WM_CLOSE) { win_close(); return 0; }
     // Alt alone would open a menu that is not there, and everything would wait for its end.
     if (m == WM_SYSCOMMAND && (a & 0xFFF0) == SC_KEYMENU) return 0;
@@ -169,7 +198,7 @@ UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
     void **to = win_calls;
     for (const char *s = WIN_CALLS(WIN_NAME); *s; s += strlen(s) + 1, to++)
         if (!(*to = (void *)GetProcAddress(user, s)) && !(*to = (void *)GetProcAddress(gdi, s))) return sys_text(c, "this Windows has none");
-    memset(win_keys, 0, sizeof win_keys);
+    if (WIN_ANY) win_forget();
     W.w = w;
     W.h = h;
     W.scale = scale;
@@ -196,8 +225,9 @@ static void win_paint(const uint32_t *px, i64 n) {
 }
 static int win_events(void) {
     MSG m;
-    for (int i = 0; i < 256; i++) win_keys[i] &= 1;
+    WIN_BEGIN();
     while (WIN(PeekMessageW)(&m, 0, 0, 0, PM_REMOVE)) WIN(DispatchMessageW)(&m);
+    if (!WIN_WHEEL) return 0;
     // Some wheels have steps that are smaller than one.
     int wheel = W.turned / WHEEL_DELTA;
     W.turned %= WHEEL_DELTA;
@@ -218,8 +248,8 @@ static struct {
     uint32_t id;
     // What the server calls the wish to close the window.
     uint32_t gone;
-    // The key that went up last, and when.
-    uint32_t up, up_time;
+    // The key that went up or down last, and when.
+    u64 last;
     int x, y;
 } W;
 // One request, or what comes first from the server: 65535 words, and two more.
@@ -349,15 +379,16 @@ UNUSED static void *win_open(O5 *c, i64 w, i64 h, i64 scale, void *title) {
     u8 *root = b + 40 + (*(uint16_t *)(b + 24) + 3 & ~3) + 8 * b[29];
     if (!why && root[38] != 24) why = "the screen does not have 24 bits for each dot", win_close();
     if (why) return sys_text(c, why);
-    memset(win_keys, 0, sizeof win_keys);
+    if (WIN_ANY) win_forget();
     W.w = w;
     W.h = h;
     W.scale = scale;
     W.id = win_buf[3];
     uint32_t win = W.id, size = w * scale | h * scale << 16;
     // Black, and with events for keys, buttons, the mouse, also when it comes in, and the
-    // focus.
-    WIN_ASK(1, win, *(uint32_t *)root, 0, size, 1 << 16, 0, 0x802, 0, 0x20005F);
+    // focus, as far as somebody wants to know.
+    uint32_t events = (WIN_KEY ? 3 : 0) | (WIN_BUTTON ? 12 : WIN_WHEEL ? 4 : 0) | (WIN_PLACE ? 0x50 : 0) | (WIN_ANY ? 0x200000 : 0);
+    WIN_ASK(1, win, *(uint32_t *)root, 0, size, 1 << 16, 0, 0x802, 0, events);
     // Copying tells nobody about it.
     WIN_ASK(55, win + 1, win, 1 << 16, 0);
     WIN_ASK(53 | 24 << 8, win + 2, win, size);
@@ -401,31 +432,34 @@ static const u8 win_mac[128] = {
     22, 26, 23, 25, 28, 38, 36, 40, 37, 39, 43, 51, 53, 49, 50, 52, 15, 57, 41, 14, 0, 1, 0, 0, 42, 58, 56, 29, 54, 100, 97, 0,
     [96] = 63, 64, 65, 61, 66, 67, 0, 87, [109] = 68, [111] = 88, [114] = 110, 102, 104, 111, 62, 107, 60, 109, 59, 105, 106, 108, 103,
 };
-#define WIN_PLACE(k) (win_mac[(k) - 8 & 127] ? win_mac[(k) - 8 & 127] + WIN_KEYS : 255)
+#define WIN_CODE(k) (win_mac[(k) - 8 & 127] ? win_mac[(k) - 8 & 127] + WIN_KEYS : 255)
 #else
-#define WIN_PLACE(k) (u8)((k) - 8 + WIN_KEYS)
+#define WIN_CODE(k) (u8)((k) - 8 + WIN_KEYS)
 #endif
 // Takes all events that wait, and gives how far the wheel was turned.
 static int win_events(void) {
     int wheel = 0;
     struct pollfd wait = {W.fd, POLLIN, 0};
-    for (int i = 0; i < 256; i++) win_keys[i] &= 1;
+    WIN_BEGIN();
     while (W.on && poll(&wait, 1, 0) > 0) {
         uint32_t e[8] = {0};
         win_get(e, 32);
         // Of keys 2 is down and 3 up, and of buttons 4 and 5.
-        uint32_t kind = e[0] & 127, what = e[0] >> 8 & 255;
-        if (kind >= 4 && kind <= 7) { W.x = (int16_t)e[6]; W.y = (int)e[6] >> 16; }
-        if (kind == 4 && (what == 4 || what == 5)) wheel += 9 - 2 * what;
-        if (kind >= 2 && kind <= 5) {
+        uint32_t kind = e[0] & 127, what = ((u8 *)e)[1];
+        if (WIN_PLACE && kind >= 4 && kind <= 7) { W.x = (int16_t)e[6]; W.y = (int)e[6] >> 16; }
+        if (WIN_WHEEL && kind == 4 && (what == 4 || what == 5)) wheel += 9 - 2 * what;
+        if (WIN_ANY && kind >= (WIN_KEY ? 2 : 4) && kind <= (WIN_BUTTON ? 5 : 3)) {
             // The second button is the one in the middle. Nothing has the last number.
-            uint32_t k = kind < 4 ? WIN_PLACE(what) : what > 3 ? 255 : what ^ what >> 1;
-            if (kind & 1) { win_keys[k] &= 2; W.up = k; W.up_time = e[1]; }
+            uint32_t k = kind < 4 ? WIN_CODE(what) : what > 3 ? 255 : what ^ what >> 1;
+            int down = ~kind & 1;
+            if (WIN_DOWN) win_keys[k] = down;
             // A key that is held goes up and down again at the same time.
-            else win_keys[k] |= k == W.up && e[1] == W.up_time ? 1 : 3;
+            u64 now = (u64)e[1] << 8 | k;
+            if (WIN_NEW && now != W.last) win_keys[k + 256] |= down;
+            W.last = now;
         }
         // What is let go while another window has the focus nobody tells.
-        if (kind == 10) memset(win_keys, 0, sizeof win_keys);
+        if (WIN_ANY && kind == 10) win_forget();
         if (kind == 33 && e[3] == W.gone) win_close();
     }
     return wheel;
@@ -442,6 +476,6 @@ UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
     if (W.on) win_paint(l->d, l->n);
     if (W.on) win_wait(c, seconds);
     i64 wheel = win_events();
-    return W.on ? win_dot(W.x, W.w) | win_dot(W.y, W.h) << 16 | (u64)wheel << 32 : -1;
+    return !W.on ? -1 : (WIN_PLACE ? win_dot(W.x, W.w) | win_dot(W.y, W.h) << 16 : 0) | (WIN_WHEEL ? (u64)wheel << 32 : 0);
 }
 #endif

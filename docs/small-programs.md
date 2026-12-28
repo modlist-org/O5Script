@@ -115,7 +115,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
 - **Names of keys right where they are needed.** `win.key("left a")` is a number or two in the
   program. A single name that is only known when it runs, as in `lop |k| list { win.hit(k) }`,
-  brings all of them and the search for them: some 300 bytes.
+  brings all of them and the search for them: some 300 bytes. What a program never asks a window
+  for is not in it either: `win.hit`, the buttons of the mouse, its place and its wheel cost 20 to
+  100 bytes each.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest.
 - **Few arguments for functions that are called in many places.** Each call has to put all of

@@ -10,6 +10,7 @@ con Io = @("std.io");
 ext fun win_open(w: int, h: int, scale: int, title: str): ?str;
 ext fun win_show(pixels: []u32, seconds: num): int;
 ext fun win_key(name: str, bits: int): bool;
+ext fun win_asks(): int;
 ext fun win_char(c: int): int;
 ext fun win_press(n: int, bits: int);
 ext fun win_wait(seconds: num);
@@ -25,6 +26,11 @@ con Rate = 60;
 // The keys of screen.c have their state in two bits.
 con Down = 1;
 con New = 2;
+// What `win_asks` has when the program wants to know something about the mouse: a compiler
+// that can tell leaves out what nobody asks for.
+con Buttons = 8;
+con Place = 16;
+con Wheel = 32;
 
 pub stu Window {
     width: int,
@@ -74,9 +80,11 @@ pub stu Window {
             slf.second = now + 1 - 0.5 / Rate;
         }
         if got == -1 { ret fls; }
-        slf.mouse_x = got & 0xFFFF;
-        slf.mouse_y = got >> 16 & 0xFFFF;
-        slf.wheel = got >> 32;
+        if win_asks() & Place != 0 {
+            slf.mouse_x = got & 0xFFFF;
+            slf.mouse_y = got >> 16 & 0xFFFF;
+        }
+        if win_asks() & Wheel != 0 { slf.wheel = got >> 32; }
         ret tru;
     }
     close() { slf.turn(slf.pixels, -1); }
@@ -267,7 +275,7 @@ stu Tty {
             if c < 0 || c >= '@' { out; }
             if c >= '0' && c <= '9' { v[i] = (v[i] * 10 + c - '0') & 0xFFFFF; } lf c == ';' || c == ':' { i = (i + 1).min(2); } el { kind = c; }
         }
-        if kind == '<' { slf.mouse(v[0], v[1], v[2], c == 'M'); ret -1; }
+        if kind == '<' { if win_asks() & (Buttons | Place | Wheel) != 0 { slf.mouse(v[0], v[1], v[2], c == 'M'); } ret -1; }
         if kind == '?' { slf.tells = v[0] > 0; ret -1; }
         let n = jmp c {
             'A' => 106,

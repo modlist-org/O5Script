@@ -1,7 +1,8 @@
 // The keys of `std.win`. A program asks for them by their names, as in `win.key("left a")`,
 // and nearly always those stand in it. Then they are numbers before anything is translated to
 // C, so that neither the names nor what looks for them are in the program. A name that no key
-// has is never down, and as this is hardly ever meant, there is a warning.
+// has is never down, and as this is hardly ever meant, there is a warning. What a program
+// never asks for, such as the wheel of the mouse, is left out as well.
 con Hir = @("hir.o5s");
 con Lex = @("lex.o5s");
 con Lib = @("lib.o5s");
@@ -136,4 +137,29 @@ pub fun run(p: Hir.Program) {
         lop |h| nodes(p) { jmp h.k { .Call(f) | .FunRef(f) => { used[f.id] = tru; } _ => {} } }
         if p.fns.remove_by(fun(f) => !used.has(f.id) && (ways.has(f.id) || f.ext_ && (f.n == ByName || f.n == ByNumber))) == 0 { out; }
     }
+}
+
+// ---- What it wants to know ----
+
+// The same bits as in screen.c, where `Down` and `New` are those of a key.
+con Any = 3;
+con Key = 4;
+con Button = 8;
+con Place = 16;
+con Wheel = 32;
+con Names = 64;
+con Buttons = 3;
+// What the program asks for, now that names are numbers: all else about keys and the mouse
+// can be left out.
+pub fun asks(p: Hir.Program): int {
+    let to = 0;
+    let known = fun(h: HE, or: int): int => jmp h.k { .Int(n) => n, _ => or };
+    lop |h| nodes(p) {
+        to |= jmp h.k {
+            .Call(f, args) => !f.ext_ ? 0 : f.n == ByName ? Names | Key | Button | known(args[1], Any) : f.n == ByNumber ? (known(args[0], 0) > Buttons ? Key : Button) | known(args[1], Any) : 0,
+            .Field(o, i) => jmp o.ty.k { .Stu(s) => s.n == "Window" && s.d.m.src.path == "std.win" ? (jmp s.fields[i].n { "mouse_x" | "mouse_y" => Place, "wheel" => Wheel, _ => 0 }) : 0, _ => 0 },
+            _ => 0,
+        };
+    }
+    ret to;
 }
