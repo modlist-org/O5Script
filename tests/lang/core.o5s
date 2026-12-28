@@ -254,6 +254,90 @@ tst "operands run from left to right" {
     asr order == "abcdef";
 }
 
+// The right side of an operator may change what stands on the left: the value from before counts.
+sta count = 1;
+sta ratio = 1.5;
+sta title = "a";
+sta pair = (1, "a");
+fun set_count(n: int): int { count = n; ret n; }
+fun set_ratio(x: num): num { ratio = x; ret x; }
+fun set_title(s: str): str { title = s; ret s; }
+fun set_pair(n: int): (int, str) { pair = (n, "b"); ret pair; }
+tst "the left side of a comparison keeps its value" {
+    let i = 1;
+    asr i == { i = 2; 1 };
+    asr i != { i = 1; 1 };
+    asr i < { i = 9; 3 };
+    asr !(i <= { i = 1; 8 }) && !(i > { i = 9; 1 }) && i >= { i = 0; 9 };
+    let x = 1.5;
+    asr x == { x = 2.0; 1.5 } && x < { x = 9.0; 3.0 } && x > { x = 0.0; 8.0 };
+    let b = 5u8;
+    let f = 1.5f32;
+    let u = 5u64;
+    asr b == { b = 6u8; 5u8 } && f == { f = 2f32; 1.5f32 } && u < { u = 9u64; 6u64 };
+    let s = "a";
+    asr s == { s = "b"; "a" } && s != { s = "a"; "a" } && s < { s = "z"; "b" };
+    let t = (1, "a");
+    asr t == { t = (2, "b"); (1, "a") } && t > { t = (0, ""); (1, "z") };
+    let n = 1;
+    let w = "a";
+    asr (n, w) == { n = 2; w = "b"; (1, "a") };
+    asr count != set_count(2) && count < set_count(3) && !(count > set_count(4));
+    asr ratio != set_ratio(2.0) && ratio < set_ratio(3.0);
+    asr title != set_title("b") && title < set_title("c");
+    asr pair != set_pair(1) && pair < set_pair(2);
+    count = 1;
+    asr count == set_count(2) - 1;
+}
+tst "so does that of a calculation" {
+    let i = 7;
+    asr i + { i = 5; 1 } == 8 && i - { i = 6; 1 } == 4 && i * { i = 7; 2 } == 12;
+    asr i ~/ { i = 9; 2 } == 3 && i % { i = 5; 4 } == 1 && i / { i = 6; 2 } == 2.5;
+    asr i & { i = 4; 3 } == 2 && i | { i = 6; 1 } == 5 && i ^ { i = 3; 2 } == 4;
+    asr i << { i = 16; 2 } == 12 && i >> { i = 1; 2 } == 4;
+    asr i +% { i = 5; 1 } == 2 && i -% { i = 3; 1 } == 4 && i *% { i = 0; 2 } == 6;
+    let x = 1.5;
+    asr x + { x = 3.0; 1.0 } == 2.5 && x / { x = 1.0; 2.0 } == 1.5;
+    let s = "a";
+    asr s + { s = "b"; "1" } == "a1" && "{s}{ { s = "c"; 2 } }" == "b2";
+    count = 1;
+    asr count + set_count(5) == 6 && count - set_count(2) == 3;
+    title = "a";
+    asr title + set_title("b") == "ab";
+}
+stu Vec { x: int, add(o: Vec): Vec => Vec { slf.x * 10 + o.x }, mul(n: int): Vec => Vec { slf.x * n }, same(o: Vec): bool => slf.x == o.x, cmp(o: Vec): int => slf.x - o.x }
+// Compares with any number.
+stu Large { x: int, same(n): bool => slf.x == int(n), cmp(n: int): int => slf.x - n }
+fun large(n: int): Large { count = n; ret Large { n }; }
+tst "and that of an operator with a method" {
+    let v = Vec { 1 };
+    asr v == { v = Vec { 2 }; Vec { 1 } } && v < { v = Vec { 0 }; Vec { 3 } };
+    asr (v + { v = Vec { 7 }; Vec { 3 } }).x == 3;
+    // Here only the right side has the method.
+    let i = 2;
+    asr (i * { i = 5; Vec { 3 } }).x == 6;
+    asr i == { i = 6; Large { 5 } } && i < { i = 9; Large { 7 } };
+    count = 5;
+    asr count != large(6) && count < large(7);
+}
+tst "the place of an assignment is looked up once" {
+    let i = 1;
+    i += { i = 5; 2 };
+    asr i == 3;
+    let l = [1, 2];
+    let m = [5, 6];
+    let was = l;
+    l[{ l = m; 0 }] += 10;
+    asr was.same([11, 2]) && m.same([5, 6]);
+    i = 0;
+    m[i] += { i = 1; 10 };
+    asr m.same([15, 6]);
+    let a = {"k": 1};
+    let b = {"k": 5};
+    let old = a;
+    a[{ a = b; "k" }] += 10;
+    asr old["k"] == 11 && b["k"] == 5;
+}
 tst "std.mat" {
     asr Mat.abs(-3) == 3 && Mat.abs(-3.5) == 3.5;
     asr Mat.max(2, 7) == 7 && Mat.min(2.5, 7) == 2.5 && Mat.clamp(12, 0, 10) == 10;

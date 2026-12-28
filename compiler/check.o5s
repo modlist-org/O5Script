@@ -414,6 +414,8 @@ fun last(a: int, b: int, k: int, incl: bool): ?int {
     if way < 0 || way == 0 && !incl { ret nul; }
     ret a + (way - int(!incl)) ~/ (k > 0 ? k : -k) * k;
 }
+// Whether `h` changes the local variable `v`: only what stands in the same function can.
+fun sets(h: HE, v: Var): bool => jmp h.k { .Set(w) => w == v, _ => fls } || Hir.kids(h).any(fun(k) => sets(k, v));
 fun is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
 
 // `a.same(b)` for an enum with fields, as if written by hand: the same variant,
@@ -1455,6 +1457,12 @@ pub stu Checker {
         sts.push(node(Hir.Void, h.pos, HK.Let(v, h)));
         ret node(h.ty, h.pos, HK.Var(v));
     }
+    // `hold` for the left side `l` of something that looks at it only after `r` has run. Its
+    // value is the one from before, so a variable that `r` may change is kept.
+    left(l: HE, r: HE, sts: []HE): HE => jmp l.k {
+        .Var(v) if Hir.fx(r) && (v.k != VarKind.Local || sets(r, v)) => slf.keep(l, sts),
+        _ => slf.hold(l, sts),
+    };
     set(v: Var, h: HE, pos: int): HE {
         let e = h;
         if v.wide != "" && v.ty == Hir.Int && Hir.real(e.ty) {
@@ -2092,7 +2100,7 @@ pub stu Checker {
                     .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge => {
                         let pair = slf.operands(op, l, r);
                         if |h| slf.never(pair) { ret h; }
-                        let a = slf.hold(pair[0], sts);
+                        let a = slf.left(pair[0], pair[1], sts);
                         let b = slf.hold(pair[1], sts);
                         if !l_nul && !r_nul && slf.can_show(a.ty) && slf.can_show(b.ty) {
                             parts.push(slf.text(" ("));
@@ -2143,8 +2151,8 @@ pub stu Checker {
                                 ret dead();
                             }
                         }
-                        let m = slf.hold(o, sts);
                         let k = slf.need(i, kt);
+                        let m = slf.left(o, k, sts);
                         if |h| slf.never([m, k]) { ret seq(sts, h); }
                         if bin != Tok.Eof { k = slf.hold(k, sts); }
                         let v = bin == Tok.Eof ? slf.value(r, vt) : slf.binary(bin, slf.node(vt, l.pos, HK.Op(Rt.MapAt, [m, k])), slf.value(r, nul), pos);
@@ -2158,7 +2166,7 @@ pub stu Checker {
                 let e = slf.index(o, i, l.pos);
                 jmp e.k {
                     .Index(eo, ei) => {
-                        let base = bin == Tok.Eof ? eo : slf.hold(eo, sts);
+                        let base = bin == Tok.Eof ? eo : slf.left(eo, ei, sts);
                         let at = bin == Tok.Eof ? ei : slf.hold(ei, sts);
                         let v = bin == Tok.Eof ? slf.value(r, e.ty) : slf.binary(bin, node(e.ty, e.pos, HK.Index(base, at)), slf.value(r, nul), pos);
                         if |h| slf.never([base, at, v]) { ret seq(sts, h); }
@@ -3148,7 +3156,7 @@ pub stu Checker {
         let back = jmp op { .Plus | .Star => op, .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => Tok.Eof };
         if back == Tok.Eof || slf.own(r.ty, n) == nul { ret nul; }
         let sts: []HE;
-        let x = slf.hold(l, sts);
+        let x = slf.left(l, r, sts);
         ret seq(sts, slf.own_op(back, r, x, pos)!);
     }
     // What `<` cannot compare: `t` itself, or a part of the tuple `t`.
@@ -3245,7 +3253,7 @@ pub stu Checker {
             // An optional equals a value when it is there and the same.
             if is_opt(a) && !is_opt(b) && fits(b, slf.inner(a)) || is_opt(b) && !is_opt(a) && fits(a, slf.inner(b)) {
                 let sts: []HE;
-                let x = slf.hold(l, sts);
+                let x = slf.left(l, r, sts);
                 let y = slf.hold(r, sts);
                 let o = is_opt(a) ? x : y;
                 let there = node(Hir.Bool, pos, HK.Not(slf.node(Hir.Bool, pos, HK.IsNul(o))));
@@ -3258,7 +3266,7 @@ pub stu Checker {
             if |d| slf.own(b, "same") {
                 if d.ps[0].ty == nul && !own_type(a) {
                     let sts: []HE;
-                    let x = slf.hold(l, sts);
+                    let x = slf.left(l, r, sts);
                     ret seq(sts, slf.not(slf.to(slf.apply(d, r, x, pos), Hir.Bool), yes));
                 }
             }
@@ -3270,7 +3278,7 @@ pub stu Checker {
                 if !plain {
                     // Both are missing, or both are there and the same.
                     let sts: []HE;
-                    let p = slf.hold(l, sts);
+                    let p = slf.left(l, r, sts);
                     let q = slf.hold(r, sts);
                     let no = slf.node(Hir.Bool, pos, HK.IsNul(q));
                     let same = slf.equal(Tok.EqEq, slf.node(x, pos, HK.Unwrap(p, fls)), slf.node(x, pos, HK.Unwrap(q, fls)), pos);
