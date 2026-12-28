@@ -7,6 +7,13 @@
 // large steps after the first ones. Parameters, globals, fields and results have one
 // span for the whole program; a function is looked at again when one that it counts on
 // has grown. What was noted at a node last holds.
+//
+// Large steps go too far, so in the end what depends on them is worked out once more from
+// what has been found, which can only make it less: as long as that held for all that
+// happens, what follows from it does, too.
+//
+// Of a loop it is also known how far each variable gets in one round, and from those that
+// have an end how many rounds there can be at most. So `sum += x` has an end as well.
 con Hir = @("hir.o5s");
 con Tok = @("lex.o5s").Tok;
 con HE = Hir.HE;
@@ -51,6 +58,50 @@ fun widen(was: Span, now: Span, step: int): Span {
     ret Span { lo, hi };
 }
 
+// ---- How far something moves ----
+
+// A number that is what the variable in the place `v` had when the round of the loop at hand
+// began, and one of `by` more; nobody knows for a `v` of -1. This can be more than an `int`
+// has room for, so an end of `by` that is one of all numbers stands for any number at all.
+stu Move { v: int, by: Span }
+con Lost = Move { -1, Full };
+con Zero = Span { 0, 0 };
+fun further(a: Span, b: Span): Span => Span { a.lo == Least || b.lo == Least ? Least : plus(a.lo, b.lo), a.hi == Most || b.hi == Most ? Most : plus(a.hi, b.hi) };
+fun back(s: Span): Span => Span { s.hi == Most ? Least : minus(0, s.hi), minus(0, s.lo) };
+fun either(a: Move, b: Move): Move => a.v == b.v && a.v >= 0 ? Move { a.v, join(a.by, b.by) } : Lost;
+// A variable that is only ever set to itself and something more or less, in a loop.
+// `ways`: 1 up, 2 down.
+stu Counter { v: Var, ways: int }
+fun sign(h: HE): int => jmp h.k { .Int(v) => v > 0 ? 1 : v < 0 ? 2 : 0, _ => 3 };
+// Which ways `v` goes when it becomes `h`; -1 when that is something else.
+fun ways(v: Var, h: HE): int => jmp h.k {
+    .Var(w) => w == v ? 0 : -1,
+    .Bin(op, l, r) => {
+        if op != Tok.Plus && op != Tok.PlusW && op != Tok.Minus && op != Tok.MinusW { ret -1; }
+        let less = op == Tok.Minus || op == Tok.MinusW;
+        let a = ways(v, l);
+        if a >= 0 { let b = sign(r); ret a | (less && b > 0 ? 3 & b * 2 | b >> 1 : b); }
+        let b = less ? -1 : ways(v, r);
+        b < 0 ? -1 : b | sign(l)
+    }
+    .ToInt(e) | .Fit(e) => ways(v, e),
+    .If(c, a, b) => { let (x, y) = (ways(v, a), b == nul ? -1 : ways(v, b!)); x < 0 || y < 0 ? -1 : x | y }
+    _ => -1,
+};
+fun counters(h: HE, to: {int: Counter}) {
+    jmp h.k {
+        .Set(v, e) => {
+            if v.k == Hir.VarKind.Local && Hir.whole(v.ty) && v.ty != Hir.U64 {
+                let way = ways(v, e);
+                let was = to.get(v.id);
+                to[v.id] = Counter { v, way < 0 || was != nul && was!.ways < 0 ? -1 : way | (was == nul ? 0 : was!.ways) };
+            }
+        }
+        _ => {}
+    }
+    lop |k| Hir.kids(h) { counters(k, to); }
+}
+
 // ---- Calculating with spans ----
 
 // Whether one of the last results was too large for an `int`; it stays at the end then.
@@ -66,10 +117,12 @@ fun minus(a: int, b: int): int {
     ret s;
 }
 fun times(a: int, b: int): int {
-    let x = a * 1.0 * b;
-    if x > -9.2e18 && x < 9.2e18 { ret a *% b; }
+    if a == 0 || b == 0 { ret 0; }
+    let p = a *% b;
+    // The least number by -1 comes out as itself.
+    if !(a == -1 && b == Least || b == -1 && a == Least) && p ~/ b == a { ret p; }
     over = tru;
-    ret x < 0 ? Least : Most;
+    ret (a < 0) != (b < 0) ? Least : Most;
 }
 fun size(s: Span): int => s.lo == Least ? Most : s.hi.max(-s.lo);
 // The least 2^k - 1 that is not below `v`, which is not below 0.
@@ -148,11 +201,13 @@ fun limit(op: Tok, a: Span, b: Span): Span => jmp op {
 
 // ---- The program ----
 
-// The spans of the local variables at one place, or `dead` when nothing gets there.
+// The spans of the local variables at one place, or `dead` when nothing gets there. In a loop
+// also how far each has moved in this round.
 stu Env {
     at: []Span,
     dead: bool,
-    copy(): Env => Env { slf.at[0..], slf.dead },
+    moves: []Move,
+    copy(): Env => Env { slf.at[0..], slf.dead, slf.moves[0..] },
 }
 con Dead = Env { [], tru };
 // Of two that are the same object, neither may change.
@@ -162,13 +217,36 @@ fun merge(a: Env, b: Env): Env {
     let to: []Span;
     // What one of them has more is out of reach by now.
     lop |i| a.at.len.min(b.at.len) { to.push(join(a.at[i], b.at[i])); }
-    ret Env { to, fls };
+    let moves: []Move;
+    lop |i| a.moves.len.min(b.moves.len) { moves.push(either(a.moves[i], b.moves[i])); }
+    ret Env { to, fls, moves };
+}
+
+// How far each variable gets in all rounds of a loop, from what it starts with and how a round
+// ends. One that moves by at least `k` in each and never passes some end says how often
+// that can be.
+fun rounds(start: []Span, end: Env): []Span {
+    let far = fun(i: int): ?Span { let m = end.moves.get(i) ?? ret nul; ret m.v == i ? m.by : nul; };
+    let most = end.dead ? 0 : Most;
+    lop |s, i| start {
+        let by = far(i) ?? skp;
+        if by.lo <= 0 && by.hi >= 0 { skp; }
+        over = fls;
+        let way = by.lo > 0 ? minus(end.at[i].hi, s.lo) : minus(s.hi, end.at[i].lo);
+        // A longer way than there is room for says nothing.
+        if !over { most = most.min(way.max(0) ~/ (by.lo > 0 ? by.lo : minus(0, by.hi))); }
+    }
+    ret [0..start.len].map(fun(i) {
+        let by = end.dead ? Zero : far(i) ?? Full;
+        ret Span { by.lo >= 0 ? 0 : most == Most ? Least : times(most, by.lo), by.hi <= 0 ? 0 : most == Most ? Most : times(most, by.hi) };
+    });
 }
 
 // All values that a parameter, a global or a field has in the whole program, or that a
-// function gives. `who`: the functions that count on it.
-stu Fact { at: Span, steps: int, who: {int: bool} }
-fun fact(s: Span): Fact => Fact { at: s };
+// function gives. `who`: the functions that count on it. `first`: what it begins with, and
+// `parts` what each function has added to that when it was looked at last.
+stu Fact { at: Span, steps: int, who: {int: bool}, first: Span, parts: {int: Added} }
+stu Added { turn: int, at: Span }
 
 pub stu Ranges {
     p: Hir.Program,
@@ -183,6 +261,10 @@ pub stu Ranges {
     loose: {int: bool},
     // What each local variable has had.
     held: {int: Span},
+    // The facts that a large step was taken for, and that now can only become less.
+    rough: []Fact,
+    last: bool,
+    turns: int,
     todo: []int,
     waits: {int: bool},
     seen: {int: bool},
@@ -195,12 +277,27 @@ pub stu Ranges {
     heads: {int: Env},
     outs: {int: Env},
     skps: {int: Env},
+    // What the variables of this function have had, by their places.
+    had: []Span,
+    // Where the last value comes from; how many loops there are around, and how many of those
+    // only try what they start with.
+    from: Move,
+    loops: int,
+    tries: int,
+    // The counters of each loop.
+    counts: {int: []Counter},
 
     // ---- Facts ----
 
+    fact(s: Span): Fact => Fact { at: s, first: s },
     grow(x: Fact, s: Span) {
-        if within(s, x.at) { ret; }
-        x.at = widen(x.at, s, x.steps);
+        if slf.tries > 0 || within(s, x.first) { ret; }
+        let mine = x.parts.get_or_set(slf.f, Added { 0, None });
+        if mine.turn != slf.turns { mine.turn = slf.turns; mine.at = s; if slf.last { slf.rough.push(x); } } el { mine.at = join(mine.at, s); }
+        if slf.last || within(s, x.at) { ret; }
+        let to = widen(x.at, s, x.steps);
+        if !within(to, join(x.at, s)) { slf.rough.push(x); }
+        x.at = to;
         x.steps += 1;
         lop |id| x.who { slf.again(id); }
     }
@@ -208,13 +305,13 @@ pub stu Ranges {
     again(id: int) { if !slf.waits.has(id) { slf.waits[id] = tru; slf.todo.push(id); } }
     of_var(v: Var): Fact => slf.vars.get(v.id) ?? {
         // Somebody might look at one before the program gets to where it starts.
-        let x = fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
+        let x = slf.fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
         slf.vars[v.id] = x;
         x
     };
-    of_fn(f: Fn): Fact => slf.gives.get_or_set(f.id, fact(f.body == nul ? of(f.ret_) : None)),
+    of_fn(f: Fn): Fact => slf.gives.get_or_set(f.id, slf.fact(f.body == nul ? of(f.ret_) : None)),
     // Field `f` of a struct, or of variant `v`.
-    part(t: Type, v: int, f: int, ty: Type): Fact => slf.parts.get_or_set(t.id << 24 | v + 1 << 12 | f, fact(slf.loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
+    part(t: Type, v: int, f: int, ty: Type): Fact => slf.parts.get_or_set(t.id << 24 | v + 1 << 12 | f, slf.fact(slf.loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
 
     // What a variable, a field or a function is known to have, for the C type of it.
     var_(v: Var): Span => jmp v.k { .Local => slf.held.get(v.id) ?? slf.of_var(v).at, _ => slf.of_var(v).at },
@@ -235,9 +332,12 @@ pub stu Ranges {
         let i = slf.slots.get_or_set(v.id, slf.slots.len);
         lop slf.env.at.len <= i { slf.env.at.push(Full); }
         slf.env.at[i] = s;
-        slf.hold(v, s);
+        lop slf.had.len <= i { slf.had.push(None); }
+        slf.had[i] = join(slf.had[i], s);
+        if slf.loops == 0 { ret; }
+        lop slf.env.moves.len <= i { slf.env.moves.push(Lost); }
+        slf.env.moves[i] = slf.from;
     }
-    hold(v: Var, s: Span) { slf.held[v.id] = join(slf.held.get(v.id) ?? None, s); }
     // `h`, that has been worked out in `env`, is one of these.
     learn(env: Env, h: HE, s: Span) {
         if env.dead { ret; }
@@ -266,6 +366,13 @@ pub stu Ranges {
     made(t: Type) { jmp t.k { .Stu(d) => { lop |f, i| d.fields { slf.grow(slf.part(t, -1, i, f.ty), of(f.ty)); } } _ => {} } }
     // What these give here. Everybody calls them, so what holds for all calls says nothing.
     common(f: Fn, a: []Span): ?Span {
+        if f.ext_ && f.cabi == "" && f.asm_ == nul {
+            ret jmp f.n {
+                "o5_find" => Span { -1, slf.far },
+                "o5_ones" | "o5_lead" | "o5_trail" => Span { 0, 64 },
+                _ => nul,
+            };
+        }
         if slf.p.srcs.get(Hir.file_of(f.pos))?.path != "std.core" { ret nul; }
         ret jmp f.n {
             "int.min" => Span { a[0].lo.min(a[1].lo), a[0].hi.min(a[1].hi) },
@@ -364,6 +471,9 @@ pub stu Ranges {
     go(h: HE): Span {
         if slf.env.dead { ret None; }
         let s = slf.value(h);
+        // Those say it themselves.
+        jmp h.k { .Var | .Bin | .ToInt | .Fit | .If | .Switch | .Seq => {} _ => { slf.from = Lost; } }
+        if h.ty == Hir.U64 { slf.from = Lost; }
         // Nothing has such a value so far, so the program does not get here.
         if none(s) { slf.env = Dead; }
         ret h.ty == Hir.U64 && s.lo < 0 ? Full : s;
@@ -372,23 +482,38 @@ pub stu Ranges {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { ret t == Hir.U64 && v < 0 ? Full : Span { v, v }; }
-            .Var(v) => { ret Hir.whole(v.ty) ? slf.get(v) : Full; }
+            .Var(v) => {
+                slf.from = Lost;
+                if !Hir.whole(v.ty) { ret Full; }
+                if slf.loops > 0 && v.k == Hir.VarKind.Local && v.ty != Hir.U64 { slf.from = slf.env.moves.get(slf.slots.get(v.id) ?? -1) ?? Lost; }
+                ret slf.get(v);
+            }
             .And | .Or | .Not => {
                 let (yes, no) = slf.cond(h);
                 slf.env = merge(yes, no);
                 ret Full;
             }
             .Bin(op, l, r) => {
-                if !Hir.whole(l.ty) { slf.go(l); slf.go(r); ret of(t); }
+                if !Hir.whole(l.ty) { slf.go(l); slf.go(r); slf.from = Lost; ret of(t); }
                 if compares(op) {
                     let (yes, no) = slf.cond(h);
                     slf.env = merge(yes, no);
+                    slf.from = Lost;
                     ret Full;
                 }
                 let a = slf.go(l);
+                let x = slf.from;
                 let b = slf.go(r);
+                let y = slf.from;
+                slf.from = Lost;
                 if slf.env.dead { ret None; }
                 let (s, sure) = calc(op, a, b, l.ty == Hir.U64);
+                if x.v >= 0 || y.v >= 0 {
+                    // With a check it is also right when it goes on.
+                    let adds = op == Tok.Plus || op == Tok.PlusW && sure;
+                    let less = op == Tok.Minus || op == Tok.MinusW && sure;
+                    if l.ty == Hir.U64 {} lf x.v >= 0 && (adds || less) { slf.from = Move { x.v, further(x.by, less ? back(b) : b) }; } lf adds { slf.from = Move { y.v, further(y.by, a) }; }
+                }
                 let two = ins(a, b);
                 let k = jmp op {
                     // Those need only the lower half of what they get.
@@ -429,7 +554,7 @@ pub stu Ranges {
                         lop |v| d.vars { s = join(s, Span { v.val, v.val }); }
                         s
                     }
-                    _ => Full,
+                    _ => { slf.from = Lost; Full }
                 };
             }
             .Fit(e, lo, hi, ty) => {
@@ -530,16 +655,18 @@ pub stu Ranges {
             }
             .Seq(sts, val) => {
                 slf.all(sts);
-                ret val == nul ? Full : slf.go(val!);
+                if val == nul { slf.from = Lost; ret Full; }
+                ret slf.go(val!);
             }
             .If(c, a, b) => {
                 let (yes, no) = slf.cond(c);
                 let x = slf.branch(yes, a);
                 let end = slf.env;
+                let from = slf.from;
                 let y = None;
                 slf.env = no;
                 if |e| b { y = slf.go(e); }
-                if end.dead { x = None; }
+                if end.dead { x = None; } lf !slf.env.dead { slf.from = either(from, slf.from); } el { slf.from = from; }
                 if slf.env.dead { y = None; }
                 slf.env = merge(end, slf.env);
                 let s = join(x, y);
@@ -553,6 +680,8 @@ pub stu Ranges {
                 let end = Dead;
                 let s = None;
                 let on = Hir.whole(e.ty);
+                let moves: ?Move = nul;
+                let ends = fun(m: ?Move): ?Move => slf.env.dead ? m : m == nul ? slf.from : either(m!, slf.from);
                 lop |arm| arms {
                     let part = None;
                     lop |v| arm.vals { part = join(part, on ? meet(a, v) : v); }
@@ -561,14 +690,17 @@ pub stu Ranges {
                     if on && e.ty != Hir.U64 { slf.learn(env, e, part); }
                     let x = slf.branch(env, arm.body);
                     if !slf.env.dead { s = join(s, x); }
+                    moves = ends(moves);
                     end = merge(end, slf.env);
                 }
                 if |o| other {
                     let x = slf.branch(from.copy(), o);
                     if !slf.env.dead { s = join(s, x); }
+                    moves = ends(moves);
                     end = merge(end, slf.env);
                 }
                 slf.env = end;
+                slf.from = moves ?? Lost;
                 h.note = low(s) | (on ? low(a) << 2 : 0);
                 ret Hir.whole(t) ? s : Full;
             }
@@ -595,13 +727,38 @@ pub stu Ranges {
     loop(id: int, c: ?HE, body: HE, step: ?HE) {
         let start = slf.env;
         let head = start;
+        let known = slf.counts.get(id) ?? {
+            let all: {int: Counter};
+            counters(body, all);
+            if |x| c { counters(x, all); }
+            if |x| step { counters(x, all); }
+            let list = all.vals().keep(fun(x) => x.ways > 0);
+            slf.counts[id] = list;
+            list
+        };
         // What an outer loop has found out about this one before.
-        if |old| slf.heads.get(id) { head = merge(start, old); }
+        if |old| slf.heads.get(id) { head = merge(start, old); } el {
+            // A counter gets to its end in one step, and what is less is seen there.
+            head = start.copy();
+            lop |x| known {
+                let i = slf.slots.get(x.v.id) ?? skp;
+                if i < head.at.len { head.at[i] = Span { x.ways & 2 == 0 ? head.at[i].lo : Least, x.ways & 1 == 0 ? head.at[i].hi : Most }; }
+            }
+        }
+        let had = slf.had[..];
+        let gets: []Span;
         let n = 0;
+        let less = 0;
+        // The first round only looks for how it ends. When `head` does not change from one to
+        // the next that holds for each round of the program.
+        let first = !slf.heads.has(id);
+        slf.loops += 1;
         lop {
-            slf.env = head.copy();
+            slf.had = had[..];
+            slf.env = Env { head.at[..], fls, [0..head.at.len].map(fun(i) => Move { i, Zero }) };
             slf.outs[id] = Dead;
             slf.skps[id] = Dead;
+            if first { slf.tries += 1; }
             if |x| c {
                 let (yes, no) = slf.cond(x);
                 slf.outs[id] = no;
@@ -610,21 +767,49 @@ pub stu Ranges {
             slf.go(body);
             slf.env = merge(slf.env, slf.skps[id]);
             if |x| step { slf.go(x); }
+            if first { slf.tries -= 1; }
+            let end = slf.env;
+            gets = rounds(start.at, end);
+            let next: []Span;
             let more = fls;
-            if !slf.env.dead {
-                let next: []Span;
-                lop |s, i| head.at {
-                    let now = i < slf.env.at.len ? slf.env.at[i] : Full;
-                    if !within(now, s) { more = tru; }
-                    next.push(widen(s, now, n));
+            let lower = fls;
+            lop |s, i| head.at {
+                let now = end.dead ? None : i < end.at.len ? end.at[i] : Full;
+                let to = further(gets[i], start.at[i]);
+                let least = meet(join(start.at[i], now), to);
+                if less == 0 && !within(least, s) {
+                    more = tru;
+                    next.push(n < 4 && (gets[i].lo > Least || gets[i].hi < Most) ? join(s, to) : widen(s, now, n));
+                    skp;
                 }
-                if more { head = Env { next, fls }; }
+                // Nothing else gets here. While others still grow this may have to grow again,
+                // so only the first round makes it less then.
+                least = meet(least, s);
+                if least.lo != s.lo || least.hi != s.hi { lower = tru; }
+                next.push(least);
             }
-            if !more { out; }
+            // Without all that is less, or two of them could change forever.
+            if more && n > 0 { lop |s, i| head.at { if within(next[i], s) { next[i] = s; } } }
+            head = Env { next, fls };
             n += 1;
+            let tried = first && slf.tries == 0;
+            first = fls;
+            if more { skp; }
+            if lower { less += 1; }
+            if !tried && (!lower || less > 2) { out; }
         }
+        slf.loops -= 1;
         slf.heads[id] = head;
-        slf.env = slf.outs[id];
+        let end = slf.outs[id];
+        // As the loop around it sees that.
+        let moves: []Move;
+        if slf.loops > 0 && !end.dead {
+            lop |m| end.moves {
+                let was = m.v < 0 ? Lost : start.moves.get(m.v) ?? Lost;
+                moves.push(was.v < 0 ? Lost : Move { was.v, further(was.by, further(gets[m.v], m.by)) });
+            }
+        }
+        slf.env = end.dead ? end : Env { end.at, fls, moves };
     }
 
     // ---- The whole of it ----
@@ -645,10 +830,11 @@ pub stu Ranges {
     }
     opens(f: Fn) {
         slf.open[f.id] = tru;
-        lop |v| f.ps { slf.vars[v.id] = fact(of(v.ty)); }
+        lop |v| f.ps { slf.vars[v.id] = slf.fact(of(v.ty)); }
         slf.again(f.id);
     }
     turn(id: int) {
+        slf.turns += 1;
         slf.waits.del(id);
         slf.seen[id] = tru;
         slf.f = id;
@@ -657,18 +843,18 @@ pub stu Ranges {
         slf.outs = {};
         slf.skps = {};
         slf.env = Env { [], fls };
-        if id < 0 {
-            lop |h| slf.p.init { slf.go(h); slf.env = Env { [], fls }; }
-            ret;
+        slf.had = [];
+        if id < 0 { lop |h| slf.p.init { slf.go(h); slf.env = Env { [], fls }; } } el {
+            let f = slf.fns[id];
+            lop |v| f.ps {
+                if !Hir.whole(v.ty) { skp; }
+                let s = slf.read(slf.of_var(v));
+                if none(s) { ret; }
+                slf.put(v, s);
+            }
+            slf.go(f.body!);
         }
-        let f = slf.fns[id];
-        lop |v| f.ps {
-            if !Hir.whole(v.ty) { skp; }
-            let s = slf.read(slf.of_var(v));
-            if none(s) { ret; }
-            slf.put(v, s);
-        }
-        slf.go(f.body!);
+        lop |v, i| slf.slots { if i < slf.had.len { slf.held[v] = slf.had[i]; } }
     }
     run(lib: bool) {
         let p = slf.p;
@@ -687,6 +873,25 @@ pub stu Ranges {
             let id = slf.todo.pop();
             mem { slf.turn(id); }
         }
+        slf.last = tru;
+        slf.less();
+        // Those that count on each other could go on for long.
+        lop slf.seen.len * 2 + 50 {
+            if slf.todo.len == 0 { out; }
+            let id = slf.todo.pop();
+            mem { slf.turn(id); slf.less(); }
+        }
+    }
+    less() {
+        lop |x| slf.rough {
+            let all = x.first;
+            lop |id, p| x.parts { all = join(all, p.at); }
+            all = meet(all, x.at);
+            if within(x.at, all) { skp; }
+            x.at = all;
+            lop |id| x.who { slf.again(id); }
+        }
+        slf.rough.clear();
     }
 }
 
