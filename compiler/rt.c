@@ -2948,7 +2948,7 @@ static void o5_full(u64 at, u64 stack) {
 #endif
 UNUSED static void o5_start(int argc, char **argv) {
     O5 *c = C;
-#if defined O5_HAS_o5_arg || defined O5_HAS_o5_arg_count || defined O5_BARE_SYS
+#if defined O5_HAS_o5_arg || defined O5_HAS_o5_arg_count || defined O5_HAS_sys_self
     c->argc = argc;
     c->argv = argv;
 #endif

@@ -183,6 +183,18 @@ UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
 #else
 // Where the mouse is in the window, in dots of the screen.
 static int win_x, win_y;
+// How many dots the picture has, and how many of the screen each of them has. Of a program that
+// opens one window, with numbers, the compiler has said so already.
+#ifdef O5_WIN_W
+enum { WIN_W = O5_WIN_W, WIN_H = O5_WIN_H, WIN_SCALE = O5_WIN_SCALE };
+#define WIN_SIZED(w, h, scale) (void)(w), (void)(h), (void)(scale)
+#else
+static int win_w, win_h, win_scale;
+#define WIN_W win_w
+#define WIN_H win_h
+#define WIN_SCALE win_scale
+#define WIN_SIZED(w, h, scale) (win_w = (w), win_h = (h), win_scale = (scale))
+#endif
 // The other systems have a struct `W` with the window, and these three:
 //     win_close()             ends it, also when there is none
 //     win_paint(pixels, n)    shows them
@@ -201,7 +213,7 @@ enum { WIN_CALLS(WIN_NUMBER) WIN_N };
 static void *win_calls[WIN_N];
 #define WIN(f) ((__typeof__(f) *)win_calls[WIN_##f])
 
-static struct { HWND on; HDC dc; int w, h, scale, turned; } W;
+static struct { HWND on; HDC dc; int turned; } W;
 
 static void win_close(void) {
     if (W.on) WIN(DestroyWindow)(W.on);
@@ -248,9 +260,7 @@ static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
     for (const char *s = WIN_CALLS(WIN_NAME); *s; s += strlen(s) + 1, to++)
         if (!(*to = (void *)GetProcAddress(user, s)) && !(*to = (void *)GetProcAddress(gdi, s))) return WIN_NOT("this Windows has none");
     if (WIN_ANY) win_forget();
-    W.w = w;
-    W.h = h;
-    W.scale = scale;
+    WIN_SIZED(w, h, scale);
     // Or Windows would make all of it larger on a screen with small dots, and blur it.
     WIN(SetProcessDPIAware)();
     // With a device for itself, which stays the same.
@@ -268,9 +278,9 @@ static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
     return 1;
 }
 static void win_paint(const uint32_t *px, i64 n) {
-    BITMAPINFO how = {{sizeof how.bmiHeader, W.w, -W.h, 1, 32}};
+    BITMAPINFO how = {{sizeof how.bmiHeader, WIN_W, -WIN_H, 1, 32}};
     // The list belongs to the program, which may have made it shorter.
-    if (n >= (i64)W.w * W.h) WIN(StretchDIBits)(W.dc, 0, 0, W.w * W.scale, W.h * W.scale, 0, 0, W.w, W.h, px, &how, DIB_RGB_COLORS, SRCCOPY);
+    if (n >= (i64)WIN_W * WIN_H) WIN(StretchDIBits)(W.dc, 0, 0, WIN_W * WIN_SCALE, WIN_H * WIN_SCALE, 0, 0, WIN_W, WIN_H, px, &how, DIB_RGB_COLORS, SRCCOPY);
 }
 static int win_events(void) {
     MSG m;
@@ -291,7 +301,7 @@ static int win_events(void) {
 #endif
 
 static struct {
-    int on, fd, w, h, scale;
+    int on, fd;
     // Our first number for things of the server: the window. The one behind it says how to
     // paint, and then comes the picture.
     uint32_t id;
@@ -307,16 +317,25 @@ static void win_close(void) {
     if (W.on) close(W.fd);
     W.on = 0;
 }
+// What went through, or less than 0, which is `-EINTR` when a signal came in between.
+#if defined O5_BARE && defined __linux__
+#define WIN_PUT(p, n) o5_kernel(44, W.fd, (i64)(p), n, MSG_NOSIGNAL, 0, 0)
+#define WIN_TAKE(p, n) o5_kernel3(SYS_READ, W.fd, (i64)(p), n)
+#else
+static i64 win_went(i64 r) { return r < 0 && errno == EINTR ? -EINTR : r; }
+#define WIN_PUT(p, n) win_went(send(W.fd, p, n, MSG_NOSIGNAL))
+#define WIN_TAKE(p, n) win_went(read(W.fd, p, n))
+#endif
 // When the server is gone, so is the window.
 static void win_send(const void *p, i64 n) {
     for (i64 r; W.on && n; p = (const u8 *)p + r, n -= r) {
-        while ((r = send(W.fd, p, n, MSG_NOSIGNAL)) < 0 && errno == EINTR);
+        while ((r = WIN_PUT(p, n)) == -EINTR);
         if (r <= 0) { win_close(); return; }
     }
 }
 static void win_get(void *to, i64 n) {
     for (i64 r; W.on && n; to = (u8 *)to + r, n -= r) {
-        while ((r = read(W.fd, to, n)) < 0 && errno == EINTR);
+        while ((r = WIN_TAKE(to, n)) == -EINTR);
         if (r <= 0) { win_close(); return; }
     }
 }
@@ -374,19 +393,19 @@ static int win_connect(void) {
     struct sockaddr_un to = {.sun_family = AF_UNIX};
     const char *num = getenv("DISPLAY"), *path = getenv("XAUTHORITY"), *home = getenv("HOME");
     if (!num || !*num) return WIN_NOT("DISPLAY is not set");
-    const char *where = "/tmp/.X11-unix/X";
+    const char where[] = "/tmp/.X11-unix/X";
+    int whole = 0;
     i64 n = 0, len = strlen(num);
 #ifdef __APPLE__
     // XQuartz has the whole path of its socket there.
-    if (*num == '/' && len < (i64)sizeof to.sun_path) memcpy(to.sun_path, num, len), where = "";
+    if (*num == '/' && len < (i64)sizeof to.sun_path) memcpy(to.sun_path, num, len), whole = 1;
 #endif
     if (len > 5 && !memcmp(num, "unix:", 5)) num += 4;
-    if (*where && *num != ':') return WIN_NOT("the X server that DISPLAY names is not on this machine");
+    if (!whole && *num != ':') return WIN_NOT("the X server that DISPLAY names is not on this machine");
     while (*num && *num != ':') num++;
     num += *num == ':';
     while ((u8)(num[n] - '0') < 10) n++;
-    len = strlen(where);
-    if (*where) { memcpy(to.sun_path, where, len); memcpy(to.sun_path + len, num, n < 9 ? n : 9); }
+    if (!whole) { memcpy(to.sun_path, where, sizeof where - 1); memcpy(to.sun_path + sizeof where - 1, num, n < 9 ? n : 9); }
     // The keys to the servers.
     if (!path && home && (len = strlen(home)) < 4000) {
         memcpy(file, home, len);
@@ -427,9 +446,7 @@ static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
     u8 *root = b + 40 + (*(uint16_t *)(b + 24) + 3 & ~3) + 8 * b[29];
     if (root[38] != 24) { win_close(); return WIN_NOT("the screen does not have 24 bits for each dot"); }
     if (WIN_ANY) win_forget();
-    W.w = w;
-    W.h = h;
-    W.scale = scale;
+    WIN_SIZED(w, h, scale);
     W.id = win_buf[3];
     uint32_t win = W.id, size = w * scale | h * scale << 16;
     // Black, and with events for keys, buttons, the mouse, also when it comes in, and the
@@ -454,14 +471,19 @@ static int win_start(i64 w, i64 h, i64 scale, const O5Str *s) {
 }
 static void win_paint(const uint32_t *px, i64 n) {
     // The picture is put together out of sight, from strips that fit into a request.
-    int wide = W.w * W.scale, high = W.h * W.scale, from = 0;
+    int wide = WIN_W * WIN_SCALE, high = WIN_H * WIN_SCALE, from = 0;
     uint32_t *begin = win_buf + 6, *to = begin;
     // The list belongs to the program, which may have made it shorter.
-    if (n < (i64)W.w * W.h) return;
+    if (n < (i64)WIN_W * WIN_H) return;
     for (int y = 0; y < high;) {
-        const uint32_t *p = px + y / W.scale * W.w, *same = W.scale == 1 ? p : y % W.scale && to > begin ? to - wide : 0;
+        const uint32_t *p = px + y / WIN_SCALE * WIN_W;
+#ifdef __OPTIMIZE_SIZE__
+        const uint32_t *same = 0;
+#else
+        const uint32_t *same = WIN_SCALE == 1 ? p : y % WIN_SCALE && to > begin ? to - wide : 0;
+#endif
         if (same) { memcpy(to, same, wide * 4); to += wide; }
-        else for (int x = 0; x < W.w; x++) for (int i = 0; i < W.scale; i++) *to++ = p[x];
+        else for (int x = 0; x < WIN_W; x++) for (int i = 0; i < WIN_SCALE; i++) *to++ = p[x];
         if (++y < high && to + wide <= win_buf + 65535) continue;
         uint32_t head[] = {72 | 2 << 8 | (to - win_buf) << 16, W.id + 2, W.id + 1, wide | (y - from) << 16, from << 16, 24 << 8};
         memcpy(win_buf, head, sizeof head);
@@ -515,14 +537,14 @@ static int win_events(void) {
 // ---- On all of them but in a page ----
 
 // The dot of the picture that a dot of the window is in, or the next one to it.
-static i64 win_dot(int x, int n) { x /= W.scale; return x < 0 ? 0 : x < n ? x : n - 1; }
+static i64 win_dot(int x, int n) { x /= WIN_SCALE; return x < 0 ? 0 : x < n ? x : n - 1; }
 UNUSED static i64 win_show(O5 *c, void *pixels, double seconds) {
     O5List *l = pixels;
     if (seconds < 0) win_close();
     if (W.on) win_paint(l->d, l->n);
     if (W.on) win_wait(c, seconds);
     i64 wheel = win_events();
-    win_at = (WIN_PLACE ? win_dot(win_x, W.w) | win_dot(win_y, W.h) << 16 : 0) | (WIN_WHEEL ? (u64)wheel << 32 : 0);
+    win_at = (WIN_PLACE ? win_dot(win_x, WIN_W) | win_dot(win_y, WIN_H) << 16 : 0) | (WIN_WHEEL ? (u64)wheel << 32 : 0);
     return W.on != 0;
 }
 #endif

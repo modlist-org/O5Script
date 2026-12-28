@@ -639,7 +639,12 @@ UNUSED static void sys_sleep(O5 *c, double s) {
 #else
     if (s > 1e9) s = 1e9;
     struct timespec t = {(time_t)s, (long)((s - (time_t)s) * 1e9)};
+#if defined O5_BARE && defined __linux__
+    // Nothing else may want to know of `errno`.
+    while (o5_kernel3(35, (i64)&t, (i64)&t, 0) == -EINTR);
+#else
     while (nanosleep(&t, &t) && errno == EINTR);
+#endif
 #endif
 }
 // Bytes nobody can guess.
