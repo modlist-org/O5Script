@@ -120,6 +120,17 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 - **`Sys.at(Io.env("DISPLAY") ?? "")`** gives the place where the system has put that text already.
   With `Io.env("DISPLAY")` for anything else it is copied first. `Io.args().len` makes no list.
 - **`m[i] = x` instead of `m[i] = i32.wrap(x)`.** An element keeps the lowest bits by itself.
+- **Arrays of structs instead of numbers with an offset.** With `--bare --small` the elements of
+  `sta all: [134]Thing;` lie side by side as well, and `all[i].x` is as short as `m[i * 8 + 1]`. An
+  element still is an object like any other: `let t = all[3];` can be kept, passed on and compared.
+  This holds for all arrays of a type together, and only while nobody could tell. So the program
+  must not put another object in a place (`all[i] = t`, `swap`, `sort`, `fill`), begin with one
+  that has a name already (`[2]Thing{t, t}`), cut a part out (`all[1..]`), or copy the array or an
+  element with `|all|`. Give an element new values in its fields instead of replacing it. In a
+  program with `mem`, such an array also has to be made outside of loops.
+- **Make objects once.** What stands outside of loops, in the main program or in a function with a
+  single call there, lies beside the program: `let ship = Thing { x: 5 };` needs no heap and no code,
+  as far as the values are known.
 - **Steps that stand in the program.** `lop |i| 16..2144 by 16` knows its last `i`, so neither
   the steps are counted nor `m[i + 15]` checked. `by n` has to look at `n` first.
 - **Compare with the length itself.** `lop |i| text.len`, `lop i < list.len`, `if i + 2 < s.len`, the

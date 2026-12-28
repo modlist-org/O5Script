@@ -1,0 +1,209 @@
+// Where the objects of a program are, for programs without a C library. Usually each has a
+// place of its own on the heap, behind a header that says how large it is and where the
+// references in it are. Two kinds can do without both, and nobody can tell the difference.
+//
+// Arrays of structs, with their elements side by side. `[134]Thing` is 134 references, since
+// `let t = all[3];` and `all[3] = t;` share an object. But when no program text ever puts
+// another object in a place of such an array, each place has the same one for good. Then the
+// array may just as well be these objects, one behind the other: `all[3]` is an address that
+// needs no look at memory, and a reference to an element is one like any other, which can be
+// kept, compared and handed on. That is decided for all arrays of one type together, so a
+// variable, a parameter or a field of this type never has to say which kind it has. What
+// rules a type out:
+// - an element is replaced: `a[i] = x`, and `fill`, `swap`, `sort` and others that do so
+// - an array begins with an object that somebody else may have as well: `[2]Thing{t, t}`
+// - somebody needs the references as such: `a[..]`, or code that is not O5Script
+// - `|x|` may come to an element, and has to know how large that is
+// - `mem` moves objects, and could not move one that is a part of another
+// C compilers make other loops of it, and a few of those are slower. So this is only done for
+// programs that have to be small.
+//
+// Objects that are made only once, since what makes them stands outside of all loops, and of
+// all functions but those with a single call that is as well. They lie where the program is.
+// So nothing has to be done to get them, `mem` has nothing to move, and their addresses are
+// constants.
+con Hir = @("hir.o5s");
+con HE = Hir.HE;
+con Type = Hir.Type;
+
+pub stu Side {
+    // The types of these arrays, by their ids.
+    arrays: {int: bool},
+    // What makes an object only once. The `note` of each is its place in this list,
+    // counted from 1.
+    once: []HE,
+    // The functions that run only once.
+    singles: {int: bool},
+
+    // Whether `h` is one of them.
+    has(h: HE): bool => jmp h.k { .New | .Array | .Fill => h.note > 0, _ => fls },
+    // How many of them `h` and what is in it make.
+    count(h: HE): int => (slf.has(h) ? 1 : 0) + Hir.kids(h).sum_by(fun(k) => slf.count(k)),
+}
+
+// The struct whose objects an array is made of, if it is one.
+pub fun of(t: Type): ?Type => jmp t.k {
+    .Array(n, e) => jmp e.k { .Array => of(e), _ => object(e) ? e : nul },
+    _ => nul,
+};
+// Whether something of this type is an object with fields that have names.
+fun object(t: Type): bool => jmp t.k { .Stu(d) => d.lit == nul && !d.opt && !d.res && Hir.val_words(t) == 0, _ => fls };
+// How many elements an array has, with those of all its rows.
+pub fun many(t: Type): int => jmp t.k { .Array(n, e) => n * many(e), _ => 1 };
+fun inner(t: Type): Type => jmp t.k { .Array(n, e) => inner(e), _ => t };
+// Whether it is an array of nothing but values.
+fun values(t: Type): bool => jmp t.k { .Array => Hir.val_words(inner(t)) > 0 || !Hir.is_ref(inner(t)), _ => fls };
+// About how many bytes the object takes.
+fun size(t: Type): int => jmp t.k {
+    .Array => many(t) * (of(t) == nul ? (Hir.val_words(inner(t)) * 8).max(Hir.width(inner(t))) : size(inner(t))),
+    .Stu(d) => 8 * d.fields.sum_by(fun(f) => Hir.val_words(f.ty).max(1)).max(1),
+    _ => 8,
+};
+// The object that `e` makes has nobody else yet.
+fun fresh(e: HE): bool => jmp e.k { .New => tru, .Seq(sts, val) => val != nul && fresh(val!), _ => fls };
+// How many values `h` is made of, how many of them have to be worked out, and whether
+// there are lists and the like among them.
+stu Count {
+    all: int, open: int, lists: bool,
+    add(h: HE) {
+        slf.all += 1;
+        jmp h.k {
+            .Int | .Num | .Bool | .Str | .Nul => {}
+            .New(vals) => { lop |x| vals { slf.add(x); } }
+            .Array(items) => { lop |x| items { slf.add(x); } }
+            .NewVariant(v, vals) => { slf.lists = tru; lop |x| vals { slf.add(x); } }
+            .List(items) => { slf.lists = tru; lop |x| items { slf.add(x); } }
+            .Empty => { slf.lists = tru; }
+            .Some(e) => { slf.lists = tru; slf.add(e); }
+            _ => { slf.open += 1; }
+        }
+    }
+    // Such a value is one table that is copied at once, see `table` in cgen.o5s.
+    table(): bool => slf.all >= 32 && slf.open * 2 <= slf.all,
+}
+fun counted(h: HE): Count { let c = Count { }; c.add(h); ret c; }
+
+stu Look {
+    s: Side,
+    // Arrays that are more than elements side by side, and what goes to `|x|` or to code
+    // that is not O5Script; with `none` that can be anything.
+    bad: {int: bool},
+    out_: {int: bool},
+    none: bool,
+    // Whether elements may lie side by side at all.
+    flat: bool,
+    // The arrays that are made somewhere, and how often; and how often only once.
+    types: {int: Type},
+    made: {int: int},
+    once: {int: int},
+    room: int,
+    // How many calls of each function there are; those that C or a page may call have more.
+    calls: {int: int},
+
+    // Notes what somebody gets at who has a `t`.
+    reach(t: Type, seen: {int: bool}, copy: bool) {
+        if seen.has(t.id) { ret; }
+        seen[t.id] = tru;
+        // Those are for C what they are on the heap.
+        if copy || !values(t) { slf.out_[t.id] = tru; }
+        jmp t.k {
+            .List(e) => slf.reach(e, seen, copy),
+            .Array(n, e) => slf.reach(e, seen, copy),
+            .Opt(e) => slf.reach(e, seen, copy),
+            .Map(k, v) => { slf.reach(k, seen, copy); slf.reach(v, seen, copy); }
+            .Stu(d) => { lop |f| d.fields { slf.reach(f.ty, seen, copy); } }
+            .Enm(d) => { lop |v| d.vars { lop |f| v.fields { slf.reach(f.ty, seen, copy); } } }
+            // Whatever they have taken along. Others can only call them.
+            .Fun | .Itf => { if copy { slf.none = tru; } }
+            _ => {}
+        }
+    }
+    node(h: HE) {
+        jmp h.k {
+            .New => { h.note = 0; }
+            .SetIndex(o) => { slf.bad[o.ty.id] = tru; }
+            .Slice(o) => { slf.bad[o.ty.id] = tru; }
+            .Op(op, args) => jmp op {
+                .Copy => slf.reach(args[0].ty, {}, tru),
+                // Those keep it as it is.
+                .Push | .MapSet => {}
+                _ => { lop |a| args { slf.bad[a.ty.id] = tru; } }
+            },
+            .FunRef(f) => slf.calls.add(f.id, 2),
+            .Call(f, args) => { slf.calls.add(f.id, 1); if f.body == nul { lop |a| args { slf.reach(a.ty, {}, fls); } } }
+            .Array(items) => slf.array(h, items),
+            .Fill(n, e) => slf.array(h, [e]),
+            _ => {}
+        }
+        lop |k| Hir.kids(h) { slf.node(k); }
+    }
+    array(h: HE, items: []HE) {
+        h.note = 0;
+        slf.types[h.ty.id] = h.ty;
+        slf.made.add(h.ty.id, 1);
+        if of(h.ty) != nul && !items.all(fresh) { slf.bad[h.ty.id] = tru; }
+    }
+    // Whether objects of the type need no header, and arrays no references.
+    plain(t: Type): bool => !slf.out_.has(t.id) && jmp t.k {
+        .Array => if |s| of(t) { slf.flat && !slf.bad.has(t.id) && !slf.out_.has(s.id) } el { values(t) },
+        _ => object(t),
+    },
+
+    // Looks for what makes an object, in code that runs only once. `mine`: somebody has
+    // seen to the object of `h` itself already.
+    find(h: HE, mine: bool) {
+        jmp h.k {
+            .New | .Array | .Fill => {
+                let c = counted(h);
+                if c.table() && c.lists { ret; }
+                let here = !mine && slf.plain(h.ty) && size(h.ty) <= slf.room;
+                if here {
+                    slf.room -= size(h.ty);
+                    slf.s.once.push(h);
+                    slf.once.add(h.ty.id, 1);
+                } lf c.table() && !mine { ret; }
+            }
+            .List | .NewVariant => { if counted(h).table() { ret; } }
+            .Map(keys) => { if keys.len >= 16 { ret; } }
+            _ => {}
+        }
+        jmp h.k {
+            // Those run more often, or are a part of the array.
+            .Loop | .Fill => {}
+            .Array(items) => { lop |x| items { slf.find(x, of(h.ty) != nul && slf.plain(h.ty)); } }
+            .Seq(sts, val) => { lop |x| sts { slf.find(x, fls); } if |v| val { slf.find(v, mine); } }
+            .Call(f, args) => {
+                lop |x| args { slf.find(x, fls); }
+                if |b| f.body { if slf.calls[f.id] == 1 { slf.s.singles[f.id] = tru; slf.find(b, fls); } }
+            }
+            // See `settle` there.
+            .Set(v, e) => slf.find(e, v.k == Hir.VarKind.Global && values(e.ty)),
+            _ => { lop |k| Hir.kids(h) { slf.find(k, fls); } }
+        }
+    }
+}
+
+// `room`: the bytes that objects may have where the program is.
+pub fun look(p: Hir.Program, room: int, flat: bool): Side {
+    let l = Look { s: Side { }, room: room, flat: flat };
+    lop |f| p.exports { l.calls[f.id] = 2; }
+    l.s.singles[p.main.id] = tru;
+    let all = p.init[..];
+    if |b| p.main.body { all.push(b); }
+    let mine = all.len;
+    lop |f| p.fns { if |b| f.body { all.push(b); } }
+    lop |h| all { l.node(h); }
+    if l.none { ret l.s; }
+    lop |h| all[..mine] { l.find(h, fls); }
+    lop |id, t| l.types {
+        if of(t) == nul || !l.plain(t) || p.uses_mem && l.made[id] != l.once.get(id) ?? 0 { skp; }
+        l.s.arrays[id] = tru;
+    }
+    l.s.once = l.s.once.keep(fun(h) => of(h.ty) == nul || l.s.arrays.has(h.ty.id));
+    // A node that stands in two places would be two objects.
+    let twice = fls;
+    lop |h, i| l.s.once { twice = twice || h.note > 0; h.note = i + 1; }
+    if !twice && all.sum_by(fun(h) => l.s.count(h)) == l.s.once.len { ret l.s; }
+    lop |h| l.s.once { h.note = 0; }
+    ret Side { };
+}

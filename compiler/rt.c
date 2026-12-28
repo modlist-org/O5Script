@@ -1044,11 +1044,18 @@ INL void o5_note_here(O5 *c, void **slot) {
     o5_note(c, slot);
 }
 
+// Whether a place is older than the innermost region. Objects that lie where the program is
+// have lower addresses than the heap, but on Windows nobody knows.
+#if defined _WIN32 && defined O5_BARE
+#define O5_OLDER(c, slot) (c->mark && (up)(slot) - c->mark >= c->top - c->mark)
+#else
+#define O5_OLDER(c, slot) ((up)(slot) < c->mark)
+#endif
 // Every store of a reference into an object.
 INL void o5_set(O5 *c, void **slot, void *v) {
     *slot = v;
 #ifndef O5_NO_REGIONS
-    if (UNLIKELY((up)slot < c->mark)) o5_note_here(c, slot);
+    if (UNLIKELY(O5_OLDER(c, slot))) o5_note_here(c, slot);
 #endif
 }
 // The same as a call, for where it hardly matters: it takes far less room.
@@ -1278,6 +1285,13 @@ static int o5_is_frozen(u64 p) {
     for (O5Frozen *f = __atomic_load_n(&o5_frozen, __ATOMIC_ACQUIRE); f; f = f->next) if (p - f->at < f->n) return 1;
     return 0;
 }
+// The address of an object of the program that is needed several times: in a register, as an
+// address in each instruction takes more room. C compilers would put it back there.
+#ifdef __wasm__
+#define O5_HELD(p) (p)
+#else
+#define O5_HELD(p) ({ void *p_ = (p); __asm__("" : "+r"(p_)); p_; })
+#endif
 // Arrays of the program that lie beside its constants, and still can change.
 #ifndef O5_PLACED
 #define O5_PLACED(p) 0

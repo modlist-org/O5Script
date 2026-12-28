@@ -346,6 +346,206 @@ both("deep", deep, ["PROGRAM", "PROGRAM far", "PROGRAM even", "PROGRAM back"]);
     Io.write("{dir}/few.o5s", deep.split("fun far")[0] + "part(0, 64, 5); Io.out(\"\{m[6]\} \{up(1)\}\");")!;
     if Os.sh("cd {dir} && {o5s} build few.o5s --bare --emit c -o few.c > log 2>&1; grep -c 'O5_AGAIN$' few.c; {o5s} build few.o5s --bare --small -o few > log 2>&1; ./few").out != "0\n8 400\n" { bad("calls that never go deep are looked at"); }
 }
+// The elements of an array of structs lie side by side when nobody can tell. Each of them is
+// still something that can be kept, compared, handed on, and changed from anywhere.
+let even = `con Io = @("std.io");
+stu Thing { x: i32, y: i32, name: str, n: int = 7, f: f32, on: bool, b: u8, half: num, tail: []int }
+sta all: [6]Thing;
+sta grid: [3][4]Dot;
+stu Dot { x: i16 = -3, y: u32, move(k: int) { slf.x = i16.wrap(slf.x + k); slf.y += u32.wrap(k); }, sum(): int => slf.x + slf.y }
+stu Node { v: int, next: ?Node, back: ?Node }
+sta nodes: [5]Node;
+stu Level { name: str, rows: []str, w: int }
+con Levels = [3]Level{ Level { "one", ["ab", "c"], 2 }, Level { "two", [], 0 }, Level { "three", ["x"], 1 } };
+stu Known { a: int, b: str, c: num }
+sta known = [3]Known{ Known { 1, "a", 1.5 }, Known { 2, "b", -0.0 }, Known { Io.args().len + 3, "c{Io.args().len}", 2.5 } };
+stu Keep { what: ?Thing, list: []Thing, by: {str: Thing} }
+sta keep: Keep;
+enm Hold { None, One(t: Thing), Two(a: Thing, b: Dot) }
+fun show(t: Thing): str => "{t.x} {t.y} {t.name} {t.n} {t.f} {t.on} {t.b} {t.half} {t.tail}";
+fun pick(i: int): Thing => all[i % 6];
+fun deep(t: Thing, n: int): int { t.n += n; ret n == 0 ? t.n : deep(pick(n), n - 1) + t.n; }
+fun find(name: str): ?Thing { lop |t| all { if t.name == name { ret t; } } ret nul; }
+fun told(x: int): int { Io.put("[{x}]"); ret x; }
+
+let k = Io.args().len;
+let t = all[k]; t.x = 5; t.name = "first"; t.tail.push(3); t.on = tru; t.b = 200; t.half = 0.25; t.f = 1.1;
+Io.out("{show(all[0])} | {show(all[1])}");
+all[2] .x = 9; let same = all[2]; Io.out("{same == all[2]} {same == all[3]} {all[0] == t} {all[k] != pick(6 + k)}");
+keep.what = all[4]; keep.list.push(all[4]); keep.list.push(all[4]); keep.by["four"] = all[4];
+all[4].y = -44; keep.list[1].n = 100; keep.by["four"].x = 1;
+Io.out("{show(all[4])} {keep.what! == all[4]} {keep.list[0].n}");
+Io.out("{deep(all[3], 9)} {all.map(fun(t) => t.n)} {all.len}");
+lop |t, i| all { t.name = "n{i}"; t.y = i32.wrap(i * i); }
+Io.out("{find("n5")!.y} {find("n9") == nul} {find("n2")! == same}");
+Io.out("{all.sum_by(fun(t) => t.y)} {all.any(fun(t) => t.y == 16)} {all.count(fun(t) => t.x > 0)} {all.first().name} {all.last().name}");
+let h = [Hold.One(all[1]), Hold.None, Hold.Two(all[5], grid[1][2])];
+lop |x| h { jmp x { .One(t) => { t.x = 71; } .Two(a, b) => { a.x = 72; b.y = 73; } .None => {} } }
+Io.out("{all[1].x} {all[5].x} {grid[1][2].y}");
+lop |i| 3 { lop |j| 4 { grid[i][j].move(i * 4 + j + k); } }
+lop |i| 3 { let s = 0; lop |j| 4 { s += grid[i][j].sum(); } Io.put("{s} "); }
+Io.out(grid[2][3].x);
+lop |i| 5 { nodes[i].v = i * 10; nodes[i].next = nodes[(i + 2) % 5]; nodes[(i + 2) % 5].back = nodes[i]; }
+let n = nodes[k]; lop 7 { n = n.next!; Io.put("{n.v} "); } Io.out("{n.next!.back! == n} {n == nodes[4]}");
+Io.out("{Levels[k].name} {Levels[k].rows} {Levels[2].rows[0]} {Levels.len} {Levels.map(fun(l) => l.w)}");
+known[2].a += 1; known[k].b += "+"; Io.out(known.map(fun(x) => "{x.a}{x.b}{x.c}"));
+let add = fun(d: int): int { all[k].n += d; same.n -= d; ret same.n; };
+Io.out("{add(5)} {add(6)} {all[k].n}");
+// An array that is no global, one in a struct, a list of them, and one that another one follows.
+fun row(n: int): [4]Dot { let r = [4]Dot{}; lop |d, i| r { d.y = u32.wrap(n + i); } ret r; }
+let rows: [][4]Dot; lop |i| 5 { rows.push(row(i)); }
+let r1 = rows[1]; r1[0].y = 1000; Io.out(rows.map(fun(r) => r.sum_by(fun(d) => int(d.y))));
+stu World { dots: [4]Dot, more: [2][2]Dot, n: int }
+let w = World { row(50), n: 3 }; let v = World { dots: w.dots }; v.dots[2].y = 9; w.more[1][k].x = 8;
+Io.out("{w.dots[2].y} {w.more[1][0].x} {v.more[1][0].x} {w.dots[1] == v.dots[1]} {w.more[0][1] == v.more[0][1]}");
+stu Bit { v: int, w: int }
+sta bits: [3]Bit;
+let old = bits[1]; let whole = bits; old.v = 4; bits = [3]Bit{ Bit { told(1), told(2) }, Bit { told(3), 0 }, Bit { told(4), told(5) } };
+old.w = 8; Io.out(" {old.v} {whole[1].w} {bits[1].v} {bits[1].w} {whole[1] == old} {bits[1] == old}");
+mem {
+    let l: []int; lop |i| 1000 { l.push(i); }
+}
+Io.out(show(all[k + 6]));
+`;
+// Those where somebody can tell: elements that are replaced, shared, copied or cut out.
+let odd = `con Io = @("std.io");
+stu A { x: i32, s: str }
+stu B { x: i32, s: str }
+stu C { x: i32, s: str }
+stu D { x: i32, s: str }
+stu E { x: i32, s: str }
+stu F { x: i32, s: str }
+stu G { x: i32, s: str }
+stu H { x: i32, s: str }
+stu I { x: i32, s: str }
+stu J { x: i32, s: str }
+stu K { x: i32, s: str }
+stu L { x: i32, s: str }
+stu M { x: i32, s: str }
+fun set(l: [3]A, i: int, a: A) { l[i] = a; }
+sta as: [3]A; sta bs: [3]B; sta cs: [3]C; sta ds: [3]D; sta es: [3]E; sta fs: [3]F; sta hs: [2]H;
+sta is_: [3]I; sta js: [3]J; sta ks: [3]K; sta ls: [3]L;
+let k = Io.args().len;
+let a = as[0]; set(as, 1, a); a.x = 4; as[1].x += 1; Io.out("{as[0].x} {as[1].x} {as[0] == as[1]} {as[2] == as[1]}");
+as[0] = A { 8, "new" }; Io.out("{a.x} {as[0].x} {as[1].x}");
+bs.swap(0, 2); bs[0].x = 1; let part = bs[1..]; part[1].x = 5; part.push(bs[0]); bs[2].s = "z"; Io.out("{part.map(fun(b) => "{b.x}{b.s}")} {part[2] == bs[0]}");
+let c = |cs|; c[1].x = 3; cs[1].s = "q"; Io.out("{c[1].x}{c[1].s} {cs[1].x}{cs[1].s} {c[1] == cs[1]}");
+let d = |ds[1]|; d.x = 7; Io.out("{ds[1].x} {d == ds[1]}");
+stu Pair { a: D, l: []D }
+let p = Pair { ds[0], [ds[0], ds[2]] }; let q = |p|; q.a.x = 5; Io.out("{q.l[0].x} {ds[0].x} {p.a == ds[0]}");
+let e = E { 1, "e" }; es = [3]E{e, e, E {}}; es[0].x = 6; Io.out("{es[1].x} {es[0] == es[1]} {e.x}");
+fs = [3]F{F { x: 3 }}; fs[1].x = 4; Io.out("{fs[0].x} {fs[1].x}"); fs.fill(fs[1], 1); fs[2].x = 9; Io.out("{fs[0].x} {fs[1].x}");
+let g = G { 2, "g" }; let gs = [3]G{g}; gs[2].x = 11; Io.out("{gs[0].x} {g.x} {gs[1] == g}");
+hs[0].x = 3; hs[1].x = 2; hs.sort_on(fun(h) => h.x); Io.out(hs.map(fun(h) => h.x)); hs.reverse(); Io.out(hs[0].x);
+let i = [3]I{}; i.copy(is_); i[0].x = 12; Io.out("{is_[0].x} {i[1] == is_[1]}");
+let j = js[..]; j[0].x = 13; js[1].x = 14; Io.out("{js[0].x} {j[1].x} {j[2] == js[2]}");
+let keep = fun(): int { ks[0].x += 1; ret ks[0].x; }; let copy = |[keep]|; Io.out("{keep()} {copy[0]()} {ks[0].x}");
+fun make(x: int): L => x > 5 ? ls[0] : L { i32.wrap(x), "made" };
+let two = [2]L{make(1), make(9)}; two[1].x = 15; Io.out("{ls[0].x} {two[0].x} {two[1] == ls[0]}");
+let m = [2]M{M { 1, "" }, M { 2, "" }}; let old = m[0]; m[k] = m[1]; m[1].x = 16; Io.out("{m[0].x} {old.x}");
+Io.out(as[k + 3].x);
+`;
+// What is made in a `mem` block and kept by an object that lies where the program is.
+let moved = `con Io = @("std.io");
+stu T { s: str, l: []int, n: i32, next: ?T }
+sta all: [8]T;
+stu P { x: i32, y: num }
+sta ps: [5]P;
+stu Q { l: []str }
+stu R { q: Q, n: int }
+sta rs: [3]R;
+fun fill(k: int) {
+    lop |round| 50 {
+        mem {
+            let junk: []str; lop |i| 200 { junk.push("junk {i}"); }
+            let t = all[(round * 3 + k) % 8];
+            t.s = "round {round}";
+            t.l = [round, k, junk.len];
+            t.l.push(all[round % 8].l.len);
+            t.next = round % 5 == 0 ? nul : all[(round * 7) % 8];
+            mem { t.n += 1; let u = T { s: "own {round}", l: [1] }; u.next = t; if round % 11 == 0 { t.next = u; } }
+            rs[round % 3].q.l.push(junk[round]); if round % 9 == 0 { rs[round % 3].q = Q { [junk[1]] }; }
+            ps[round % 5].x += 1; ps[k % 5].y += 0.5;
+        }
+    }
+}
+fill(Io.args().len); fill(3);
+lop |t| all { Io.out("{t.s} {t.l} {t.n} {if |n| t.next { "{n.s} {n.n} {n.l}" } el { "-" }}"); }
+lop |p| ps { Io.out("{p.x} {p.y}"); }
+lop |r| rs { Io.out(r.q.l); }
+let best = all[0];
+let got = mem { lop |t| all { if t.n > best.n { best = t; } } best };
+Io.out("{got == best} {got.s}");
+`;
+// Objects that are made once lie there as well. Some only look like it: what makes them is in
+// a loop, or in a function that is called more often, calls itself or is a value.
+let once = `con Io = @("std.io");
+stu V { x: int, y: int }
+stu T { a: V = V{1, 2}, b: [3]int = [3]int{4, 5, 6}, n: int = 7, up: ?T, s: str }
+stu U { x: int }
+stu W { v: U, up: ?W }
+stu Node { v: int, next: ?Node }
+sta first = T { s: "sta" };
+sta seen: []T;
+fun one(k: int): T { let t = T { n: k, s: "one" }; ret t; }
+fun two(k: int): T => T { n: k };
+fun inner(k: int): V => V { k, k };
+fun outer(k: int): V { let v = inner(k); v.y += 1; ret v; }
+fun down(n: int): Node => Node { n, n == 0 ? nul : down(n - 1) };
+fun early(k: int): V { if k == 0 { ret V { 1, 1 }; } let v = V { 2, 2 }; v.x += k; ret v; }
+fun value(k: int): V => V { k, 5 };
+fun loops(k: int): int { let s = 0; lop |i| 3 { let v = V { i, k }; v.x += 1; seen.push(T { a: v }); s += v.x; } ret s; }
+let k = Io.args().len;
+let a = one(k); a.a.x = 100; a.b[1] = 50; a.up = a;
+let b = two(k); let c = two(k + 1); b.n += 10; b.a.x = 9; Io.out("{b.n} {c.n} {c.a.x} {b == c} {b.a == c.a}");
+let d = outer(1); let e = outer(2); Io.out("{d.x} {d.y} {e.x} {e.y}");
+let n = down(4); Io.out("{n.v} {n.next!.v} {n.next!.next!.v}");
+lop |i| 3 { let t = T { }; t.a.x += 5; t.b[2] += i; Io.out("{t.a.x} {t.b} {t.n}"); seen.push(t); }
+Io.out("{early(k).x} {loops(k)} {seen.map(fun(t) => t.a.x)}");
+let make = value; let p = make(1); let q = make(2); Io.out("{p.x} {q.x} {p == q}");
+if k > 0 { let t = T { n: 1 }; seen.push(t); } el { let t = T { n: 2 }; seen.push(t); t.n += 1; }
+Io.out("{seen.last().n} {first.n} {first.s} {a.up!.up!.a.x} {a.b} {first == a}");
+let w = W { v: U { 3 } }; w.up = w; let t = |w|; t.v.x = 1; Io.out("{w.v.x} {t.up! == t}");
+let kept = mem { let v = T { s: "in {k}" }; v.a.y = 77; v };
+mem { let junk: []str; lop |i| 500 { junk.push("junk {i}"); } a.s = junk[7]; first.up = T { s: junk[8] }; }
+lop |i| 3 { mem { let v = T { s: "loop {i}" }; first.up!.up = v; v.b[i] = 0; } }
+Io.out("{kept.s} {kept.a.y} {a.s} {first.up!.s} {first.up!.up!.s} {first.up!.up!.b}");
+let add = fun(by: int): V { a.n += by; ret V { a.n, by }; };
+let v1 = add(1); let v2 = add(2); Io.out("{v1.x} {v2.x} {a.n}");
+let (x, y) = (V { 1, 2 }, [V { 3, 4 }, V { 5, 6 }]); x.x += y[1].y; y[0].x = 0; Io.out("{x.x} {y.map(fun(v) => v.x)}");
+let fns: []fun(int): int = [fun(i: int): int => i + 1, fun(i: int): int => i + k * 2 + 2]; Io.out("{fns[k](1)} {fns[1](1)}");
+let z = V { 9, 9 }; z = V { z.y, 10 ~/ k }; Io.out(z.x);
+`;
+both("even", even, ["PROGRAM", "PROGRAM x"]);
+both("odd", odd, ["PROGRAM", "PROGRAM x"]);
+both("moved", moved, ["PROGRAM", "PROGRAM x"]);
+both("once", once, ["PROGRAM", "PROGRAM x"]);
+// Each element of an array has objects of its own, also in a program that needs no heap.
+both("each", `con Io = @("std.io");
+stu V { x: int, y: int }
+stu Item { l: []int = [1, 2], v: V, n: int, two: [2]V }
+enm Way { None, To(v: V), Far(n: int) }
+stu Slot { way: Way = Way.To(V { 1, 2 }), o: ?V = V { 3, 4 } }
+stu Odd { n: int, v: V }
+sta items: [3]Item;
+sta slots: [3]Slot;
+sta odds: [3]Odd;
+let own = [3]Item{};
+let some = [2]Slot{};
+let k = Io.args().len;
+items[0].v.x = 5; items[1].two[1].y = 6; own[2].v.y = 7; own[k].n = 8;
+jmp slots[1].way { .To(v) => { v.x = 9; } _ => {} }
+if |o| slots[2].o { o.x = 10; }
+if |o| some[k].o { o.y = 11; }
+odds[k + 1].v.x = 12; let was = odds[0]; odds[0] = odds[1]; was.n = 13;
+lop |t| items { Io.out(t.v.x); Io.out(t.two[1].y); Io.out(t.l.len); }
+lop |t| own { Io.out(t.v.y); Io.out(t.n); }
+lop |s| slots { jmp s.way { .To(v) => { Io.out(v.x); } _ => {} } Io.out(s.o!.x); }
+lop |s| some { Io.out(s.o!.y); }
+lop |o| odds { Io.out(o.v.x); Io.out(o.n); }
+own[0].l[1] = 14; items[2].l[k] = 15;
+lop |i| 3 { Io.out(own[i].l[1]); Io.out(items[i].l[0]); }
+`, ["PROGRAM", "PROGRAM x"]);
 // Without anything on the heap there is none, and no word about a full one. A function that is
 // a value counts, wherever it is called.
 both("still", `// The heap is only asked for by a function that is a value.
@@ -360,6 +560,14 @@ if pick(which[0] + 1)(300) == 300 && pick(which[0])(3) == 4 { Io.out("right"); }
 Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfun f(n: int): int \{ m[n] = i32.wrap(n * 3); ret m[n] + m[69999]; \}\nlet s = 0;\nlop |i| 70000 \{ s += f(i); \}\nif s == 7350104997 \{ Io.out(\"right\"); \}\n")!;
 let none = Os.sh("cd {dir} && {o5s} build none.o5s --bare -o none > /dev/null 2>&1 && ./none; {o5s} build still.o5s --bare -o still > /dev/null 2>&1; grep -l 'out of memory' none still; [ $(stat -c %s none) -lt 1500 ] && echo small");
 if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {none.out}"); }
+Io.write("{dir}/beside.o5s", `con Io = @("std.io");
+stu Star { x: i32, y: i32, on: bool }
+stu Game { stars: [50]Star, first: Star = Star { 3, 4 }, n: int }
+fun play(g: Game): int { lop |s, i| g.stars { s.x = i32.wrap(i); s.on = i > 40; } let last = g.stars[49]; last.y = 7; g.first = last; ret g.first.x + g.first.y; }
+if play(Game { }) == 56 { Io.out("right"); }
+`)!;
+let beside = Os.sh("cd {dir} && {o5s} build beside.o5s --bare --small -o beside > /dev/null 2>&1 && ./beside; grep -c 'out of memory' beside");
+if beside.out != "right\n0\n" { bad("structs that need no heap give {beside.out}"); }
 
 // What is too large to be a part of a program stays on the heap, also when it has rows.
 Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]\} \{far[0][k]\} \{near[29][19]\} \{near[k][3]\}\");\n")!;
