@@ -365,6 +365,46 @@ if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {no
 Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]\} \{far[0][k]\} \{near[29][19]\} \{near[k][3]\}\");\n")!;
 let rows = Os.sh("cd {dir} && {o5s} build rows.o5s --bare --pack -o rows > log 2>&1 && ./rows || cat log").out;
 if rows != "5 0 -7 0\n" { bad("large arrays with rows: {rows}"); }
+// Structs of numbers that a `sta` keeps lie beside the program too, also when others are copied,
+// put in places, kept in a list or in a `mem`.
+let one = `con Io = @("std.io");
+con Rng = @("std.rng");
+stu P { n: int = 7, x: num = 0.5, ok: bool = tru, small: u8 = 200, f: f32 = 1.5 }
+fun late(n: int): int => Io.args().len + n;
+sta first: P;
+sta zeros = P { 0, 0, fls, 0, 0 };
+sta some = P { late(3), late(4) * 0.5, late(0) > 0 };
+sta other: P;
+sta own = Rng.gen(5);
+sta m: [4]int;
+HEADS
+fun add(p: P, n: int) { p.n += n; p.small = u8.wrap(p.small + n); p.x = p.x * 2; }
+add(first, 5); add(zeros, 1); add(some, 2);
+let was = other;
+other = P { 1 };
+add(other, 1); add(was, 3);
+mem { let t = "{late(1)}"; first.x = t.len + 0.25; }
+let l = [first, zeros, some];
+l[0].n += 100;
+Io.out("{first} {zeros} {some} {other} {was} {l[0] == first} {was == other} {l[2].n}");
+Rng.seed(late(3)); Io.out("{Rng.bits()} {Rng.between(1, 6)} {Rng.next()} {own.bits()} {Rng.gen(0).bits()} {m[late(1)]}");
+`;
+both("one", one.replace("HEADS", ""), ["PROGRAM", "PROGRAM 1"]);
+both("heads", one.replace("HEADS", "let c = m; c[1] = 3; m[1] = 4; Io.out(\"\{c[1]\} \{m[1]\}\"); let d = m[..]; d[1] = 5; Io.out(m[1]);"), ["PROGRAM", "PROGRAM 1"]);
+// What only its place is asked for stays where the system has put it.
+Io.write("{dir}/place.o5s", `con Io = @("std.io");
+con Sys = @("std.sys");
+con Rng = @("std.rng");
+asm fun at(s: str): int => "mov rax, rdi\nret";
+asm fun first(p: int): int => "movzx eax, byte ptr [rdi]\nret";
+let a = Sys.at(Io.env("PLACE") ?? "none");
+let b = at(Io.env("PLAC") ?? "x");
+Rng.seed(7);
+Sys.call(1, 1, a, 4);
+Io.out("{first(a)} {first(b)} {first(Sys.at(Io.env("PLACE2") ?? ""))} {Rng.bits()}");
+`)!;
+let place = Os.sh("cd {dir} && for f in '' --small '--small --pack'; do {o5s} build place.o5s --bare $f -o place > log 2>&1 || cat log; env -i PLACED=1 XPLACE=2 PLACE=there PLAC= PLACE2=3 ./place; env -i ./place; done; {o5s} build place.o5s --bare --emit c -o place.c > log 2>&1; grep -c '^#define O5_NO_HEAP$' place.c").out;
+if place != "ther116 0 51 -1378737625805989888\nnone110 120 0 -1378737625805989888\n".times(3) + "1\n" { bad("where things of the environment are: {place}"); }
 
 // What can stand in the middle of a function, and what the C compiler has to know then.
 let reg_names = fun(of: {int: bool}): str => of.keys().map(fun(r) => Asm.Names[r][0]).sorted().join(" ");

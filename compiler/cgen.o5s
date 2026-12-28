@@ -852,7 +852,7 @@ stu Gen {
 
     // ---- Expressions ----
 
-    name(v: Var): str => slf.placed.has(v.id) ? "((void *)a{v.id}{slf.heads ? ".d" : ""})" : slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
+    name(v: Var): str => slf.placed.has(v.id) ? "((void *){jmp v.ty.k { .Stu => "&", _ => "" }}a{v.id}{slf.heads ? ".d" : ""})" : slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
     // Stores each of `items`, of which `a` has the values already, in the array `n`.
     items(n: str, e: Type, items: []HE, a: []str) {
         lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *){n})[{i}].v = {v};\n"); }
@@ -866,12 +866,27 @@ stu Gen {
     }
     // `Sys.call` with these: what it does, so that one can see what is left out.
     asked(f: Fn, args: []HE): ?HE {
-        if f.n != "call" || f.body == nul || slf.p.srcs[Hir.file_of(f.pos)].path != "std.sys" { ret nul; }
+        if f.n != "call" && f.n != "at" || f.body == nul || slf.p.srcs[Hir.file_of(f.pos)].path != "std.sys" { ret nul; }
         let b = jmp f.body!.k { .Ret(e) => e!, _ => ret nul };
         let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
+        if f.n == "at" { ret HE { b.ty, b.pos, Hir.HK.Call(g, args) }; }
         let to = [args[0]];
         lop |x, i| xs[1..] { to.push(HE { x.ty, x.pos, jmp x.k { .Call(at) => Hir.HK.Call(at, [args[i + 1]]), _ => ret nul } }); }
         ret HE { b.ty, b.pos, Hir.HK.Call(g, to) };
+    }
+    // Where the text `e` is, for one that only gets this and needs no object: one from the
+    // environment lies there already. nul for others.
+    place(e: HE): ?HE {
+        let (first, no, yes) = jmp e.k {
+            .Seq(sts, val) => sts.len != 1 || val == nul ? ret nul : jmp val!.k { .If(_, a, b) => (sts[0], a, b ?? ret nul), _ => ret nul },
+            _ => ret nul,
+        };
+        let (v, from) = jmp first.k { .Let(v, x) => (v, x), _ => ret nul };
+        if jmp yes.k { .Unwrap(x) => jmp x.k { .Var(w) => w != v, _ => tru }, _ => tru } { ret nul; }
+        let (f, args) = jmp from.k { .Call(f, args) => (f, args), _ => ret nul };
+        if f.n != (f.ext_ ? "o5_env" : "env") || !f.ext_ && slf.p.srcs[Hir.file_of(f.pos)].path != "std.io" { ret nul; }
+        if jmp args[0].k { .Str(s) => s.has("\0"), _ => tru } || jmp no.k { .Str => fls, _ => tru } { ret nul; }
+        ret HE { Hir.Int, e.pos, Hir.HK.Call(Hir.Fn { n: "o5_env_text", ext_: tru, ret_: Hir.Int }, [args[0], no]) };
     }
     // An `asm fun` as a part of the functions that call it, `ps` are the types of what it takes
     // in C: under which condition, and how. That is worth it when it is hardly longer than a
@@ -887,10 +902,11 @@ stu Gen {
         let text = Asm.c_text(x, sig, ps, f.ret_ == Hir.Void ? "" : gives, fun(s) => str(quote(s))) ?? ret nul;
         ret ("defined(__x86_64__) && defined(__ELF__)", text);
     }
-    // An array of numbers that a global gets when the program starts, and keeps for good,
-    // needs no heap: it lies where the program is. Gives what C has to know of it, and says
-    // in `init` what is left to do for it then; nul when it is none of these.
+    // An array of numbers, or a struct of them, that a global gets when the program starts, and
+    // keeps for good, needs no heap: it lies where the program is. Gives what C has to know of
+    // it, and says in `init` what is left to do for it then; nul when it is none of these.
     settle(v: Var, e: HE, init: {int: str}): ?str {
+        jmp e.k { .New(vals) => { ret slf.settle_one(v, e.ty, vals, init); } _ => {} }
         let count = jmp e.k { .Fill(n) => n, .Array(items) => items.len, _ => ret nul };
         let et = elem(e.ty);
         if count == 0 || slf.ref(et) { ret nul; }
@@ -914,6 +930,27 @@ stu Gen {
         // The same distance from everything as on the heap.
         let a = "_Alignas(8) {slf.ectype(et)} {slf.heads ? "d" : "a{v.id}"}[{count}]";
         ret slf.heads ? "struct \{ u64 h; {a}; \} a{v.id}{known == "" ? "" : " = \{{head}, {known}\}"}" : a + (known == "" ? "" : " = {known}");
+    }
+    settle_one(v: Var, t: Type, vals: []HE, init: {int: str}): ?str {
+        let fs = jmp t.k { .Stu(d) => d.fields, _ => ret nul };
+        if vals.len == 0 || slf.obj(fs, 0) != "T_RAW" { ret nul; }
+        slf.placed[v.id] = tru;
+        let head = "MKHDR(T_RAW, {words(fs) * 8})";
+        let s = slf.stu_name(t);
+        let known = vals.map(fun(x) => slf.known(x));
+        let all = known.all(fun(x) => x != nul);
+        let was = slf.o;
+        slf.o = [];
+        if !all {
+            let a = slf.args(vals);
+            lop |x, i| a { slf.w("(({s} *){slf.name(v)})->f{i} = {x};\n"); }
+            if slf.heads { slf.w("a{v.id}.h = {head};\n"); }
+        }
+        init[v.id] = str(slf.o);
+        slf.o = was;
+        let first = all && !vals.all(zero) ? "\{{known.map(fun(x) => x!).join(", ")}\}" : "";
+        let a = "_Alignas(8) {s} {slf.heads ? "d" : "a{v.id}"}";
+        ret slf.heads ? "struct \{ u64 h; {a}; \} a{v.id}{all ? " = \{{head}{first == "" ? "" : ", {first}"}\}" : ""}" : a + (first == "" ? "" : " = {first}");
     }
     // C code calls functions of ours without a context.
     bare(f: Fn): str {
@@ -1110,11 +1147,15 @@ stu Gen {
                     }
                 }
                 // A page looks for the length in front of a text; nobody else does.
-                let far = f.asm_ != nul || f.cabi != "" || f.ext_ && f.n == "o5_address";
-                let known = list.map(fun(x) => far && slf.alone && !slf.page ? jmp x.k { .Str(s) => slf.bare_text(s), _ => "" } : "");
+                let far = slf.alone && !slf.page && (f.asm_ != nul || f.cabi != "" || f.ext_ && (f.n == "o5_address" || f.n == "o5_env_text"));
+                let known = list.map(fun(x) => far ? jmp x.k { .Str(s) => slf.bare_text(s), _ => "" } : "");
                 let given = list[..];
                 lop |s, i| known { if s != "" { given[i] = HE { Hir.Int, h.pos, Hir.HK.Int(0) }; } }
+                let there = list.map(fun(x) => far && x.ty == Hir.Str ? slf.place(x) : nul);
+                lop |x, i| there { if |e| x { given[i] = e; } }
                 let a = slf.args(given);
+                lop |x, i| there { if x != nul { known[i] = a[i]; } }
+                if f.ext_ && f.n == "o5_env_text" { ret "o5_env_text({known.join(", ")})"; }
                 // For `Sys.call`: where a text begins, or what is in a list or an array.
                 if f.ext_ && f.n == "o5_address" {
                     if known[0] != "" { ret "(i64){known[0]}"; }
@@ -1800,7 +1841,12 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
         lop |h| p.init {
             let (v, e) = jmp h.k { .Set(v, e) => (v, e), _ => skp };
             // Of an array of arrays these are the numbers in all of its rows.
-            let size = jmp e.k { .Fill(n) => n, .Array(items) => items.len, _ => skp } * g.esize(elem(v.ty));
+            let size = jmp e.k {
+                .Fill(n) => n * g.esize(elem(v.ty)),
+                .Array(items) => items.len * g.esize(elem(v.ty)),
+                .New(vals) => Hir.val_words(v.ty) == 0 ? vals.len * 8 : skp,
+                _ => skp,
+            };
             if ready.has(v.id) || sets[v.id] != 1 || size > room { skp; }
             if |x| g.settle(v, e, init) { ready[v.id] = x; room -= size; }
         }
@@ -1925,7 +1971,7 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     all.append(g.o);
     all.append(asms);
     if g.heads && g.placed.len > 0 {
-        all.append("static int o5_placed(const void *p) \{ return {g.placed.keys().map(fun(id) => "p == a{id}.d").join(" || ")}; \}\n");
+        all.append("static int o5_placed(const void *p) \{ return {g.placed.keys().map(fun(id) => "p == (void *)&a{id}.d").join(" || ")}; \}\n");
     }
     let text = str(all);
     // Nothing makes an object if it cannot get to the code for when the heap is full.

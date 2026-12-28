@@ -2756,6 +2756,8 @@ UNUSED static void *o5_link_to(O5 *c, void *path) {
 UNUSED static i64 o5_arg_count(O5 *c) { return c->argc; }
 UNUSED static void *o5_arg(O5 *c, i64 i) { return i >= 0 && i < c->argc ? o5_str(c, c->argv[i], strlen(c->argv[i])) : O5_EMPTY; }
 UNUSED static void *o5_env(O5 *c, void *name) { const char *v = getenv(o5_name(name)); return v ? o5_str(c, v, strlen(v)) : 0; }
+// Where that begins, or `or` when there is none.
+UNUSED static const char *o5_env_text(const char *name, const char *or) { const char *v = getenv(name); return v ? v : or; }
 #endif
 #if !defined O5_CHIP || defined O5_TIME
 UNUSED static double o5_clock(O5 *c) { (void)c; return o5_seconds(); }

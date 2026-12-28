@@ -147,8 +147,11 @@ __attribute__((unused)) static void o5_watch(void (*f)(u64, u64)) {
 #endif
 static char **o5_environ;
 static const char *getenv(const char *name) {
-    size_t n = strlen(name);
-    for (char **e = o5_environ; *e; e++) if (!memcmp(*e, name, n) && (*e)[n] == '=') return *e + n + 1;
+    for (char **e = o5_environ; *e; e++) {
+        const char *s = *e, *n = name;
+        while (*n && *s == *n) s++, n++;
+        if (!*n && *s == '=') return s + 1;
+    }
     return 0;
 }
 // With another name it can become a part of `o5_enter`. Nobody waits for that to end, so
