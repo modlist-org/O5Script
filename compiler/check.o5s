@@ -365,6 +365,8 @@ fun without(list: []Span, o: Span): []Span {
 fun node(ty: Type, pos: int, k: HK): HE => HE { ty, pos, k };
 fun dead(): HE => node(Hir.Never, 0, HK.Nul);
 fun seq(sts: []HE, val: HE): HE => sts.len == 0 ? val : node(val.ty, val.pos, HK.Seq(sts, val));
+// `val` in place of `h`, which is `nul`. What a block does before its `nul` still happens.
+fun after(h: HE, val: HE): HE => jmp h.k { .Nul => val, _ => seq([h], val) };
 // Whether an arm looks further than at one value, or has a condition.
 fun deep(a: Ast.Arm): bool => a.when != nul || a.pats.len > 1 && a.pats.any(fun(p) => jmp p.k { .Variant(tn, n, ps) => ps.len > 0, _ => fls }) || a.pats.any(fun(p) => jmp p.k {
     .Any | .One | .Range => fls,
@@ -1131,7 +1133,7 @@ pub stu Checker {
         if fits(h.ty, want) {
             jmp want.k {
                 .Opt(x) => {
-                    if h.ty == Hir.Nul { ret node(want, h.pos, HK.Nul); }
+                    if h.ty == Hir.Nul { ret after(h, node(want, h.pos, HK.Nul)); }
                     ret node(want, h.pos, HK.Some(slf.to(h, x)));
                 }
                 .Fun(ps, r) => { ret slf.boxed(h, want, ps, r); }
@@ -3230,7 +3232,13 @@ pub stu Checker {
         if a == Hir.Nul || b == Hir.Nul {
             let x = a == Hir.Nul ? r : l;
             if !is_opt(x.ty) { slf.fail(pos, a == b ? "both sides are `nul`" : "`{x.ty.name}` is never `nul`{res(x.ty) != nul ? "; `.ok()` tells whether it worked" : ""}"); }
-            ret slf.not(slf.node(Hir.Bool, pos, HK.IsNul(slf.peek(x))), yes);
+            let sts: []HE;
+            // The left side comes first, also when the `nul` is on the right and what is before
+            // that changes it.
+            let plain = jmp r.k { .Nul => tru, _ => fls };
+            if b == Hir.Nul && !plain { x = slf.keep(l, sts); sts.push(r); }
+            let same = slf.not(slf.node(Hir.Bool, pos, HK.IsNul(slf.peek(x))), yes);
+            ret a == Hir.Nul ? after(l, same) : seq(sts, same);
         }
         if is_numeric(a) && is_numeric(b) { let two = slf.pair(op, l, r, pos); ret slf.node(Hir.Bool, pos, HK.Bin(op, two[0], two[1])); }
         if a != b {
@@ -3340,7 +3348,7 @@ pub stu Checker {
         let sts: []HE;
         let a = slf.value(l, want);
         if |h| slf.never([a]) { ret h; }
-        if a.ty == Hir.Nul { ret slf.expr(r, want); }
+        if a.ty == Hir.Nul { ret after(a, slf.expr(r, want)); }
         let m = slf.maybe(slf.hold(slf.peek(a), sts), pos) ?? slf.fail(pos, "the left side of `??` is `{a.ty.name}`, which is never `nul`");
         let t = m.ty;
         let mark = slf.cx.locals.len;
