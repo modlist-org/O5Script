@@ -894,7 +894,28 @@ UNUSED static __attribute__((noinline)) void *o5_new_one(u64 h) { return o5_new(
 // A header in half as many bits, when it is one of a usual size.
 #define O5_HALF(type, n) ((uint32_t)(type) << 16 | (uint32_t)(n))
 #define O5_WHOLE(x) (((u64)(x) << 32 | (x)) & MKHDR(0x7FFF, 0xFFFF))
+#ifdef O5_LEAN
+// With `--small` this makes every object that is not written out in the program.
+static __attribute__((noinline)) void *o5_object(u64 type, up n) {
+    u64 *at = (u64 *)C->top;
+    up end = (up)at + n + 8;
+    if (UNLIKELY(end > C->lim)) { o5_more_here(C, n + 8); }
+    C->top = end;
+    *at = MKHDR(type, n);
+    return at + 1;
+}
+#define o5_alloc(c, type, n) o5_object(type, n)
+UNUSED static __attribute__((noinline)) void *o5_new_half(uint32_t h) { return o5_object(h >> 16, h & 0xFFFF); }
+// The room for elements. Of more than that there is no heap.
+INL up o5_elems(i64 n, i64 elem) {
+    if (UNLIKELY((u64)n >> 48)) o5_more_here(C, 1ull << 62);
+    return ROUND8(n * elem);
+}
+#define O5_ASK(n) o5_elems(n, 1)
+#else
+#define O5_ASK(n) (void)0
 UNUSED static __attribute__((noinline)) void *o5_new_half(uint32_t h) { return o5_new(C, O5_WHOLE(h)); }
+#endif
 INL void *o5_alloc_new(O5 *c, u64 type, up n) {
     if (!O5_ONE(c)) return o5_new_in(c, MKHDR(type, n));
     return n < 0x10000 ? o5_new_half(O5_HALF(type, n)) : o5_new_one(MKHDR(type, n));
@@ -1877,6 +1898,16 @@ UNUSED static void *o5_parse_num(O5 *c, void *p) {
 
 // ---- Lists ----
 
+#ifdef O5_LEAN
+static __attribute__((noinline)) O5List *o5_list_of(u64 type, up size, iw n) {
+    O5List *l = o5_object(T_LIST, sizeof *l);
+    l->n = l->cap = n;
+    l->d = 0;
+    if (size) l->d = o5_object(type, size);
+    return l;
+}
+UNUSED INL void *o5_list(O5 *c, u64 type, i64 elem, i64 n, i64 cap) { return o5_list_of(type, o5_elems(n, elem), n); }
+#else
 UNUSED static void *o5_list(O5 *c, u64 type, i64 elem, i64 n, i64 cap) {
     O5List *l = o5_alloc(c, T_LIST, sizeof *l);
     l->n = n;
@@ -1885,6 +1916,7 @@ UNUSED static void *o5_list(O5 *c, u64 type, i64 elem, i64 n, i64 cap) {
     if (cap) l->d = o5_alloc(c, type, o5_size(cap, elem));
     return l;
 }
+#endif
 // One with `n` elements that take `size` bytes, a multiple of 8.
 INL void *o5_list_sure(O5 *c, u64 type, iw n, up size) {
     O5List *l = o5_alloc_sure(c, T_LIST, sizeof *l);
@@ -1922,8 +1954,13 @@ INL void *o5_new_list(O5 *c, u64 h, iw n) {
 }
 UNUSED static __attribute__((noinline)) void *o5_list_new_in(O5 *c, u64 h, iw n) { return o5_new_list(c, h, n); }
 UNUSED static __attribute__((noinline)) void *o5_list_new_one(u64 h, iw n) { return o5_new_list(C, h, n); }
+#ifdef O5_LEAN
+UNUSED static __attribute__((noinline)) void *o5_list_none(void) { return o5_list_of(0, 0, 0); }
+UNUSED static __attribute__((noinline)) void *o5_list_new_half(uint32_t h, iw n) { return o5_list_of(h >> 16, h & 0xFFFF, n); }
+#else
 UNUSED static __attribute__((noinline)) void *o5_list_none(void) { return o5_new_list(C, 0, 0); }
 UNUSED static __attribute__((noinline)) void *o5_list_new_half(uint32_t h, iw n) { return o5_new_list(C, O5_WHOLE(h), n); }
+#endif
 INL void *o5_list_new(O5 *c, u64 type, iw n, up size) {
     if (!O5_ONE(c)) return o5_list_new_in(c, MKHDR(type, size), n);
     if (!n && !size) return o5_list_none();
@@ -1952,6 +1989,27 @@ INL void *o5_list_new(O5 *c, u64 type, iw n, up size) {
 #define O5_MORE(c, size) o5_more(c, size)
 #endif
 O5_SPARE static void o5_grow(O5 *c, O5List *l, u64 type, iw elem, i64 want) {
+#ifdef O5_LEAN
+    u8 *d = l->d;
+    up end = (up)d + ROUND8(l->cap * elem), used = l->n * elem;
+    // Who passes a number that no heap has room for has asked `o5_elems` before.
+    iw cap = l->cap * 2 + 4;
+    if (cap < want) cap = want;
+    up size = ROUND8(cap * elem);
+    // The newest object, and as old as this region: then it can stay where it is. In an older
+    // one the new part would end with the region.
+    if (end == c->top && (up)d >= c->mark) c->top = (up)d - 8;
+    l->d = o5_object(type, size);
+    if (l->d != d) {
+        memcpy(l->d, d, used);
+#ifndef O5_NO_REGIONS
+        if (UNLIKELY((up)&l->d < c->mark)) o5_note(c, &l->d);
+#endif
+    }
+    // Slots past the length are still visited when a region ends.
+    if (type == T_REFS) memset((u8 *)l->d + used, 0, size - used);
+    l->cap = cap;
+#else
     iw cap = l->cap * 2 < 4 ? 4 : l->cap * 2;
     if (elem == 1 && cap < 32) cap = 32;
     if (cap < want) cap = want;
@@ -1981,6 +2039,7 @@ O5_SPARE static void o5_grow(O5 *c, O5List *l, u64 type, iw elem, i64 want) {
     // Slots past the length are still visited when a region ends.
     if (type == T_REFS) O5_NO_WORDS((u64 *)l->d + l->n, size / 8 - l->n);
     l->cap = cap;
+#endif
 }
 // A part of a list: `b` may be its length.
 INL void o5_span(O5 *c, uint32_t pos, O5List *l, i64 a, i64 b) {
@@ -2066,7 +2125,7 @@ INL void o5_grow_here(O5 *c, O5List *l, u64 type, iw elem) {
     UNUSED static void o5_resize##x(O5 *c, uint32_t pos, void *p, i64 n, V v) { \
         O5List *l = p; \
         if (UNLIKELY(n < 0)) O5_TRAP_NUM(c, pos, "a list cannot have ", n, " elements"); \
-        if (n > l->cap) o5_grow(c, l, type, sizeof(T), n); \
+        if (n > l->cap) { O5_ASK(n); o5_grow(c, l, type, sizeof(T), n); } \
         for (iw i = l->n; i < n; i++) store(((T *)l->d)[i].v, v); \
         l->n = n; \
     } \
@@ -2105,12 +2164,21 @@ O5_ELEM(f, EF32, float, T_RAW, STORE_RAW)
 // Appends `n` elements starting at `src`, which may be the list's own.
 UNUSED static void o5_append(O5 *c, void *p, u64 type, iw elem, const void *src, i64 n) {
     O5List *l = p;
+#ifdef O5_LEAN
+    // What a list had before it grew is still there.
+    if (l->n + n > l->cap) o5_grow(c, l, type, elem, l->n + n);
+    memcpy((u8 *)l->d + l->n * elem, src, n * elem);
+    if (type == T_REFS && c->mark && (up)l->d < c->mark)
+        for (iw i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[l->n + i].v);
+    l->n += n;
+#else
     int own = src == l->d;
     if (l->n + n > l->cap) o5_grow(c, l, type, elem, l->n + n);
     if (n) memmove((u8 *)l->d + l->n * elem, own ? l->d : src, n * elem);
     if (type == T_REFS && c->mark && (up)l->d < c->mark)
         for (iw i = 0; i < n; i++) o5_note(c, &((ERef *)l->d)[l->n + i].v);
     l->n += n;
+#endif
 }
 UNUSED static void *o5_list_slice(O5 *c, uint32_t pos, void *p, u64 type, i64 elem, i64 a, i64 b) {
     O5List *l = p;
