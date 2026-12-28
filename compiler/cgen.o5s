@@ -263,6 +263,10 @@ stu Gen {
     marks: {int: str},
     // The function calls itself.
     again: bool,
+    // `--small`: what makes objects is a call in loops as well.
+    small: bool,
+    // The function at work is one that `--hot` names.
+    hot: bool,
     // Which kinds of parts its texts have, a bit for each `Part`, and how many arguments the
     // one with the most.
     parts: int,
@@ -405,8 +409,8 @@ stu Gen {
     // Notes from here on are about the function `n`.
     about(n: str) { let none: {str: int}; if |w| why { slf.notes = w.get_or_set(n, none); } }
     // What the names of functions of the runtime end with where they had better be calls:
-    // neither in a loop nor in a function that calls itself.
-    far(): str => slf.again || slf.loops.len > 0 ? "" : "_far",
+    // neither in a loop nor in a function that calls itself. With `--small` a loop is no reason.
+    far(): str => slf.again || slf.loops.len > 0 && (!slf.small || slf.hot) ? "" : "_far",
     // Puts a new object in the C variable `n`: `make` are the arguments, and `size` what
     // it takes. That is a call where it hardly matters, or programs become much larger.
     // In a loop or a function that calls itself it stands there; and when nothing has
@@ -1740,6 +1744,7 @@ stu Gen {
         slf.void_ = f.ret_ == Hir.Void;
         slf.again = Hir.facts(f).again;
         slf.single = slf.singles.has(f.id);
+        slf.hot = slf.marks.get(f.id) == "O5_HOT ";
         // A test is called whatever its author likes, and a closure has no name at all.
         let file = Hir.file_of(f.pos);
         let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
@@ -1816,7 +1821,7 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     Flat.run(p);
     if bare && chip == "" && !lib && !p.tasks && p.cs.len == 0 { Dead.run(p, opens); }
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, small: small && bare && chip == "", bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
     let sure = Range.shallow(p, g.rg);
     g.deep = Hir.deep(p, sure);
     g.gates = Hir.gates(p, sure, g.deep);
