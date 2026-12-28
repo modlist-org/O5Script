@@ -62,6 +62,7 @@ here:
 .equ to_contexts, contexts - here - 1
     fldcw [rcx+to_control]
     xchg  r8, rcx
+    push  rdi
     inc   ebp
     cdq
     mov   di, FIRST
@@ -172,12 +173,15 @@ leave:
     pop   rax
     syscall
 
-# Once for each part that nobody may write to.
+    pop   rdi                   # BASE
+
+# Once for each part that nobody may write to: mprotect.
 protect:
-    mov   edi, PART             # mprotect
-    mov   esi, SIZE             # push 1, pop rsi if it is one page
+    mov   edi, PART             # if that is not BASE
     push  RIGHTS
     pop   rdx
+    mov   esi, edx              # for one page
+    mov   esi, SIZE             # for more
     mov   al, 10
     syscall
 

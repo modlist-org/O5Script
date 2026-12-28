@@ -12,13 +12,13 @@ ext fun o5_bits_small(x: int): num;
 // ---- What unpacks ----
 
 // The bytes that an assembler makes of unpack.s, with names where `fill` puts numbers.
-// `Part` and `Protect` are there once for each part of the program that needs it, and of `Calls`
-// and `Places` at most one is.
+// `Part` and what ends with `Protect` are there once for each part of the program that needs it,
+// and of `Calls` and `Places` at most one is.
 con Head = `
 7f454c46 bf BASE 6a035a 6a0958 be02003e00 6a32 eb JUMP/1 0100000005000000 1800000000000000
 1800000005000000 7e4e SPEED/2 7f02 3800 COUNT/2 PAGES/2 00000000 COUNT/2 PAGES/2 00000000`;
 con Begin = `
-415a c1e6 MORE/1 0f05 d969 CONTROL/1 4987c8ffc59966bf FIRST/2`;
+415a c1e6 MORE/1 0f05 d969 CONTROL/1 4987c857ffc59966bf FIRST/2`;
 con Loop = `
 0fa335 INPUT 11d2ffc601ed85ed79ef41d940 EVEN/1 b1 CONTEXTS/1
 418a5c08 LIST/1 89c857322769c0 HASH ffcf00db72f275f85fc1e8 SHIFT/1 8d04c5 TABLE 50d800e2d8
@@ -28,10 +28,12 @@ con Calls = `807ffbe87503297ffc`;
 con Places = `8b47fa80fce8740a662545c7663d01057503297ffc`;
 con Part = `81ff ENDS 7505bf BEGINS`;
 con Again = `81ff END 7305fe07f5eb BACK/1`;
-con Leave = `dbe38d9a ENTRY bf TABLE 6a0b580f05`;
-con Protect = `bf PART be SIZE 6a RIGHTS/1 5ab00a0f05`;
-// The same for a part that is less than a page.
-con ProtectOne = `bf PART 6a015e 6a RIGHTS/1 5ab00a0f05`;
+con Leave = `dbe38d9a ENTRY bf TABLE 6a0b580f055f`;
+con At = `bf PART`;
+con Rights = `6a RIGHTS/1 5a`;
+con OnePage = `89d6`;
+con Size = `be SIZE`;
+con Protect = `b00a0f05`;
 con Jump = `ffe3`;
 // Where in the file some of it is: what the jump in `Head` counts from, how much of the file is
 // loaded, and the numbers for the processor.
@@ -42,7 +44,7 @@ con SpeedAt = 48;
 con ControlAt = 52;
 // From the end of `Begin` to what it counts from, from the start of `Loop` to behind the place of
 // the input, and from where a byte may be complete to the end of `Loop`.
-con HereAt = 13;
+con HereAt = 14;
 con InputAt = 7;
 con ByteEnd = 3;
 // How much memory Linux gives a program that begins like this, once.
@@ -74,7 +76,7 @@ fun join(names: {str: int}, list: []u8, header: []u8, texts: []str, ends: []str)
 pub fun all(names: {str: int}): []u8 {
     let list: []u8;
     list.resize(names["CONTEXTS"], 0x80);
-    ret join(names, list, [], [Calls, Places, Part], [Protect]);
+    ret join(names, list, [], [Calls, Places, Part], [At, Rights, OnePage, Size, Protect]);
 }
 
 // The bytes of such a text. A name stands for its number in four bytes, or as many as it says.
@@ -129,7 +131,8 @@ fun stub(list: []Segment, room: int, set: Set, entry: int, left: int, runs: bool
     lop |s| list {
         if s.rights & 2 != 0 { skp; }
         let size = s.at + s.all - down(s.at);
-        ends.push(fill_in(size > Page ? Protect : ProtectOne, { "PART": down(s.at), "SIZE": size, "RIGHTS": s.rights >> 2 | (s.rights & 1) << 2 }));
+        let how = "{down(s.at) == base(list) ? "" : At} {Rights} {size > Page ? Size : OnePage} {Protect}";
+        ends.push(fill_in(how, { "PART": down(s.at), "SIZE": size, "RIGHTS": s.rights >> 2 | (s.rights & 1) << 2 }));
     }
     let header: []u8;
     if runs { put(header, 0, 8); put(header, Stack, 4); put(header, 7, 4); }
@@ -307,10 +310,10 @@ fun read(elf: str): !Program {
 con Tries = 300000;
 // What fits many programs, small ones and large ones. They were found by trying; the order counts
 // a little, as two contexts can want the same place.
-con Small = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x80, 0x90, 0x0D];
+con Small = [0x20, 0x88, 0xC0, 0xA0, 0x50, 0x40, 0x00, 0x80, 0x49, 0x80, 0x90, 0x46];
 con Large = [0x20, 0x88, 0xC0, 0xA0, 0x58, 0x40, 0x00, 0x80, 0x85, 0x46, 0x90, 0x2B];
 con Hash = 0x9E3779B1;
-con Speed = 0x468A;
+con Speed = 0x467F;
 // How large the table is: nearly every context of a large program gets a place of its own,
 // and a small one need not wait for memory that it does not use.
 fun bits_for(n: int): int => n < 8000 ? 21 : 22;
