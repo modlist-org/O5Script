@@ -839,7 +839,8 @@ __attribute__((noreturn, noinline, cold, force_align_arg_pointer)) UNUSED static
 #endif
 INL void o5_more_here(O5 *c, up n) {
 #if defined O5_HEAP_ENDS && defined __x86_64__ && !defined __clang__
-    __asm__ volatile("call %P0" : : "i"(o5_no_more));
+    // What was printed before goes out there, so all of it has to be in memory.
+    __asm__ volatile("call %P0" : : "i"(o5_no_more) : "memory");
     __builtin_unreachable();
 #endif
 #ifdef O5_CALM
