@@ -38,6 +38,8 @@ ext player: str;` },
     Word { "fin", "Runs when the block around it is left, whichever way that happens. The last one runs first.", `let f = Fs.open(path)!;
 fin f.close();` },
     Word { "fls", "The `bool` that is not true.", `let done = fls;` },
+    Word { "fn", "A function; the same word as `fun`.", `fn area(w: num, h: num = 1): num => w * h;
+let big = list.keep(fn(x) => x > 9);` },
     Word { "fun", "A function. `=>` is short for a body that only gives a value. Without a name it is a value itself, which can use the variables around it.", `fun area(w: num, h: num = 1): num => w * h;
 fun Shape.is_empty(): bool { ret slf == .Empty; }
 let big = list.keep(fun(x) => x > 9);` },
@@ -67,9 +69,16 @@ lop { out; }` },
 }` },
     Word { "nul", "No value. Only a type with a `?` has it: `?int` is an `int` or `nul`. `a ?? b` is `b` when `a` is `nul`, and `a!` fails then.", `let n: ?int = "12x".int();
 Io.out(n ?? 0);` },
+    Word { "op", "What an operator does with a struct or an enum: `+`, `-`, `*`, `/`, `%`, `==`, `[]` or `[]=`, and `op -()` for `-x`. `op cmp` is for `<` and the like, `op show` for text, `op next` for loops and `op wait` for `wat`. `op ==` alone compares all fields; `===` tells whether two are the same object. It is a name like any other elsewhere.", `stu Vec { x: num, y: num,
+    op +(o: Vec): Vec => Vec { $x + o.x, $y + o.y },
+    op show(): str => "({$x}, {$y})",
+    op ==,
+}
+op Shape.==;` },
     Word { "out", "Leaves the loop around it, or the one with a label.", `$rows: lop |y| 9 {
     lop |x| 9 { if x * y == 42 { out $rows; } }
 }` },
+    Word { "panic", "Ends the program with what follows as the reason, or only the task that does it. Nothing comes after it, so it can stand wherever a value is wanted.", `let port = Io.env("PORT") ?? panic "there is no PORT";` },
     Word { "pub", "Makes a declaration visible to the files that import this one. Methods always are.", `pub con Version = "1.0";
 pub fun greet(name: str): str => "Hello, {name}!";` },
     Word { "ret", "Leaves the function, with a value if it gives one.", `fun first(list: []int): int {
@@ -77,7 +86,7 @@ pub fun greet(name: str): str => "Hello, {name}!";` },
     ret list[0];
 }` },
     Word { "skp", "Goes on with the next round of the loop around it, or of the one with a label.", `lop |x| list { if x < 0 { skp; } sum += x; }` },
-    Word { "slf", "In a method, the value that it was called on, and its type.", `stu Point { x: num, y: num,
+    Word { "slf", "In a method, the value that it was called on, and its type. `$x` is short for `slf.x`.", `stu Point { x: num, y: num,
     len(): num => Mat.hypot(slf.x, slf.y),
     add(o: slf): slf => Point { slf.x + o.x, slf.y + o.y },
 }` },
@@ -145,8 +154,6 @@ pub ext fun int(x): int;
 pub ext fun num(n: int): num;
 // Any value as text, a `[]u8` as the text in it.
 pub ext fun str(x): str;
-// Ends the program with `x` as the reason, or only the task that calls it.
-pub ext fun panic(x): !;
 ";
 
 // ---- Reading a source ----
@@ -157,6 +164,8 @@ stu Item {
     n: str,
     // The type that it belongs to, or "".
     of: str,
+    // What begins it, `fun`, `fn` or `op`, when it is a method inside of its type.
+    word: str,
     // How it is declared, cut behind the commas: there a new line can begin.
     head: []str,
     // What is in a type, and all of it on one line if there is not much to say.
@@ -167,9 +176,10 @@ stu Item {
 
     // The same with the name of its type in front of a field or method.
     line(): []str {
-        if slf.of == "" || slf.k == Tok.Ext || slf.head[0].starts("fun ") { ret slf.head; }
+        if slf.of == "" || slf.k == Tok.Ext || slf.k == Tok.Fun && slf.word == "" { ret slf.head; }
         let to = slf.head[..];
-        to[0] = "{slf.k == Tok.Fun ? "fun " : ""}{slf.of}.{to[0]}";
+        // The head of an operator has the `op` in it, and that of other methods no word.
+        to[0] = "{slf.word} {slf.of}.{slf.word == "op" ? to[0][2..].trim_start() : to[0]}".trim_start();
         ret to;
     }
 }
@@ -323,17 +333,25 @@ stu Reader {
         slf.tail = x.k != Tok.Fun && !type;
     }
 
+    // The name of a method, or the sign of an operator.
+    called(): str {
+        let n = "";
+        lop Lex.sign_len(slf.ahead(0), slf.ahead(1), slf.ahead(2)) { n += str(slf.ahead(0)); slf.at += 1; }
+        ret n == "" ? slf.word() : n;
+    }
     // From the name on; what is shown begins with token `from`.
     function(from: int): Item {
-        let n = slf.word();
+        let n = slf.called();
         let of = "";
-        if slf.eat(Tok.Dot) { of = n; n = slf.word(); }
+        if slf.eat(Tok.Dot) { of = n; n = slf.called(); }
+        // `op ==` alone.
+        if !slf.is(Tok.LBrack) && !slf.is(Tok.LParen) { ret Item { k: Tok.Fun, n: n, of: of, head: slf.text(from) }; }
         if slf.is(Tok.LBrack) { slf.skip(); }
         slf.skip();
         if slf.eat(Tok.Colon) { slf.type(); }
         let head = slf.text(from);
         if slf.is(Tok.LBrace) { slf.skip(); } el { slf.value(); }
-        ret Item { Tok.Fun, n, of, head };
+        ret Item { k: Tok.Fun, n: n, of: of, head: head };
     }
     members(of: str, enm_: bool): []Group {
         let to: []Group;
@@ -341,10 +359,12 @@ stu Reader {
         lop {
             let note = slf.note(to);
             if slf.is(Tok.RBrace) || slf.is(Tok.Eof) { ret to; }
-            if slf.ahead(1) != Tok.Colon { slf.eat(Tok.Fun); }
+            let word = "fun";
+            if slf.is(Tok.Fun) && slf.ahead(1) != Tok.Colon { word = slf.word(); }
             let from = slf.at;
             let x = Item { k: Tok.Eof, n: slf.toks[from].s };
-            if !enm_ && slf.ahead(1) != Tok.Colon { x = slf.function(from); }
+            if !enm_ && Lex.is_op(slf.toks[from], slf.ahead(1), slf.ahead(2)) { slf.at += 1; x = slf.function(from); x.word = "op"; }
+            lf !enm_ && slf.ahead(1) != Tok.Colon { x = slf.function(from); x.word = word; }
             el { slf.at += 1; slf.value(); x.head = slf.text(from); }
             x.of = of;
             slf.put(x, from, note, to);
@@ -368,6 +388,7 @@ stu Reader {
         let named = slf.toks[from + 1].s != "" && slf.ahead(1) != Tok.Str;
         jmp k {
             .Fun => { if named { slf.at += 1; ret slf.function(from); } }
+            .Id => { if slf.toks[from].s == "op" && slf.ahead(1) == Tok.Id { slf.at += 1; ret slf.function(from); } }
             .Stu | .Enm | .Itf => {
                 slf.at += 1;
                 let n = slf.word();
@@ -409,7 +430,7 @@ stu Reader {
         // something that it could be about.
         let k = slf.is(Tok.Pub) ? slf.ahead(1) : slf.ahead(0);
         let import = k == Tok.Con && (slf.ahead(3) == Tok.At || slf.ahead(4) == Tok.At);
-        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, _ => fls });
+        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, .Id => slf.toks[slf.at].s == "op" && slf.ahead(1) == Tok.Id, _ => fls });
         let taken = fls;
         lop |n| slf.notes() {
             if n.at == .Title { out; }
@@ -492,7 +513,7 @@ pub stu Docs {
         lop |g| (slf.page(slf.place(p.n, path)) ?? ret nul).groups {
             lop |y| g.items {
                 if y.n != n || y.of != "" { skp; }
-                let to = Item { y.k, x.n, "", y.head[..], y.parts, y.whole[..] };
+                let to = Item { k: y.k, n: x.n, head: y.head[..], parts: y.parts, whole: y.whole[..] };
                 lop |h| [to.head, to.whole] { if h.len > 0 { h[0] = h[0].replace(" {n}", " {x.n}"); } }
                 ret (g, to);
             }

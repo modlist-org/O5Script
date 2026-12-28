@@ -1,0 +1,199 @@
+// `op`: what operators do with structs and enums. `===`: the same object.
+
+stu V2 { x: num, y: num,
+    op +(o: V2): V2 => V2 { $x + o.x, $y + o.y },
+    op -(o: V2): V2 => V2 { $x - o.x, $y - o.y },
+    op -(): V2 => V2 { -$x, -$y },
+    op *(n: num): V2 => V2 { $x * n, $y * n },
+    op /(n: num) => V2 { $x / n, $y / n };
+    op %(n: num) { ret V2 { $x % n, $y % n }; }
+    op ==,
+    op cmp(o: V2): int => int($x + $y - o.x - o.y),
+    op show(): str => "({$x}, {$y})"
+}
+tst "inside of a struct" {
+    let a = V2 { 1, 2 };
+    let b = V2 { 3, 5 };
+    asr "{a + b} {b - a} {-a} {a * 3} {3 * a} {b / 2} {b % 2}" == "(4, 7) (2, 3) (-1, -2) (3, 6) (3, 6) (1.5, 2.5) (1, 1)";
+    asr a == V2 { 1, 2 } && a != b && !(a == b) && !(a != V2 { 1, 2 });
+    asr a < b && a <= b && b > a && b >= a && a <= V2 { 2, 1 } && !(a < a);
+    a += b;
+    a -= V2 { 1, 1 };
+    a *= 2;
+    a /= 3;
+    asr a == V2 { 2, 4 } && "{-a + b * 2 - -b}" == "(7, 11)";
+    // Those with a name are methods like any other.
+    asr a.show() == "(2, 4)" && a.cmp(b) == -2 && a.show().len == 6;
+    asr [b, a].sorted().same([a, b]) && [a, b].max() == b;
+}
+
+stu Grid { w: int, of: []int, op: int = 1,
+    op [](at: (int, int)): int => $of[at.0 + at.1 * $w],
+    op []=(at: (int, int), v: int) { $of[at.0 + at.1 * $w] = v; }
+    op ==(o: Grid): bool => $w == o.w && $of.same(o.of),
+}
+stu Bag { m: {str: int}, op [](k: str): ?int => $m.get(k), op []=(k: str, v: int) { $m[k] = v; } }
+tst "places" {
+    let g = Grid { 2, [1, 2, 3, 4] };
+    g[(1, 1)] = 7;
+    g[(0, 1)] += 10;
+    g[(0, 0)] -= 5;
+    asr g[(1, 1)] == 7 && g[(0, 1)] == 13 && g.of.same([-4, 2, 13, 7]);
+    // `op` is a field here, which says nothing about whether two are alike.
+    asr g == Grid { 2, [-4, 2, 13, 7], 5 } && g != Grid { 1, [-4, 2, 13, 7] } && g.op == 1;
+    let b = Bag {};
+    b["a"] = 1;
+    asr b["a"] == 1 && b["b"] == nul;
+}
+
+stu Down { n: int, op next(): ?int { if $n == 0 { ret nul; } $n -= 1; ret $n; } }
+stu Page { s: str, op wait(): str => $s + "!" }
+tst "loops and `wat`" {
+    let to: []int;
+    lop |x| (Down { 3 }) { to.push(x); }
+    asr to.same([2, 1, 0]);
+    asr wat Page { "a" } == "a!" && Down { 2 }.next() == 1 && Page { "b" }.wait() == "b!";
+}
+
+enm Shape { Dot, Circle(r: num), Rect(w: num, h: num), Many(of: []Shape) }
+op Shape.==;
+op Shape.*(by: num): Shape => jmp slf { .Dot => .Dot, .Circle(r) => .Circle(r * by), .Rect(w, h) => .Rect(w * by, h * by), .Many(l) => .Many(l.map(fn(x) => x * by)) };
+op Shape.+(o: Shape): Shape { ret .Many([slf, o]); }
+op Shape.-(): Shape => slf * -1;
+op Shape.[](i: int): Shape => jmp slf { .Many(l) => l[i], _ => slf };
+op Shape.show(): str => jmp slf { .Dot => ".", .Circle(r) => "o{r}", .Rect(w, h) => "{w}x{h}", .Many(l) => l.join("+") };
+op Shape.cmp(o: Shape): int => $show().len - o.show().len;
+enm Level { Low, High }
+op Level.+(n: int): Level => Level((int(slf) + n) % 2);
+tst "outside of an enum" {
+    let c = Shape.Circle(1);
+    let r = Shape.Rect(1, 2);
+    asr c == .Circle(1) && c != .Circle(2) && c != r && c != .Dot && Shape.Dot == .Dot;
+    asr "{c * 2} {2 * r} {c + r} {-c} {(c + r)[1]}" == "o2 2x4 o1+1x2 o-1 1x2";
+    asr c + r == .Many([.Circle(1), .Rect(1, 2)]) && c + r != r + c && (c + r) * 2 == .Many([.Circle(2), .Rect(2, 4)]);
+    asr c < r && r >= c && r.show() == "1x2";
+    asr Level.Low + 1 == .High && Level.High + 1 == .Low;
+}
+
+stu Pair[A, B] { a: A, b: B, op ==, op +(o: Pair[A, B]) => Pair[A, B] { $a + o.a, $b + o.b }, op show() => "<{$a}|{$b}>" }
+enm Tree[T] { Leaf, Node(l: Tree[T], v: T, r: Tree[T]) }
+op Tree.==;
+op Tree.+(v: T): Tree[T] => .Node(slf, v, .Leaf);
+stu Outer { v: V2, l: []V2, o: ?V2, m: {str: V2}, t: (V2, int), s: Shape, a: [2]V2, op == }
+tst "with other types, and types in types" {
+    let p = Pair[int, str] { 1, "a" };
+    asr p == Pair[int, str] { 1, "a" } && p != Pair[int, str] { 1, "b" } && "{p + p}" == "<2|aa>";
+    let t: Tree[int] = .Leaf;
+    asr t + 1 == t + 1 && t + 1 != t + 2 && t + 1 + 2 == .Node(.Node(.Leaf, 1, .Leaf), 2, .Leaf);
+    let make = fn(n: num) => Outer { V2 { n, 1 }, [V2 { 1, n }], V2 { n, n }, {"a": V2 { n, 0 }}, (V2 { n, 2 }, 3), .Circle(n), [2]V2{ V2 { n, 1 }, V2 { n, 2 } } };
+    asr make(1) == make(1) && make(1) != make(2);
+    let one = make(1);
+    one.l.push(V2 { 1, 1 });
+    asr one != make(1);
+    one = make(1);
+    one.m["b"] = V2 { 1, 1 };
+    asr one != make(1);
+    one = make(1);
+    one.o = nul;
+    asr one != make(1) && one == one;
+}
+
+// Where `==` cannot be written, `same` does what `op ==` says.
+stu Word { s: str, n: int, op ==(o: Word): bool => $s.lower() == o.s.lower() }
+tst "`op ==` everywhere" {
+    let a = Word { "A", 1 };
+    let b = Word { "a", 2 };
+    asr a == b && a.same(b) && [a].same([b]) && {"x": a}.same({"x": b}) && (a, 1).same((b, 1));
+    asr [a, Word { "c", 1 }].find(b) == 0 && [a].has(b) && ![a].has(Word { "b", 1 });
+    let o: ?Word = a;
+    asr o == b && o != nul && !(o == nul);
+}
+
+// Those from before still work, next to the new ones too.
+stu Old { n: int,
+    add(o: Old): Old => Old { slf.n + o.n }, sub(o: Old): Old => Old { slf.n - o.n }, mul(k: int): Old => Old { slf.n * k },
+    div(k: int): Old => Old { slf.n ~/ k }, rem(k: int): Old => Old { slf.n % k }, neg(): Old => Old { 0 - slf.n },
+    same(o: Old): bool => slf.n % 10 == o.n % 10, at(i: int): int => slf.n + i, set(i: int, v: int) { slf.n = i * v; }
+    cmp(o: Old): int => slf.n - o.n, show(): str => "old {slf.n}", next(): ?int => nul
+}
+stu Mixed { n: int, op +(o: Mixed): str => "op", add(o: Mixed): str => "add {o.n}", at(i: int): str => "at", op [](i: int): str => "op" }
+tst "methods with a name" {
+    let a = Old { 7 };
+    a[2] = 4;
+    asr "{a + a} {a - a} {a * 2} {a / 3} {a % 3} {-a} {a[1]}" == "old 16 old 0 old 16 old 2 old 2 old -8 9";
+    asr a == Old { 18 } && a < Old { 9 } && a.add(a).n == 16 && [a].same([Old { 28 }]);
+    // `op` goes first, and leaves the name to the method.
+    let m = Mixed { 1 };
+    asr m + m == "op" && m.add(m) == "add 1" && m[0] == "op" && m.at(0) == "at";
+}
+
+itf Scaled { op *(n: num): slf, op -(): slf, op show(): str, op [](i: int): num, fn double(): slf => slf * 2 }
+stu Len { n: num, op *(n: num): Len => Len { $n * n }, op -(): Len => Len { -$n }, op show(): str => "{$n}m", op [](i: int): num => $n + i }
+stu Mass { n: num, mul(n: num): Mass => Mass { slf.n * n }, neg(): Mass => Mass { 0 - slf.n }, show(): str => "{slf.n}kg", at(i: int): num => slf.n - i }
+fn scale(s: Scaled): str => "{s.double()} {-s} {s[1]} {s * 3}";
+tst "in an interface" {
+    asr scale(Len { 2 }) == "4m -2m 3 6m";
+    // One that is called by its name before will do.
+    asr scale(Mass { 2 }) == "4kg -2kg 1 6kg";
+}
+
+// `op` is a word like any other wherever no operator can begin.
+stu Op { op: int, add: int, fn cmp(): int => $op, op(n: int): int => n * 2, show: str }
+fn op(op: int): int => op + 1;
+tst "`op` as a name" {
+    let op_ = Op { op: 1, add: 2, show: "s" };
+    asr op_.op == 1 && op_.cmp() == 1 && op_.add == 2;
+    let l = [1, 2];
+    let op = 1;
+    asr l[op] == 2 && op + 1 == 2 && op - 1 == 0 && [op][0] == 1 && {"a": op}["a"] == 1;
+    lop |i| 0..op by 2 { asr i == 0; }
+}
+
+// Small and never changed: only `===` makes it matter that it is one object.
+stu Tiny { a: int }
+stu Ring { v: int, next: ?Ring, tiny: Tiny = Tiny { 0 }, op ==(o: Ring): bool => $v == o.v,
+    fn is_end(): bool => $next === slf,
+    fn has(o: Ring): bool => slf === o || ($next !== slf && ($next?.has(o) ?? fls)),
+}
+stu Cell[T] { v: T }
+fn one[T](a: T, b: T): bool => a === b;
+fn pass(t: Tiny): Tiny => t;
+tst "`===` is the same object" {
+    let a = Ring { 1 };
+    let b = Ring { 1, a };
+    asr a == b && a !== b && !(a === b) && a === a && !(a !== a);
+    // One side or both may have none.
+    asr b.next === a && a === b.next && b.next !== b && a.next !== a && a.next === a.next && a.next !== b.next;
+    a.next = a;
+    asr a.is_end() && !b.is_end() && b.has(a) && !a.has(b);
+    let t = Tiny { 1 };
+    let l = [t, t, Tiny { 1 }];
+    asr l[0] === l[1] && l[0] === t && l[2] !== t && pass(t) === t && one(t, l[1]) && !one(t, l[2]);
+    let r = Ring { 2, nul, t };
+    asr r.tiny === t && r.tiny !== a.tiny && (t, 1).0 === t && {"x": t}["x"] === t;
+    let f = fn(x: Tiny) => x === t;
+    asr l.map(f).same([tru, tru, fls]) && l.count(fn(x) => x !== t) == 1;
+    let c = Cell[int] { 1 };
+    asr c === c && c !== Cell[int] { 1 } && one(c, c);
+    // As tight as `==`, below arithmetic and above `&&`.
+    asr t === t && t !== l[2] || fls;
+    asr (t === t) == tru && (t === l[2] ? 1 : 2) == 2;
+}
+enm Expr { Num(v: int), Neg(e: Expr), Zero }
+tst "lists, maps, arrays and enums with fields" {
+    let l = [1, 2];
+    let k = l;
+    asr l === k && l !== [1, 2] && l === l && l !== l[..] && one(l, k);
+    k.push(3);
+    asr l.len == 3 && l === k;
+    let m = {"a": l};
+    asr m === m && m !== {"a": l} && m["a"] === l && m.get("a") === l && m.get("b") !== l;
+    let a = [2]int{ 1, 2 };
+    let c = a;
+    asr a === c && a !== [2]int{ 1, 2 };
+    let e = Expr.Num(1);
+    let n = Expr.Neg(e);
+    asr e === e && e !== Expr.Num(1) && (jmp n { .Neg(x) => x === e, _ => fls }) && n !== e && Expr.Zero !== e;
+    let none: ?[]int;
+    asr none !== l && none === none;
+}

@@ -1,0 +1,134 @@
+// `$x` for `slf.x`, and `fn` for `fun`.
+
+stu Point { x: num, y: num,
+    fn sum(): num => $x + $y,
+    fn twice(): num => $sum() * 2,
+    fn move(by: num) { $x += by; $y = $y - by; }
+    fn turn() { ($x, $y) = (-$y, $x); }
+    fn copy(): Point => Point { $x, y: $y },
+    show(): str => "({$x}, {$y:.1})",
+    fun old(): num => slf.x + $y
+}
+tst "members of the value itself" {
+    let p = Point { 1, 2 };
+    asr p.sum() == 3 && p.twice() == 6 && p.old() == 3;
+    p.move(1);
+    asr p.x == 2 && p.y == 1 && "{p}" == "(2, 1.0)";
+    p.turn();
+    asr p.x == -1 && p.y == 2 && p.copy().same(p) && p.copy() !== p;
+}
+
+stu Node { v: int, next: ?Node, list: []int, at: {str: int}, f: fn(int): int = fn(x) => x + 1, done: bool, pos: (int, (int, int)) = (1, (2, 3)), grid: [2][2]int,
+    fn all(): str {
+        $list.push($v);
+        $list[0] += 1;
+        $at["a"] = $list.len;
+        $at["a"] += $list[0];
+        $grid[1][0] = 7;
+        $next?.v = 9;
+        $pos = ($pos.0 + 1, $pos.1);
+        ret "{$list} {$at} {$grid[1][0]} {$next?.v ?? -1} {$pos.0} {$pos.1.1}";
+    }
+    fn many(): int {
+        let n = 0;
+        lop $v > 0 { $v -= 1; n += 1; }
+        lop |i| $v..$list.len { n += i; }
+        lop |i| 0..$list[0] by $list.len { n += i; }
+        lop |x| $list { n += x; }
+        lop $list.len { n += 100; }
+        if |p| $next { n += p.v; }
+        if $done { ret -1; } lf !$done && $v == 0 { n += 1000; }
+        ret n;
+    }
+    fn picks(n: int): str => jmp n { _ if n == $v => "v", 5 => "five", _ => $done ? "done" : "not" },
+    fn kind(): str => jmp $v { 0 => "none", 1..9 => "few", _ => "many" },
+    fn call(x: int): int => $f(x) + ($f)(x),
+    fn far(): int => $next!.next?.v ?? $next!.v,
+    fn later(): fn(): int { $v = 3; ret fn() { $v += 1; ret $v; }; }
+    fn both(): int { let a = asy $call(1); let b = asy { $call(2) }; ret wat a + wat b; }
+    fn ends(): int { { fin $v = 50; $v = 40; } ret $v; }
+    fn map_of(): {int: bool} => { $v: $done, 7: !$done },
+    fn last(): int { let x = if $done { $v } el { -$v }; ret x; }
+}
+tst "wherever a value can be" {
+    let n = Node { v: 4, next: Node { v: 6 }, list: [1] };
+    asr n.all() == "[2, 4] \{a: 4\} 7 9 2 3", n.all();
+    // 4 rounds, 0 + 1, 0, 2 + 4, 2 * 100, 9 and 1000.
+    asr n.many() == 4 + 1 + 6 + 200 + 9 + 1000;
+    asr n.picks(0) == "v" && n.picks(5) == "five" && n.picks(6) == "not" && n.kind() == "none";
+    asr n.call(1) == 4 && n.far() == 9 && n.both() == 10;
+    let f = n.later();
+    asr f() == 4 && f() == 5 && n.v == 5 && n.kind() == "few";
+    asr n.ends() == 50 && n.last() == -50 && n.map_of().same({50: fls, 7: tru});
+    n.done = tru;
+    asr n.last() == 50 && n.many() == -1 && n.picks(6) == "done";
+}
+
+// A label has the same sign, and never means a member.
+stu Rows { a: int, b: []int, out: int, if: int,
+    fn count(): int {
+        let n = 0;
+        $a: lop |i| 5 {
+            $b: lop |j| 5 {
+                if j > $a { skp $a; }
+                if i == 3 { out $a; }
+                if j == 4 { out $b; }
+                n += 1;
+                $b.push(j);
+            }
+        }
+        $a = n;
+        $out += 1; $if = $out;
+        ret $a + $b.len;
+    }
+}
+tst "labels and members" {
+    let r = Rows { a: 1 };
+    asr r.count() == 12 && r.a == 6 && r.b.len == 6 && r.out == 1 && r.if == 1;
+}
+
+enm Shape { Dot, Circle(r: num) }
+fn Shape.area(): num => jmp slf { .Dot => 0, .Circle(r) => r * r * 3 };
+fn Shape.more(): num => $area() + 1;
+fn str.start(): str => $len > 1 ? slf[..1] : $upper();
+fn list.ends() => ($first(), $last(), $len);
+fn int.big(): bool => $abs() > 100;
+fn stu.swapped() => ($1, $0);
+fn stu.deep() => $1.0 + $0.1.0;
+tst "methods outside of a type" {
+    asr Shape.Circle(2).more() == 13 && Shape.Dot.more() == 1;
+    asr "abc".start() == "a" && "b".start() == "B" && (-101).big() && !7.big();
+    asr "{[3, 4, 5].ends()}" == "(3, 5, 3)" && "{(1, "a").swapped()}" == "(a, 1)";
+    asr ((1, (2, 3)), (4, 5)).deep() == 6;
+}
+
+// Whoever uses `$x` is called on a value; the others are called on the type.
+stu Count { n: int,
+    fn make(n: int): Count => Count { n },
+    fn inner(): []int => [1, 2].map(fn(x) => x + $n),
+    fn text(): str => "{"{$n}"}!",
+}
+tst "`$x` uses `slf`" {
+    let c = Count.make(3);
+    asr c.inner().same([4, 5]) && c.text() == "3!";
+}
+
+itf Named { fn name(): str, loud(): str => $name().upper() + "!", fn twice(): str => $loud() + $loud() }
+stu Dog { fn name(): str => "rex" }
+stu Cat { s: str, name(): str => $s }
+tst "interfaces" {
+    let l: []Named = [Dog {}, Cat { "tom" }];
+    asr l.map(fn(x) => x.twice()).join(" ") == "REX!REX! TOM!TOM!";
+}
+
+stu Box[T] { v: T, list: []T, fn put(x: T) { $list.push($v); $v = x; } fn map[U](f: fn(T): U): Box[U] => Box[U] { f($v), $list.map(f) } }
+pub fn first[T](l: []T): ?T => l.get(0);
+tst "`fn` is `fun`" {
+    let b = Box[int] { 1 };
+    b.put(2);
+    let t = b.map(fn(x) => "<{x}>");
+    asr t.v == "<2>" && t.list.same(["<1>"]) && first([5]) == 5;
+    let f: fn(int, int): int = fun(a, b) => a * b;
+    let g: fun(int): fn(int): int = fn(a) => fun(b) => f(a, b);
+    asr g(3)(4) == 12 && [3, 1, 2].keep(fn(x) => x > 1).same([3, 2]);
+}

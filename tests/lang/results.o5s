@@ -136,3 +136,53 @@ tst "in other things" {
 
 fun later(s: str): !int => try wat asy port(s);
 tst "from a task" { asr later("5")! == 5 && later("").why() == "`` is no number"; }
+
+// `!"..."` is a failure with this text as the reason.
+fn below(n: int, why: str): !int {
+    if n < 0 { ret !"below 0: {n}"; }
+    if n == 0 { ret !`{zero}`; }
+    if n == 1 { ret !"{why}"; }
+    if n == 2 { ret !""; }
+    ret n;
+}
+fn never(why: str): !str => !"{why}";
+fn parts(n: int): ![]int => n > 9 ? !"{n:04} is {"too"} large" : [n];
+fn nothing(n: int): !() { if n > 0 { ret !"seen {n}"; } }
+fn deeper(n: int) { let x = try below(n, "one"); ret x + (try below(x, "")); }
+tst "a text as the reason" {
+    asr [-1, 0, 1, 2, 3].map(fn(n) => below(n, "why")).join(", ") == "Bad(below 0: -1), Bad(\{zero\}), Bad(why), Bad(), Ok(3)";
+    asr below(1, "x").why() == "x" && below(-5, "").why() == "below 0: -5" && never("a\nb").why() == "a\nb";
+    asr "{parts(12)} {parts(3)}" == "Bad(0012 is too large) Ok([3])" && nothing(3).why() == "seen 3" && nothing(0).ok();
+    asr "{deeper(1)} {deeper(4)}" == "Bad(one) Ok(8)" && below(0, "").same(bad("\{zero\}"));
+    let r: !int = !"first";
+    asr !r.ok() && r ?? 5 == 5;
+    r = 3;
+    asr r.ok();
+    r = !"last";
+    asr r.why() == "last" && ["a", "1"].map(fn(s): !int => s.int() ?? !"no {s}").join(" ") == "Bad(no a) Ok(1)";
+    let from = fn(s: str): !int { ret s.int() ?? ret !"`{s}`"; };
+    asr from("z").why() == "`z`" && (from("z") ?? |why| why.len) == 3 && from("4")! == 4;
+}
+tst "a `!` in front of other things" {
+    // What follows the text belongs to the text.
+    let s = "abc";
+    asr !"abc".has("z") && !"{s}".ends("d") && !`abc`.starts("b") && !(s == "x") && !s.has("q");
+    let no = fls;
+    asr !no && !!tru && !(!tru) && [!no, !tru].same([tru, fls]);
+}
+
+fn stops(n: ?int): int => n ?? panic "nothing here";
+fn picks(n: int): str => jmp n { 1 => "one", 2 => "two", _ => panic "no {n}" };
+fn ends(n: int): int { if n > 0 { ret n; } panic "{n} is not above 0"; }
+fn old(n: ?int): int => n ?? panic("nothing");
+fn halts(): ! { panic "for good"; }
+fn or_halts(n: int): int => n > 0 ? n : halts();
+fn all_of(b: bool): int { let x = if b { 1 } el { panic "no" }; ret x; }
+tst "`panic` where a value is wanted" {
+    asr stops(1) == 1 && picks(2) == "two" && ends(3) == 3 && old(4) == 4 && or_halts(5) == 5 && all_of(tru) == 1;
+    // Right in front of a bracket it takes only what is in there.
+    let n: ?int = 5;
+    asr n ?? panic("no") == 5 && (n ?? panic "no") == 5;
+    let f = fn(x: int): int => x > 0 ? x : panic x;
+    asr f(2) == 2;
+}

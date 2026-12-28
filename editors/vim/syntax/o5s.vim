@@ -23,18 +23,20 @@ syn match o5sType "\<\%(\u\k*\|int\|num\|str\|bool\|[iu]\%(8\|16\|32\|64\)\|f32\
 
 syn match o5sConditional "\<\%(if\|lf\|el\|jmp\)\>"
 syn match o5sRepeat "\<lop\>"
-syn match o5sStatement "\<\%(out\|skp\|ret\|fin\|mem\|asr\|asy\|wat\|try\|tst\)\>"
+syn match o5sStatement "\<\%(out\|skp\|ret\|panic\|fin\|mem\|asr\|asy\|wat\|try\|tst\)\>"
 syn match o5sDeclaration "\<\%(let\|con\|sta\)\>"
-syn match o5sDeclaration "\<fun\>" nextgroup=o5sFunction skipwhite
+syn match o5sDeclaration "\<\%(fun\|fn\)\>" nextgroup=o5sFunction skipwhite
+" `op V.+(o: V): V`; elsewhere `op` is a word like any other.
+syn match o5sDeclaration "\<op\ze\s\+\%(by\>\)\@!\k\+\s*\." nextgroup=o5sFunction skipwhite
 syn match o5sDeclaration "\<\%(stu\|itf\)\>" nextgroup=o5sStructName skipwhite
 syn match o5sDeclaration "\<enm\>" nextgroup=o5sEnumName skipwhite
 syn match o5sStorage "\<\%(pub\|ext\)\>"
 syn match o5sConstant "\<\%(tru\|fls\|nul\)\>"
 syn match o5sSelf "\<slf\>"
 " `by` is a word like any other, except behind the end of a range.
-syn match o5sRepeat "\%(\%(\k\|[])!}"'`]\)\s\)\@4<=\%(\<\%(asr\|asy\|con\|fin\|fun\|if\|jmp\|let\|lf\|lop\|ret\|sta\|try\|wat\)\s\)\@4<!by\>\%(\s*:\)\@!"
+syn match o5sRepeat "\%(\%(\k\|[])!}"'`]\)\s\)\@4<=\%(\<\%(asr\|asy\|con\|fin\|fn\|fun\|if\|jmp\|let\|lf\|lop\|panic\|ret\|sta\|try\|wat\)\s\)\@6<!by\>\%(\s*:\)\@!"
 " A field in `Name { out: 1 }` can have any word as its name.
-syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|fin\|fun\|if\|itf\|jmp\|let\|lf\|lop\|mem\|out\|pub\|ret\|skp\|sta\|stu\|try\|tst\|wat\)\ze\s*:"
+syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|fin\|fn\|fun\|if\|itf\|jmp\|let\|lf\|lop\|mem\|out\|panic\|pub\|ret\|skp\|sta\|stu\|try\|tst\|wat\)\ze\s*:"
 
 syn match o5sOperator "[-+*/%&|^~=!<>?]"
 syn match o5sOperator "=>\|??\|\~/\|\.\.=\="
@@ -61,7 +63,7 @@ syn region o5sBrackets start="\[" end="\]" end="[})]"me=s-1 transparent contains
 
 " ---- Declarations ----
 
-syn match o5sFunction "\k\+\%(\s*\.\s*\k\+\)\=" contained contains=o5sReceiver
+syn match o5sFunction "\k\+\%(\s*\.\s*\%(\k\+\|[-+*/%]\|==\|\[\]=\=\)\)\=" contained contains=o5sReceiver
 syn match o5sReceiver "\k\+\s*\.\s*" contained
 
 syn match o5sStructName "\k\+" contained nextgroup=o5sFields,o5sStructTypes skipwhite skipempty
@@ -69,12 +71,15 @@ syn match o5sEnumName "\k\+" contained nextgroup=o5sVariants,o5sEnumTypes skipwh
 syn region o5sStructTypes start="\[" end="\]" contained contains=o5sType nextgroup=o5sFields skipwhite skipempty
 syn region o5sEnumTypes start="\[" end="\]" contained contains=o5sType nextgroup=o5sVariants skipwhite skipempty
 
-syn region o5sFields start="{" end="}" contained fold contains=o5sComment,o5sField,o5sMethod,o5sMethodFun
+syn region o5sFields start="{" end="}" contained fold contains=o5sComment,o5sField,o5sMethod,o5sMethodFun,o5sMethodSign
 syn region o5sField matchgroup=o5sFieldName start="\<\k\+\ze\s*:" end="," end="}"me=s-1 contained contains=@o5sCode
 " Ends behind its block, which is not the `{` of a result type like `{str: int}`.
-syn region o5sMethod matchgroup=o5sFunction start="\<\k\+\ze\s*[([]" end="}\@1<=\%(\_s*\%({\|=>\)\)\@!" end="[,;]" end="}"me=s-1 contained contains=@o5sCode,o5sArrow
+syn region o5sMethod matchgroup=o5sFunction start="\<\k\+\ze\s*[([]" start="\%([-+*/%]\|==\|\[\]=\=\)\ze\s*(" end="}\@1<=\%(\_s*\%({\|=>\)\)\@!" end="[,;]" end="}"me=s-1 contained contains=@o5sCode,o5sArrow
 syn region o5sArrow matchgroup=o5sOperator start="=>" end="[,;}]"me=s-1 contained contains=@o5sCode
-syn match o5sMethodFun "\<fun\ze\s\+\k" contained
+syn match o5sMethodFun "\<\%(fun\|fn\|op\)\ze\s\+\k" contained
+syn match o5sMethodFun "\<op\ze\s*\%([-+*/%]\|==\|\[\]\)" contained
+" `op ==` without a body.
+syn match o5sMethodSign "==\%(\s*(\)\@!" contained
 
 syn region o5sVariants start="{" end="}" contained fold contains=o5sComment,o5sVariant,o5sOperator,o5sNumber,o5sString,o5sRaw,o5sParens
 syn match o5sVariant "\<\d\@!\k\+" contained
@@ -114,6 +119,7 @@ hi def link o5sRepeat Repeat
 hi def link o5sStatement Statement
 hi def link o5sDeclaration Keyword
 hi def link o5sMethodFun Keyword
+hi def link o5sMethodSign Function
 hi def link o5sStorage StorageClass
 hi def link o5sConstant Boolean
 hi def link o5sSelf Special

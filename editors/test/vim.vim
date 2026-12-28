@@ -5,7 +5,7 @@ syntax on
 set encoding=utf-8 noswapfile
 
 let s:plain = ['', 'Block', 'Parens', 'Brackets', 'Fields', 'Field', 'Method', 'Arrow', 'Variants', 'StructTypes', 'EnumTypes', 'Interpolation', 'Choice']
-let s:names = ['Call', 'Type', 'Member', 'MethodCall', 'TypeMember', 'Part', 'FieldName', 'Function', 'Receiver', 'StructName', 'EnumName', 'Variant']
+let s:names = ['Call', 'Type', 'Member', 'MethodCall', 'TypeMember', 'Part', 'FieldName', 'Function', 'Receiver', 'StructName', 'EnumName', 'Variant', 'MethodSign']
 let s:wants = {
       \ 'key': ['Conditional', 'Repeat', 'Statement', 'Declaration', 'Storage', 'Import', 'MethodFun'],
       \ 'const': ['Constant'],

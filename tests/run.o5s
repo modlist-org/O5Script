@@ -29,13 +29,42 @@ let (a, b) = (2, "y");
 (a, b)
 fun add(x: int = { let k = 2; k * 2 }) { fin total += 1; total += x; }
 add(); add(x: 1); total
+stu V { x: int, op +(o: V): V => V { $x + o.x }, op ==, op show(): str => "<{$x}>",
+    fn twice() => $x * 2, op [](i: int) => $x + i
+}
+let v = V { 4 }; let w = $x;
+let v = V { 4 };
+v + v
+v[1] + v.twice()
+v === v
+v !== V { 4 } && v == V { 4 }
+fn half(n: int): !int => n < 0 ? !"below" : n ~/ 2;
+half(-1)
+enm E { A(n: int), B } op E.==;
+E.A(1) == E.A(1)
+fn stop(n: int): int => n > 0 ? n : panic "no {n}";
+stop(0)
+panic "over"
+stop(3)
+[79u8, 53u8].str()
 `;
-con Shown = "(3, yz)  (int, str)\n7  int\n";
+con Shown = `(3, yz)  (int, str)
+7  int
+<8>  V
+13  int
+tru  bool
+tru  bool
+Bad(below)  !int
+tru  bool
+3  int
+"O5"  str
+`;
 fun lines(o5s: str, dir: str): str {
     Io.write("{dir}/lines", Lines)!;
     let got = Os.sh(for_shell("{o5s} repl < {dir}/lines 2> {dir}/lines.err"));
-    let near = Io.read("{dir}/lines.err")!.has("note: `total` has the type `int`\n    sta total = 0;");
-    ret got.out == Shown && near ? "" : "FAIL `o5s repl` gives\n{got.out}";
+    let said = Io.read("{dir}/lines.err")!;
+    let miss = ["note: `total` has the type `int`\n    sta total = 0;", "`$x` is `slf.x`, and `slf` only exists in methods", "runtime error: no 0", "runtime error: over"].keep(fun(w) => !said.has(w));
+    ret got.out == Shown && miss.len == 0 ? "" : "FAIL `o5s repl` gives\n{got.out}{miss}";
 }
 // Programs of a size that nobody writes, but a program may.
 fun huge(): []Case {
@@ -93,6 +122,21 @@ let one=[tru][0]
 let r=port("x")??|why|-why.len;
 port("x")??|why|{Io.out(why);};
 let c=q??|s|??-1;
+stu   V{x:num,op:int,l:[]int,
+op+(o:V):V=>V{$x+o.x},op  -():V=>V{-$x},
+op /( n:num )=>V{$x/n};op  [  ](i:int):int=>$l[i-1],
+op[]=(i:int,v:int){$l[ i ]=v;$x+=1;$x-=1;}
+op==,op   cmp(o:V):int=>$op-o.op, // next
+fn   len():num=>$x*-$x,neg()=>!$l.has(1)
+}
+stu W{a:int,op  ==}
+itf   I{op*(n:num):slf,op-():slf,fn len():num}
+op   V . *(n:num):V{ret slf;}
+op V.% (n:num):V=>slf;
+op  E.==;op E.[]=(i:int,v:int){}
+fn V.up(){$a:lop|i|$op..$l.len{out $a;}ret $op?$x:$l;}
+fn half(n:int):!int=>n<0?!"below":a===b||a!==b?panic  "no":panic("no");
+let op=1;let d=[op,op+1,op-1,-op];let e=op==op;
 `;
 con Neat = `con Io = @("std.io");
 fun f(a: int, b: int = 2): int => a + b * -1;   // stays here
@@ -123,11 +167,30 @@ let one = [tru][0]
 let r = port("x") ?? |why| -why.len;
 port("x") ?? |why| { Io.out(why); };
 let c = q ?? |s| ?? -1;
+stu V { x: num, op: int, l: []int,
+    op +(o: V): V => V { $x + o.x }, op -(): V => V { -$x },
+    op /(n: num) => V { $x / n }; op [](i: int): int => $l[i - 1],
+    op []=(i: int, v: int) { $l[i] = v; $x += 1; $x -= 1; }
+    op ==, op cmp(o: V): int => $op - o.op, // next
+    fn len(): num => $x * -$x, neg() => !$l.has(1)
+}
+stu W { a: int, op == }
+itf I { op *(n: num): slf, op -(): slf, fn len(): num }
+op V.*(n: num): V { ret slf; }
+op V.%(n: num): V => slf;
+op E.==; op E.[]=(i: int, v: int) {}
+fn V.up() { $a: lop |i| $op..$l.len { out $a; } ret $op ? $x : $l; }
+fn half(n: int): !int => n < 0 ? !"below" : a === b || a !== b ? panic "no" : panic("no");
+let op = 1; let d = [op, op + 1, op - 1, -op]; let e = op == op;
 `;
 fun formats(o5s: str, dir: str): str {
     Io.write("{dir}/messy.o5s", Messy)!;
     let got = Os.sh(for_shell("{o5s} fmt - < {dir}/messy.o5s 2>&1")).out;
     if got != Neat { ret "FAIL `o5s fmt` gives\n{Txt.diff(Neat, got).join("\n")}"; }
+    // What it wrote is what it wants.
+    Io.write("{dir}/neat.o5s", Neat)!;
+    let again = Os.sh(for_shell("{o5s} fmt - < {dir}/neat.o5s 2>&1")).out;
+    if again != Neat { ret "FAIL `o5s fmt` changes its own work\n{Txt.diff(Neat, again).join("\n")}"; }
     let rest = Os.sh(for_shell("{o5s} fmt --check compiler std tests bench examples 2>&1")).out;
     ret rest == "" ? "" : "FAIL `o5s fmt` would change\n{rest}";
 }
@@ -415,6 +478,73 @@ con Feet = 0.3048
 
 How long a foot is.
 ";
+// Operators, and `fn`.
+con Points = `op Shape.==;
+// A point.
+pub stu Vec {
+    x: num,
+    // Both at once.
+    op +(o: Vec): Vec => Vec { $x + o.x },
+    op ==,
+
+    // One of them.
+    op [](i: int): num => $x,
+
+    // How long.
+    fn len(): num => $x,
+    more(): num => $x + 1,
+
+    // Names like any other.
+    opacity: num, op: num,
+    open(): num => $op,
+}
+pub itf Sum { op -(): slf, op show(): str, fn total(): int }
+pub enm Shape { Dot, Circle(r: num) }
+// A bigger one.
+op Shape.*(by: num): Shape => slf;
+// Half of it.
+pub fn half(n: num): !num { if n < 0 { ret !"below"; } ret n / 2; }
+`;
+con Pointed = `
+  ◆ main.o5s
+
+  op Shape.==
+
+  stu Vec
+      A point.
+
+      x: num
+
+      op +(o: Vec): Vec
+      op ==
+          Both at once.
+
+      op [](i: int): num
+          One of them.
+
+      len(): num
+      more(): num
+          How long.
+
+      opacity: num
+      op: num
+      open(): num
+          Names like any other.
+
+  itf Sum
+      op -(): slf
+      op show(): str
+      total(): int
+
+  enm Shape { Dot, Circle(r: num) }
+
+  op Shape.*(by: num): Shape
+      A bigger one.
+
+  fn half(n: num): !num
+      Half of it.
+
+`;
 // `o5s doc` in a directory with a program, and in one without.
 fun pages(o5s: str, dir: str): str {
     let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
@@ -424,8 +554,10 @@ fun pages(o5s: str, dir: str): str {
     Io.write("{here}/shapes.o5s", Shapes)!;
     Io.write("{here}/lib/unit.o5s", "// How long a foot is.\npub con Feet = 0.3048;\n")!;
     Io.write("{here}/bad.o5s", "pub fun f(: int;")!;
+    Fs.make_dir("{here}/new")!;
+    Io.write("{here}/new/main.o5s", Points)!;
     let bad = "";
-    lop |t| [("shapes.o5s", Page), ("--md shapes.o5s", Written)] {
+    lop |t| [("shapes.o5s", Page), ("--md shapes.o5s", Written), ("new/main.o5s", Pointed.replace("◆ main", "◆ new/main"))] {
         let (cmd, want) = t;
         let got = Os.sh("cd {Os.quote(here)} && {exe} doc {cmd} 2>&1").out;
         if got != want { bad += "FAIL `doc {cmd}` differs\n{Txt.diff(want, got).join("\n")}\n"; }
@@ -439,6 +571,11 @@ fun pages(o5s: str, dir: str): str {
         ("cd /; {exe} doc split", ["fun str.split(by: str): []str", "fun Regex.split("], 0),
         ("cd /; {exe} doc str.split list.map list.push", ["fun str.split(", "fun list.map(f)", "fun list.push(x)"], 0),
         ("cd {here}; {exe} doc area Box.w", ["fun area(w: num, h: num = 1): num", "Box.w: num\n      in metres"], 0),
+        ("cd {here}/new; {exe} doc Vec.+ Vec.len Vec.[]", ["op Vec.+(o: Vec): Vec\n  op Vec.==\n      Both", "fn Vec.len(): num\n  fun Vec.more(): num", "op Vec.[](i: int): num\n      One"], 0),
+        ("cd {here}/new; {exe} doc 'Shape.*' Shape.== Sum.show half", ["op Shape.*(by: num): Shape\n      A bigger one.", "op Shape.==\n", "op Sum.show(): str", "fn half(n: num): !num"], 0),
+        ("cd {here}/new; {exe} doc Vec.open", ["  Vec.opacity: num\n  Vec.op: num\n  fun Vec.open(): num\n"], 0),
+        ("cd {here}/new; {exe} doc --md main.o5s", ["op Shape.*(by: num): Shape", "    // Both at once.\n    op +(o: Vec): Vec,\n    op ==,\n"], 0),
+        ("cd /; {exe} doc fn op panic", ["◆ fn  keyword", "◆ op  keyword", "◆ panic  keyword"], 0),
         ("cd /; {exe} doc splti", ["nothing here is called `splti`; did you mean `split`?"], 2),
         ("cd /; {exe} doc Feet", ["nothing here is called `Feet`"], 2),
         ("cd {here}; {exe} doc bad.o5s", ["bad.o5s:1:11: error"], 1),
