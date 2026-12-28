@@ -1,6 +1,6 @@
 # Everything on real machines: what the author's computer can only emulate.
 name: test
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -8,7 +8,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+        # A Mac takes 3 minutes for this, but there is none for 10 to 15, or not at all. So it
+        # only has to when somebody asks: `gh workflow run test.yml`. See `macos` for the rest.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -33,7 +35,28 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
           bin/o5s run tests/chip.o5s bin/o5s
         timeout-minutes: 12
+  # Programs for macOS, made on Linux: the compiler has all of the runtime in it. This finds what
+  # does not compile there or is missing, and not what does something else.
+  macos:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - run: ./bootstrap.sh
+      - run: |
+          for cpu in aarch64 x86_64; do
+            for file in compiler/main.o5s examples/*.o5s; do
+              echo "$cpu $file"
+              bin/o5s build $file --cc "zig cc -target $cpu-macos" -o bin/mac
+            done
+          done
+          file bin/mac | grep Mach-O
   dotnet:
+    if: github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
