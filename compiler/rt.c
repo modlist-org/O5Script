@@ -102,7 +102,14 @@ typedef struct { u64 stride, refs; } O5Type;
 enum { T_RAW, T_STR, T_REFS, T_LIST, T_MAP, T_ENT, T_ENT_K, T_ENT_V, T_ENT_KV, T_USER };
 #define O5_BASE_TYPES {1, 0}, {1, 0}, {1, 1}, {3, 1}, {8, 3}, {3, 0}, {3, 2}, {3, 4}, {3, 6}
 
+#ifdef O5_LEAN
+// With `--small` a region begins with what was before it, and the places that it has to know
+// are among its objects. All of that goes when it ends.
+typedef struct O5Noted { void **slot; struct O5Noted *next; } O5Noted;
+typedef struct { up mark; O5Noted *notes; } O5Region;
+#else
 typedef struct { up mark, log; } O5Region;
+#endif
 #ifdef O5_BARE
 // There is only one program, so what nobody looks at can be left out of it.
 extern __attribute__((visibility("hidden"))) const O5Type o5_types[];
@@ -111,10 +118,16 @@ extern __attribute__((visibility("hidden"))) const uint32_t o5_lines[];
 #define TYPES(c) o5_types
 typedef struct O5 {
     up top, lim, mark, base, end;
+#ifdef O5_LEAN
+    O5Noted *notes;
+    // Where the outermost region begins.
+    up first;
+#else
     void ***log;
     up log_n, log_cap;
     O5Region *regs;
     up reg_n, reg_cap;
+#endif
     // Objects are being moved: a failure now leaves the heap in pieces.
     int moving;
     int argc;
@@ -963,6 +976,18 @@ UNUSED static void *o5_table(O5 *c, const O5Cell *k, up size) { return (void *)(
 
 // ---- Regions: what `mem` gives back ----
 
+#ifdef O5_LEAN
+static __attribute__((noinline)) void o5_note(O5 *c, void **slot) {
+    O5Noted *n = c->notes;
+    // Every region needs an entry of its own for a slot.
+    if ((up)n >= c->mark && n->slot == slot) return;
+    up at = c->top;
+    if (UNLIKELY(at + sizeof *n > c->lim)) o5_more_here(c, sizeof *n);
+    c->top = at + sizeof *n;
+    *(O5Noted *)at = (O5Noted){slot, n};
+    c->notes = (O5Noted *)at;
+}
+#else
 COLD static void o5_note_grow(O5 *c) {
     // Drop duplicates first: a loop often stores to the same few slots.
     up from = c->reg_n ? c->regs[c->reg_n - 1].log : 0, n = from;
@@ -996,6 +1021,7 @@ O5_SPARE static void o5_note(O5 *c, void **slot) {
 #endif
     c->log[c->log_n++] = slot;
 }
+#endif
 #if defined O5_CALM && !defined O5_TASKS
 UNUSED O5_SPARE static void o5_note_one(void **slot) { o5_note(C, slot); }
 #endif
@@ -1048,6 +1074,16 @@ INL void o5_set_sta(O5 *c, void **slot, void *v) {
 #else
 #define O5_NOT_BUSY(c)
 #endif
+#ifdef O5_LEAN
+UNUSED static void o5_mem_begin(O5 *c) {
+    up at = c->top;
+    if (UNLIKELY(at + sizeof(O5Region) > c->lim)) o5_more_here(c, sizeof(O5Region));
+    *(O5Region *)at = (O5Region){c->mark, c->notes};
+    at += sizeof(O5Region);
+    if (!c->mark) c->first = at;
+    c->top = c->mark = at;
+}
+#else
 UNUSED static void o5_mem_begin(O5 *c) {
     O5_NOT_BUSY(c);
     if (c->reg_n == c->reg_cap) {
@@ -1057,11 +1093,79 @@ UNUSED static void o5_mem_begin(O5 *c) {
     c->regs[c->reg_n++] = (O5Region){c->mark, c->log_n};
     c->mark = c->top;
 }
+#endif
 
 #define FORWARDED (1ull << 63)
 // Any word that is a reference, whatever the rest of the code takes it for.
 typedef struct { O5_WORD void *v; } __attribute__((may_alias)) O5Word;
 
+#ifdef O5_LEAN
+// What stays is copied behind the last object, and lies `by` bytes further down in the end.
+typedef struct { up mark, top, to, by; } O5Move;
+static void o5_move_room(O5Move *m, up n) {
+    if (UNLIKELY(m->to + n > C->lim)) { C->top = m->to; o5_more(C, n); }
+}
+static __attribute__((noinline)) void *o5_forward(O5Move *m, void *p) {
+    if ((up)p - m->mark >= m->top - m->mark) return p;
+    u64 h = HDR(p);
+    if (!(h & FORWARDED)) {
+        up n = HDR_SIZE(h) + 8, to = m->to;
+        o5_move_room(m, n);
+        memcpy((void *)to, (u64 *)p - 1, n);
+        h = HDR(p) = FORWARDED | (to - m->by + 8);
+        m->to = to + n;
+    }
+    return (void *)(up)(h & ~FORWARDED);
+}
+// Ends the innermost region. `roots` are the outer locals it may have set.
+static void o5_mem_end(O5 *c, void **roots, i64 n) {
+    static O5Move m;
+    O5Region *r = (O5Region *)c->mark - 1;
+    up outer = r->mark;
+    m = (O5Move){c->mark, c->top, c->top, c->top - (up)r};
+    for (i64 i = 0; i < n; i++) roots[i] = o5_forward(&m, roots[i]);
+    // A slot can be there more than once. So its new address first stays in the space
+    // above `top`, which `o5_forward` leaves alone.
+    for (O5Noted *x = c->notes; (up)x >= m.mark; x = x->next) {
+        O5Word *slot = (O5Word *)x->slot;
+        if ((up)slot->v - m.mark < m.top - m.mark) slot->v = (u8 *)o5_forward(&m, slot->v) + m.by;
+    }
+    for (up at = m.top; at < m.to;) {
+        u64 h = *(u64 *)at;
+        O5Type t = TYPES(c)[HDR_TYPE(h)];
+        O5Word *w = (O5Word *)(at + 8);
+        at += HDR_SIZE(h) + 8;
+        if (t.refs)
+            for (; (up)w < at; w += t.stride)
+                for (up k = 0; k < t.stride; k++) if (t.refs >> k & 1) w[k].v = o5_forward(&m, w[k].v);
+    }
+    // The region around this one still has to know about slots older than itself, and pass
+    // that on: the value may belong further out.
+    O5Noted *kept = r->notes;
+    // Not when `outer` is 0: then nothing is.
+    void **last = (up)kept > outer - 1 ? kept->slot : 0;
+    for (O5Noted *x = c->notes; (up)x >= m.mark; x = x->next) {
+        O5Word *slot = (O5Word *)x->slot;
+        if ((up)slot->v - m.top < m.to - m.top) slot->v = (u8 *)slot->v - m.by;
+        if (outer && (up)slot->v >= c->first && ((up)slot < outer || (up)slot >= c->end) && (void **)slot != last) {
+            o5_move_room(&m, sizeof *x);
+            *(O5Noted *)m.to = (O5Noted){last = (void **)slot, kept};
+            kept = (O5Noted *)(m.to - m.by);
+            m.to += sizeof *x;
+        }
+    }
+    c->notes = kept;
+    c->mark = outer;
+    c->top = m.to - m.by;
+#ifdef __x86_64__
+    // This goes down, so what overlaps is no matter: `memmove` would be there for this alone.
+    n = m.to - m.top;
+    __asm__ volatile("rep movsb" : "+D"(r), "+S"(m.top), "+c"(n) : : "memory");
+#else
+    memmove(r, (void *)m.top, m.to - m.top);
+#endif
+}
+#else
 typedef struct { O5 *c; up mark, top, to; } O5Move;
 
 // Copies the object above the region once and returns where it will end up.
@@ -1129,6 +1233,7 @@ static void o5_mem_end(O5 *c, void **roots, i64 n) {
     o5_unquiet(was);
 #endif
 }
+#endif
 
 typedef struct { void *p; u64 h; } O5Seen;
 // `away`: copies of objects that all tasks share, by a hash of their address.
@@ -1145,8 +1250,10 @@ static void snd_moved(up by);
 // of each other, and what refers to them.
 static void o5_keep_up(O5 *c, up by) {
     for (up at = c->lim; at < c->end; at = *(up *)at & ~(up)1) *(up *)at += by;
+#ifndef O5_LEAN
     if (c->log) c->log = (void ***)((u8 *)c->log + by);
     if (c->regs) c->regs = (O5Region *)((u8 *)c->regs + by);
+#endif
     if (o5_copying && o5_copying->v) o5_copying->v = (O5Seen *)((u8 *)o5_copying->v + by);
     O5_SOUNDS_MOVE(by);
     o5_kept_by += by;
