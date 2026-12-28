@@ -190,6 +190,9 @@ about as fast. A level in `--cc`, as in `--cc "gcc -O3"`, wins over all of these
 With `--bare --small` and gcc the instructions also stay in the order in which they were made,
 which `--pack` makes 2% less of, and values that a loop keeps over calls may wait on the
 stack, which can cost such a loop some time.
+What makes objects and lets lists grow is a call in loops too, a `jmp` over many values has no
+table, and gcc leaves out what mostly makes copies of code: 4% less once more, and up to a tenth
+slower. With `--hot` the functions of its list do without all of that.
 And on Linux such a program brings a stack of its own, always 8 MB: functions that get back to
 themselves then see by one comparison whether they are too deep, where others let the system
 tell. `ulimit -s` changes nothing for them.

@@ -46,6 +46,12 @@ con Tuned = "--param max-inline-recursive-depth=2 --param=max-inline-insns-recur
 con Plain = "-fno-schedule-insns2";
 // The same again for a fifth of that, but loops with calls in them can take a third longer.
 con Kept = "-fno-caller-saves";
+// Ends of blocks that are the same are one, even when they have only two instructions, as after
+// each check. A `jmp` over many values compares them one after the other, for a table of
+// addresses is larger. The others look for what is known already or stays the same, and what they
+// save in one place they mostly take for a copy in another one. Together 2.3% of what is
+// packed, and what is in bench/ takes up to a tenth longer. Without any one of them it is more.
+con Alike = "--param=min-crossjump-insns=2 -fno-jump-tables -fno-tree-dominator-opts -fno-tree-scev-cprop -fno-tree-pta -fno-gcse -fno-tree-loop-im -fno-move-loop-invariants";
 // For `--squeeze`: each of these makes the C compiler leave something out, choose other instructions
 // or put functions into another order. What the program does stays the same. Which of them
 // `--pack` makes less of is another matter for each program.
@@ -54,7 +60,7 @@ con Others = [
     "-fno-tree-ch", "-fno-crossjumping", "-fno-ssa-phiopt", "-fno-reorder-functions", "-fweb", "-fno-shrink-wrap", "-fno-tree-pre", "-fno-tree-loop-im",
     "-fno-if-conversion", "-fno-tree-loop-optimize", "-fno-tree-reassoc", "-mtune=k8", "-Oz", "-mtune=atom", "-fno-forward-propagate", "-fno-cse-follow-jumps",
     "-fno-gcse", "-fno-rerun-cse-after-loop", "-fno-jump-tables", "-fira-algorithm=priority", "-fno-tree-dse", "-fno-expensive-optimizations", "-Wl,--sort-section=name",
-    "-fno-toplevel-reorder",
+    "-fno-toplevel-reorder", "-fno-tree-dominator-opts", "-fno-tree-pta", "--param=min-crossjump-insns=2",
 ];
 
 // What `watch` runs: one shell command at a time, with all that it starts.
@@ -510,7 +516,7 @@ fun extras(cc: str, at: Check.Target, o: Opts): []str {
     if !o.bare { ret [close, "-Wl,-z,norelro {gap}", "-Wl,-z,nosectionheader"]; }
     // Nothing else is in such a program, and its place is known.
     let list = level(cc, o) == "-O2" || o.hot != "" ? [Tuned] : [];
-    if o.small && level(cc, o) != "" { list.append(o.hot != "" ? [Plain] : [Plain, Kept]); }
+    if o.small && level(cc, o) != "" { list.append(o.hot != "" ? [Plain] : [Plain, Kept, Alike]); }
     if win { list.append([Whole, "-malign-data=abi"]); ret list; }
     list.append([Whole, close, gap, "-malign-data=abi", "-fno-pie -no-pie", "-Wl,-z,nosectionheader", "-Wa,-mx86-used-note=no"]);
     ret list;
@@ -578,7 +584,10 @@ fun link(p: Hir.Program, c: str, to: str, o: Opts) {
         code = run(more, tru);
     }
     if code == 0 && o.squeeze {
-        let some = squeeze(to, fun(flags, to) { let all = more[..]; all.push(flags); ret line(all, to); });
+        // What `--small` leaves out already is tried the other way round.
+        let given = " {more.join(" ")} ";
+        let tries = Others.keep(fun(f) => !given.has(" {f} ") || f.starts("-fno-")).map(fun(f) => given.has(" {f} ") ? f.replace("-fno-", "-f") : f);
+        let some = squeeze(to, tries, fun(flags, to) { let all = more[..]; all.push(flags); ret line(all, to); });
         if some != "" { more.push(some.trim()); code = run(more, tru); }
     }
     Ui.rest();
@@ -693,9 +702,9 @@ fun for_pack(o: Opts) {
     let t = Target.of(cc);
     if t.os != "linux" || t.cpu != "x86-64" { die("`--pack` makes a Linux x86-64 program", "leave `--pack` out here"); }
 }
-// Those of `Others` with which the program at `path` is smallest when it is packed, or "". `line`
+// Those of `others` with which the program at `path` is smallest when it is packed, or "". `line`
 // makes the command for some flags and a file.
-fun squeeze(path: str, line: fun(str, str): str): str {
+fun squeeze(path: str, others: []str, line: fun(str, str): str): str {
     // For what is tried here one way to pack has to do, and no search for more.
     let size = fun(at: str, way: Pack.Ways): int => mem { (Pack.pack(Io.read(at) ?? "", [way], 0) ?? "").len };
     let way = Pack.Ways.Plain;
@@ -721,7 +730,7 @@ fun squeeze(path: str, line: fun(str, str): str): str {
     lop {
         // Those that help alone, the best first. Each stays if it also helps together with those before.
         let was = best;
-        let left = Others.keep(fun(f) => !" {list} ".has(" {f} "));
+        let left = others.keep(fun(f) => !" {list} ".has(" {f} "));
         let found: [](int, str);
         lop |n, i| sizes(left, list, way) { if n > 0 && n < best { found.push((n, left[i])); } }
         found.sort_on(fun(x) { let (n, _) = x; ret n; });
