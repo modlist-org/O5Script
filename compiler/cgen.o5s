@@ -99,6 +99,19 @@ fun is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext
 fun writes(f: Fn): bool => f.ext_ && (f.n == "o5_write" || f.n == "o5_write_err");
 // How many arguments a template has.
 fun args_of(ps: []Hir.FmtPart): int => ps.count(fun(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
+// The text of a part that is known.
+fun text_of(p: Hir.FmtPart): ?str => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul;
+// The same parts, with one for all texts that are known and stand side by side.
+fun joined(ps: []Hir.FmtPart): []Hir.FmtPart {
+    let to: []Hir.FmtPart;
+    lop |p| ps {
+        let s = text_of(p) ?? { to.push(p); skp; };
+        if s == "" { skp; }
+        if |was| to.len > 0 ? text_of(to.last()) : nul { to.pop(); s = was + s; }
+        to.push(Hir.FmtPart { HE { p.e.ty, p.e.pos, Hir.HK.Str(s) }, nul });
+    }
+    ret to;
+}
 fun wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el { nul };
 // Of all templates: the most arguments that one has, how many are for something else than to be
 // written, and how many parts those have that are, with one more for the end of each.
@@ -120,6 +133,7 @@ fun templates(p: Hir.Program): (int, int, int) {
                 jmp xs[0].k { .Fmt => { others -= 1; } _ => {} }
                 jmp ys[0].k { .Fmt(ps) => { parts += ps.len + 1; } _ => {} }
             }
+            .Trap(msg) => { jmp msg.k { .Fmt(ps) => { others -= 1; parts += ps.len + 2; } _ => {} } }
             _ => {}
         }
     }
@@ -255,6 +269,8 @@ stu Gen {
     most: int,
     // Each of them is only written, see `o5_queue_part` in rt.c.
     told: bool,
+    // Some of them go to the error output.
+    errs: bool,
     // For WebAssembly without a C library: functions of others are those of a page.
     page: bool,
     // `--terse`: a failure says no more than that there was one.
@@ -1400,14 +1416,16 @@ stu Gen {
         ret slf.temp(Hir.Str, "o5_fmt(C, {slf.recipe(parts, a)})");
     }
     // Writes a text without making it.
-    tell(parts: []Hir.FmtPart, err: bool) {
-        let known = parts.map(fun(p) => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul);
+    // `first`: what to do before that, when the values of all parts are there.
+    tell(parts: []Hir.FmtPart, err: bool, first = "") {
+        let known = parts.map(text_of);
         let list: []HE;
         lop |p, i| parts { if known[i] == nul { list.push(p.e); } }
         let a = slf.args(list);
         // Nothing of it is written before all is there: one may fail, or write something itself.
         lop |x, i| list { a[i] = slf.temp(x.ty, a[i]); }
-        if err { slf.w("o5_tell_err();\n"); }
+        slf.w(first);
+        if err { slf.errs = tru; slf.w("o5_tell_err();\n"); }
         let at = 0;
         lop |p, i| parts {
             if |s| known[i] {
@@ -1629,9 +1647,23 @@ stu Gen {
             .Trap(msg, said) => {
                 // The library only says why a check of its own has failed.
                 if slf.terse && (!said || slf.p.srcs[Hir.file_of(h.pos)].path.starts("std.")) {
-                    if Hir.fx(msg) { slf.st(msg); }
+                    if Hir.fx(msg) { jmp msg.k { .Fmt(ps) => { lop |p| ps { slf.st(p.e); } } _ => { slf.st(msg); } } }
                     slf.w("o5_stop();\n");
                     ret;
+                }
+                // As with what is written, only a text that something else needs too is an object.
+                if slf.alone {
+                    let part = fun(s: str) => Hir.FmtPart { HE { Hir.Str, h.pos, Hir.HK.Str(s) }, nul };
+                    let all = joined([part(slf.terse ? "runtime error: " : ""), ..jmp msg.k { .Fmt(ps) => ps, _ => [Hir.FmtPart { msg, nul }] }, part("\n")]);
+                    if |s| all.len == 1 ? text_of(all[0]) : nul {
+                        slf.w("{slf.terse ? "o5_stop_with(" : "o5_stop_at({slf.at(h)}"}{slf.bare_text(s)}, {s.len});\n");
+                        ret;
+                    }
+                    if slf.told && jmp msg.k { .Fmt => tru, _ => fls } {
+                        slf.tell(all, tru, slf.terse ? "o5_at_end(C);\n" : "o5_place({slf.at(h).strip_end(", ")});\n");
+                        slf.w("_exit(1);\n");
+                        ret;
+                    }
                 }
                 let x = slf.ex(msg);
                 slf.w("o5_panic({slf.at(h)}{x});\n");
@@ -1906,7 +1938,7 @@ fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, 
     if !p.uses_mem && p.cs.len == 0 && !has.has("mcu_on") { all.append("#define O5_NO_REGIONS\n"); }
     if g.tasks { all.append("#define O5_TASKS\n"); }
     all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n#define O5_ARGS {g.most}\n"}");
-    if g.told { all.append("#define O5_TOLD\n"); }
+    if g.told { all.append(g.errs ? "#define O5_TOLD\n#define O5_TOLD_ERR\n" : "#define O5_TOLD\n"); }
     let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
     let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }

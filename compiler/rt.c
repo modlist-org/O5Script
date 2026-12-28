@@ -397,6 +397,11 @@ static void o5_at_end(O5 *c) {
 #ifdef O5_TERSE
 // With `--terse` every failure is this one, which knows nothing about it: then the names of
 // files, the lines and what shows numbers are not in the program either.
+COLD UNUSED __attribute__((noreturn)) static void o5_stop_with(const char *text, up n) {
+    o5_at_end(C);
+    O5_PUT_FEW(2, text, n);
+    _exit(1);
+}
 COLD UNUSED __attribute__((noreturn)) static void o5_stop(void) {
     o5_at_end(C);
     O5_PUT_FEW(2, "runtime error\n", 14);
@@ -444,7 +449,13 @@ COLD UNUSED __attribute__((noreturn)) static void o5_trap_num(uint32_t pos, cons
     }
     o5_err("runtime error: ");
 }
-// With a message that is complete, and one with values: %s, %lld and %llu.
+// With a message that is there to its end, one without that, and one with values: %s, %lld
+// and %llu.
+COLD UNUSED __attribute__((noreturn)) static void o5_stop_at(O5 *c, uint32_t pos, const char *text, up n) {
+    o5_place(c, pos);
+    o5_put(2, text, n);
+    _exit(1);
+}
 COLD __attribute__((noreturn)) static void o5_trap(O5 *c, uint32_t pos, const char *text) {
     o5_place(c, pos);
     o5_err(text);
@@ -2598,7 +2609,7 @@ UNUSED static char *o5_name(void *text) { return o5_torn(text) ? "" : (char *)((
 static u8 o5_held[65536];
 static up o5_held_n;
 // Whether what is held now is for the error output, which keeps nothing.
-#ifndef O5_HAS_o5_write_err
+#ifndef O5_TOLD_ERR
 #define o5_to_err 0
 #elif !defined O5_HAS_o5_write
 enum { o5_to_err = 1 };
@@ -2614,6 +2625,8 @@ static __attribute__((noinline)) void o5_send_held(void) {
 static void o5_queue(const void *text, up n) {
     const u8 *p = text;
 #ifdef __OPTIMIZE_SIZE__
+    // The parts of a failure go out one by one too.
+    if (o5_to_err) { o5_put(2, p, n); return; }
     for (; n; n--) {
         o5_held[o5_held_n++] = *p++;
         if (o5_held_n == sizeof o5_held) o5_send_held();
@@ -2645,12 +2658,16 @@ UNUSED static void o5_write_err(O5 *c, void *p) { O5Str *s = p; o5_flush(c); o5_
 #ifdef O5_TOLD
 // `o5_fmt` for a program in which every template is only written: what one consists of goes
 // where text waits for the output, one behind the other, and needs no object.
-#if defined O5_HAS_o5_write && defined O5_HAS_o5_write_err
+#if defined O5_TOLD_ERR && defined O5_HAS_o5_write
 UNUSED static void o5_tell_err(void) { o5_flush(C); o5_to_err = 1; }
 UNUSED static void o5_told_err(void) { o5_send_held(); o5_to_err = 0; }
 #else
 #define o5_tell_err() (void)0
+#ifdef __OPTIMIZE_SIZE__
+#define o5_told_err() (void)0
+#else
 #define o5_told_err() o5_send_held()
+#endif
 #endif
 typedef struct { const void *p; up n; } O5Part;
 UNUSED INL void o5_queue_part(O5Part t) { o5_queue(t.p, t.n); }

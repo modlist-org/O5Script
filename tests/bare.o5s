@@ -365,6 +365,36 @@ if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {no
 Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]\} \{far[0][k]\} \{near[29][19]\} \{near[k][3]\}\");\n")!;
 let rows = Os.sh("cd {dir} && {o5s} build rows.o5s --bare --pack -o rows > log 2>&1 && ./rows || cat log").out;
 if rows != "5 0 -7 0\n" { bad("large arrays with rows: {rows}"); }
+// What a failure says goes out by parts as well, behind what was printed before.
+let why = `con Io = @("std.io");
+con Ter = @("std.ter");
+fun loud(n: int): int { Io.put("[{n}]"); ret n; }
+let n = Io.args().len;
+let x = n * 0.5;
+Ter.at_end("[the end]");
+Io.put("n is {n}, ");
+if n == 1 { panic("one"); }
+if n == 2 { panic("{n} of {loud(n + 1)}: {x:6.1}|{n > 0}"); }
+if n == 3 { panic("a % b"); }
+if n == 4 { asr loud(n) == 5; }
+if n == 5 { asr x < 1; }
+if n == 6 { panic("{["a", "b"][n - 6]}{x}"); }
+if n == 7 { panic("{[1, 2][n]}"); }
+if n == 8 { panic(""); }
+if n == 9 { panic(Io.args()[0]); }
+Io.err("none");
+`;
+let words = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(fun(k) => "x ".times(k));
+both("why", why, words.map(fun(w) => "PROGRAM {w}"));
+{
+    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build why.o5s {flags} -o it > log 2>&1 || cat log; for a in {words.map(fun(w) => "'{w}'").join(" ")}; do ./it $a 2>&1; echo \" $?\"; done").out;
+    let want = run("--bare");
+    lop |f| ["--bare --small", "--bare --small --pack"] { let got = run(f); if got != want { bad("failures with `{f}`\n{Txt.diff(want, got)}"); } }
+    let short = run("--bare --small --terse");
+    let all = "n is 0, none\n[the end] 0\nn is 1, [the end]runtime error: one\n 1\nn is 2, [3][the end]runtime error: 2 of 3:    1.0|tru\n 1\nn is 3, [the end]runtime error: a % b\n 1\nn is 4, [4][the end]runtime error\n 1\nn is 5, [the end]runtime error\n 1\n" +
+        "n is 6, [the end]runtime error: a3\n 1\nn is 7, [the end]runtime error\n 1\nn is 8, [the end]runtime error: \n 1\nn is 9, [the end]runtime error: x\n 1\n";
+    if short != all { bad("failures with `--terse`\n{Txt.diff(all, short)}"); }
+}
 // Structs of numbers that a `sta` keeps lie beside the program too, also when others are copied,
 // put in places, kept in a list or in a `mem`.
 let one = `con Io = @("std.io");
