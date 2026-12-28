@@ -166,6 +166,11 @@ __attribute__((no_callee_saved_registers))
 #ifdef O5_OWN_STACK
 #define O5_ENTER "mov %rsp, %rdi\nmov $o5_stack + (" O5_OWN_STACK "), %esp\n"
 __attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
+#elif defined __AVX__ || defined O5_FILES
+// These may want more than the 16 bytes that a stack stands on. gcc then moves it, and what
+// `__builtin_dwarf_cfa` says can be wrong.
+#define O5_ENTER "mov %rsp, %rdi\n"
+__attribute__((noreturn, used)) static void o5_enter(i64 *sp) {
 #else
 #define O5_ENTER ""
 __attribute__((noreturn, used)) static void o5_enter(void) {

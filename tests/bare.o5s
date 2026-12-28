@@ -629,6 +629,16 @@ Rng.seed(late(3)); Io.out("{Rng.bits()} {Rng.between(1, 6)} {Rng.next()} {own.bi
 `;
 both("one", one.replace("HEADS", ""), ["PROGRAM", "PROGRAM 1"]);
 both("heads", one.replace("HEADS", "let c = m; c[1] = 3; m[1] = 4; Io.out(\"\{c[1]\} \{m[1]\}\"); let d = m[..]; d[1] = 5; Io.out(m[1]);"), ["PROGRAM", "PROGRAM 1"]);
+// With AVX the stack stands on 32 bytes, so gcc moves it at the start. In some Linux systems
+// every program is made for that.
+if (Io.read("/proc/cpuinfo") ?? "").has(" avx2 ") {
+    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build one.o5s {flags} -o it > log 2>&1 || cat log; ./it 1 2>&1").out;
+    let want = run("");
+    lop |f| ["--bare", "--bare --small"] {
+        let got = run("{f} --cc 'cc -march=x86-64-v3'");
+        if got != want { bad("`one` with AVX and `{f}`\n{Txt.diff(want, got)}"); }
+    }
+}
 // What only its place is asked for stays where the system has put it.
 Io.write("{dir}/place.o5s", `con Io = @("std.io");
 con Sys = @("std.sys");
