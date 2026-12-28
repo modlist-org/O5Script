@@ -2755,6 +2755,14 @@ UNUSED static void *o5_link_to(O5 *c, void *path) {
 #endif
 UNUSED static i64 o5_arg_count(O5 *c) { return c->argc; }
 UNUSED static void *o5_arg(O5 *c, i64 i) { return i >= 0 && i < c->argc ? o5_str(c, c->argv[i], strlen(c->argv[i])) : O5_EMPTY; }
+// `Io.args()`: how many there are is known, so its list does not have to grow.
+UNUSED static i64 o5_args_len(O5 *c) { return c->argc > 0 ? c->argc - 1 : 0; }
+UNUSED static void *o5_args(O5 *c) {
+    i64 n = o5_args_len(c);
+    O5List *l = o5_list(c, T_REFS, 8, n, n);
+    for (i64 i = 0; i < n; i++) ((void **)l->d)[i] = o5_arg(c, i + 1);
+    return l;
+}
 UNUSED static void *o5_env(O5 *c, void *name) { const char *v = getenv(o5_name(name)); return v ? o5_str(c, v, strlen(v)) : 0; }
 // Where that begins, or `or` when there is none.
 UNUSED static const char *o5_env_text(const char *name, const char *or) { const char *v = getenv(name); return v ? v : or; }

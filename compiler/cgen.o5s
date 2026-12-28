@@ -864,9 +864,11 @@ stu Gen {
         slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
         slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n");
     }
+    // Whether this is the function `n` of a module of the standard library.
+    is(f: Fn, path: str, n: str): bool => f.n == n && f.body != nul && slf.p.srcs[Hir.file_of(f.pos)].path == path,
     // `Sys.call` with these: what it does, so that one can see what is left out.
     asked(f: Fn, args: []HE): ?HE {
-        if f.n != "call" && f.n != "at" || f.body == nul || slf.p.srcs[Hir.file_of(f.pos)].path != "std.sys" { ret nul; }
+        if !slf.is(f, "std.sys", f.n == "at" ? "at" : "call") { ret nul; }
         let b = jmp f.body!.k { .Ret(e) => e!, _ => ret nul };
         let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
         if f.n == "at" { ret HE { b.ty, b.pos, Hir.HK.Call(g, args) }; }
@@ -884,7 +886,7 @@ stu Gen {
         let (v, from) = jmp first.k { .Let(v, x) => (v, x), _ => ret nul };
         if jmp yes.k { .Unwrap(x) => jmp x.k { .Var(w) => w != v, _ => tru }, _ => tru } { ret nul; }
         let (f, args) = jmp from.k { .Call(f, args) => (f, args), _ => ret nul };
-        if f.n != (f.ext_ ? "o5_env" : "env") || !f.ext_ && slf.p.srcs[Hir.file_of(f.pos)].path != "std.io" { ret nul; }
+        if f.ext_ ? f.n != "o5_env" : !slf.is(f, "std.io", "env") { ret nul; }
         if jmp args[0].k { .Str(s) => s.has("\0"), _ => tru } || jmp no.k { .Str => fls, _ => tru } { ret nul; }
         ret HE { Hir.Int, e.pos, Hir.HK.Call(Hir.Fn { n: "o5_env_text", ext_: tru, ret_: Hir.Int }, [args[0], no]) };
     }
@@ -1028,6 +1030,7 @@ stu Gen {
                 ret slf.full(t, c, "(({slf.stu_name(o.ty)} *){slf.ex(o)})->f{f}");
             }
             .Len(o) => {
+                if slf.alone && jmp o.k { .Call(f) => slf.is(f, "std.io", "args"), _ => fls } { ret "o5_args_len(C)"; }
                 let s = jmp o.ty.k { .Str => "O5Str", .Map => "O5Map", _ => "O5List" };
                 ret "(({s} *){slf.ex(o)})->n";
             }
@@ -1130,6 +1133,7 @@ stu Gen {
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
                 if |x| passed_on(f, list) { ret slf.ex(x); }
+                if slf.alone && slf.is(f, "std.io", "args") { ret "o5_args(C)"; }
                 if writes(f) && slf.alone {
                     jmp list[0].k {
                         .Fmt(ps) => { if slf.told { slf.tell(ps, f.n == "o5_write_err"); ret "0"; } }
