@@ -12,43 +12,43 @@ con Zip = @("std.zip");
 
 con Signs = "0123456789abcdef";
 // The four bytes at `i` as a number, the high one first.
-fun long(s: str, i: int): int => s[i] << 24 | s[i + 1] << 16 | s[i + 2] << 8 | s[i + 3];
+fn long(s: str, i: int): int => s[i] << 24 | s[i + 1] << 16 | s[i + 2] << 8 | s[i + 3];
 
-fun ppm(s: str): !Draw.Pen {
+fn ppm(s: str): !Draw.Pen {
     let at = 2;
     let head: []int;
     lop head.len < 3 {
         lop at < s.len && s[at] <= ' ' { at += 1; }
         if at < s.len && s[at] == '#' { at = s.find("\n", at) ?? s.len; skp; }
         let word = s[at..(at + 9).min(s.len)].trim().split(" ")[0].split("\n")[0];
-        head.push(word.int() ?? ret bad("its head is broken"));
+        head.push(word.int() ?? ret !"its head is broken");
         at += word.len;
     }
     let d = Draw.sheet(head[0], head[1]);
-    if head[2] != 255 || s.len < at + 1 + d.pixels.len * 3 { ret bad("it is cut off, or has not one byte for each part of a color"); }
+    if head[2] != 255 || s.len < at + 1 + d.pixels.len * 3 { ret !"it is cut off, or has not one byte for each part of a color"; }
     lop |i| d.pixels.len { d.pixels[i] = long(s, at + i * 3) & 0xFFFFFF; }
     ret d;
 }
 
-fun png(s: str): !Draw.Pen {
+fn png(s: str): !Draw.Pen {
     let parts: []str;
     let (colors, clear) = ("", "");
     let at = 8;
     lop at + 12 <= s.len {
         let end = at + 8 + long(s, at);
-        if end > s.len { ret bad("it is cut off"); }
+        if end > s.len { ret !"it is cut off"; }
         jmp s[at + 4..at + 8] { "PLTE" => { colors = s[at + 8..end]; } "tRNS" => { clear = s[at + 8..end]; } "IDAT" => parts.push(s[at + 8..end]), _ => {} }
         at = end + 4;
     }
-    if s.len < 33 || s[28] != 0 { ret bad("an interlaced PNG"); }
+    if s.len < 33 || s[28] != 0 { ret !"an interlaced PNG"; }
     let d = Draw.sheet(long(s, 16), long(s, 20));
     let (bits, kind) = (s[24], s[25]);
     let each = jmp kind { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
     let (step, wide) = ((each * bits ~/ 8).max(1), (d.width * each * bits + 7) ~/ 8);
     let data = try Zip.unzlib(parts.join(""));
-    if data.len < (wide + 1) * d.height { ret bad("it is cut off"); }
+    if data.len < (wide + 1) * d.height { ret !"it is cut off"; }
     // Each row says how it differs from what is to the left of it and above.
-    let row = [0..wide + step].map(fun(_) => 0);
+    let row = [0..wide + step].map(fn(_) => 0);
     lop |y| d.height {
         let from = y * (wide + 1);
         let corner = row[0..];
@@ -60,7 +60,7 @@ fun png(s: str): !Draw.Pen {
             row[i] = data[from + 1 + i - step] + guess & 255;
         }
         // The part `k` of a color, in 8 bits but for the number of one.
-        let get = fun(x: int, k: int): int {
+        let get = fn(x: int, k: int): int {
             let i = (x * each + k) * bits;
             if bits >= 8 { ret row[step + i ~/ 8]; }
             let most = (1 << bits) - 1;
@@ -69,7 +69,7 @@ fun png(s: str): !Draw.Pen {
         lop |x| d.width {
             let v = get(x, 0);
             let alpha = jmp kind { 3 => v < clear.len ? clear[v] : 255, 4 => get(x, 1), 6 => get(x, 3), _ => 255 };
-            if kind == 3 && v * 3 + 2 >= colors.len { ret bad("a color is missing"); }
+            if kind == 3 && v * 3 + 2 >= colors.len { ret !"a color is missing"; }
             let color = jmp kind { 3 => colors[v * 3] << 16 | colors[v * 3 + 1] << 8 | colors[v * 3 + 2], 2 | 6 => v << 16 | get(x, 1) << 8 | get(x, 2), _ => v * 0x010101 };
             d.pixels[y * d.width + x] = alpha < 128 ? Draw.Clear : color;
         }
@@ -77,26 +77,26 @@ fun png(s: str): !Draw.Pen {
     ret d;
 }
 
-fun read(s: str): !Draw.Pen => s.starts("\x89PNG") ? png(s) : s.starts("P6") ? ppm(s) : bad("neither a PNG nor a PPM");
-fun code(d: Draw.Pen): !str {
+fn read(s: str): !Draw.Pen => s.starts("\x89PNG") ? png(s) : s.starts("P6") ? ppm(s) : !"neither a PNG nor a PPM";
+fn code(d: Draw.Pen): !str {
     let colors: []int;
     let text = "Draw.sprite(\"\n";
     lop |y| d.height {
         let row = "    ";
         lop |c| d.pixels[y * d.width..(y + 1) * d.width] {
             if c != Draw.Clear && !colors.has(c) { colors.push(c); }
-            if colors.len > Signs.len { ret bad("more than {Signs.len} colors"); }
+            if colors.len > Signs.len { ret !"more than {Signs.len} colors"; }
             row += c == Draw.Clear ? "." : Signs[colors.find(c)!].char();
         }
         text += row + "\n";
     }
-    ret text + "\", \"{Signs[..colors.len]}\", [{colors.map(fun(c) => "0x{c:06x}").join(", ")}])";
+    ret text + "\", \"{Signs[..colors.len]}\", [{colors.map(fn(c) => "0x{c:06x}").join(", ")}])";
 }
 
-fun main(args: []str): !str {
-    if args.len != 1 && args.len != 5 { ret bad("which picture? `o5s sprite.o5s ship.png`, and `x y width height` for a part of it"); }
-    let all = read(try Fs.read(args[0])) ?? |why| ret bad("`{args[0]}`: {why}");
-    let n = args.len == 1 ? [0, 0, all.width, all.height] : args[1..].map(fun(a) => a.int() ?? 0);
+fn main(args: []str): !str {
+    if args.len != 1 && args.len != 5 { ret !"which picture? `o5s sprite.o5s ship.png`, and `x y width height` for a part of it"; }
+    let all = read(try Fs.read(args[0])) ?? |why| ret !"`{args[0]}`: {why}";
+    let n = args.len == 1 ? [0, 0, all.width, all.height] : args[1..].map(fn(a) => a.int() ?? 0);
     let part = Draw.sheet(n[2], n[3]);
     part.clear(Draw.Clear);
     lop |i| part.pixels.len {
@@ -108,8 +108,8 @@ fun main(args: []str): !str {
 Io.out(main(Io.args()) ?? |why| { Io.err(why); Io.exit(1) });
 
 tst "a PNG with a list of colors" {
-    let long = fun(n: int): str => str([u8(n >> 24), u8(n >> 16 & 255), u8(n >> 8 & 255), u8(n & 255)]);
-    let part = fun(name: str, s: str): str => long(s.len) + name + s + "crc!";
+    let long = fn(n: int): str => [u8(n >> 24), u8(n >> 16 & 255), u8(n >> 8 & 255), u8(n & 255)].str();
+    let part = fn(name: str, s: str): str => long(s.len) + name + s + "crc!";
     let s = "\x89PNG\r\n\x1A\n" + part("IHDR", long(3) + long(2) + "\x02\x03\0\0\0") + part("PLTE", "\0\0\0\xFF\xFF\xFF\xFF\0\0") + part("tRNS", "\0") + part("IDAT", Zip.zlib("\0\x18\x02\x30")) + part("IEND", "");
     asr code(read(s)!)! == "Draw.sprite(\"\n    .01\n    0.1\n\", \"01\", [0xffffff, 0xff0000])";
 }

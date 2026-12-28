@@ -101,15 +101,15 @@ console.log(fails(() => run.pick(2n)), '|', fails(() => run.pick(7n)), '|', fail
 const again = await load(bytes, () => ({ tell: () => {}, sum: () => 0, ask: () => 0, color: () => {} }));
 console.log(fails(() => again.run.deep(100000000n)));
 `;
-con Game = `ext "env" fun tell(s: str, n: num);
-ext "env" fun sum(list: []f32, n: int): num;
-ext "env" fun ask(s: str): str;
-ext "env" fun color(n: u32);
-ext "env" fun unused(n: int);
+con Game = `ext "env" fn tell(s: str, n: num);
+ext "env" fn sum(list: []f32, n: int): num;
+ext "env" fn ask(s: str): str;
+ext "env" fn color(n: u32);
+ext "env" fn unused(n: int);
 sta x = 1.0;
 sta names: []str;
 tell("start", x);
-pub fun frame(dt: num): bool {
+pub fn frame(dt: num): bool {
     x += dt;
     let l: []f32 = [];
     lop |i| 100 { l.push(f32(i)); }
@@ -118,16 +118,16 @@ pub fun frame(dt: num): bool {
     color(0xFF008000);
     ret x < 1.6;
 }
-pub fun greet(name: str, n: int): str { names.push(name); ret "hello {name} {n} {names}"; }
-pub fun small(a: u8, b: i16, c: u32, d: u64, e: f32, f: bool): int => int(a) + int(b) + int(c) + int(d) + int(e) + (f ? 1 : 0);
-pub fun back(a: i8): i8 => a;
-pub fun half(x: f32): f32 => x / 2.0;
-pub fun squares(n: int): []int { let l: []int = []; lop |i| n { l.push(i * i); } ret l; }
-pub fun told(): str => ask("well") + "!";
-pub fun work(n: int): int { let l: []str = []; lop |i| n { l.push("text {i}"); } ret l.len; }
-pub fun pick(i: int): int => [1, 2, 3][i];
-pub fun deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
-pub fun left_out(m: {str: int}): int => m.len;
+pub fn greet(name: str, n: int): str { names.push(name); ret "hello {name} {n} {names}"; }
+pub fn small(a: u8, b: i16, c: u32, d: u64, e: f32, f: bool): int => int(a) + int(b) + int(c) + int(d) + int(e) + (f ? 1 : 0);
+pub fn back(a: i8): i8 => a;
+pub fn half(x: f32): f32 => x / 2.0;
+pub fn squares(n: int): []int { let l: []int = []; lop |i| n { l.push(i * i); } ret l; }
+pub fn told(): str => ask("well") + "!";
+pub fn work(n: int): int { let l: []str = []; lop |i| n { l.push("text {i}"); } ret l.len; }
+pub fn pick(i: int): int => [1, 2, 3][i];
+pub fn deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
+pub fn left_out(m: {str: int}): int => m.len;
 `;
 con Paged = `env.ask env.color env.o5_fail env.sum env.tell
 1 0 start 1, sum 4950.5, first 0.5, 4278222848, sum 4950.5, first 0.5, 4278222848
@@ -135,7 +135,7 @@ hello Zoë 5 [Zoë] hello  -5 [Zoë, ] hello  0 [Zoë, , ]
 4294967307n -5 -56 1.5
 0 1 4 9 well? wörld 😀!
 1000n true true
-3 | game.o5s:25:39: runtime error: index 7 is out of range for length 3 | runtime error: the program was called while it runs, or after a failure
+3 | game.o5s:25:38: runtime error: index 7 is out of range for length 3 | runtime error: the program was called while it runs, or after a failure
 runtime error: stack overflow (too much recursion)
 `;
 
@@ -274,10 +274,10 @@ Io.write("{dir}/cc", Cc.replace("@TMP", dir))!;
 Fs.chmod("{dir}/cc", "755")!;
 let node = "node --no-warnings {dir}/run.mjs";
 sta failed = 0;
-fun must(ok: bool, what: str, got: str) {
+fn must(ok: bool, what: str, got: str) {
     if ok { Io.out("  ✓ {what}"); } el { failed += 1; Io.out("  ✗ {what}\n{got}"); }
 }
-fun both(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
+fn both(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
 
 Io.out("through C");
 Os.set_env("CC", "{dir}/cc");
@@ -288,13 +288,16 @@ lop |name| ["core", "data", "types", "lists", "mem", "flow", "std_text", "std_da
 // Programs that fail while they run say the same as elsewhere.
 let n = 0;
 let cases = Fs.read("tests/errors.txt")!.split("\n!!! ").drop(1);
+// Only `o5s run` tells the way there, as in `at V.+`. Of such a case the failure and its place
+// have to be the same here.
+let wanted = fn(want: str, file: str): str => want.starts("at ") ? Os.sh("{o5s} run {file} 2>&1").out.lines()[0] : want;
 lop |c| cases {
     let (want, rest) = c.split_once("\n")!;
     let file = "{dir}/{n}.o5s";
     n += 1;
     Io.write(file, rest.split("\n=== ")[0])!;
     let got = both("{o5s} run --native {file}");
-    if !got.has("WebAssembly has no threads") { must(got.has(want) && got.ends("exit 1\n"), want, got); }
+    if !got.has("WebAssembly has no threads") { must(got.has(wanted(want, file)) && got.ends("exit 1\n"), want, got); }
 }
 Os.set_env("CC", nul);
 
@@ -312,7 +315,7 @@ let bare = "{to_wasm} {dir}/b.wasm --bare";
 // All of these print the same as elsewhere, and those that fail say why.
 Io.write("{dir}/digits.o5s", Fs.read("tests/run.o5s")!.split_once("con Digits = \x60")!.1.split("\x60;")[0])!;
 let files = ["{dir}/digits.o5s"];
-files.append(Fs.list("bench")!.keep(fun(n) => n.ends(".o5s") && n != "run.o5s").map(fun(n) => "bench/{n}").sorted());
+files.append(Fs.list("bench")!.keep(fn(n) => n.ends(".o5s") && n != "run.o5s").map(fn(n) => "bench/{n}").sorted());
 lop |c, i| cases { files.push("{dir}/{i}.o5s"); }
 lop |file, i| files {
     let made = Os.sh("{bare} {file} 2>&1");
@@ -320,7 +323,7 @@ lop |file, i| files {
     let (a, b) = (both("{o5s} run {file}"), both("{node} {dir}/b.wasm"));
     // `o5s run` also tells the way there.
     let first = files.len - cases.len;
-    let same = i < first ? a == b : b.has(cases[i - first].split_once("\n")!.0) && b.ends("exit 1\n");
+    let same = i < first ? a == b : b.has(wanted(cases[i - first].split_once("\n")!.0, file)) && b.ends("exit 1\n");
     must(made.ok() && same, file.replace(dir, ""), "{made.out}{a[..a.len.min(1000)]}\n--\n{b[..b.len.min(1000)]}");
 }
 Io.write("{dir}/system.o5s", Bare)!;
@@ -338,9 +341,9 @@ Io.write("{dir}/hello.o5s", "con Io = @(\"std.io\");\nIo.out(\"Hello\");\n")!;
 Os.sh("{bare} {dir}/hello.o5s");
 must(Fs.size("{dir}/b.wasm")! < 1200 && Fs.size("{dir}/game.wasm")! < 20000, "small files", "{Fs.size("{dir}/b.wasm")!} {Fs.size("{dir}/game.wasm")!}");
 lop |(text, why)| [
-    ("pub fun memory(): int => 1;\n", "every WebAssembly program has something called `memory` already"),
-    ("asm fun f(): int => \"ret\";\nf();\n", "`f` is for a processor, and WebAssembly is none"),
-    ("ext \"m\" fun cos(x: num): num;\ncos(1.0);\n", "`cos` comes from the C library `m`, and `--bare` links none"),
+    ("pub fn memory(): int => 1;\n", "every WebAssembly program has something called `memory` already"),
+    ("asm fn f(): int => \"ret\";\nf();\n", "`f` is for a processor, and WebAssembly is none"),
+    ("ext \"m\" fn cos(x: num): num;\ncos(1.0);\n", "`cos` comes from the C library `m`, and `--bare` links none"),
     ("con Fs = @(\"std.fs\");\nFs.list(\".\")!;\n", "`Fs.list` needs a C library here"),
 ] {
     Io.write("{dir}/no.o5s", text)!;
@@ -355,7 +358,7 @@ Io.write("{dir}/browse.mjs", Browse)!;
 Io.write("{dir}/paint.o5s", Paint)!;
 // Old versions of node cannot talk to a browser.
 let talks = Os.sh("node -e 'new WebSocket' 2>&1").out.has("argument");
-let chrome = !talks ? nul : ["google-chrome", "chromium", "chromium-browser"].first_by(fun(n) => Os.sh("command -v {n}").ok());
+let chrome = !talks ? nul : ["google-chrome", "chromium", "chromium-browser"].first_by(fn(n) => Os.sh("command -v {n}").ok());
 lop |how| ["", "--bare "] {
     let made = Os.sh("{o5s} build {how}--cc '{Zig}' -o {dir}/seen.wasm {dir}/seen.o5s 2>&1");
     got = both("node --no-warnings {dir}/see.mjs {dir}/seen.wasm");

@@ -31,18 +31,18 @@ con Def = Names.Def;
 con Kind = Names.Kind;
 
 ext "lsp.c";
-ext fun lsp_deep(f: fun());
-ext fun lsp_read(): ?str;
-ext fun lsp_waits(): bool;
-ext fun lsp_dropped(id: str): bool;
-ext fun lsp_send(text: str);
-ext fun lsp_keep(name: str, text: ?str);
-ext fun lsp_kept(name: str): ?str;
-ext fun lsp_names(start: str): []str;
-ext fun lsp_try(f: fun(Ask, ?str), a: Ask, x: ?str): bool;
-ext fun lsp_try_look(f: fun(Check.Checker, Source), c: Check.Checker, src: Source): bool;
-ext fun lsp_trim(peak: int);
-ext fun o5_message(): str;
+ext fn lsp_deep(f: fn());
+ext fn lsp_read(): ?str;
+ext fn lsp_waits(): bool;
+ext fn lsp_dropped(id: str): bool;
+ext fn lsp_send(text: str);
+ext fn lsp_keep(name: str, text: ?str);
+ext fn lsp_kept(name: str): ?str;
+ext fn lsp_names(start: str): []str;
+ext fn lsp_try(f: fn(Ask, ?str), a: Ask, x: ?str): bool;
+ext fn lsp_try_look(f: fn(Check.Checker, Source), c: Check.Checker, src: Source): bool;
+ext fn lsp_trim(peak: int);
+ext fn o5_message(): str;
 
 // What lsp.c keeps, by the start of its name:
 //   text:<path>          an open file, as it is in the editor
@@ -96,12 +96,12 @@ stu Ask { id: str, what: str, p: Json, reply: str = "null", no: str }
 // So much may be in use before a state is dropped, also without a change.
 con Most = 192 << 20;
 
-pub fun serve(): int {
+pub fn serve(): int {
     Check.only_looks = tru;
     lsp_deep(states);
     ret stopped ? 0 : 1;
 }
-fun states() {
+fn states() {
     let peak = 0;
     let none: []Lex.Diag;
     let nothing: []str;
@@ -127,20 +127,20 @@ fun states() {
 // ---- Messages ----
 
 // An object without the entries that are empty; the values are JSON already.
-fun obj(parts: [](str, str)): str => "\{{parts.keep(fun((_, v)) => v != "").map(fun((n, v)) => "\"{n}\":{v}").join(",")}\}";
-fun arr(list: []str): str => "[{list.join(",")}]";
-fun quote(s: str): str => Jsn.text(s);
-fun some(s: str): str => s == "" ? "" : Jsn.text(s);
-fun send(parts: [](str, str)) {
+fn obj(parts: [](str, str)): str => "\{{parts.keep(fn((_, v)) => v != "").map(fn((n, v)) => "\"{n}\":{v}").join(",")}}";
+fn arr(list: []str): str => "[{list.join(",")}]";
+fn quote(s: str): str => Jsn.text(s);
+fn some(s: str): str => s == "" ? "" : Jsn.text(s);
+fn send(parts: [](str, str)) {
     let all = [("jsonrpc", "\"2.0\"")];
     all.append(parts);
     lsp_send(obj(all));
 }
-fun fail(id: str, code: int, what: str) { send([("id", id), ("error", obj([("code", "{code}"), ("message", quote(what))]))]); }
-fun tell(what: str, params: str) { send([("method", quote(what)), ("params", params)]); }
-fun log(what: str) { tell("window/logMessage", obj([("type", "2"), ("message", quote(what))])); }
+fn fail(id: str, code: int, what: str) { send([("id", id), ("error", obj([("code", "{code}"), ("message", quote(what))]))]); }
+fn tell(what: str, params: str) { send([("method", quote(what)), ("params", params)]); }
+fn log(what: str) { tell("window/logMessage", obj([("type", "2"), ("message", quote(what))])); }
 
-fun receive(text: str) {
+fn receive(text: str) {
     let j = Jsn.parse(text) ?? |why| { fail("null", -32700, "this is no JSON: {why}"); ret; };
     // An answer to something that was asked here needs nothing more.
     let what = (j.get("method") ?? ret).str() ?? ret;
@@ -166,7 +166,7 @@ fun receive(text: str) {
     let why = o5_message();
     if why.has(": error: ") { send([("id", a.id), ("result", "null")]); } el { fail(a.id, -32603, why); }
 }
-fun do_answer(a: Ask, x: ?str) {
+fn do_answer(a: Ask, x: ?str) {
     a.reply = jmp a.what {
         "initialize" => begin(a.p),
         "shutdown" => { stopped = tru; "null" }
@@ -184,7 +184,7 @@ fun do_answer(a: Ask, x: ?str) {
         _ => { a.no = "there is no request `{a.what}`"; "null" }
     };
 }
-fun do_note(a: Ask, x: ?str) {
+fn do_note(a: Ask, x: ?str) {
     jmp a.what {
         "textDocument/didOpen" => {
             let path = file(a);
@@ -229,20 +229,20 @@ fun do_note(a: Ask, x: ?str) {
     }
 }
 // Parts of a message. What is missing or of the wrong kind counts as empty.
-fun word(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
-fun flag(j: Json, at: str): bool => (j.path(at) ?? Json.Null).bool() ?? fls;
-fun list(j: Json, at: str): []Json => (j.path(at) ?? Json.Null).list() ?? [];
-fun has(j: Json, at: str, what: str): bool => list(j, at).any(fun(x) => x.str() ?? "" == what);
-fun file(a: Ask): str => path_of(word(a.p, "textDocument.uri"));
+fn word(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
+fn flag(j: Json, at: str): bool => (j.path(at) ?? Json.Null).bool() ?? fls;
+fn list(j: Json, at: str): []Json => (j.path(at) ?? Json.Null).list() ?? [];
+fn has(j: Json, at: str, what: str): bool => list(j, at).any(fn(x) => x.str() ?? "" == what);
+fn file(a: Ask): str => path_of(word(a.p, "textDocument.uri"));
 
-fun begin(p: Json): str {
+fn begin(p: Json): str {
     let doc = "capabilities.textDocument";
     bytes = has(p, "capabilities.general.positionEncodings", "utf-8");
     nested = flag(p, "{doc}.documentSymbol.hierarchicalDocumentSymbolSupport");
     related = flag(p, "{doc}.publishDiagnostics.relatedInformation");
     markdown = has(p, "{doc}.hover.contentFormat", "markdown");
     offsets = flag(p, "{doc}.signatureHelp.signatureInformation.parameterInformation.labelOffsetSupport");
-    let roots = list(p, "workspaceFolders").map(fun(f) => word(f, "uri"));
+    let roots = list(p, "workspaceFolders").map(fn(f) => word(f, "uri"));
     if roots.len == 0 { roots.push(word(p, "rootUri")); }
     lop |r| roots { if r != "" { lsp_keep("root:{path_of(r)}", ""); } }
     ret "\{\"capabilities\":\{\"positionEncoding\":\"{bytes ? "utf-8" : "utf-16"}\"," + `"textDocumentSync":{"openClose":true,"change":2,"save":true},
@@ -254,7 +254,7 @@ fun begin(p: Json): str {
 
 // ---- Files and places ----
 
-fun path_of(uri: str): str {
+fn path_of(uri: str): str {
     if !uri.starts("file://") { ret uri; }
     let s = uri[7..];
     let to: []u8;
@@ -264,7 +264,7 @@ fun path_of(uri: str): str {
         to.push(c ?? s[i]);
         i += c == nul ? 1 : 3;
     }
-    let path = str(to);
+    let path = to.str();
     // "/c:/dir" on Windows.
     if path.len > 2 && path[2] == ':' { path = path[1..]; }
     path = drive(Pth.clean(path));
@@ -272,24 +272,24 @@ fun path_of(uri: str): str {
     let std = shelf();
     ret path.starts("{std}/") ? "std/{path[std.len + 1..]}" : path;
 }
-fun uri_of(path: str): str {
+fn uri_of(path: str): str {
     if |u| lsp_kept("uri:{path}") { ret u; }
     let to = "file://".bytes();
     if path[0] != '/' { to.push('/'); }
     lop |c| path {
         if Lex.is_word(c) && c < 128 || c == '/' || c == '.' || c == '-' || c == '~' { to.push(c); } el { to.append("%{c:02x}".upper()); }
     }
-    ret str(to);
+    ret to.str();
 }
 // Where the library is for editors, which can only show files.
-fun shelf(): str {
-    let home = Io.env("XDG_CACHE_HOME") ?? Io.env("LOCALAPPDATA") ?? Os.home().map(fun(h) => "{h}/.cache") ?? Fs.temp();
+fn shelf(): str {
+    let home = Io.env("XDG_CACHE_HOME") ?? Io.env("LOCALAPPDATA") ?? Os.home().map(fn(h) => "{h}/.cache") ?? Fs.temp();
     ret "{drive(Pth.clean(home))}/o5s/std";
 }
 // Editors do not agree on `C:` or `c:`.
-fun drive(path: str): str => path.len > 1 && path[1] == ':' ? path[..1].lower() + path[1..] : path;
+fn drive(path: str): str => path.len > 1 && path[1] == ':' ? path[..1].lower() + path[1..] : path;
 // The file that has the module `path` in it.
-fun on_disk(path: str): str {
+fn on_disk(path: str): str {
     let text = library(path) ?? ret path;
     let to = "{shelf()}/{path == "std" ? path : path[4..]}.o5s";
     if Io.read(to).opt() != text {
@@ -299,12 +299,12 @@ fun on_disk(path: str): str {
     ret to;
 }
 // The name of the module for a file of the library.
-fun plain(path: str): str => path.starts("std/") ? path == "std/std.o5s" ? "std" : "std.{Pth.stem(path)}" : path;
-fun library(path: str): ?str => now!.lib.get(path).map(fun(z) => Lib.text(z));
-fun text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
+fn plain(path: str): str => path.starts("std/") ? path == "std/std.o5s" ? "std" : "std.{Pth.stem(path)}" : path;
+fn library(path: str): ?str => now!.lib.get(path).map(fn(z) => Lib.text(z));
+fn text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
 
 // The byte at a position of the protocol.
-fun offset(src: Source, p: ?Json): int {
+fn offset(src: Source, p: ?Json): int {
     let line = ((p ?? ret 0).get("line") ?? ret 0).int() ?? 0;
     let left = (p!.get("character") ?? ret 0).int() ?? 0;
     if line < 0 { ret 0; }
@@ -320,32 +320,32 @@ fun offset(src: Source, p: ?Json): int {
     ret i.min(end);
 }
 // Where line `n` ends, without what ends it.
-fun last_of(src: Source, n: int): int {
+fn last_of(src: Source, n: int): int {
     let end = src.stop(n);
     ret end > src.start(n) && src.text[end - 1] == '\r' ? end - 1 : end;
 }
-fun spot(src: Source, at: int): str {
+fn spot(src: Source, at: int): str {
     let line = src.line(at);
     let n = 0;
     lop |i| src.start(line)..at.min(src.text.len) {
         let c = src.text[i];
         if bytes { n += 1; } lf c & 0xC0 != 0x80 { n += c < 0xF0 ? 1 : 2; }
     }
-    ret "\{\"line\":{line - 1},\"character\":{n}\}";
+    ret "\{\"line\":{line - 1},\"character\":{n}}";
 }
-fun range(src: Source, from: int, to: int): str => "\{\"start\":{spot(src, from)},\"end\":{spot(src, to)}\}";
+fn range(src: Source, from: int, to: int): str => "\{\"start\":{spot(src, from)},\"end\":{spot(src, to)}}";
 
 // Files that belong together with `path`, as far as directories tell.
-fun project(path: str): []str {
+fn project(path: str): []str {
     let to: []str;
-    let roots = lsp_names("root:").map(fun(n) => n[5..]).keep(fun(r) => path.starts("{r}/"));
-    walk(roots.len > 0 ? roots.min_by(fun(r) => r.len) : Pth.dir(path), to, [2000]);
+    let roots = lsp_names("root:").map(fn(n) => n[5..]).keep(fn(r) => path.starts("{r}/"));
+    walk(roots.len > 0 ? roots.min_by(fn(r) => r.len) : Pth.dir(path), to, [2000]);
     lop |p, text| now!.open { if !to.has(p) && !p.starts("std/") { to.push(p); } }
     ret to;
 }
 // `left`: how many directories to look into at most, for those that open a file
 // right in a large one.
-fun walk(dir: str, to: []str, left: []int) {
+fn walk(dir: str, to: []str, left: []int) {
     if left[0] == 0 { ret; }
     left[0] -= 1;
     lop |n| Fs.list(dir) ?? [] {
@@ -357,7 +357,7 @@ fun walk(dir: str, to: []str, left: []int) {
     }
 }
 // Closed files that need `path`, also through others.
-fun importers(path: str): []str {
+fn importers(path: str): []str {
     let needs: {str: []str};
     lop |p| project(path) {
         let text = text_of(p) ?? skp;
@@ -370,19 +370,19 @@ fun importers(path: str): []str {
         if i >= found.len { out; }
         lop |p, list| needs { if list.has(found[i]) && !found.has(p) { found.push(p); } }
     }
-    ret found.drop(1).keep(fun(p) => !now!.open.has(p));
+    ret found.drop(1).keep(fn(p) => !now!.open.has(p));
 }
 
 // ---- Checking ----
 
-fun do_look(c: Check.Checker, src: Source) { Check.look(c, src.path, src.text); }
-fun view(path: str): View {
+fn do_look(c: Check.Checker, src: Source) { Check.look(c, src.path, src.text); }
+fn view(path: str): View {
     if |v| now!.views.get(path) { ret v; }
     let v = look(path, text_of(path) ?? "");
     now!.views[path] = v;
     ret v;
 }
-fun look(path: str, text: str): View {
+fn look(path: str, text: str): View {
     let src = Source { path, text };
     Lex.diags = [];
     let toks = Lex.some(src);
@@ -409,7 +409,7 @@ fun look(path: str, text: str): View {
 // While a string is being written, everything behind it is turned inside out.
 // Leaves out the line that was changed last if that helps, and gives the mistakes
 // in there.
-fun mended(src: Source): ?(Source, []Lex.Diag) {
+fn mended(src: Source): ?(Source, []Lex.Diag) {
     let at = (lsp_kept("edit:{src.path}") ?? ret nul).int() ?? ret nul;
     let line = src.line(at.min(src.text.len));
     let (from, end) = (src.start(line), last_of(src, line));
@@ -421,7 +421,7 @@ fun mended(src: Source): ?(Source, []Lex.Diag) {
     ret Lex.diags.len > 0 ? (fixed, Lex.diags) : nul;
 }
 
-fun changed(a: Ask, path: str, text: str) {
+fn changed(a: Ask, path: str, text: str) {
     lsp_keep("text:{path}", text);
     lsp_keep("ver:{path}", ((a.p.path("textDocument.version")) ?? Json.Null).show());
     lsp_keep("last:", path);
@@ -430,11 +430,11 @@ fun changed(a: Ask, path: str, text: str) {
     now!.changed = tru;
 }
 // Open files that need `path` have to be looked at again.
-fun touch(path: str) {
+fn touch(path: str) {
     lop |n| lsp_names("uses:") { if "\n{lsp_kept(n)!}\n".has("\n{path}\n") { lsp_keep("dirty:{n[5..]}", ""); } }
 }
 // Checks one of the files that wait for that, the changed one first.
-fun work(): bool {
+fn work(): bool {
     let waits = lsp_names("dirty:");
     if waits.len == 0 { ret fls; }
     let last = lsp_kept("last:") ?? "";
@@ -446,7 +446,7 @@ fun work(): bool {
     ret tru;
 }
 // Tells what a check found, also in the files that it read.
-fun show(v: View, own: bool) {
+fn show(v: View, own: bool) {
     let root = v.path;
     if root.starts("std/") { ret; }
     // Also those that are missing, which may come later.
@@ -459,9 +459,9 @@ fun show(v: View, own: bool) {
     lop |p| paths.uniq() { if p != root { publish(p, fls); } }
     publish(root, own);
 }
-fun file_of(name: str): str => name[5..name.find("\n") ?? name.len];
+fn file_of(name: str): str => name[5..name.find("\n") ?? name.len];
 // `always`: also when the editor knows it already.
-fun publish(path: str, always: bool) {
+fn publish(path: str, always: bool) {
     let open = lsp_kept("text:{path}") != nul;
     let all: []str;
     // For an open file its own check says everything.
@@ -471,14 +471,14 @@ fun publish(path: str, always: bool) {
     lsp_keep("sent:{path}", text == "" ? nul : text);
     tell("textDocument/publishDiagnostics", obj([("uri", quote(uri_of(path))), ("version", open ? lsp_kept("ver:{path}") ?? "" : ""), ("diagnostics", "[{text}]")]));
 }
-fun marked(src: Source, at: int): str {
+fn marked(src: Source, at: int): str {
     let end = last_of(src, src.line(at));
     let from = at.min(end);
     // For a member, the name and not the dot.
     if from + 1 < end && src.text[from] == '.' && Lex.is_word(src.text[from + 1]) { from += 1; }
     ret range(src, from, (from + Diag.span(src.text[from..end], 0)).min(end));
 }
-fun diag(d: Lex.Diag): str {
+fn diag(d: Lex.Diag): str {
     let more = "";
     if related { if |s| d.near { more = arr([obj([("location", obj([("uri", quote(uri_of(on_disk(s.src.path)))), ("range", marked(s.src, s.at))])), ("message", quote(s.what))])]); } }
     ret obj([
@@ -497,7 +497,7 @@ fun diag(d: Lex.Diag): str {
 // Where something is declared, as Names.Def.id says it; -1 is the whole file.
 stu Place { path: str, id: int }
 
-fun names(path: str): ?Names.Names {
+fn names(path: str): ?Names.Names {
     if |v| now!.views.get(path) { ret v.n; }
     if |n| now!.names.get(path) { ret n; }
     let src = Source { path, text_of(path) ?? ret nul };
@@ -505,8 +505,8 @@ fun names(path: str): ?Names.Names {
     now!.names[path] = n;
     ret n;
 }
-fun def_of(p: Place): ?Def => p.id < 0 ? nul : (names(p.path) ?? ret nul).all.get(p.id);
-fun use_at(n: Names.Names, at: int): ?Use {
+fn def_of(p: Place): ?Def => p.id < 0 ? nul : (names(p.path) ?? ret nul).all.get(p.id);
+fn use_at(n: Names.Names, at: int): ?Use {
     let (lo, hi) = (0, n.uses.len);
     lop lo < hi { let mid = (lo + hi) ~/ 2; if n.uses[mid].pos <= at { lo = mid + 1; } el { hi = mid; } }
     // Right between two names, as in `a.b`, the one that starts there counts.
@@ -515,10 +515,10 @@ fun use_at(n: Names.Names, at: int): ?Use {
     ret u.n == "slf" && n.src.text[u.pos] == '$' ? n.uses[lo] : u;
 }
 
-fun noted(v: View, pos: int): Ent => v.look.at.get(pos) ?? Ent.None;
-fun is_none(e: Ent): bool => jmp e { .None => tru, _ => fls };
+fn noted(v: View, pos: int): Ent => v.look.at.get(pos) ?? Ent.None;
+fn is_none(e: Ent): bool => jmp e { .None => tru, _ => fls };
 // What a name is for the checker, or `None`. Members of values are no such thing.
-fun ent(v: View, u: Use): Ent {
+fn ent(v: View, u: Use): Ent {
     let m = v.m ?? ret Ent.None;
     if u.how == How.Member {
         ret jmp left(v, v.n.uses, u) { .Mod(from) => { v.c.enter(from); v.c.decl(from, u.n) } _ => Ent.None };
@@ -532,20 +532,20 @@ fun ent(v: View, u: Use): Ent {
     v.c.enter(m);
     ret v.c.decl(m, u.n);
 }
-fun is_top(n: Names.Names, d: Def): bool { let t = n.by_name.get(d.n) ?? ret fls; ret t.id == d.id; }
+fn is_top(n: Names.Names, d: Def): bool { let t = n.by_name.get(d.n) ?? ret fls; ret t.id == d.id; }
 // What is left of the dot of `u`, one of `uses`: a value counts as a variable.
-fun left(v: View, uses: []Use, u: Use): Ent {
+fn left(v: View, uses: []Use, u: Use): Ent {
     let e = noted(v, u.dot);
     ret is_none(e) && u.of >= 0 ? ent(v, uses[u.of]) : e;
 }
-fun place_of(m: Ast.Module, id: int): Place => Place { plain(m.src.path), id };
-fun type_place(t: Type): ?Place => jmp t.k {
+fn place_of(m: Ast.Module, id: int): Place => Place { plain(m.src.path), id };
+fn type_place(t: Type): ?Place => jmp t.k {
     .Stu(s) => s.lit == nul && s.d.pos > 0 ? place_of(s.d.m, s.d.pos) : nul,
     .Enm(s) => place_of(s.d.m, s.d.pos),
     .Itf(s) => place_of(s.d.m, s.d.pos),
     _ => nul,
 };
-fun ent_place(e: Ent): ?Place => jmp e {
+fn ent_place(e: Ent): ?Place => jmp e {
     .Mod(m) => place_of(m, -1),
     .Ty(t) => type_place(t),
     .Fun(d) => place_of(d.m, d.pos),
@@ -554,7 +554,7 @@ fun ent_place(e: Ent): ?Place => jmp e {
     _ => nul,
 };
 // The function that belongs to something: `e` is what is left of the dot.
-fun method(v: View, e: Ent, n: str): ?Ast.FunD {
+fn method(v: View, e: Ent, n: str): ?Ast.FunD {
     v.c.enter(v.m ?? ret nul);
     ret jmp e {
         .Ty(t) => v.c.method(t, n),
@@ -565,7 +565,7 @@ fun method(v: View, e: Ent, n: str): ?Ast.FunD {
     };
 }
 // A public name, field, variant or method behind a dot.
-fun member(v: View, e: Ent, n: str): ?Place {
+fn member(v: View, e: Ent, n: str): ?Place {
     let variants: []Ast.VariantD;
     let m = v.m ?? ret nul;
     jmp e {
@@ -580,7 +580,7 @@ fun member(v: View, e: Ent, n: str): ?Place {
     ret place_of(d.m, d.pos);
 }
 // The function that a call calls.
-fun callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
+fn callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
     if u.how == How.Member {
         let e = left(v, uses, u);
         jmp e { .Mod => {} _ => { ret method(v, e, u.n); } }
@@ -588,7 +588,7 @@ fun callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
     ret jmp ent(v, u) { .Fun(d) => d, .Var(x) => jmp x.ty.k { .Item(d) => d, _ => nul }, _ => nul };
 }
 // Where the thing with the name `u` is declared.
-fun place(v: View, u: Use): ?Place {
+fn place(v: View, u: Use): ?Place {
     let uses = v.n.uses;
     jmp u.how {
         .Name => {
@@ -609,7 +609,7 @@ fun place(v: View, u: Use): ?Place {
     ret nul;
 }
 // `con Tok = Lex.Tok;` is only another name: what is behind it?
-fun behind(v: View, p: Place): Place {
+fn behind(v: View, p: Place): Place {
     let n = names(p.path) ?? ret p;
     let d = n.all.get(p.id) ?? ret p;
     if d.k != Kind.Con || !is_top(n, d) { ret p; }
@@ -621,34 +621,34 @@ fun behind(v: View, p: Place): Place {
 // ---- Looking things up ----
 
 // The open file, the place, and the name that is there.
-fun asked(a: Ask): ?(View, int) {
+fn asked(a: Ask): ?(View, int) {
     let path = file(a);
     if !now!.open.has(path) { ret nul; }
     let v = view(path);
     ret (v, offset(Source { path, now!.open[path] }, a.p.get("position")));
 }
-fun location(p: Place): str {
+fn location(p: Place): str {
     let n = names(p.path) ?? ret "null";
     let d = def_of(p);
     let at = d == nul ? 0 : d!.pos;
     ret obj([("uri", quote(uri_of(on_disk(p.path)))), ("range", range(n.src, at, d == nul ? 0 : at + d!.n.len))]);
 }
-fun goto(a: Ask, far: bool): str {
+fn goto(a: Ask, far: bool): str {
     let (v, at) = asked(a) ?? ret "null";
     let p = place(v, use_at(v.n, at) ?? ret "null") ?? ret "null";
     ret location(far ? behind(v, p) : p);
 }
 
 // Text in one line, with single spaces.
-fun flat(s: str): str => s.words().join(" ");
-fun crop(s: str, n: int): str {
+fn flat(s: str): str => s.words().join(" ");
+fn crop(s: str, n: int): str {
     if s.len <= n { ret s; }
     let end = n;
     lop end > 0 && s[end] & 0xC0 == 0x80 { end -= 1; }
     ret s[..end] + "…";
 }
 // The comment above a declaration, unless it is a heading.
-fun doc_of(src: Source, d: Def): str {
+fn doc_of(src: Source, d: Def): str {
     let line = src.line(d.from);
     // Not the one of a line that starts with something else.
     if src.text[src.start(line)..d.from].trim() != "" { ret ""; }
@@ -657,13 +657,13 @@ fun doc_of(src: Source, d: Def): str {
     ret prose(src, first, line);
 }
 // What a file says about itself.
-fun doc_of_file(src: Source): str {
+fn doc_of_file(src: Source): str {
     let end = 1;
     lop end <= src.ends().len && src.text[src.start(end)..src.stop(end)].starts("//") { end += 1; }
     ret prose(src, 1, end);
 }
 // The comments in the lines from `from` up to `to`.
-fun prose(src: Source, from: int, to: int): str {
+fn prose(src: Source, from: int, to: int): str {
     let list: []str;
     lop |i| from..to {
         let s = src.text[src.start(i)..src.stop(i)].trim()[2..];
@@ -675,8 +675,8 @@ fun prose(src: Source, from: int, to: int): str {
 }
 
 // The type of what `d` declares in the file of `v`, or "".
-fun type_of(v: View, d: Def): str {
-    let shown = fun(e: Ent): str => jmp e { .Var(x) => x.ty == Hir.Never || x.ty == Hir.Void ? "" : x.ty.name, _ => "" };
+fn type_of(v: View, d: Def): str {
+    let shown = fn(e: Ent): str => jmp e { .Var(x) => x.ty === Hir.Never || x.ty === Hir.Void ? "" : x.ty.name, _ => "" };
     let s = shown(noted(v, d.from));
     if s != "" && (d.k == Kind.Bind || d.k == Kind.Let && v.n.src.text[d.pos - 1] != '(' && v.n.src.text[d.pos - 2] != ',') { ret s; }
     lop |u| v.n.uses {
@@ -688,32 +688,32 @@ fun type_of(v: View, d: Def): str {
     ret flat(v.n.src.text[d.pos + d.n.len..d.head]).strip_start(":").trim();
 }
 // The type that a function without a written one returns.
-fun returned(v: View, d: Def, src: Source): str {
+fn returned(v: View, d: Def, src: Source): str {
     let p = v.c.p ?? ret "";
     let m = src.path == v.path ? v.m : v.c.mods.get(src.path);
     let pos = (m ?? ret "").id << 32 | d.id;
-    lop |f| p.fns { if f.pos == pos && f.ret_ != Hir.Void && f.ret_ != Hir.Never { ret ": {f.ret_.name}"; } }
+    lop |f| p.fns { if f.pos == pos && f.ret_ !== Hir.Void && f.ret_ !== Hir.Never { ret ": {f.ret_.name}"; } }
     ret "";
 }
 // A declaration without what it does, for people. `t` is its type, if known.
-fun head_of(src: Source, d: Def, t: str = ""): str {
+fn head_of(src: Source, d: Def, t: str = ""): str {
     let own = d.owner == "" ? "" : "{d.owner}.";
     // From the name on: a word may be in front of it or not.
     let rest = flat(src.text[d.pos + d.n.len..d.head.max(d.pos + d.n.len)]);
     jmp d.k {
         .Fun | .Method => {
-            let word = d.op ? "op" : src.text[d.from..d.pos].words().has("fn") ? "fn" : "fun";
+            let word = d.op ? "op" : src.text[d.from..d.pos].words().has("fn") ? "fn" : "fn";
             ret "{word} {own}{d.n}{rest}{t}";
         }
         .Stu | .Enm | .Itf => {
             let word = d.k == Kind.Stu ? "stu" : d.k == Kind.Enm ? "enm" : "itf";
-            let kids = d.kids.keep(fun(x) => x.k != Kind.Method || d.k == Kind.Itf && x.to == x.head);
+            let kids = d.kids.keep(fn(x) => x.k != Kind.Method || d.k == Kind.Itf && x.to == x.head);
             // With the word in front of a method.
-            let list = kids.take(24).map(fun(x) => flat(src.text[x.from..x.head]));
+            let list = kids.take(24).map(fn(x) => flat(src.text[x.from..x.head]));
             if kids.len > list.len { list.push("…"); }
             let line = list.join(", ");
-            if line.len < 70 { ret "{word} {d.n}{rest} \{{line == "" ? "" : " {line} "}\}"; }
-            ret "{word} {d.n}{rest} \{\n    {list.join(",\n    ")},\n\}";
+            if line.len < 70 { ret "{word} {d.n}{rest} \{{line == "" ? "" : " {line} "}}"; }
+            ret "{word} {d.n}{rest} \{\n    {list.join(",\n    ")},\n}";
         }
         .Field => { ret "{own}{d.n}{t == "" ? rest : ": {t}"}"; }
         .Variant => { ret "{own}{d.n}{rest}"; }
@@ -735,30 +735,30 @@ fun head_of(src: Source, d: Def, t: str = ""): str {
 stu Native { of: str, n: str, head: str, text: str }
 con Natives = [
     Native { "str", "len", "str.len: int", "How many bytes it has." },
-    Native { "str", "bytes", "fun str.bytes(): []u8", "A copy that can change." },
+    Native { "str", "bytes", "fn str.bytes(): []u8", "A copy that can change." },
     Native { "list", "len", "list.len: int", "How many elements it has." },
-    Native { "list", "push", "fun list.push(x)", "Adds `x` at the end." },
-    Native { "list", "pop", "fun list.pop()", "Takes the last element away and gives it. An empty list stops the program." },
-    Native { "list", "append", "fun list.append(other)", "Adds all elements of another list. A `[]u8` also takes a `str`." },
-    Native { "list", "clear", "fun list.clear()", "Drops everything." },
-    Native { "list", "resize", "fun list.resize(n: int, x)", "Makes it `n` long; new places get `x`." },
+    Native { "list", "push", "fn list.push(x)", "Adds `x` at the end." },
+    Native { "list", "pop", "fn list.pop()", "Takes the last element away and gives it. An empty list stops the program." },
+    Native { "list", "append", "fn list.append(other)", "Adds all elements of another list. A `[]u8` also takes a `str`." },
+    Native { "list", "clear", "fn list.clear()", "Drops everything." },
+    Native { "list", "resize", "fn list.resize(n: int, x)", "Makes it `n` long; new places get `x`." },
     Native { "map", "len", "map.len: int", "How many entries it has." },
-    Native { "map", "get", "fun map.get(k)", "The value at `k`, or `nul`." },
-    Native { "map", "has", "fun map.has(k): bool", "Whether there is an entry `k`." },
-    Native { "map", "del", "fun map.del(k): bool", "Takes the entry `k` out, and tells whether it was there." },
-    Native { "map", "clear", "fun map.clear()", "Drops everything." },
-    Native { "enm", "all", "fun enm.all()", "All variants, if none of them has fields." },
-    Native { "", "int", "fun int(x): int", "A whole number from another number, a `bool` or an enum; drops the fraction." },
-    Native { "", "num", "fun num(x): num", "A number with a fraction." },
-    Native { "", "str", "fun str(x): str", "Any value as text, or the text that a `[]u8` holds." },
+    Native { "map", "get", "fn map.get(k)", "The value at `k`, or `nul`." },
+    Native { "map", "has", "fn map.has(k): bool", "Whether there is an entry `k`." },
+    Native { "map", "del", "fn map.del(k): bool", "Takes the entry `k` out, and tells whether it was there." },
+    Native { "map", "clear", "fn map.clear()", "Drops everything." },
+    Native { "enm", "all", "fn enm.all()", "All variants, if none of them has fields." },
+    Native { "", "int", "fn int(x): int", "A whole number from another number, a `bool` or an enum; drops the fraction." },
+    Native { "", "num", "fn num(x): num", "A number with a fraction." },
+    Native { "", "str", "fn str(x): str", "Any value as text, or the text that a `[]u8` holds." },
     Native { "", "panic", "panic x", "Ends the program with `x` as the reason, or only the task that does it. Can stand wherever a value is wanted." },
-    Native { "", "bad", "fun bad(why): !T", "A `!T` without a value, and why there is none." },
+    Native { "", "bad", "fn bad(why): !T", "A `!T` without a value, and why there is none." },
 ];
-fun native(of: str, n: str): ?Native => Natives.first_by(fun(x) => x.of == of && x.n == n);
-fun type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
+fn native(of: str, n: str): ?Native => Natives.first_by(fn(x) => x.of == of && x.n == n);
+fn type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
 
 // The code and the text to show for a name.
-fun about(v: View, u: Use): ?(str, str) {
+fn about(v: View, u: Use): ?(str, str) {
     let e = u.how == How.Member ? left(v, v.n.uses, u) : Ent.None;
     let p = place(v, u) ?? {
         let x = native(u.how == How.Member ? type_kind(e) : "", u.n) ?? ret nul;
@@ -789,11 +789,11 @@ fun about(v: View, u: Use): ?(str, str) {
     }
     ret (head_of(n.src, d, t), doc);
 }
-fun content(code: str, text: str): str {
-    let all = [markdown ? "```o5s\n{code}\n```" : code, text].keep(fun(s) => s != "").join("\n\n");
+fn content(code: str, text: str): str {
+    let all = [markdown ? "```o5s\n{code}\n```" : code, text].keep(fn(s) => s != "").join("\n\n");
     ret obj([("kind", markdown ? "\"markdown\"" : "\"plaintext\""), ("value", quote(all))]);
 }
-fun hover(a: Ask): str {
+fn hover(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let u = use_at(v.n, at) ?? ret "null";
     let (code, text) = about(v, u) ?? ret "null";
@@ -802,17 +802,17 @@ fun hover(a: Ask): str {
 
 // ---- Symbols and order ----
 
-fun symbol_kind(d: Def): int => jmp d.k {
+fn symbol_kind(d: Def): int => jmp d.k {
     .Fun | .Test => 12, .Method => 6, .Stu => 23, .Enm => 10, .Itf => 11, .Field => 8, .Variant => 22, .Sta => 13,
     .Con => d.path != "" ? 3 : 14, _ => 13,
 };
-fun symbols(a: Ask): str {
+fn symbols(a: Ask): str {
     let path = file(a);
     if !now!.open.has(path) { ret "null"; }
     let n = view(path).n;
     let uri = quote(uri_of(path));
     let to: []str;
-    let add = fun(d: Def, name: str, inner: str) {
+    let add = fn(d: Def, name: str, inner: str) {
         // An editor may refuse one without a name.
         if name == "" { ret; }
         let all = range(n.src, d.from, d.to.max(d.pos + d.n.len));
@@ -827,9 +827,9 @@ fun symbols(a: Ask): str {
     };
     lop |d| n.tops {
         let kids = d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf ? d.kids : [];
-        let title = fun(d: Def): str => (d.op ? "op " : "") + (d.owner == "" ? "" : "{d.owner}.") + d.n;
+        let title = fn(d: Def): str => (d.op ? "op " : "") + (d.owner == "" ? "" : "{d.owner}.") + d.n;
         let name = d.k == Kind.Test ? "tst {quote(d.n)}" : title(d);
-        let inside = fun(d: Def): str => (d.op ? "op " : "") + d.n;
+        let inside = fn(d: Def): str => (d.op ? "op " : "") + d.n;
         if !nested { add(d, name, ""); lop |x| kids { add(x, inside(x), ""); } skp; }
         let mark = to.len;
         lop |x| kids { add(x, inside(x), ""); }
@@ -839,7 +839,7 @@ fun symbols(a: Ask): str {
     }
     ret arr(to);
 }
-fun format(a: Ask): str {
+fn format(a: Ask): str {
     let path = file(a);
     let text = now!.open.get(path) ?? ret "null";
     // The mistakes in it are shown already.
@@ -849,12 +849,12 @@ fun format(a: Ask): str {
 // What makes `new` out of a text, line by line, so that the cursor and marks stay
 // where they are. The formatter leaves lines apart and only takes out empty ones.
 // How lines end is no business of it.
-fun edits(src: Source, new: str): []str {
+fn edits(src: Source, new: str): []str {
     let to: []str;
-    let old = src.text.split("\n").map(fun(l) => l.strip_end("\r"));
-    let lines = new.split("\n").map(fun(l) => l.strip_end("\r"));
+    let old = src.text.split("\n").map(fn(l) => l.strip_end("\r"));
+    let lines = new.split("\n").map(fn(l) => l.strip_end("\r"));
     let i = 0;
-    let add = fun(from: int, end: int, s: str) { to.push(obj([("range", range(src, from, end)), ("newText", quote(s))])); };
+    let add = fn(from: int, end: int, s: str) { to.push(obj([("range", range(src, from, end)), ("newText", quote(s))])); };
     lop |l, k| lines {
         let from = i;
         lop i < old.len && old[i].trim() == "" && l != "" { i += 1; }
@@ -875,16 +875,16 @@ fun edits(src: Source, new: str): []str {
 // ---- While writing ----
 
 // Where the word before `at` starts, and where it ends.
-fun word_at(text: str, at: int): (int, int) {
+fn word_at(text: str, at: int): (int, int) {
     let (from, to) = (at, at);
     lop from > 0 && Lex.is_word(text[from - 1]) { from -= 1; }
     lop to < text.len && Lex.is_word(text[to]) { to += 1; }
     ret (from, to);
 }
-fun ends_value(k: Tok): bool => jmp k { .Id | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang | .Tru | .Fls | .Nul => tru, _ => fls };
+fn ends_value(k: Tok): bool => jmp k { .Id | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang | .Tru | .Fls | .Nul => tru, _ => fls };
 // The names in the text before `at`, so that their end is the cursor. Gives nul
 // in a comment or a text, where there is nothing to complete.
-fun before(path: str, text: str, at: int): ?Names.Names {
+fn before(path: str, text: str, at: int): ?Names.Names {
     let src = Source { path, text[..at] };
     Lex.diags = [];
     let toks = Lex.some(src);
@@ -896,7 +896,7 @@ fun before(path: str, text: str, at: int): ?Names.Names {
 // The program as it would be if the code around the cursor were complete, with a
 // name from `from` to `to`: what helps depends on how far the writing has got.
 // `needs` is what the code before it asks for.
-fun finished(path: str, text: str, needs: []str, from: int, to: int): View {
+fn finished(path: str, text: str, needs: []str, from: int, to: int): View {
     let start = text[..from] + "o5_here";
     let line_end = text.find("\n", to) ?? text.len;
     let rest = text[to..line_end].trim();
@@ -920,7 +920,7 @@ fun finished(path: str, text: str, needs: []str, from: int, to: int): View {
     ret look(path, best);
 }
 // Whether something is declared behind the line end at `at`.
-fun fresh(text: str, at: int): bool {
+fn fresh(text: str, at: int): bool {
     if at >= text.len { ret fls; }
     // Only as much as it takes: this looks at every line of the file.
     let word = text[at + 1..(at + 5).min(text.len)];
@@ -928,7 +928,7 @@ fun fresh(text: str, at: int): bool {
 }
 
 // One thing to choose. `sort`: groups come in the order of these.
-fun item(n: str, kind: int, detail: str, text: str, sort: str): str => obj([
+fn item(n: str, kind: int, detail: str, text: str, sort: str): str => obj([
     ("label", quote(n)),
     ("kind", "{kind}"),
     ("detail", some(detail)),
@@ -936,18 +936,18 @@ fun item(n: str, kind: int, detail: str, text: str, sort: str): str => obj([
     ("sortText", quote(sort + n)),
     ("textEdit", now!.word == "" ? "" : obj([("range", now!.word), ("newText", quote(n))])),
 ]);
-fun item_kind(d: Def): int => jmp d.k {
+fn item_kind(d: Def): int => jmp d.k {
     .Fun => 3, .Method => 2, .Stu => 22, .Enm => 13, .Itf => 8, .Field => 5, .Variant => 20, .Type => 25, .Con => d.path != "" ? 9 : 21, _ => 6,
 };
-fun def_item(src: Source, d: Def, sort: str, t: str = ""): str {
+fn def_item(src: Source, d: Def, sort: str, t: str = ""): str {
     let head = head_of(src, d, t);
     ret item(d.n, item_kind(d), crop(flat(head), 100), d.k == Kind.Par || d.k == Kind.Bind ? "" : doc_of(src, d), sort);
 }
-fun place_item(p: Place, sort: str, t: str = ""): str {
+fn place_item(p: Place, sort: str, t: str = ""): str {
     let n = names(p.path) ?? ret "";
     ret def_item(n.src, n.all.get(p.id) ?? ret "", sort, t);
 }
-fun complete(a: Ask): str {
+fn complete(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let text = now!.open[v.path];
     let line = text[(text[..at].rfind("\n") ?? -1) + 1..at];
@@ -959,7 +959,7 @@ fun complete(a: Ask): str {
         let n = before(v.path, text, from - 1) ?? ret "null";
         jmp n.toks.len < 2 ? Tok.Eof : n.toks[n.toks.len - 2].k { .Out | .Skp => { ret "null"; } _ => {} }
         now!.word = range(Source { v.path, text }, from, at);
-        let list = members(v, n, text, from - 1, tru, from, to).keep(fun(s) => s != "");
+        let list = members(v, n, text, from - 1, tru, from, to).keep(fn(s) => s != "");
         now!.word = "";
         ret arr(list);
     }
@@ -968,7 +968,7 @@ fun complete(a: Ask): str {
     if i >= 0 && n.toks[i].k == Tok.Dot {
         // That is going to be a number.
         if i > 0 && n.toks[i - 1].k == Tok.Int { ret "null"; }
-        ret arr(behind_dot(v, n, text, from, to).keep(fun(s) => s != ""));
+        ret arr(behind_dot(v, n, text, from, to).keep(fn(s) => s != ""));
     }
     if i >= 0 && n.toks[i].k == Tok.At {
         ret arr([
@@ -985,13 +985,13 @@ fun complete(a: Ask): str {
     jmp i < 0 ? Tok.Eof : n.toks[i].k { .Let | .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Ext => { ret "null"; } _ => {} }
     let list = in_scope(v, n);
     // The operators that are words, and the types for `op V.+`.
-    if i >= 0 && n.toks[i].k == Tok.Id && n.toks[i].s == "op" { list.append(["cmp", "show", "next", "wait"].map(fun(w) => item(w, 14, "", "", "0"))); }
+    if i >= 0 && n.toks[i].k == Tok.Id && n.toks[i].s == "op" { list.append(["cmp", "show", "next", "wait"].map(fn(w) => item(w, 14, "", "", "0"))); }
     ret arr(list);
 }
 // Modules and files, for `@("`. `at`: where the start of the path is.
-fun paths(path: str, start: str, at: str): str {
+fn paths(path: str, start: str, at: str): str {
     let to: []str;
-    let add = fun(n: str, kind: int, detail: str, sort: str) {
+    let add = fn(n: str, kind: int, detail: str, sort: str) {
         to.push(obj([("label", quote(n)), ("kind", "{kind}"), ("detail", some(detail)), ("sortText", quote(sort + n)), ("textEdit", obj([("range", at), ("newText", quote(n))]))]));
     };
     let dir = start[..(start.rfind("/") ?? -1) + 1];
@@ -1005,18 +1005,18 @@ fun paths(path: str, start: str, at: str): str {
     ret arr(to);
 }
 // What can follow the dot at the end of `n`.
-fun behind_dot(v: View, n: Names.Names, text: str, from: int, to: int): []str {
+fn behind_dot(v: View, n: Names.Names, text: str, from: int, to: int): []str {
     let i = n.toks.len - 2;
     // Whether there is something left of it.
     let value = i > 0 && ends_value(n.toks[i - 1].k);
     ret members(v, n, text, n.toks[i].pos, value, from, to);
 }
 // The same for a dot, or the `$` of `$name`, at `dot`.
-fun members(v: View, n: Names.Names, text: str, dot: int, value: bool, from: int, to: int): []str {
+fn members(v: View, n: Names.Names, text: str, dot: int, value: bool, from: int, to: int): []str {
     let i = n.toks.len - 2;
     let e = noted(v, dot);
     if is_none(e) && value && text[dot] == '.' && n.uses.len > 0 && n.uses.last().end == n.toks[i - 1].end { e = ent(v, n.uses.last()); }
-    let known = jmp e { .None => fls, .Var(x) => x.ty != Hir.Never, _ => tru };
+    let known = jmp e { .None => fls, .Var(x) => x.ty !== Hir.Never, _ => tru };
     if !known {
         v = finished(v.path, text, n.spot.needs, from, to);
         e = noted(v, dot);
@@ -1025,11 +1025,11 @@ fun members(v: View, n: Names.Names, text: str, dot: int, value: bool, from: int
     jmp e {
         .Mod(m) => {
             let n = names(plain(m.src.path)) ?? ret [];
-            ret n.tops.keep(fun(d) => d.owner == "" && n.src.text[d.from..(d.from + 4).min(n.src.text.len)] == "pub " && (!types || is_type(d))).map(fun(d) => def_item(n.src, d, "0"));
+            ret n.tops.keep(fn(d) => d.owner == "" && n.src.text[d.from..(d.from + 4).min(n.src.text.len)] == "pub " && (!types || is_type(d))).map(fn(d) => def_item(n.src, d, "0"));
         }
         .GStu(d) => { ret methods(d.m, d.n, tru); }
         .GEnm(d) => {
-            let list = d.vars.map(fun(x) => place_item(place_of(d.m, x.pos), "0"));
+            let list = d.vars.map(fn(x) => place_item(place_of(d.m, x.pos), "0"));
             if value { list.append(methods(d.m, d.n, tru)); }
             ret list;
         }
@@ -1056,39 +1056,39 @@ fun members(v: View, n: Names.Names, text: str, dot: int, value: bool, from: int
     }
 }
 // The methods in `m` of the type `name`. `free`: those without a `slf`.
-fun methods(m: Ast.Module, name: str, free: bool): []str {
+fn methods(m: Ast.Module, name: str, free: bool): []str {
     let list: []str;
     lop |k, d| m.methods { if d.slf_ != free && !Ast.sign(d) && k.starts("{name}.") { list.push(place_item(place_of(m, d.pos), name[0] < 'a' ? "1" : "2")); } }
     ret list;
 }
-fun all_methods(v: View, t: Type, free: bool): []str {
+fn all_methods(v: View, t: Type, free: bool): []str {
     let m = v.m ?? ret [];
     let list: []str;
     let own: ?Ast.Module = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, .Itf(s) => s.d.m, _ => nul };
     let name = Check.plain_name(t);
-    if |o| own { list = methods(o, name, free); if o != m { list.append(methods(m, name, free)); } }
+    if |o| own { list = methods(o, name, free); if o !== m { list.append(methods(m, name, free)); } }
     let k = Check.kind(t);
     if k == "" { ret list; }
     if !free { lop |x| Natives { if x.of == k { list.push(item(x.n, x.n == "len" ? 5 : 2, x.head, x.text, "2")); } } }
-    lf k == "enm" { list.push(item("all", 2, "fun enm.all()", native("enm", "all")!.text, "2")); }
+    lf k == "enm" { list.push(item("all", 2, "fn enm.all()", native("enm", "all")!.text, "2")); }
     lf k == "int" || k == "num" {
         list.push(item("min", 21, "{t.name}.min: {t.name}", "The least number of this type.", "1"));
         list.push(item("max", 21, "{t.name}.max: {t.name}", "The greatest number of this type.", "1"));
         list.push(item("bits", 21, "{t.name}.bits: int", "How many bits it has.", "1"));
-        if k == "int" { list.push(item("wrap", 3, "fun {t.name}.wrap(x): {t.name}", "The lowest bits of a whole number.", "1")); }
+        if k == "int" { list.push(item("wrap", 3, "fn {t.name}.wrap(x): {t.name}", "The lowest bits of a whole number.", "1")); }
     }
     list.append(methods(m, k, free));
-    if v.c.core != nul && v.c.core! != m { list.append(methods(v.c.core!, k, free)); }
+    if v.c.core != nul && v.c.core! !== m { list.append(methods(v.c.core!, k, free)); }
     ret list;
 }
-fun is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
+fn is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
 // Names that can be used at the end of `w`.
-fun in_scope(v: View, w: Names.Names): []str {
+fn in_scope(v: View, w: Names.Names): []str {
     let n = v.n;
     let s = w.spot;
     let to: []str;
     let seen: {str: bool};
-    let add = fun(d: Def, sort: str) {
+    let add = fn(d: Def, sort: str) {
         if seen.has(d.n) || d.n == "_" || d.n[0] == '$' { ret; }
         seen[d.n] = tru;
         to.push(d.n == "slf" ? item("slf", 6, "", "", sort) : sort == "1" ? def_item(w.src, d, sort, type_of(v, d)) : def_item(n.src, d, sort));
@@ -1111,12 +1111,12 @@ fun in_scope(v: View, w: Names.Names): []str {
     let x = native("", "bad")!;
     to.push(item("bad", 3, x.head, x.text, "3"));
     let words = ["fn", "op"];
-    lop |i| int(Tok.Let)..=int(Tok.Asm) { words.push(str(Tok(i))); }
+    lop |i| int(Tok.Let)..=int(Tok.Asm) { words.push("{Tok(i)}"); }
     lop |w| words { let x = native("", w) ?? Native { "", w }; to.push(item(w, 14, x.head, x.text, "4")); }
     ret to;
 }
 
-fun signature(a: Ask): str {
+fn signature(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let text = now!.open[v.path];
     let (from, to) = word_at(text, at);
@@ -1125,7 +1125,7 @@ fun signature(a: Ask): str {
     if s.call < 0 { ret "null"; }
     let u = w.uses[s.call];
     if u.n == "panic" { ret "null"; }
-    let plain_ = fun(v: View): ?Native => native(u.how == How.Member ? type_kind(left(v, w.uses, u)) : "", u.n);
+    let plain_ = fn(v: View): ?Native => native(u.how == How.Member ? type_kind(left(v, w.uses, u)) : "", u.n);
     let d = callee(v, w.uses, u) ?? {
         if |x| plain_(v) { ret signed(x.head, x.text, x.head.split_once("(")!.1.split(")")[0].split(", "), s.arg); }
         // The function around the cursor may not be complete yet.
@@ -1137,14 +1137,14 @@ fun signature(a: Ask): str {
     let def = n.all.get(d.pos) ?? ret "null";
     let i = s.arg;
     if s.arg_name != "" { lop |p, k| def.kids { if p.n == s.arg_name { i = k; } } }
-    ret signed(head_of(n.src, def), doc_of(n.src, def), def.kids.map(fun(p) => flat(n.src.text[p.from..p.head])), i);
+    ret signed(head_of(n.src, def), doc_of(n.src, def), def.kids.map(fn(p) => flat(n.src.text[p.from..p.head])), i);
 }
-fun signed(head: str, text: str, ps: []str, at: int): str {
+fn signed(head: str, text: str, ps: []str, at: int): str {
     let list: []str;
     let from = (head.find("(") ?? 0) + 1;
     lop |p| ps {
         let i = head.find(p, from) ?? skp;
-        let units = fun(s: str): int => bytes ? s.len : s.chars().sum_by(fun(c) => c > 0xFFFF ? 2 : 1);
+        let units = fn(s: str): int => bytes ? s.len : s.chars().sum_by(fn(c) => c > 0xFFFF ? 2 : 1);
         list.push(obj([("label", offsets ? "[{units(head[..i])},{units(head[..i + p.len])}]" : quote(p))]));
         from = i + p.len;
     }
@@ -1161,17 +1161,17 @@ stu Hit { path: str, pos: int, end: int }
 stu Search { p: Place, n: str, hits: []Hit, errors: {str: int}, broken: str, unsure: str }
 
 // Whether only its own file can know the name.
-fun is_local(n: Names.Names, d: Def): bool => jmp d.k {
+fn is_local(n: Names.Names, d: Def): bool => jmp d.k {
     .Let | .Bind | .Label | .Type => tru,
     .Con | .Sta => !is_top(n, d),
     // `f(x: 1)` can be anywhere; without a name, nobody can say it.
-    .Par => !n.tops.any(fun(t) => t.kids.has(d) || t.kids.any(fun(k) => k.kids.has(d))),
+    .Par => !n.tops.any(fn(t) => t.kids.has(d) || t.kids.any(fn(k) => k.kids.has(d))),
     _ => fls,
 };
-fun search(v: View, to: Search) {
+fn search(v: View, to: Search) {
     // A file that does not read the one with the declaration cannot mean it.
-    if !v.files.any(fun(f) => plain(f) == to.p.path) { ret; }
-    to.errors[v.path] = v.diags.count(fun(d) => !d.warn);
+    if !v.files.any(fn(f) => plain(f) == to.p.path) { ret; }
+    to.errors[v.path] = v.diags.count(fn(d) => !d.warn);
     if v.look.broken.len > 0 || v.n.src.text != text_of(v.path) ?? "" { to.broken = v.path; }
     lop |u| v.n.uses {
         if u.n != to.n { skp; }
@@ -1186,7 +1186,7 @@ fun search(v: View, to: Search) {
 }
 // Everything that means the same as the name `u`. Gives nul when nobody wants to
 // know any more.
-fun find_all(a: Ask, v: View, u: Use): ?Search {
+fn find_all(a: Ask, v: View, u: Use): ?Search {
     let to = Search { place(v, u) ?? ret nul, u.n };
     if to.p.id < 0 { ret nul; }
     search(v, to);
@@ -1204,24 +1204,24 @@ fun find_all(a: Ask, v: View, u: Use): ?Search {
     }
     ret to;
 }
-fun hit(h: Hit): str => obj([("uri", quote(uri_of(h.path))), ("range", range(Source { h.path, text_of(h.path) ?? "" }, h.pos, h.end))]);
-fun references(a: Ask): str {
+fn hit(h: Hit): str => obj([("uri", quote(uri_of(h.path))), ("range", range(Source { h.path, text_of(h.path) ?? "" }, h.pos, h.end))]);
+fn references(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let s = find_all(a, v, use_at(v.n, at) ?? ret "null") ?? ret "null";
     let all = flag(a.p, "context.includeDeclaration");
     let d = def_of(s.p);
-    ret arr(s.hits.keep(fun(h) => all || d == nul || h.pos != d!.pos || plain(h.path) != s.p.path).map(hit));
+    ret arr(s.hits.keep(fn(h) => all || d == nul || h.pos != d!.pos || plain(h.path) != s.p.path).map(hit));
 }
-fun highlights(a: Ask): str {
+fn highlights(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let u = use_at(v.n, at) ?? ret "null";
     let s = Search { place(v, u) ?? ret "null", u.n };
     search(v, s);
-    ret arr(s.hits.map(fun(h) => obj([("range", range(v.n.src, h.pos, h.end))])));
+    ret arr(s.hits.map(fn(h) => obj([("range", range(v.n.src, h.pos, h.end))])));
 }
 
 // The name at the cursor, if it can be another one; else `no` says why.
-fun renamed(a: Ask): ?(View, Use) {
+fn renamed(a: Ask): ?(View, Use) {
     let (v, at) = asked(a) ?? ret nul;
     let u = use_at(v.n, at) ?? { a.no = "there is no name here"; ret nul; };
     if u.how == How.Path || u.n == "slf" { a.no = "this has no name that could be changed"; ret nul; }
@@ -1238,16 +1238,16 @@ fun renamed(a: Ask): ?(View, Use) {
     if d.k == Kind.Method && ["add", "sub", "mul", "div", "rem", "cmp", "show", "same", "from", "put_json", "get_json"].has(d.n) { a.no = "a method `{d.n}` has a meaning of its own"; ret nul; }
     ret (v, u);
 }
-fun can_rename(a: Ask): str {
+fn can_rename(a: Ask): str {
     let (v, u) = renamed(a) ?? ret "null";
     ret obj([("range", range(v.n.src, u.pos, u.end)), ("placeholder", quote(u.n))]);
 }
-fun rename(a: Ask): str {
+fn rename(a: Ask): str {
     let (v, u) = renamed(a) ?? ret "null";
     let new = word(a.p, "newName");
     let label = u.n[0] == '$';
     let rest = label ? new.strip_start("$") : new;
-    let bad = rest == "" || Lex.is_digit(rest[0]) || rest.bytes().any(fun(c) => !Lex.is_word(c)) || Lex.is_keyword(rest) || rest == "slf" || rest == "_" || label && new == rest;
+    let bad = rest == "" || Lex.is_digit(rest[0]) || rest.bytes().any(fn(c) => !Lex.is_word(c)) || Lex.is_keyword(rest) || rest == "slf" || rest == "_" || label && new == rest;
     if bad { a.no = "`{new}` is no name"; ret "null"; }
     if new == u.n { ret "null"; }
     let s = find_all(a, v, u) ?? { a.no = "taken back"; ret "null"; };
@@ -1256,9 +1256,9 @@ fun rename(a: Ask): str {
     // Does everything mean the same afterwards?
     let texts: {str: str};
     lop |p, t| now!.open { texts[p] = t; }
-    let by = s.hits.group_by(fun(h) => h.path);
+    let by = s.hits.group_by(fn(h) => h.path);
     let more = new.len - u.n.len;
-    let before = s.hits.count(fun(h) => h.path == s.p.path && h.pos < s.p.id);
+    let before = s.hits.count(fn(h) => h.path == s.p.path && h.pos < s.p.id);
     let moved = Search { Place { s.p.path, s.p.id + before * more }, new };
     let want: []Hit;
     lop |path, hits| by {
@@ -1272,7 +1272,7 @@ fun rename(a: Ask): str {
             from = h.end;
         }
         to.append(old[from..]);
-        texts[path] = str(to);
+        texts[path] = to.str();
     }
     let was = now!;
     now = State { open: texts, lib: was.lib };
@@ -1282,12 +1282,12 @@ fun rename(a: Ask): str {
         if moved.errors[path] > s.errors[path] { worse = path; }
     }
     now = was;
-    let same = moved.hits.len == want.len && !want.any(fun(w) => !moved.hits.any(fun(h) => h.pos == w.pos && h.path == w.path));
+    let same = moved.hits.len == want.len && !want.any(fn(w) => !moved.hits.any(fn(h) => h.pos == w.pos && h.path == w.path));
     if worse != "" || !same { a.no = "`{new}` would mean something else{worse == "" ? "" : " in `{worse}`"}; it is taken already"; ret "null"; }
     let files: []str;
     lop |path, hits| by {
         let src = Source { path, text_of(path)! };
-        files.push("{quote(uri_of(path))}:{arr(hits.map(fun(h) => obj([("range", range(src, h.pos, h.end)), ("newText", quote(new))])))}");
+        files.push("{quote(uri_of(path))}:{arr(hits.map(fn(h) => obj([("range", range(src, h.pos, h.end)), ("newText", quote(new))])))}");
     }
     ret "\{\"changes\":\{{files.join(",")}\}\}";
 }

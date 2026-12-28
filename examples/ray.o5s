@@ -18,7 +18,7 @@ stu Look { color: V3, shine: num }
 enm Shape { Ball(at: V3, r: num, look: Look), Floor(y: num, a: Look, b: Look) }
 stu Hit { far: num, at: V3, normal: V3, look: Look }
 
-fun scene(): []Shape => [
+fn scene(): []Shape => [
     .Ball(V3 { 0, 1, 0 }, 1, Look { V3 { 0.9, 0.9, 0.95 }, 0.7 }),
     .Ball(V3 { -2.1, 0.7, -0.6 }, 0.7, Look { V3 { 0.95, 0.35, 0.2 }, 0.15 }),
     .Ball(V3 { 1.7, 0.55, -1.3 }, 0.55, Look { V3 { 0.2, 0.55, 0.9 }, 0.25 }),
@@ -31,7 +31,7 @@ con Sun = V3 { -0.55, 0.75, -0.45 };
 con Mirrors = 4;
 
 // Where a ray from `from` in the direction `dir` meets the shape first.
-fun Shape.hit(from: V3, dir: V3): ?Hit => jmp slf {
+fn Shape.hit(from: V3, dir: V3): ?Hit => jmp slf {
     .Ball(at, r, look) => {
         let to = from - at;
         let b = to.dot(dir);
@@ -53,7 +53,7 @@ fun Shape.hit(from: V3, dir: V3): ?Hit => jmp slf {
         Hit { far, p, V3 { 0, 1, 0 }, odd ? a : b }
     }
 };
-fun nearest(shapes: []Shape, from: V3, dir: V3): ?Hit {
+fn nearest(shapes: []Shape, from: V3, dir: V3): ?Hit {
     let best: ?Hit;
     lop |s| shapes {
         let h = s.hit(from, dir) ?? skp;
@@ -61,13 +61,13 @@ fun nearest(shapes: []Shape, from: V3, dir: V3): ?Hit {
     }
     ret best;
 }
-fun sky(dir: V3): V3 {
+fn sky(dir: V3): V3 {
     let up = (dir.y * 1.4).clamp(0, 1);
     let glow = Mat.pow(dir.dot(Sun.unit()).max(0), 200);
     ret V3 { 0.95, 0.8, 0.68 }.lerp(V3 { 0.25, 0.45, 0.8 }, up) + V3 { 1, 0.9, 0.7 } * glow;
 }
 // The colour that comes along a ray, each part from 0 to 1.
-fun trace(shapes: []Shape, from: V3, dir: V3, left: int): V3 {
+fn trace(shapes: []Shape, from: V3, dir: V3, left: int): V3 {
     let h = nearest(shapes, from, dir) ?? ret sky(dir);
     let sun = Sun.unit();
     let light = h.normal.dot(sun).max(0);
@@ -85,7 +85,7 @@ fun trace(shapes: []Shape, from: V3, dir: V3, left: int): V3 {
 
 // One row of the picture: red, green and blue for each point. `soft` is how
 // many rays go through a point in each direction.
-fun row(shapes: []Shape, y: int, w: int, h: int, soft: int): []u8 {
+fn row(shapes: []Shape, y: int, w: int, h: int, soft: int): []u8 {
     let front = (Goal - Eye).unit();
     let right = V3 { 0, 1, 0 }.cross(front).unit();
     let up = front.cross(right);
@@ -105,21 +105,21 @@ fun row(shapes: []Shape, y: int, w: int, h: int, soft: int): []u8 {
     }
     ret to;
 }
-fun draw(w: int, h: int, soft: int): [][]u8 {
+fn draw(w: int, h: int, soft: int): [][]u8 {
     let ys: []int;
     lop |y| h { ys.push(y); }
     let shapes = scene();
-    ret Tsk.map(ys, fun(y) => row(shapes, y, w, h, soft));
+    ret Tsk.map(ys, fn(y) => row(shapes, y, w, h, soft));
 }
 // Two rows in each line of text.
-fun text(rows: [][]u8): str {
+fn text(rows: [][]u8): str {
     let to: []u8;
     lop |pair| rows.chunks(2) {
         let (a, b) = (pair[0], pair.last());
         lop |i| 0..a.len by 3 { to.append("\x1b[38;2;{a[i]};{a[i + 1]};{a[i + 2]};48;2;{b[i]};{b[i + 1]};{b[i + 2]}m▀"); }
         to.append("\x1b[0m\n");
     }
-    ret str(to);
+    ret to.str();
 }
 
 stu Flags { output: str, width: int, soft: int = 3 }
@@ -147,7 +147,7 @@ if f.output == "" && Ter.has_colors() {
     let to: []u8;
     to.append("P6\n{w} {h}\n255\n");
     lop |r| draw(w, h, f.soft) { to.append(r); }
-    Io.write(f.output, str(to)) ?? |why| { Io.err(why); Io.exit(1); };
+    Io.write(f.output, to.str()) ?? |why| { Io.err(why); Io.exit(1); };
     Io.out("{f.output}: {w} x {h}, {Io.clock() - from:.2} s on {Tsk.threads()} threads");
 }
 
@@ -164,5 +164,5 @@ tst "a ray misses what is beside or behind it" {
 }
 tst "a picture has three bytes for each point" {
     let rows = draw(16, 9, 1);
-    asr rows.len == 9 && rows.all(fun(r) => r.len == 48);
+    asr rows.len == 9 && rows.all(fn(r) => r.len == 48);
 }

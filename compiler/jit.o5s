@@ -56,7 +56,7 @@ con CAt = 72;
 enm Alu { Add = 0x03, Or = 0x0B, And = 0x23, Sub = 0x2B, Xor = 0x33, Cmp = 0x3B }
 // Condition codes.
 enm Cc { O = 0, B = 2, Ae = 3, E = 4, Ne = 5, Be = 6, A = 7, S = 8, P = 10, Np = 11, L = 12, Ge = 13, Le = 14, G = 15 }
-fun Cc.flip(): Cc => Cc(int(slf) ^ 1);
+fn Cc.flip(): Cc => Cc(int(slf) ^ 1);
 
 stu Fix { at: int, to: int, tail: int }
 // Code that a check jumps to when it fails.
@@ -116,13 +116,13 @@ pub stu Image {
     slots: {int: int},
 }
 
-fun global(o: Opd): bool => jmp o { .D => tru, .M(b, d) => b == Ctx, _ => fls };
+fn global(o: Opd): bool => jmp o { .D => tru, .M(b, d) => b == Ctx, _ => fls };
 // Kept in an xmm register. An `f32` is the lower half of a word there, whatever
 // the upper half is.
-fun is_num(t: Type): bool => Hir.real(t);
+fn is_num(t: Type): bool => Hir.real(t);
 // The prefix of an instruction for such a number.
-fun prefix(t: Type): int => t == Hir.F32 ? 0xF3 : 0xF2;
-fun elem(t: Type): Type => jmp t.k {
+fn prefix(t: Type): int => t === Hir.F32 ? 0xF3 : 0xF2;
+fn elem(t: Type): Type => jmp t.k {
     .List(e) => e,
     .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
     .Map(k, v) => v,
@@ -130,28 +130,28 @@ fun elem(t: Type): Type => jmp t.k {
     _ => Hir.Int,
 };
 // The kind of an element, see `j_sizes` in jit.c.
-fun class(t: Type): int => jmp t.k {
+fn class(t: Type): int => jmp t.k {
     .Bool => 2,
     .Small(bits, neg) => (neg ? 5 : 2) + (bits == 8 ? 0 : bits == 16 ? 1 : 2),
     .F32 => 8,
     _ => Hir.is_ref(t) ? 1 : 0,
 };
 // For a list or an array, which has its length above that. No array is empty.
-fun long_kind(t: Type): Opd => Opd.I(jmp t.k { .Array(n) => n << 4, _ => 0 } | class(elem(t)));
+fn long_kind(t: Type): Opd => Opd.I(jmp t.k { .Array(n) => n << 4, _ => 0 } | class(elem(t)));
 // The same number for a type in a message.
-fun kind_of(t: Type): int => t == Hir.U64 ? 9 : class(t);
-fun map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
+fn kind_of(t: Type): int => t === Hir.U64 ? 9 : class(t);
+fn map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
 // `x / d` is the upper half of `x * mul`, shifted by `by` (Hacker's Delight,
 // chapter 10). All in unsigned arithmetic.
 stu Magic { mul: int, by: int }
-fun below(a: int, b: int): bool => a ^ 1 << 63 < b ^ 1 << 63;
-fun udiv(a: int, b: int): int {
+fn below(a: int, b: int): bool => a ^ 1 << 63 < b ^ 1 << 63;
+fn udiv(a: int, b: int): int {
     // `b` is positive here.
     if a >= 0 { ret a ~/ b; }
     let q = (a >> 1 & 0x7FFFFFFFFFFFFFFF) ~/ b << 1;
     ret below(a -% q *% b, b) ? q : q + 1;
 }
-fun magic(d: int): Magic {
+fn magic(d: int): Magic {
     let two63 = 1 << 63;
     let anc = two63 -% 1 -% (two63 -% udiv(two63, d) *% d);
     let p = 63;
@@ -172,41 +172,41 @@ fun magic(d: int): Magic {
     }
     ret Magic { q2 +% 1, p - 64 };
 }
-fun fits32(v: int): bool => v >= -0x80000000 && v <= 0x7FFFFFFF;
+fn fits32(v: int): bool => v >= -0x80000000 && v <= 0x7FFFFFFF;
 // The register number of a place, or -1.
-fun home_of(o: Opd): int => jmp o { .R(r) => r, .X(x) => x, _ => -1 };
-fun uses(o: Opd, r: int): bool => jmp o { .R(x) => x == r, .M(b, d) => b == r, .MX(b, i, s, d) => b == r || i == r, _ => fls };
+fn home_of(o: Opd): int => jmp o { .R(r) => r, .X(x) => x, _ => -1 };
+fn uses(o: Opd, r: int): bool => jmp o { .R(x) => x == r, .M(b, d) => b == r, .MX(b, i, s, d) => b == r || i == r, _ => fls };
 // Steps that need neither rax nor xmm0 for themselves.
-fun cheap(h: HE): bool => jmp h.k {
+fn cheap(h: HE): bool => jmp h.k {
     .Bin(op, l, r) => jmp op {
-        .Plus | .Minus | .PlusW | .MinusW | .Amp | .Pipe | .Caret => jmp r.k { .Int(v) => fits32(v), .Str => fls, _ => h.ty != Hir.Str },
+        .Plus | .Minus | .PlusW | .MinusW | .Amp | .Pipe | .Caret => jmp r.k { .Int(v) => fits32(v), .Str => fls, _ => h.ty !== Hir.Str },
         .Star | .Slash => is_num(h.ty),
         _ => fls,
     },
     .Call(f, args) => !f.ext_ || math_of(f) >= 0 && math_of(f) != 101,
     _ => fls,
 };
-fun in_pool(r: int): bool => Pool >> r & 1 == 1;
+fn in_pool(r: int): bool => Pool >> r & 1 == 1;
 
 // Math that is one instruction: rounding modes for roundsd, or sqrtsd; those with
 // an `f` at the end are for `f32`.
-pub fun math_op(n: str): int => jmp n {
+pub fn math_op(n: str): int => jmp n {
     "o5_floor" | "o5_floorf" => 9, "o5_ceil" | "o5_ceilf" => 10, "o5_trunc" | "o5_truncf" => 11,
     "o5_sqrt" | "o5_sqrtf" => 100, "o5_fabs" | "o5_fabsf" => 101, _ => -1,
 };
 // A host may use any name.
-fun math_of(f: Fn): int => f.host ? -1 : math_op(f.n);
+fn math_of(f: Fn): int => f.host ? -1 : math_op(f.n);
 
 // Whether code for `h` calls something that does not keep the pool.
-fun calls(h: HE): bool {
+fn calls(h: HE): bool {
     if h.call == 0 {
         let any = jmp h.k {
             .Call(f, args) => !f.ext_ || math_of(f) < 0,
             .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Trap | .Op => tru,
             // Leaving a `mem` block calls the runtime.
             .Out | .Skp | .Ret => tru,
-            .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && is_num(l.ty),
-            .ToInt(e) => h.ty == Hir.U64 && is_num(e.ty),
+            .Bin(op, l, r) => l.ty === Hir.Str || op == Tok.Percent && is_num(l.ty),
+            .ToInt(e) => h.ty === Hir.U64 && is_num(e.ty),
             _ => fls,
         };
         if !any { lop |k| Hir.kids(h) { if calls(k) { any = tru; out; } } }
@@ -268,16 +268,16 @@ stu Jit {
 
     // ---- Encoding ----
 
-    b(v: int) { slf.c.push(v); }
-    i32(v: int) { slf.b(v); slf.b(v >> 8); slf.b(v >> 16); slf.b(v >> 24); }
-    label(): int { slf.labels.push(-1); ret slf.labels.len - 1; }
-    here(l: int) { slf.labels[l] = slf.c.len; }
+    fn b(v: int) { $c.push(v); }
+    fn i32(v: int) { $b(v); $b(v >> 8); $b(v >> 16); $b(v >> 24); }
+    fn label(): int { $labels.push(-1); ret $labels.len - 1; }
+    fn here(l: int) { $labels[l] = $c.len; }
 
     // One instruction with a register and a register-or-memory operand.
     // `esc`: 0 for one-byte opcodes, 1 after 0F, 2 after 0F 3A. `tail`: how
     // many immediate bytes follow.
-    op(pre: int, w: int, esc: int, code: int, reg: int, o: Opd, tail: int) {
-        if pre != 0 { slf.b(pre); }
+    fn op(pre: int, w: int, esc: int, code: int, reg: int, o: Opd, tail: int) {
+        if pre != 0 { $b(pre); }
         let rex = w << 3 | reg >> 3 << 2;
         jmp o {
             .R(r) => { rex |= r >> 3; }
@@ -287,197 +287,197 @@ stu Jit {
             _ => {}
         }
         // Without it, the byte forms of rsi and rdi would mean dh and bh.
-        if rex != 0 || esc == 0 && code == 0x88 { slf.b(0x40 | rex); }
-        if esc > 0 { slf.b(0x0F); }
-        if esc == 2 { slf.b(0x3A); }
-        slf.b(code);
+        if rex != 0 || esc == 0 && code == 0x88 { $b(0x40 | rex); }
+        if esc > 0 { $b(0x0F); }
+        if esc == 2 { $b(0x3A); }
+        $b(code);
         let g = (reg & 7) << 3;
         jmp o {
-            .R(r) => { slf.b(0xC0 | g | r & 7); }
-            .X(r) => { slf.b(0xC0 | g | r & 7); }
-            .M(b, d) => { slf.mem(g, b, -1, 0, d); }
-            .S(d) => { slf.mem(g, Rbp, -1, 0, d); }
-            .MX(b, i, s, d) => { slf.mem(g, b, i, s, d); }
-            .D(off) => { slf.b(g | 5); slf.datas.push(Fix { slf.c.len, off, tail }); slf.i32(0); }
-            _ => panic("jit: operand"),
+            .R(r) => { $b(0xC0 | g | r & 7); }
+            .X(r) => { $b(0xC0 | g | r & 7); }
+            .M(b, d) => { $mem(g, b, -1, 0, d); }
+            .S(d) => { $mem(g, Rbp, -1, 0, d); }
+            .MX(b, i, s, d) => { $mem(g, b, i, s, d); }
+            .D(off) => { $b(g | 5); $datas.push(Fix { $c.len, off, tail }); $i32(0); }
+            _ => panic "jit: operand",
         }
     }
-    mem(g: int, b: int, i: int, s: int, d: int) {
+    fn mem(g: int, b: int, i: int, s: int, d: int) {
         let mode = d == 0 && b & 7 != 5 ? 0 : d >= -128 && d <= 127 ? 0x40 : 0x80;
         if i >= 0 || b & 7 == 4 {
-            slf.b(mode | g | 4);
+            $b(mode | g | 4);
             let scale = jmp s { 8 => 3, 4 => 2, 2 => 1, _ => 0 };
-            slf.b(scale << 6 | (i < 0 ? 4 : i & 7) << 3 | b & 7);
-        } el { slf.b(mode | g | b & 7); }
-        if mode == 0x40 { slf.b(d); }
-        lf mode == 0x80 { slf.i32(d); }
+            $b(scale << 6 | (i < 0 ? 4 : i & 7) << 3 | b & 7);
+        } el { $b(mode | g | b & 7); }
+        if mode == 0x40 { $b(d); }
+        lf mode == 0x80 { $i32(d); }
     }
-    jump(l: int) { slf.b(0xE9); slf.jumps.push(Fix { slf.c.len, l, 0 }); slf.i32(0); }
-    jcc(cc: Cc, l: int) { slf.b(0x0F); slf.b(0x80 | int(cc)); slf.jumps.push(Fix { slf.c.len, l, 0 }); slf.i32(0); }
+    fn jump(l: int) { $b(0xE9); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
+    fn jcc(cc: Cc, l: int) { $b(0x0F); $b(0x80 | int(cc)); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
 
     // Puts a word-sized operand in an int register.
-    mov(r: int, o: Opd) {
+    fn mov(r: int, o: Opd) {
         jmp o {
-            .R(s) => { if s != r { slf.op(0, 1, 0, 0x8B, r, o, 0); } }
-            .X(x) => { slf.op(0x66, 1, 1, 0x7E, x, Opd.R(r), 0); }
+            .R(s) => { if s != r { $op(0, 1, 0, 0x8B, r, o, 0); } }
+            .X(x) => { $op(0x66, 1, 1, 0x7E, x, Opd.R(r), 0); }
             .I(v) => {
-                if v == 0 { slf.op(0, 0, 0, 0x33, r, Opd.R(r), 0); }
-                lf v > 0 && v <= 0xFFFFFFFF { if r >= 8 { slf.b(0x41); } slf.b(0xB8 | r & 7); slf.i32(v); }
-                lf fits32(v) { slf.op(0, 1, 0, 0xC7, 0, Opd.R(r), 4); slf.i32(v); }
-                el { slf.b(r >= 8 ? 0x49 : 0x48); slf.b(0xB8 | r & 7); slf.i32(v); slf.i32(v >> 32); }
+                if v == 0 { $op(0, 0, 0, 0x33, r, Opd.R(r), 0); }
+                lf v > 0 && v <= 0xFFFFFFFF { if r >= 8 { $b(0x41); } $b(0xB8 | r & 7); $i32(v); }
+                lf fits32(v) { $op(0, 1, 0, 0xC7, 0, Opd.R(r), 4); $i32(v); }
+                el { $b(r >= 8 ? 0x49 : 0x48); $b(0xB8 | r & 7); $i32(v); $i32(v >> 32); }
             }
-            .LM(b, d) => { slf.op(0, 1, 0, 0x8D, r, Opd.M(b, d), 0); }
-            .LD(off) => { slf.op(0, 1, 0, 0x8D, r, Opd.D(off), 0); }
-            _ => { slf.op(0, 1, 0, 0x8B, r, o, 0); }
+            .LM(b, d) => { $op(0, 1, 0, 0x8D, r, Opd.M(b, d), 0); }
+            .LD(off) => { $op(0, 1, 0, 0x8D, r, Opd.D(off), 0); }
+            _ => { $op(0, 1, 0, 0x8B, r, o, 0); }
         }
     }
-    store(to: Opd, r: int) { slf.op(0, 1, 0, 0x89, r, to, 0); }
+    fn store(to: Opd, r: int) { $op(0, 1, 0, 0x89, r, to, 0); }
     // The immediate may not need more than 32 bits.
-    store_int(to: Opd, v: int) { slf.op(0, 1, 0, 0xC7, 0, to, 4); slf.i32(v); }
-    movx(x: int, o: Opd) {
+    fn store_int(to: Opd, v: int) { $op(0, 1, 0, 0xC7, 0, to, 4); $i32(v); }
+    fn movx(x: int, o: Opd) {
         jmp o {
-            .X(s) => { if s != x { slf.op(0x66, 0, 1, 0x28, x, o, 0); } }
-            .R(r) => { slf.op(0x66, 1, 1, 0x6E, x, o, 0); }
-            .I => { slf.op(0x66, 0, 1, 0x57, x, Opd.X(x), 0); }
-            _ => { slf.op(0xF2, 0, 1, 0x10, x, o, 0); }
+            .X(s) => { if s != x { $op(0x66, 0, 1, 0x28, x, o, 0); } }
+            .R(r) => { $op(0x66, 1, 1, 0x6E, x, o, 0); }
+            .I => { $op(0x66, 0, 1, 0x57, x, Opd.X(x), 0); }
+            _ => { $op(0xF2, 0, 1, 0x10, x, o, 0); }
         }
     }
-    storex(to: Opd, x: int) { slf.op(0xF2, 0, 1, 0x11, x, to, 0); }
-    alu(a: Alu, r: int, o: Opd) {
+    fn storex(to: Opd, x: int) { $op(0xF2, 0, 1, 0x11, x, to, 0); }
+    fn alu(a: Alu, r: int, o: Opd) {
         jmp o {
             .I(v) => {
                 if fits32(v) {
                     let small = v >= -128 && v <= 127;
-                    slf.op(0, 1, 0, small ? 0x83 : 0x81, int(a) >> 3, Opd.R(r), small ? 1 : 4);
-                    if small { slf.b(v); } el { slf.i32(v); }
-                } el { slf.mov(Rdx, o); slf.op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
+                    $op(0, 1, 0, small ? 0x83 : 0x81, int(a) >> 3, Opd.R(r), small ? 1 : 4);
+                    if small { $b(v); } el { $i32(v); }
+                } el { $mov(Rdx, o); $op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
             }
-            .LM | .LD => { slf.mov(Rdx, o); slf.op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
-            _ => { slf.op(0, 1, 0, int(a), r, o, 0); }
+            .LM | .LD => { $mov(Rdx, o); $op(0, 1, 0, int(a), r, Opd.R(Rdx), 0); }
+            _ => { $op(0, 1, 0, int(a), r, o, 0); }
         }
     }
     // shl 4, shr 5, sar 7
-    shift(kind: int, r: int, by: int) { slf.op(0, 1, 0, 0xC1, kind, Opd.R(r), 1); slf.b(by); }
+    fn shift(kind: int, r: int, by: int) { $op(0, 1, 0, 0xC1, kind, Opd.R(r), 1); $b(by); }
 
     // ---- Registers and slots ----
 
-    take(): int {
-        lop |r| 6..12 { if slf.ifree >> r & 1 == 1 { slf.ifree ^= 1 << r; ret r; } }
-        panic("jit: out of registers in {slf.f!.n}")
+    fn take(): int {
+        lop |r| 6..12 { if $ifree >> r & 1 == 1 { $ifree ^= 1 << r; ret r; } }
+        panic "jit: out of registers in {$f!.n}"
     }
-    takex(): int {
-        lop |r| 2..8 { if slf.xfree >> r & 1 == 1 { slf.xfree ^= 1 << r; ret r; } }
-        panic("jit: out of number registers in {slf.f!.n}")
+    fn takex(): int {
+        lop |r| 2..8 { if $xfree >> r & 1 == 1 { $xfree ^= 1 << r; ret r; } }
+        panic "jit: out of number registers in {$f!.n}"
     }
-    give(r: int) { if in_pool(r) { slf.ifree |= 1 << r; } }
-    free(o: Opd) {
+    fn give(r: int) { if in_pool(r) { $ifree |= 1 << r; } }
+    fn free(o: Opd) {
         jmp o {
-            .R(r) => slf.give(r),
-            .X(r) => { if r < 8 { slf.xfree |= 1 << r & XPool; } }
-            .M(b, d) => slf.give(b),
-            .MX(b, i, s, d) => { slf.give(b); slf.give(i); }
-            .S(d) => slf.slots.push(d),
+            .R(r) => $give(r),
+            .X(r) => { if r < 8 { $xfree |= 1 << r & XPool; } }
+            .M(b, d) => $give(b),
+            .MX(b, i, s, d) => { $give(b); $give(i); }
+            .S(d) => $slots.push(d),
             _ => {}
         }
     }
-    slot(): int {
-        if slf.slots.len > 0 { ret slf.slots.pop(); }
-        slf.frame += 8;
-        ret -slf.frame;
+    fn slot(): int {
+        if $slots.len > 0 { ret $slots.pop(); }
+        $frame += 8;
+        ret -$frame;
     }
     // Uses up `o`; the register may be a variable's, so it is only for reading.
-    ireg(o: Opd): int {
+    fn ireg(o: Opd): int {
         jmp o { .R(r) => { ret r; } _ => {} }
-        slf.free(o);
-        let r = slf.take();
-        slf.mov(r, o);
+        $free(o);
+        let r = $take();
+        $mov(r, o);
         ret r;
     }
     // One that may be changed.
-    wreg(o: Opd): int {
+    fn wreg(o: Opd): int {
         jmp o { .R(r) => { if in_pool(r) { ret r; } } _ => {} }
-        slf.free(o);
-        let r = slf.take();
-        slf.mov(r, o);
+        $free(o);
+        let r = $take();
+        $mov(r, o);
         ret r;
     }
     // The first operand in a register that takes the result; `b` comes later.
-    dst(a: Opd, b: Opd): int {
-        let to = slf.goal;
-        slf.goal = -1;
-        if to < 0 || uses(b, to) { ret slf.wreg(a); }
-        slf.mov(to, a);
-        slf.free(a);
+    fn dst(a: Opd, b: Opd): int {
+        let to = $goal;
+        $goal = -1;
+        if to < 0 || uses(b, to) { ret $wreg(a); }
+        $mov(to, a);
+        $free(a);
         ret to;
     }
-    dstx(a: Opd, b: Opd): int {
-        let to = slf.goal;
-        slf.goal = -1;
+    fn dstx(a: Opd, b: Opd): int {
+        let to = $goal;
+        $goal = -1;
         let same = jmp b { .X(x) => x == to, _ => fls };
-        if to < 0 || same { ret slf.wxreg(a); }
-        slf.movx(to, a);
-        slf.free(a);
+        if to < 0 || same { ret $wxreg(a); }
+        $movx(to, a);
+        $free(a);
         ret to;
     }
     // The value of `h`, made in register `r` if that is no detour.
-    ex_in(h: HE, r: int): Opd {
-        slf.want = r;
-        let o = slf.ex(h);
-        slf.goal = -1;
+    fn ex_in(h: HE, r: int): Opd {
+        $want = r;
+        let o = $ex(h);
+        $goal = -1;
         ret o;
     }
-    xreg(o: Opd): int {
+    fn xreg(o: Opd): int {
         jmp o { .X(r) => { ret r; } _ => {} }
-        slf.free(o);
-        let r = slf.takex();
-        slf.movx(r, o);
+        $free(o);
+        let r = $takex();
+        $movx(r, o);
         ret r;
     }
-    wxreg(o: Opd): int {
+    fn wxreg(o: Opd): int {
         jmp o { .X(r) => { if r < 8 { ret r; } } _ => {} }
-        slf.free(o);
-        let r = slf.takex();
-        slf.movx(r, o);
+        $free(o);
+        let r = $takex();
+        $movx(r, o);
         ret r;
     }
-    in_mem(o: Opd): bool => jmp o { .M | .MX | .D | .S => tru, _ => fls };
+    fn in_mem(o: Opd): bool => jmp o { .M | .MX | .D | .S => tru, _ => fls },
     // Moves any operand to memory; rax and xmm0 are free for that.
-    put(to: Opd, o: Opd) {
+    fn put(to: Opd, o: Opd) {
         jmp o {
-            .R(r) => slf.store(to, r),
-            .X(r) => slf.storex(to, r),
-            .I(v) => { if fits32(v) { slf.store_int(to, v); } el { slf.mov(Rax, o); slf.store(to, Rax); } }
-            _ => { slf.mov(Rax, o); slf.store(to, Rax); }
+            .R(r) => $store(to, r),
+            .X(r) => $storex(to, r),
+            .I(v) => { if fits32(v) { $store_int(to, v); } el { $mov(Rax, o); $store(to, Rax); } }
+            _ => { $mov(Rax, o); $store(to, Rax); }
         }
     }
-    spill(o: Opd): Opd {
+    fn spill(o: Opd): Opd {
         jmp o { .S | .I => { ret o; } _ => {} }
-        let s = Opd.S(slf.slot());
-        slf.put(s, o);
-        slf.free(o);
+        let s = Opd.S($slot());
+        $put(s, o);
+        $free(o);
         ret s;
     }
-    low(): bool {
+    fn low(): bool {
         let n = 0;
         let x = 0;
-        lop |r| 6..12 { n += slf.ifree >> r & 1; }
-        lop |r| 2..8 { x += slf.xfree >> r & 1; }
+        lop |r| 6..12 { n += $ifree >> r & 1; }
+        lop |r| 2..8 { x += $xfree >> r & 1; }
         ret n < 4 || x < 3;
     }
     // Operands from left to right, each safe from what the later ones do.
-    args(hs: []HE): []Opd {
+    fn args(hs: []HE): []Opd {
         let list: []Opd;
         // The last ones that make a call, or change something.
         let call = -1;
         let fx = -1;
         lop |h, i| hs { if calls(h) { call = i; } if Hir.fx(h) { fx = i; } }
         lop |h, i| hs {
-            let o = slf.ex(h);
+            let o = $ex(h);
             let still = jmp h.k { .Int | .Bool | .Nul | .Num => tru, .Var => Hir.fixed(h), _ => fls };
             if !still && i + 1 < hs.len {
-                if call > i || slf.low() { o = slf.spill(o); }
+                if call > i || $low() { o = $spill(o); }
                 lf fx > i {
-                    if is_num(h.ty) { o = Opd.X(slf.wxreg(o)); } el { o = Opd.R(slf.wreg(o)); }
+                    if is_num(h.ty) { o = Opd.X($wxreg(o)); } el { o = Opd.R($wreg(o)); }
                 }
             }
             list.push(o);
@@ -487,1152 +487,1152 @@ stu Jit {
 
     // ---- Data ----
 
-    word(v: int): int {
-        let at = slf.im.data.len;
-        lop |i| 8 { slf.im.data.push(v >> i * 8); }
+    fn word(v: int): int {
+        let at = $im.data.len;
+        lop |i| 8 { $im.data.push(v >> i * 8); }
         ret at;
     }
-    num_at(v: num): int => slf.bits_at(o5_num_bits(v));
-    bits_at(bits: int): int {
-        ret slf.nums.get(bits) ?? { let at = slf.word(bits); slf.nums[bits] = at; at };
+    fn num_at(v: num): int => $bits_at(o5_num_bits(v)),
+    fn bits_at(bits: int): int {
+        ret $nums.get(bits) ?? { let at = $word(bits); $nums[bits] = at; at };
     }
     // The offset of a text object.
-    lit(s: str): int => slf.lits.get(s) ?? {
+    fn lit(s: str): int => $lits.get(s) ?? {
         let size = (s.len + 16) ~/ 8 * 8;
-        slf.word(1 << 48 | size);
-        let at = slf.word(s.len);
-        slf.im.data.append(s);
-        lop slf.im.data.len < at + size { slf.im.data.push(0); }
-        slf.lits[s] = at;
+        $word(1 << 48 | size);
+        let at = $word(s.len);
+        $im.data.append(s);
+        lop $im.data.len < at + size { $im.data.push(0); }
+        $lits[s] = at;
         at
-    };
-    single(t: Type, v: int): int {
+    },
+    fn single(t: Type, v: int): int {
         let key = "{t.id}:{v}";
-        ret slf.singles.get(key) ?? {
-            slf.word(8);
-            let at = slf.word(v);
-            slf.singles[key] = at;
+        ret $singles.get(key) ?? {
+            $word(8);
+            let at = $word(v);
+            $singles[key] = at;
             at
         };
     }
     // The number of variants and the enum's name, then each value and its text.
-    table(t: Type): int => slf.tables.get(t.id) ?? {
+    fn table(t: Type): int => $tables.get(t.id) ?? {
         let vars = jmp t.k { .Enm(d) => d.vars, _ => [] };
-        let name = slf.lit(t.name);
+        let name = $lit(t.name);
         let texts: []int;
-        lop |v| vars { texts.push(slf.lit(v.text)); }
-        let at = slf.word(vars.len);
-        slf.im.relocs.push(slf.word(name));
-        lop |v, i| vars { slf.word(v.val); slf.im.relocs.push(slf.word(texts[i])); }
-        slf.tables[t.id] = at;
+        lop |v| vars { texts.push($lit(v.text)); }
+        let at = $word(vars.len);
+        $im.relocs.push($word(name));
+        lop |v, i| vars { $word(v.val); $im.relocs.push($word(texts[i])); }
+        $tables[t.id] = at;
         at
-    };
-    rt_type(n: int, refs: int): int {
+    },
+    fn rt_type(n: int, refs: int): int {
         if refs == 0 { ret 0; }
         let key = "{n}:{refs}";
-        ret 9 + (slf.rts.get(key) ?? {
-            let id = slf.rts.len;
-            slf.rts[key] = id;
-            slf.im.types.push(n);
-            slf.im.types.push(refs);
+        ret 9 + ($rts.get(key) ?? {
+            let id = $rts.len;
+            $rts[key] = id;
+            $im.types.push(n);
+            $im.types.push(refs);
             id
         });
     }
-    obj_type(fs: []Hir.FieldT, at: int): int {
+    fn obj_type(fs: []Hir.FieldT, at: int): int {
         let bits = 0;
         lop |f, i| fs { if Hir.is_ref(f.ty) { bits |= 1 << at + i; } }
-        ret slf.rt_type(fs.len + at, bits);
+        ret $rt_type(fs.len + at, bits);
     }
     // The word that holds the address of a runtime function.
-    fun_at(n: str): int => slf.names.get(n) ?? {
-        let at = slf.word(0);
-        slf.names[n] = at;
-        slf.im.names.push("{n} {at}");
+    fn fun_at(n: str): int => $names.get(n) ?? {
+        let at = $word(0);
+        $names[n] = at;
+        $im.names.push("{n} {at}");
         at
-    };
-    place(v: Var): Opd {
+    },
+    fn place(v: Var): Opd {
         if v.k != Hir.VarKind.Local {
-            if slf.o.tasks { ret Opd.M(Ctx, Globals + slf.im.slots.get_or_set(v.id, slf.im.slots.len) * 8); }
-            let off = slf.globals.get(v.id) ?? {
-                let at = slf.word(0);
-                slf.globals[v.id] = at;
-                if Hir.is_ref(v.ty) { slf.im.roots.push(at); }
+            if $o.tasks { ret Opd.M(Ctx, Globals + $im.slots.get_or_set(v.id, $im.slots.len) * 8); }
+            let off = $globals.get(v.id) ?? {
+                let at = $word(0);
+                $globals[v.id] = at;
+                if Hir.is_ref(v.ty) { $im.roots.push(at); }
                 at
             };
             ret Opd.D(off);
         }
-        ret slf.places.get(v.id) ?? panic("jit: `{v.n}` has no place in {slf.f!.n}");
+        ret $places.get(v.id) ?? panic "jit: `{v.n}` has no place in {$f!.n}";
     }
 
     // ---- Calls ----
 
-    abi(i: int): int => slf.win ? [Rcx, Rdx, 8, 9][i] : [7, 6, Rdx, Rcx, 8, 9][i];
-    keep(save: bool) {
-        lop |v| slf.xlive {
-            jmp slf.place(v) {
+    fn abi(i: int): int => $win ? [Rcx, Rdx, 8, 9][i] : [7, 6, Rdx, Rcx, 8, 9][i],
+    fn keep(save: bool) {
+        lop |v| $xlive {
+            jmp $place(v) {
                 .X(x) => {
-                    let home = Opd.M(Rbp, slf.home(v));
-                    if save { slf.storex(home, x); } el { slf.movx(x, home); }
+                    let home = Opd.M(Rbp, $home(v));
+                    if save { $storex(home, x); } el { $movx(x, home); }
                 }
                 _ => {}
             }
         }
     }
     // Everything has to be out of the pool when something is called.
-    settled(what: str) {
-        if slf.ifree != Pool || slf.xfree != XPool { panic("jit: {what} in {slf.f!.n} is called with registers in use"); }
+    fn settled(what: str) {
+        if $ifree != Pool || $xfree != XPool { panic "jit: {what} in {$f!.n} is called with registers in use"; }
     }
     // Calls a runtime function; all arguments are passed as plain words.
-    rt(n: str, list: []Opd) {
+    fn rt(n: str, list: []Opd) {
         let os = list[0..];
         // Free places at the bottom of the frame, above what Windows needs.
         lop |o, i| os {
             let moves = jmp o { .R(r) => in_pool(r), .X(x) => x < 8, .M(b, d) => in_pool(b), .MX => tru, _ => fls };
             if moves {
                 let t = Opd.M(Rsp, 64 + i * 8);
-                slf.put(t, o);
-                slf.free(o);
+                $put(t, o);
+                $free(o);
                 os[i] = t;
             }
         }
-        slf.settled(n);
-        slf.keep(tru);
-        let regs = slf.win ? 4 : 6;
+        $settled(n);
+        $keep(tru);
+        let regs = $win ? 4 : 6;
         lop |o, i| os {
-            if i + 1 < regs { slf.mov(slf.abi(i + 1), o); }
-            el { slf.put(Opd.M(Rsp, (i + 1) * 8), o); }
-            jmp o { .S => slf.free(o), _ => {} }
+            if i + 1 < regs { $mov($abi(i + 1), o); }
+            el { $put(Opd.M(Rsp, (i + 1) * 8), o); }
+            jmp o { .S => $free(o), _ => {} }
         }
-        slf.mov(slf.abi(0), Opd.R(Ctx));
-        slf.store(Opd.M(Ctx, CFp), Rbp);
-        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at(n)), 0);
-        slf.site(slf.now);
-        slf.keep(fls);
+        $mov($abi(0), Opd.R(Ctx));
+        $store(Opd.M(Ctx, CFp), Rbp);
+        $op(0, 0, 0, 0xFF, 2, Opd.D($fun_at(n)), 0);
+        $site($now);
+        $keep(fls);
     }
-    site(pos: int) { slf.im.sites.push(slf.c.len); slf.im.sites.push(pos); }
+    fn site(pos: int) { $im.sites.push($c.len); $im.sites.push(pos); }
     // What follows belongs to `pos`. Gives the place from before.
-    mark(pos: int): int {
-        let was = slf.line;
-        if pos == was || !slf.o.lines { ret was; }
-        let list = slf.im.lines;
-        slf.line = pos;
-        if list.len > 0 && list[list.len - 2] == slf.c.len { list[list.len - 1] = pos; } el { list.push(slf.c.len); list.push(pos); }
+    fn mark(pos: int): int {
+        let was = $line;
+        if pos == was || !$o.lines { ret was; }
+        let list = $im.lines;
+        $line = pos;
+        if list.len > 0 && list[list.len - 2] == $c.len { list[list.len - 1] = pos; } el { list.push($c.len); list.push(pos); }
         ret was;
     }
-    result(t: Type): Opd {
-        if is_num(t) { let x = slf.spotx(); slf.movx(x, Opd.R(Rax)); ret Opd.X(x); }
-        let r = slf.spot();
-        slf.mov(r, Opd.R(Rax));
+    fn result(t: Type): Opd {
+        if is_num(t) { let x = $spotx(); $movx(x, Opd.R(Rax)); ret Opd.X(x); }
+        let r = $spot();
+        $mov(r, Opd.R(Rax));
         ret Opd.R(r);
     }
     // A register for a result that depends on nothing any more.
-    spot(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.take() : to; }
-    spotx(): int { let to = slf.goal; slf.goal = -1; ret to < 0 ? slf.takex() : to; }
+    fn spot(): int { let to = $goal; $goal = -1; ret to < 0 ? $take() : to; }
+    fn spotx(): int { let to = $goal; $goal = -1; ret to < 0 ? $takex() : to; }
     // The same for any number of arguments: it gets them as an array.
-    rt_all(n: str, first: Opd, os: []Opd) {
-        lop |o, i| os { slf.put(Opd.M(Rsp, 64 + i * 8), o); slf.free(o); }
-        slf.room(8 + os.len);
-        slf.rt(n, [first, Opd.LM(Rsp, 64)]);
+    fn rt_all(n: str, first: Opd, os: []Opd) {
+        lop |o, i| os { $put(Opd.M(Rsp, 64 + i * 8), o); $free(o); }
+        $room(8 + os.len);
+        $rt(n, [first, Opd.LM(Rsp, 64)]);
     }
-    rtv(n: str, os: []Opd, t: Type): Opd { slf.rt(n, os); ret slf.result(t); }
+    fn rtv(n: str, os: []Opd, t: Type): Opd { $rt(n, os); ret $result(t); }
 
-    call(h: HE, f: Fn, hs: []HE, goal: int): Opd {
+    fn call(h: HE, f: Fn, hs: []HE, goal: int): Opd {
         if f.ext_ {
             let m = math_of(f);
-            if m >= 0 { let o = slf.ex(hs[0]); slf.goal = goal; ret slf.math(m, o, h.ty); }
+            if m >= 0 { let o = $ex(hs[0]); $goal = goal; ret $math(m, o, h.ty); }
             if f.n == Hir.Hit {
                 let n = jmp hs[0].k { .Int(v) => v, _ => 0 };
                 // mov byte [at], 1
-                slf.op(0, 0, 0, 0xC6, 0, Opd.D(slf.im.hits.get(n) ?? { let at = slf.word(0); slf.im.hits[n] = at; at }), 1);
-                slf.b(1);
+                $op(0, 0, 0, 0xC6, 0, Opd.D($im.hits.get(n) ?? { let at = $word(0); $im.hits[n] = at; at }), 1);
+                $b(1);
                 ret Opd.I(0);
             }
-            let os = slf.args(hs);
-            slf.goal = goal;
+            let os = $args(hs);
+            $goal = goal;
             if f.host {
                 // One entry for all of them, which gets the arguments as an array.
-                slf.rt_all("j_host", Opd.I(f.at), os);
+                $rt_all("j_host", Opd.I(f.at), os);
             } el {
-                if f.n == "tsk_go" { os[1] = slf.set(hs[1]); }
-                slf.waits(h, f);
-                slf.rt(f.n, os);
+                if f.n == "tsk_go" { os[1] = $set(hs[1]); }
+                $waits(h, f);
+                $rt(f.n, os);
             }
-            ret h.ty == Hir.Void || h.ty == Hir.Never ? Opd.I(0) : slf.result(h.ty);
+            ret h.ty === Hir.Void || h.ty === Hir.Never ? Opd.I(0) : $result(h.ty);
         }
-        let os = slf.args(hs);
-        slf.goal = goal;
-        slf.waits(h, f);
-        ret slf.jit_call(h, os, slf.fn_labels[f.id], Opd.I(0));
+        let os = $args(hs);
+        $goal = goal;
+        $waits(h, f);
+        ret $jit_call(h, os, $fn_labels[f.id], Opd.I(0));
     }
     // Notes the place of a call that may wait for other tasks.
-    waits(h: HE, f: Fn) {
-        let at = Hir.wait_place(slf.p, h.pos, f);
+    fn waits(h: HE, f: Fn) {
+        let at = Hir.wait_place($p, h.pos, f);
         if at == 0 { ret; }
-        slf.mov(Rax, Opd.I(at));
-        slf.store(Opd.M(Ctx, CAt), Rax);
+        $mov(Rax, Opd.I(at));
+        $store(Opd.M(Ctx, CAt), Rax);
     }
     // The globals that a task starts with, as `tsk_go` takes them.
-    set(h: HE): Opd {
+    fn set(h: HE): Opd {
         let n = jmp h.k { .Int(v) => v, _ => 0 };
         if n == 0 { ret Opd.I(0); }
-        let set = slf.p.sets[n - 1];
-        let at = slf.word(set.len);
+        let set = $p.sets[n - 1];
+        let at = $word(set.len);
         lop |x| set {
-            let place = jmp slf.place(x.v) { .M(b, d) => d - Globals, _ => 0 };
-            slf.word(place << 16 | 1 << 2 | int(x.how));
+            let place = jmp $place(x.v) { .M(b, d) => d - Globals, _ => 0 };
+            $word(place << 16 | 1 << 2 | int(x.how));
         }
         ret Opd.LD(at);
     }
     // Calls code of ours: at a label, or at an address in memory.
-    jit_call(h: HE, os: []Opd, to: int, via: Opd): Opd {
+    fn jit_call(h: HE, os: []Opd, to: int, via: Opd): Opd {
         let t = h.ty;
-        lop |o, i| os { slf.put(Opd.M(Rsp, i * 8), o); slf.free(o); }
-        slf.room(os.len);
-        slf.settled("a function");
-        slf.keep(tru);
-        if to >= 0 { slf.b(0xE8); slf.jumps.push(Fix { slf.c.len, to, 0 }); slf.i32(0); }
-        el { slf.op(0, 0, 0, 0xFF, 2, via, 0); slf.free(via); }
-        slf.site(h.pos);
-        slf.keep(fls);
-        if t == Hir.Void || t == Hir.Never { ret Opd.I(0); }
-        if is_num(t) { let x = slf.spotx(); slf.movx(x, Opd.X(0)); ret Opd.X(x); }
-        ret slf.result(t);
+        lop |o, i| os { $put(Opd.M(Rsp, i * 8), o); $free(o); }
+        $room(os.len);
+        $settled("a function");
+        $keep(tru);
+        if to >= 0 { $b(0xE8); $jumps.push(Fix { $c.len, to, 0 }); $i32(0); }
+        el { $op(0, 0, 0, 0xFF, 2, via, 0); $free(via); }
+        $site(h.pos);
+        $keep(fls);
+        if t === Hir.Void || t === Hir.Never { ret Opd.I(0); }
+        if is_num(t) { let x = $spotx(); $movx(x, Opd.X(0)); ret Opd.X(x); }
+        ret $result(t);
     }
     // The frame ends with space for the arguments of every call.
-    room(n: int) { if n > slf.done { slf.done = n; } }
-    math(m: int, o: Opd, t: Type): Opd {
-        let half = t == Hir.F32;
+    fn room(n: int) { if n > $done { $done = n; } }
+    fn math(m: int, o: Opd, t: Type): Opd {
+        let half = t === Hir.F32;
         if m == 101 {
-            let x = slf.wxreg(o);
-            slf.mov(Rax, Opd.I(half ? 0x7FFFFFFF : 0x7FFFFFFFFFFFFFFF));
-            slf.movx(1, Opd.R(Rax));
-            slf.op(0x66, 0, 1, 0x54, x, Opd.X(1), 0);
+            let x = $wxreg(o);
+            $mov(Rax, Opd.I(half ? 0x7FFFFFFF : 0x7FFFFFFFFFFFFFFF));
+            $movx(1, Opd.R(Rax));
+            $op(0x66, 0, 1, 0x54, x, Opd.X(1), 0);
             ret Opd.X(x);
         }
         // sqrtsd and roundsd leave the upper half alone, and so wait for the
         // last use of the register: better one that was just written.
-        let s = slf.xreg(o);
-        slf.free(Opd.X(s));
-        let x = slf.spotx();
-        if m == 100 { slf.op(prefix(t), 0, 1, 0x51, x, Opd.X(s), 0); }
-        el { slf.op(0x66, 0, 2, half ? 0x0A : 0x0B, x, Opd.X(s), 1); slf.b(m); }
+        let s = $xreg(o);
+        $free(Opd.X(s));
+        let x = $spotx();
+        if m == 100 { $op(prefix(t), 0, 1, 0x51, x, Opd.X(s), 0); }
+        el { $op(0x66, 0, 2, half ? 0x0A : 0x0B, x, Opd.X(s), 1); $b(m); }
         ret Opd.X(x);
     }
 
     // ---- Checks ----
 
     // Where to jump when a check fails.
-    trap(what: str, h: HE, a: Opd, b: Opd): int {
-        let l = slf.label();
-        slf.stubs.push(Stub { l, what, slf.pos(h), a, b, slf.label(), h.pos });
+    fn trap(what: str, h: HE, a: Opd, b: Opd): int {
+        let l = $label();
+        $stubs.push(Stub { l, what, $pos(h), a, b, $label(), h.pos });
         ret l;
     }
-    pos(h: HE): int {
+    fn pos(h: HE): int {
         let file = Hir.file_of(h.pos);
         // For the call that this is about to be used in.
-        slf.now = h.pos;
-        ret file >= slf.p.srcs.len ? 0 : Hir.short(slf.p, file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF));
+        $now = h.pos;
+        ret file >= $p.srcs.len ? 0 : Hir.short($p, file << 32 | $p.srcs[file].place(h.pos & 0xFFFFFFFF));
     }
-    push(o: Opd) {
+    fn push(o: Opd) {
         jmp o {
-            .R(r) => { if r >= 8 { slf.b(0x41); } slf.b(0x50 | r & 7); }
-            .X | .I | .LM | .LD => { slf.mov(Rax, o); slf.b(0x50); }
-            _ => { slf.op(0, 0, 0, 0xFF, 6, o, 0); }
+            .R(r) => { if r >= 8 { $b(0x41); } $b(0x50 | r & 7); }
+            .X | .I | .LM | .LD => { $mov(Rax, o); $b(0x50); }
+            _ => { $op(0, 0, 0, 0xFF, 6, o, 0); }
         }
     }
-    pop(r: int) { if r >= 8 { slf.b(0x41); } slf.b(0x58 | r & 7); }
-    emit_stub(s: Stub) {
-        slf.here(s.label);
-        if slf.o.lines {
+    fn pop(r: int) { if r >= 8 { $b(0x41); } $b(0x58 | r & 7); }
+    fn emit_stub(s: Stub) {
+        $here(s.label);
+        if $o.lines {
             // Without a place of its own it belongs to where it goes on.
-            let list = slf.im.lines;
-            slf.mark(s.raw < 1 << 62 ? s.raw : list[last(list, slf.labels[s.back]) + 1]);
+            let list = $im.lines;
+            $mark(s.raw < 1 << 62 ? s.raw : list[last(list, $labels[s.back]) + 1]);
         }
         jmp s.what {
             "note" => {
                 // Not a failure: tells the runtime about a store and goes on.
-                if global(s.a) { slf.op(0, 1, 0, 0x8D, Rax, s.a, 0); } el { slf.mov(Rax, s.a); }
-                slf.mov(Rcx, Opd.I(0));
-                slf.b(0xE8);
-                slf.jumps.push(Fix { slf.c.len, slf.save_all, 0 });
-                slf.i32(0);
-                slf.jump(s.back);
+                if global(s.a) { $op(0, 1, 0, 0x8D, Rax, s.a, 0); } el { $mov(Rax, s.a); }
+                $mov(Rcx, Opd.I(0));
+                $b(0xE8);
+                $jumps.push(Fix { $c.len, $save_all, 0 });
+                $i32(0);
+                $jump(s.back);
                 ret;
             }
             "more" => {
-                slf.mov(Rax, s.a);
-                slf.mov(Rcx, Opd.I(1));
-                slf.b(0xE8);
-                slf.jumps.push(Fix { slf.c.len, slf.save_all, 0 });
-                slf.i32(0);
-                slf.jump(s.back);
+                $mov(Rax, s.a);
+                $mov(Rcx, Opd.I(1));
+                $b(0xE8);
+                $jumps.push(Fix { $c.len, $save_all, 0 });
+                $i32(0);
+                $jump(s.back);
                 ret;
             }
             "o5_badint" => {
                 // The conversion gives this number for everything that does not
                 // fit, but it is also a number.
                 let x = jmp s.a { .X(x) => x, _ => 0 };
-                let bad = slf.label();
-                slf.op(0x66, 0, 1, 0x2E, x, Opd.D(slf.num_at(-9223372036854775808.0)), 0);
-                slf.jcc(Cc.P, bad);
-                slf.jcc(Cc.E, s.back);
-                slf.here(bad);
+                let bad = $label();
+                $op(0x66, 0, 1, 0x2E, x, Opd.D($num_at(-9223372036854775808.0)), 0);
+                $jcc(Cc.P, bad);
+                $jcc(Cc.E, s.back);
+                $here(bad);
             }
             _ => {}
         }
-        slf.push(s.a);
-        slf.push(s.b);
-        slf.pop(slf.abi(3));
-        slf.pop(slf.abi(2));
-        slf.mov(slf.abi(1), Opd.I(s.pos));
-        slf.mov(slf.abi(0), Opd.R(Ctx));
-        slf.store(Opd.M(Ctx, CFp), Rbp);
-        slf.alu(Alu.And, Rsp, Opd.I(-16));
-        slf.alu(Alu.Sub, Rsp, Opd.I(32));
-        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at(s.what)), 0);
+        $push(s.a);
+        $push(s.b);
+        $pop($abi(3));
+        $pop($abi(2));
+        $mov($abi(1), Opd.I(s.pos));
+        $mov($abi(0), Opd.R(Ctx));
+        $store(Opd.M(Ctx, CFp), Rbp);
+        $alu(Alu.And, Rsp, Opd.I(-16));
+        $alu(Alu.Sub, Rsp, Opd.I(32));
+        $op(0, 0, 0, 0xFF, 2, Opd.D($fun_at(s.what)), 0);
         // The return address has to lie inside of this function.
-        slf.site(s.raw);
-        slf.b(0xCC);
+        $site(s.raw);
+        $b(0xCC);
     }
     // After a store of a reference to `at` (its address goes to rax): tells
     // the runtime when the slot is older than the current region.
-    note(at: Opd) {
-        if !slf.regions { ret; }
+    fn note(at: Opd) {
+        if !$regions { ret; }
         if global(at) {
             // Globals live outside the heap.
-            slf.op(0, 1, 0, 0x83, 7, Opd.M(Ctx, CMark), 1);
-            slf.b(0);
-            let l = slf.trap("note", dead(), at, Opd.I(0));
-            slf.jcc(Cc.Ne, l);
-            slf.here(slf.stubs.last().back);
+            $op(0, 1, 0, 0x83, 7, Opd.M(Ctx, CMark), 1);
+            $b(0);
+            let l = $trap("note", dead(), at, Opd.I(0));
+            $jcc(Cc.Ne, l);
+            $here($stubs.last().back);
         } el {
-            slf.op(0, 1, 0, 0x8D, Rax, at, 0);
-            slf.alu(Alu.Cmp, Rax, Opd.M(Ctx, CMark));
-            let l = slf.trap("note", dead(), Opd.R(Rax), Opd.I(0));
-            slf.jcc(Cc.B, l);
-            slf.here(slf.stubs.last().back);
+            $op(0, 1, 0, 0x8D, Rax, at, 0);
+            $alu(Alu.Cmp, Rax, Opd.M(Ctx, CMark));
+            let l = $trap("note", dead(), Opd.R(Rax), Opd.I(0));
+            $jcc(Cc.B, l);
+            $here($stubs.last().back);
         }
     }
     // A new object with undefined contents.
-    alloc(type: int, size: int): int {
-        let again = slf.label();
-        slf.here(again);
-        let r = slf.take();
-        slf.mov(r, Opd.M(Ctx, CTop));
-        slf.op(0, 1, 0, 0x8D, Rax, Opd.M(r, size + 8), 0);
-        slf.alu(Alu.Cmp, Rax, Opd.M(Ctx, CLim));
-        let l = slf.label();
-        slf.stubs.push(Stub { l, "more", 0, Opd.I(size + 8), Opd.I(0), again, slf.now });
-        slf.jcc(Cc.A, l);
-        slf.store(Opd.M(Ctx, CTop), Rax);
-        slf.mov(Rax, Opd.I(type << 48 | size));
-        slf.store(Opd.M(r, 0), Rax);
-        slf.alu(Alu.Add, r, Opd.I(8));
+    fn alloc(type: int, size: int): int {
+        let again = $label();
+        $here(again);
+        let r = $take();
+        $mov(r, Opd.M(Ctx, CTop));
+        $op(0, 1, 0, 0x8D, Rax, Opd.M(r, size + 8), 0);
+        $alu(Alu.Cmp, Rax, Opd.M(Ctx, CLim));
+        let l = $label();
+        $stubs.push(Stub { l, "more", 0, Opd.I(size + 8), Opd.I(0), again, $now });
+        $jcc(Cc.A, l);
+        $store(Opd.M(Ctx, CTop), Rax);
+        $mov(Rax, Opd.I(type << 48 | size));
+        $store(Opd.M(r, 0), Rax);
+        $alu(Alu.Add, r, Opd.I(8));
         ret r;
     }
     // An object from its words.
-    build(type: int, os: []Opd, tag: int): Opd {
+    fn build(type: int, os: []Opd, tag: int): Opd {
         let first = tag >= 0 ? 1 : 0;
         let size = (os.len + first).max(1) * 8;
-        let r = slf.alloc(type, size);
-        if tag >= 0 { slf.store_int(Opd.M(r, 0), tag); }
-        lop |o, i| os { slf.put(Opd.M(r, (i + first) * 8), o); slf.free(o); }
+        let r = $alloc(type, size);
+        if tag >= 0 { $store_int(Opd.M(r, 0), tag); }
+        lop |o, i| os { $put(Opd.M(r, (i + first) * 8), o); $free(o); }
         ret Opd.R(r);
     }
 
     // ---- Expressions ----
 
     // The bits of a value in memory; loads are left to whoever uses it.
-    at_mem(t: Type, m: Opd): Opd {
+    fn at_mem(t: Type, m: Opd): Opd {
         if Hir.width(t) == 8 { ret m; }
-        slf.free(m);
-        if t == Hir.F32 {
-            let x = slf.takex();
-            slf.op(0xF3, 0, 1, 0x10, x, m, 0);
+        $free(m);
+        if t === Hir.F32 {
+            let x = $takex();
+            $op(0xF3, 0, 1, 0x10, x, m, 0);
             ret Opd.X(x);
         }
-        let r = slf.take();
-        slf.widen(r, m, t);
+        let r = $take();
+        $widen(r, m, t);
         ret Opd.R(r);
     }
     // The whole word for the lowest bits of `o`, a register or memory.
-    widen(r: int, o: Opd, t: Type) {
+    fn widen(r: int, o: Opd, t: Type) {
         jmp t.k {
             .Small(bits, neg) => {
                 // movzx and movsx, and those for 32 bits.
-                if bits == 32 { slf.op(0, int(neg), 0, neg ? 0x63 : 0x8B, r, o, 0); ret; }
-                slf.op(0, int(neg), 1, (neg ? 0xBE : 0xB6) + (bits == 16 ? 1 : 0), r, o, 0);
+                if bits == 32 { $op(0, int(neg), 0, neg ? 0x63 : 0x8B, r, o, 0); ret; }
+                $op(0, int(neg), 1, (neg ? 0xBE : 0xB6) + (bits == 16 ? 1 : 0), r, o, 0);
             }
-            _ => slf.op(0, 0, 1, 0xB6, r, o, 0),
+            _ => $op(0, 0, 1, 0xB6, r, o, 0),
         }
     }
     // The element `i` of a list or text whose elements start at `d`.
-    cell(base: int, i: Opd, t: Type, d: int): Opd {
+    fn cell(base: int, i: Opd, t: Type, d: int): Opd {
         let size = Hir.width(t);
         jmp i {
             .I(v) => { if v < 1 << 24 { ret Opd.M(base, v * size + d); } }
             _ => {}
         }
-        ret Opd.MX(base, slf.ireg(i), size, d);
+        ret Opd.MX(base, $ireg(i), size, d);
     }
     // Checks an index against a length and gives it back.
-    bound(h: HE, i: Opd, n: Opd): Opd {
+    fn bound(h: HE, i: Opd, n: Opd): Opd {
         let known = jmp n { .I(v) => v, _ => -1 };
         let fast = jmp i { .I(v) => v >= 0 && fits32(v), _ => fls };
         if jmp i { .I(v) => v >= 0 && v < known, _ => fls } { ret i; }
         if fast && known < 0 {
             // cmp n, i
             let v = jmp i { .I(v) => v, _ => 0 };
-            slf.op(0, 1, 0, 0x81, 7, n, 4);
-            slf.i32(v);
-            slf.jcc(Cc.Le, slf.trap("o5_oob", h, i, n));
+            $op(0, 1, 0, 0x81, 7, n, 4);
+            $i32(v);
+            $jcc(Cc.Le, $trap("o5_oob", h, i, n));
             ret i;
         }
-        let r = slf.ireg(i);
-        slf.alu(Alu.Cmp, r, n);
-        slf.jcc(Cc.Ae, slf.trap("o5_oob", h, Opd.R(r), n));
+        let r = $ireg(i);
+        $alu(Alu.Cmp, r, n);
+        $jcc(Cc.Ae, $trap("o5_oob", h, Opd.R(r), n));
         ret Opd.R(r);
     }
-    ex(h: HE): Opd {
-        let up = slf.mark(h.pos);
-        let o = slf.ex_of(h);
-        slf.mark(up);
+    fn ex(h: HE): Opd {
+        let up = $mark(h.pos);
+        let o = $ex_of(h);
+        $mark(up);
         ret o;
     }
-    ex_of(h: HE): Opd {
+    fn ex_of(h: HE): Opd {
         let t = h.ty;
-        let goal = slf.want;
-        slf.want = -1;
-        slf.goal = -1;
+        let goal = $want;
+        $want = -1;
+        $goal = -1;
         jmp h.k {
             .Int(v) => { ret Opd.I(v); }
-            .Num(v) => { ret Opd.D(t == Hir.F32 ? slf.bits_at(Hir.f32_bits(v)) : slf.num_at(v)); }
+            .Num(v) => { ret Opd.D(t === Hir.F32 ? $bits_at(Hir.f32_bits(v)) : $num_at(v)); }
             .Bool(v) => { ret Opd.I(v ? 1 : 0); }
             .Nul => { ret Opd.I(0); }
-            .Str(v) => { let r = slf.take(); slf.mov(r, Opd.LD(slf.lit(v))); ret Opd.R(r); }
+            .Str(v) => { let r = $take(); $mov(r, Opd.LD($lit(v))); ret Opd.R(r); }
             .Empty => {
                 jmp t.k {
-                    .Map(k, v) => { ret slf.rtv("o5_map", [Opd.I(map_kind(k, v))], t); }
-                    _ => { ret slf.rtv("j_list", [Opd.I(class(elem(t))), Opd.I(0)], t); }
+                    .Map(k, v) => { ret $rtv("o5_map", [Opd.I(map_kind(k, v))], t); }
+                    _ => { ret $rtv("j_list", [Opd.I(class(elem(t))), Opd.I(0)], t); }
                 }
             }
-            .Var(v) => { ret slf.place(v); }
+            .Var(v) => { ret $place(v); }
             .FunRef(f) => {
-                let r = slf.take();
-                slf.op(0, 1, 0, 0x8D, r, Opd.D(0), 0);
+                let r = $take();
+                $op(0, 1, 0, 0x8D, r, Opd.D(0), 0);
                 // The same distance, but to code.
-                let x = slf.datas.pop();
-                slf.jumps.push(Fix { x.at, slf.fn_labels[f.id], 0 });
+                let x = $datas.pop();
+                $jumps.push(Fix { x.at, $fn_labels[f.id], 0 });
                 ret Opd.R(r);
             }
             .Bin(op, l, r) => {
-                if t == Hir.Bool { ret slf.truth(h); }
-                let a = slf.args([l, r]);
-                slf.goal = goal;
-                ret slf.bin(h, op, a[0], a[1]);
+                if t === Hir.Bool { ret $truth(h); }
+                let a = $args([l, r]);
+                $goal = goal;
+                ret $bin(h, op, a[0], a[1]);
             }
-            .And | .Or | .Not | .IsNul => { ret slf.truth(h); }
+            .And | .Or | .Not | .IsNul => { ret $truth(h); }
             .Neg(e) => {
                 if is_num(t) {
-                    let x = slf.wxreg(slf.ex(e));
-                    slf.mov(Rax, Opd.I(t == Hir.F32 ? 1 << 31 : 1 << 63));
-                    slf.movx(1, Opd.R(Rax));
-                    slf.op(0x66, 0, 1, 0x57, x, Opd.X(1), 0);
+                    let x = $wxreg($ex(e));
+                    $mov(Rax, Opd.I(t === Hir.F32 ? 1 << 31 : 1 << 63));
+                    $movx(1, Opd.R(Rax));
+                    $op(0x66, 0, 1, 0x57, x, Opd.X(1), 0);
                     ret Opd.X(x);
                 }
-                let r = slf.wreg(slf.ex(e));
-                slf.op(0, 1, 0, 0xF7, 3, Opd.R(r), 0);
-                slf.jcc(Cc.O, slf.trap("o5_ovf", h, Opd.I(0), Opd.I(0)));
+                let r = $wreg($ex(e));
+                $op(0, 1, 0, 0xF7, 3, Opd.R(r), 0);
+                $jcc(Cc.O, $trap("o5_ovf", h, Opd.I(0), Opd.I(0)));
                 ret Opd.R(r);
             }
-            .BitNot(e) => { let r = slf.wreg(slf.ex(e)); slf.op(0, 1, 0, 0xF7, 2, Opd.R(r), 0); ret Opd.R(r); }
+            .BitNot(e) => { let r = $wreg($ex(e)); $op(0, 1, 0, 0xF7, 2, Opd.R(r), 0); ret Opd.R(r); }
             .ToNum(e) => {
-                let o = slf.ex(e);
-                if e.ty == Hir.F32 {
-                    slf.goal = goal;
-                    let x = slf.dstx(o, Opd.I(0));
-                    slf.op(0xF3, 0, 1, 0x5A, x, Opd.X(x), 0);
+                let o = $ex(e);
+                if e.ty === Hir.F32 {
+                    $goal = goal;
+                    let x = $dstx(o, Opd.I(0));
+                    $op(0xF3, 0, 1, 0x5A, x, Opd.X(x), 0);
                     ret Opd.X(x);
                 }
-                if e.ty == Hir.U64 {
-                    let r = slf.wreg(o);
-                    slf.goal = goal;
-                    let x = slf.spotx();
-                    let big = slf.label();
-                    let end = slf.label();
-                    slf.op(0, 0, 1, 0x57, x, Opd.X(x), 0);
-                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
-                    slf.jcc(Cc.S, big);
-                    slf.op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
-                    slf.jump(end);
+                if e.ty === Hir.U64 {
+                    let r = $wreg(o);
+                    $goal = goal;
+                    let x = $spotx();
+                    let big = $label();
+                    let end = $label();
+                    $op(0, 0, 1, 0x57, x, Opd.X(x), 0);
+                    $op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    $jcc(Cc.S, big);
+                    $op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
+                    $jump(end);
                     // Half of it, with a last bit that keeps the rounding right.
-                    slf.here(big);
-                    slf.mov(Rax, Opd.R(r));
-                    slf.shift(5, r, 1);
-                    slf.alu(Alu.And, Rax, Opd.I(1));
-                    slf.alu(Alu.Or, r, Opd.R(Rax));
-                    slf.op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
-                    slf.op(0xF2, 0, 1, 0x58, x, Opd.X(x), 0);
-                    slf.here(end);
-                    slf.give(r);
+                    $here(big);
+                    $mov(Rax, Opd.R(r));
+                    $shift(5, r, 1);
+                    $alu(Alu.And, Rax, Opd.I(1));
+                    $alu(Alu.Or, r, Opd.R(Rax));
+                    $op(0xF2, 1, 1, 0x2A, x, Opd.R(r), 0);
+                    $op(0xF2, 0, 1, 0x58, x, Opd.X(x), 0);
+                    $here(end);
+                    $give(r);
                     ret Opd.X(x);
                 }
-                jmp o { .I(v) => { ret Opd.D(slf.num_at(num(v))); } _ => {} }
-                slf.free(o);
-                slf.goal = goal;
-                let x = slf.spotx();
-                slf.op(0, 0, 1, 0x57, x, Opd.X(x), 0);
-                slf.op(0xF2, 1, 1, 0x2A, x, o, 0);
+                jmp o { .I(v) => { ret Opd.D($num_at(num(v))); } _ => {} }
+                $free(o);
+                $goal = goal;
+                let x = $spotx();
+                $op(0, 0, 1, 0x57, x, Opd.X(x), 0);
+                $op(0xF2, 1, 1, 0x2A, x, o, 0);
                 ret Opd.X(x);
             }
             .ToF32(e) => {
-                let o = slf.ex(e);
-                slf.goal = goal;
-                let x = slf.dstx(o, Opd.I(0));
-                slf.op(0xF2, 0, 1, 0x5A, x, Opd.X(x), 0);
+                let o = $ex(e);
+                $goal = goal;
+                let x = $dstx(o, Opd.I(0));
+                $op(0xF2, 0, 1, 0x5A, x, Opd.X(x), 0);
                 ret Opd.X(x);
             }
             .Fit(e, lo, hi, ty) => {
-                let o = slf.ex(e);
+                let o = $ex(e);
                 jmp o { .I(v) => { if v >= lo && v <= hi { ret o; } } _ => {} }
-                slf.goal = goal;
-                let r = slf.dst(o, Opd.I(0));
+                $goal = goal;
+                let r = $dst(o, Opd.I(0));
                 let cc = Cc.Ne;
                 if hi == Hir.hi(Hir.Int) {
                     // Only the sign can be wrong.
-                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    $op(0, 1, 0, 0x85, r, Opd.R(r), 0);
                     cc = Cc.S;
                 } lf lo == 0 && fits32(hi) {
-                    slf.alu(Alu.Cmp, r, Opd.I(hi));
+                    $alu(Alu.Cmp, r, Opd.I(hi));
                     cc = Cc.A;
                 } el {
                     // The same as what its lowest bits stand for.
-                    slf.widen(Rax, Opd.R(r), lo == 0 ? Hir.U32 : ty);
-                    slf.alu(Alu.Cmp, Rax, Opd.R(r));
-                    if lo == 0 && Hir.small(ty) && ty != Hir.U32 { panic("jit: fit"); }
+                    $widen(Rax, Opd.R(r), lo == 0 ? Hir.U32 : ty);
+                    $alu(Alu.Cmp, Rax, Opd.R(r));
+                    if lo == 0 && Hir.small(ty) && ty !== Hir.U32 { panic "jit: fit"; }
                 }
-                slf.jcc(cc, slf.trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty == Hir.U64 ? 16 : 0))));
+                $jcc(cc, $trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty === Hir.U64 ? 16 : 0))));
                 ret Opd.R(r);
             }
             .ToInt(e) => {
-                let o = slf.ex(e);
+                let o = $ex(e);
                 if !is_num(e.ty) { ret o; }
-                if t == Hir.U64 { ret slf.rtv("j_n2u", [Opd.I(slf.pos(h)), o], t); }
-                let x = slf.xreg(o);
-                slf.goal = goal;
-                let r = slf.spot();
-                slf.op(0xF2, 1, 1, 0x2C, r, Opd.X(x), 0);
-                slf.mov(Rax, Opd.I(1 << 63));
-                slf.alu(Alu.Cmp, r, Opd.R(Rax));
-                slf.jcc(Cc.E, slf.trap("o5_badint", h, Opd.X(x), Opd.I(0)));
-                slf.here(slf.stubs.last().back);
-                slf.free(Opd.X(x));
+                if t === Hir.U64 { ret $rtv("j_n2u", [Opd.I($pos(h)), o], t); }
+                let x = $xreg(o);
+                $goal = goal;
+                let r = $spot();
+                $op(0xF2, 1, 1, 0x2C, r, Opd.X(x), 0);
+                $mov(Rax, Opd.I(1 << 63));
+                $alu(Alu.Cmp, r, Opd.R(Rax));
+                $jcc(Cc.E, $trap("o5_badint", h, Opd.X(x), Opd.I(0)));
+                $here($stubs.last().back);
+                $free(Opd.X(x));
                 ret Opd.R(r);
             }
-            .Fmt(parts) => { ret slf.fmt(parts); }
-            .Field(o, f) => { ret Opd.M(slf.ireg(slf.ex(o)), f * 8); }
-            .Len(o) => { ret Opd.M(slf.ireg(slf.ex(o)), jmp o.ty.k { .Str => 0, .Map => 16, _ => 8 }); }
+            .Fmt(parts) => { ret $fmt(parts); }
+            .Field(o, f) => { ret Opd.M($ireg($ex(o)), f * 8); }
+            .Len(o) => { ret Opd.M($ireg($ex(o)), jmp o.ty.k { .Str => 0, .Map => 16, _ => 8 }); }
             .Slice(o, lo, hi) => {
-                let a = slf.args([o, lo, hi]);
-                let at = Opd.I(slf.pos(h));
+                let a = $args([o, lo, hi]);
+                let at = Opd.I($pos(h));
                 let e = class(elem(o.ty));
                 jmp o.ty.k {
-                    .Str => { ret slf.rtv("o5_str_slice", [at, a[0], a[1], a[2]], t); }
-                    .Array(n, x) => { ret slf.rtv("j_array_slice", [at, a[0], Opd.I(n << 4 | e), a[1], a[2]], t); }
-                    _ => { ret slf.rtv("j_slice", [at, a[0], Opd.I(e), a[1], a[2]], t); }
+                    .Str => { ret $rtv("o5_str_slice", [at, a[0], a[1], a[2]], t); }
+                    .Array(n, x) => { ret $rtv("j_array_slice", [at, a[0], Opd.I(n << 4 | e), a[1], a[2]], t); }
+                    _ => { ret $rtv("j_slice", [at, a[0], Opd.I(e), a[1], a[2]], t); }
                 }
             }
             .Index(o, i) => {
-                let a = slf.args([o, i]);
-                let base = slf.ireg(a[0]);
+                let a = $args([o, i]);
+                let base = $ireg(a[0]);
                 jmp o.ty.k {
                     .Str => {
-                        let at = slf.bound(h, a[1], Opd.M(base, 0));
-                        ret slf.at_mem(Hir.U8, slf.cell(base, at, Hir.U8, 8));
+                        let at = $bound(h, a[1], Opd.M(base, 0));
+                        ret $at_mem(Hir.U8, $cell(base, at, Hir.U8, 8));
                     }
                     .List(e) => {
-                        let at = slf.bound(h, a[1], Opd.M(base, 8));
-                        slf.give(base);
-                        let d = slf.take();
-                        slf.mov(d, Opd.M(base, 0));
-                        ret slf.at_mem(e, slf.cell(d, at, e, 0));
+                        let at = $bound(h, a[1], Opd.M(base, 8));
+                        $give(base);
+                        let d = $take();
+                        $mov(d, Opd.M(base, 0));
+                        ret $at_mem(e, $cell(d, at, e, 0));
                     }
-                    _ => { let e = elem(o.ty); ret slf.at_mem(e, slf.cell(base, a[1], e, 0)); }
+                    _ => { let e = elem(o.ty); ret $at_mem(e, $cell(base, a[1], e, 0)); }
                 }
             }
-            .Check(i, n) => { ret slf.bound(h, slf.ex(i), Opd.I(n)); }
+            .Check(i, n) => { ret $bound(h, $ex(i), Opd.I(n)); }
             .New(vals) => {
                 let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
-                ret slf.build(slf.obj_type(fs, 0), slf.args(vals), -1);
+                ret $build($obj_type(fs, 0), $args(vals), -1);
             }
             .NewVariant(v, vals) => {
-                if vals.len == 0 { let r = slf.take(); slf.mov(r, Opd.LD(slf.single(t, v))); ret Opd.R(r); }
+                if vals.len == 0 { let r = $take(); $mov(r, Opd.LD($single(t, v))); ret Opd.R(r); }
                 let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
-                ret slf.build(slf.obj_type(fs, 1), slf.args(vals), v);
+                ret $build($obj_type(fs, 1), $args(vals), v);
             }
             .List(items) => {
                 let e = elem(t);
-                let a = slf.held(items);
-                let l = slf.ireg(slf.rtv("j_list", [Opd.I(class(e)), Opd.I(a.len)], t));
-                let d = slf.take();
-                slf.mov(d, Opd.M(l, 0));
-                slf.fill_in(d, a, e);
-                slf.give(d);
+                let a = $held(items);
+                let l = $ireg($rtv("j_list", [Opd.I(class(e)), Opd.I(a.len)], t));
+                let d = $take();
+                $mov(d, Opd.M(l, 0));
+                $fill_in(d, a, e);
+                $give(d);
                 ret Opd.R(l);
             }
             .Array(items) => {
                 let e = elem(t);
-                let a = slf.held(items);
-                let d = slf.ireg(slf.rtv("j_array", [Opd.I(class(e)), Opd.I(a.len)], t));
-                slf.fill_in(d, a, e);
+                let a = $held(items);
+                let d = $ireg($rtv("j_array", [Opd.I(class(e)), Opd.I(a.len)], t));
+                $fill_in(d, a, e);
                 ret Opd.R(d);
             }
             .Fill(count, e) => {
                 let et = elem(t);
-                let o = slf.rtv("j_array", [Opd.I(class(et)), Opd.I(count)], t);
+                let o = $rtv("j_array", [Opd.I(class(et)), Opd.I(count)], t);
                 let blank = jmp e.k { .Int(v) => v == 0, .Num(v) => o5_num_bits(v) == 0, .Bool(v) => !v, .Nul => tru, _ => fls };
                 if blank { ret o; }
-                let all = slf.spill(o);
-                let left = Opd.S(slf.slot());
-                slf.store_int(left, count);
-                let top = slf.label();
-                slf.here(top);
-                let x = slf.ex(e);
-                let d = slf.ireg(all);
-                slf.slots.remove(slf.slots.len - 1);
-                slf.mov(Rcx, left);
-                slf.put_cell(Opd.MX(d, Rcx, Hir.width(et), -Hir.width(et)), x, et);
-                if Hir.is_ref(et) { slf.note(Opd.MX(d, Rcx, 8, -8)); }
-                slf.free(x);
-                slf.give(d);
-                slf.op(0, 1, 0, 0x83, 5, left, 1);
-                slf.b(1);
-                slf.jcc(Cc.G, top);
-                slf.free(left);
-                let r = slf.take();
-                slf.mov(r, all);
-                slf.free(all);
+                let all = $spill(o);
+                let left = Opd.S($slot());
+                $store_int(left, count);
+                let top = $label();
+                $here(top);
+                let x = $ex(e);
+                let d = $ireg(all);
+                $slots.remove($slots.len - 1);
+                $mov(Rcx, left);
+                $put_cell(Opd.MX(d, Rcx, Hir.width(et), -Hir.width(et)), x, et);
+                if Hir.is_ref(et) { $note(Opd.MX(d, Rcx, 8, -8)); }
+                $free(x);
+                $give(d);
+                $op(0, 1, 0, 0x83, 5, left, 1);
+                $b(1);
+                $jcc(Cc.G, top);
+                $free(left);
+                let r = $take();
+                $mov(r, all);
+                $free(all);
                 ret Opd.R(r);
             }
             .Map(keys, vals) => {
                 let kt = keys[0].ty;
-                let a = slf.held(Hir.kids(h));
-                let m = slf.spill(slf.rtv("o5_map", [Opd.I(map_kind(kt, vals[0].ty))], t));
+                let a = $held(Hir.kids(h));
+                let m = $spill($rtv("o5_map", [Opd.I(map_kind(kt, vals[0].ty))], t));
                 lop |k, i| keys {
-                    slf.rt("o5_map_set", [slf.same(m), a[i * 2], a[i * 2 + 1]]);
+                    $rt("o5_map_set", [$same(m), a[i * 2], a[i * 2 + 1]]);
                 }
-                let r = slf.take();
-                slf.mov(r, m);
-                slf.free(m);
+                let r = $take();
+                $mov(r, m);
+                $free(m);
                 ret Opd.R(r);
             }
-            .Tag(e) => { ret Opd.M(slf.ireg(slf.ex(e)), 0); }
-            .Payload(e, v, f) => { ret Opd.M(slf.ireg(slf.ex(e)), 8 + f * 8); }
+            .Tag(e) => { ret Opd.M($ireg($ex(e)), 0); }
+            .Payload(e, v, f) => { ret Opd.M($ireg($ex(e)), 8 + f * 8); }
             .Some(e) => {
-                let o = slf.ex(e);
-                ret Hir.is_ref(e.ty) ? o : slf.build(0, [o], -1);
+                let o = $ex(e);
+                ret Hir.is_ref(e.ty) ? o : $build(0, [o], -1);
             }
             .Unwrap(e, check) => {
-                let r = slf.ireg(slf.ex(e));
+                let r = $ireg($ex(e));
                 if check {
-                    slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
-                    slf.jcc(Cc.E, slf.trap("o5_null", h, Opd.I(0), Opd.I(0)));
+                    $op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                    $jcc(Cc.E, $trap("o5_null", h, Opd.I(0), Opd.I(0)));
                 }
                 ret Hir.is_ref(t) ? Opd.R(r) : Opd.M(r, 0);
             }
-            .Call(f, list) => { ret slf.call(h, f, list, goal); }
+            .Call(f, list) => { ret $call(h, f, list, goal); }
             .CallRef(f, list, at) => {
                 let all = [f];
                 all.append(list);
-                let a = slf.args(all);
-                let me = slf.ireg(a[0]);
+                let a = $args(all);
+                let me = $ireg(a[0]);
                 a[0] = Opd.R(me);
-                let to = slf.take();
-                slf.mov(to, Opd.M(me, 8 * at));
-                ret slf.jit_call(h, a, -1, slf.spill(Opd.R(to)));
+                let to = $take();
+                $mov(to, Opd.M(me, 8 * at));
+                ret $jit_call(h, a, -1, $spill(Opd.R(to)));
             }
-            .Op(op, list) => { ret slf.rt_op(h, op, list); }
+            .Op(op, list) => { ret $rt_op(h, op, list); }
             .Seq(sts, val) => {
-                let mark = slf.xlive.len;
-                lop |s| sts { slf.st(s); }
-                let v = val ?? { slf.xlive.cut(mark); ret Opd.I(0); };
-                let o = slf.ex(v);
+                let mark = $xlive.len;
+                lop |s| sts { $st(s); }
+                let v = val ?? { $xlive.cut(mark); ret Opd.I(0); };
+                let o = $ex(v);
                 // The variables end here, so the value may not stay in one.
                 jmp o {
-                    .X(x) => { if x >= 8 { o = Opd.X(slf.wxreg(o)); } }
-                    .R(r) => { if !in_pool(r) { o = Opd.R(slf.wreg(o)); } }
-                    .M(b, d) => { if !in_pool(b) { o = slf.load(o, v.ty); } }
-                    .MX(b, i, s, d) => { o = slf.load(o, v.ty); }
+                    .X(x) => { if x >= 8 { o = Opd.X($wxreg(o)); } }
+                    .R(r) => { if !in_pool(r) { o = Opd.R($wreg(o)); } }
+                    .M(b, d) => { if !in_pool(b) { o = $load(o, v.ty); } }
+                    .MX(b, i, s, d) => { o = $load(o, v.ty); }
                     _ => {}
                 }
-                slf.xlive.cut(mark);
+                $xlive.cut(mark);
                 ret o;
             }
             .If(c, a, b) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
-                let no = slf.label();
-                let end = slf.label();
-                slf.branch(c, no, fls);
-                let to = slf.target(t, calls(a) || calls(b!));
-                slf.give_to(to, a);
-                slf.jump(end);
-                slf.here(no);
-                slf.give_to(to, b!);
-                slf.here(end);
+                if t === Hir.Void || t === Hir.Never { $st(h); ret Opd.I(0); }
+                let no = $label();
+                let end = $label();
+                $branch(c, no, fls);
+                let to = $target(t, calls(a) || calls(b!));
+                $give_to(to, a);
+                $jump(end);
+                $here(no);
+                $give_to(to, b!);
+                $here(end);
                 ret to;
             }
             .Switch(e, arms, other) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
+                if t === Hir.Void || t === Hir.Never { $st(h); ret Opd.I(0); }
                 let call = calls(e) || other != nul && calls(other!);
                 lop |a| arms { if calls(a.body) { call = tru; } }
-                let to = slf.target(t, call);
-                slf.switch(e, arms, other, to);
+                let to = $target(t, call);
+                $switch(e, arms, other, to);
                 ret to;
             }
             .Mem(body, roots) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret Opd.I(0); }
-                slf.rt("j_mem_begin", []);
-                slf.mems.push(roots);
-                let o = slf.spill(slf.ex(body));
-                slf.mems.pop();
-                slf.mem_end(roots, Hir.is_ref(t) ? o : nul);
+                if t === Hir.Void || t === Hir.Never { $st(h); ret Opd.I(0); }
+                $rt("j_mem_begin", []);
+                $mems.push(roots);
+                let o = $spill($ex(body));
+                $mems.pop();
+                $mem_end(roots, Hir.is_ref(t) ? o : nul);
                 ret o;
             }
-            _ => { slf.st(h); ret Opd.I(0); }
+            _ => { $st(h); ret Opd.I(0); }
         }
     }
-    load(o: Opd, t: Type): Opd => is_num(t) ? Opd.X(slf.wxreg(o)) : Opd.R(slf.wreg(o));
+    fn load(o: Opd, t: Type): Opd => is_num(t) ? Opd.X($wxreg(o)) : Opd.R($wreg(o)),
     // A slot that is used again later: a view that `free` ignores.
-    same(o: Opd): Opd => jmp o { .S(d) => Opd.M(Rbp, d), _ => o };
+    fn same(o: Opd): Opd => jmp o { .S(d) => Opd.M(Rbp, d), _ => o },
     // Values that have to survive a call.
-    held(hs: []HE): []Opd {
-        let a = slf.args(hs);
+    fn held(hs: []HE): []Opd {
+        let a = $args(hs);
         if a.len > 0 {
             let h = hs[a.len - 1];
             let still = jmp h.k { .Int | .Bool | .Nul | .Num => tru, .Var => Hir.fixed(h), _ => fls };
-            if !still { a[a.len - 1] = slf.spill(a[a.len - 1]); }
+            if !still { a[a.len - 1] = $spill(a[a.len - 1]); }
             lop |o, i| a {
                 let loose = jmp o { .R(r) => in_pool(r), .X(x) => x < 8, .M(b, d) => in_pool(b), .MX => tru, _ => fls };
-                if loose { a[i] = slf.spill(o); }
+                if loose { a[i] = $spill(o); }
             }
         }
         ret a;
     }
-    put_cell(to: Opd, o: Opd, t: Type) {
-        if Hir.width(t) == 8 { slf.put(to, o); ret; }
-        jmp o { .X(x) => slf.put_low(to, o, t), _ => { slf.mov(Rax, o); slf.put_low(to, Opd.R(Rax), Hir.width(t) == 4 ? Hir.U32 : t); } }
+    fn put_cell(to: Opd, o: Opd, t: Type) {
+        if Hir.width(t) == 8 { $put(to, o); ret; }
+        jmp o { .X(x) => $put_low(to, o, t), _ => { $mov(Rax, o); $put_low(to, Opd.R(Rax), Hir.width(t) == 4 ? Hir.U32 : t); } }
     }
     // The lowest bits of a register.
-    put_low(to: Opd, o: Opd, t: Type) {
+    fn put_low(to: Opd, o: Opd, t: Type) {
         jmp o {
-            .X(x) => slf.op(0xF3, 0, 1, 0x11, x, to, 0),
-            .R(r) => { let n = Hir.width(t); slf.op(n == 2 ? 0x66 : 0, 0, 0, n == 1 ? 0x88 : 0x89, r, to, 0); }
-            _ => panic("jit: put_low"),
+            .X(x) => $op(0xF3, 0, 1, 0x11, x, to, 0),
+            .R(r) => { let n = Hir.width(t); $op(n == 2 ? 0x66 : 0, 0, 0, n == 1 ? 0x88 : 0x89, r, to, 0); }
+            _ => panic "jit: put_low",
         }
     }
     // Elements of a new list: nothing older points to it yet.
-    fill_in(d: int, a: []Opd, t: Type) {
-        lop |o, i| a { slf.put_cell(Opd.M(d, i * Hir.width(t)), o, t); slf.free(o); }
+    fn fill_in(d: int, a: []Opd, t: Type) {
+        lop |o, i| a { $put_cell(Opd.M(d, i * Hir.width(t)), o, t); $free(o); }
     }
     // Where branches leave their value.
-    target(t: Type, call: bool): Opd => call || slf.low() ? Opd.S(slf.slot()) : is_num(t) ? Opd.X(slf.takex()) : Opd.R(slf.take());
-    give_to(to: Opd, h: HE) {
-        let o = slf.ex_in(h, home_of(to));
-        if h.ty == Hir.Never { slf.free(o); ret; }
+    fn target(t: Type, call: bool): Opd => call || $low() ? Opd.S($slot()) : is_num(t) ? Opd.X($takex()) : Opd.R($take()),
+    fn give_to(to: Opd, h: HE) {
+        let o = $ex_in(h, home_of(to));
+        if h.ty === Hir.Never { $free(o); ret; }
         jmp to {
-            .R(r) => slf.mov(r, o),
-            .X(x) => slf.movx(x, o),
-            _ => slf.put(to, o),
+            .R(r) => $mov(r, o),
+            .X(x) => $movx(x, o),
+            _ => $put(to, o),
         }
         // The value may have been made right there; then `to` stays taken.
-        if home_of(to) < 0 || home_of(o) != home_of(to) { slf.free(o); }
+        if home_of(to) < 0 || home_of(o) != home_of(to) { $free(o); }
     }
     // A condition as 0 or 1.
-    truth(h: HE): Opd {
-        let no = slf.label();
-        let end = slf.label();
-        slf.branch(h, no, fls);
-        slf.mov(Rax, Opd.I(1));
-        slf.jump(end);
-        slf.here(no);
-        slf.mov(Rax, Opd.I(0));
-        slf.here(end);
-        let r = slf.take();
-        slf.mov(r, Opd.R(Rax));
+    fn truth(h: HE): Opd {
+        let no = $label();
+        let end = $label();
+        $branch(h, no, fls);
+        $mov(Rax, Opd.I(1));
+        $jump(end);
+        $here(no);
+        $mov(Rax, Opd.I(0));
+        $here(end);
+        let r = $take();
+        $mov(r, Opd.R(Rax));
         ret Opd.R(r);
     }
 
-    bin(h: HE, op: Tok, a: Opd, b: Opd): Opd {
+    fn bin(h: HE, op: Tok, a: Opd, b: Opd): Opd {
         if is_num(h.ty) {
-            if op == Tok.Percent { ret slf.rtv(h.ty == Hir.F32 ? "j_fmodf" : "j_fmod", [a, b], h.ty); }
-            let x = slf.dstx(a, b);
+            if op == Tok.Percent { ret $rtv(h.ty === Hir.F32 ? "j_fmodf" : "j_fmod", [a, b], h.ty); }
+            let x = $dstx(a, b);
             let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
-            slf.op(prefix(h.ty), 0, 1, code, x, b, 0);
-            slf.free(b);
+            $op(prefix(h.ty), 0, 1, code, x, b, 0);
+            $free(b);
             ret Opd.X(x);
         }
-        ret slf.int_op(h, op, a, b);
+        ret $int_op(h, op, a, b);
     }
     // What says that a sum or a difference went too far.
-    over(t: Type): Cc => t == Hir.U64 ? Cc.B : Cc.O;
-    int_op(h: HE, op: Tok, a: Opd, b: Opd): Opd {
+    fn over(t: Type): Cc => t === Hir.U64 ? Cc.B : Cc.O,
+    fn int_op(h: HE, op: Tok, a: Opd, b: Opd): Opd {
         let none = Opd.I(0);
         // Whole numbers of all types are the same here, but for these of a `u64`.
-        if h.ty == Hir.U64 {
+        if h.ty === Hir.U64 {
             let known = jmp b { .I(v) => v, _ => 0 };
             let bits = 0;
             if known > 0 && known & known - 1 == 0 { lop 1 << bits != known { bits += 1; } }
             let rem = op == Tok.Percent;
             jmp op {
                 .Star => {
-                    slf.mov(Rax, a);
-                    slf.mov(Rdx, b);
-                    slf.free(a);
-                    slf.free(b);
-                    slf.op(0, 1, 0, 0xF7, 4, Opd.R(Rdx), 0);
-                    slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none));
-                    let r = slf.spot();
-                    slf.mov(r, Opd.R(Rax));
+                    $mov(Rax, a);
+                    $mov(Rdx, b);
+                    $free(a);
+                    $free(b);
+                    $op(0, 1, 0, 0xF7, 4, Opd.R(Rdx), 0);
+                    $jcc(Cc.O, $trap("o5_ovf", h, none, none));
+                    let r = $spot();
+                    $mov(r, Opd.R(Rax));
                     ret Opd.R(r);
                 }
                 .IDiv | .Percent => {
                     if known == 1 << bits {
-                        let r = slf.dst(a, none);
-                        if !rem { if bits > 0 { slf.shift(5, r, bits); } } el { slf.alu(Alu.And, r, Opd.I(known - 1)); }
+                        let r = $dst(a, none);
+                        if !rem { if bits > 0 { $shift(5, r, bits); } } el { $alu(Alu.And, r, Opd.I(known - 1)); }
                         ret Opd.R(r);
                     }
-                    slf.mov(Rax, a);
-                    slf.mov(Rcx, b);
-                    slf.free(a);
-                    slf.free(b);
+                    $mov(Rax, a);
+                    $mov(Rcx, b);
+                    $free(a);
+                    $free(b);
                     if known == 0 {
-                        slf.op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
-                        slf.jcc(Cc.E, slf.trap("o5_div0", h, none, none));
+                        $op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
+                        $jcc(Cc.E, $trap("o5_div0", h, none, none));
                     }
-                    slf.mov(Rdx, none);
-                    slf.op(0, 1, 0, 0xF7, 6, Opd.R(Rcx), 0);
-                    let r = slf.spot();
-                    slf.mov(r, Opd.R(rem ? Rdx : Rax));
+                    $mov(Rdx, none);
+                    $op(0, 1, 0, 0xF7, 6, Opd.R(Rcx), 0);
+                    let r = $spot();
+                    $mov(r, Opd.R(rem ? Rdx : Rax));
                     ret Opd.R(r);
                 }
                 _ => {}
             }
         }
-        let zeros = h.ty == Hir.U64 || op == Tok.Shl;
+        let zeros = h.ty === Hir.U64 || op == Tok.Shl;
         jmp op {
             .Star | .StarW => {
-                let r = slf.dst(a, b);
+                let r = $dst(a, b);
                 jmp b {
                     .I(v) => {
-                        if fits32(v) { slf.op(0, 1, 0, 0x69, r, Opd.R(r), 4); slf.i32(v); }
-                        el { slf.mov(Rax, b); slf.op(0, 1, 1, 0xAF, r, Opd.R(Rax), 0); }
+                        if fits32(v) { $op(0, 1, 0, 0x69, r, Opd.R(r), 4); $i32(v); }
+                        el { $mov(Rax, b); $op(0, 1, 1, 0xAF, r, Opd.R(Rax), 0); }
                     }
-                    _ => { slf.op(0, 1, 1, 0xAF, r, b, 0); slf.free(b); }
+                    _ => { $op(0, 1, 1, 0xAF, r, b, 0); $free(b); }
                 }
-                if op == Tok.Star { slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
+                if op == Tok.Star { $jcc(Cc.O, $trap("o5_ovf", h, none, none)); }
                 ret Opd.R(r);
             }
             .IDiv | .Percent => {
                 let known = jmp b { .I(v) => v, _ => 0 };
-                let end = slf.label();
+                let end = $label();
                 let rem = op == Tok.Percent;
-                if known > 1 { ret slf.divide(a, known, rem); }
-                slf.mov(Rax, a);
-                slf.mov(Rcx, b);
-                slf.free(a);
-                slf.free(b);
+                if known > 1 { ret $divide(a, known, rem); }
+                $mov(Rax, a);
+                $mov(Rcx, b);
+                $free(a);
+                $free(b);
                 if known == 0 || known == -1 {
-                    let one = slf.label();
-                    slf.op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
-                    slf.jcc(Cc.E, slf.trap("o5_div0", h, none, none));
+                    let one = $label();
+                    $op(0, 1, 0, 0x85, Rcx, Opd.R(Rcx), 0);
+                    $jcc(Cc.E, $trap("o5_div0", h, none, none));
                     // The processor faults on the smallest number by -1.
-                    slf.alu(Alu.Cmp, Rcx, Opd.I(-1));
-                    slf.jcc(Cc.Ne, one);
-                    if rem { slf.mov(Rdx, Opd.I(0)); }
-                    el { slf.op(0, 1, 0, 0xF7, 3, Opd.R(Rax), 0); slf.jcc(Cc.O, slf.trap("o5_ovf", h, none, none)); }
-                    slf.jump(end);
-                    slf.here(one);
+                    $alu(Alu.Cmp, Rcx, Opd.I(-1));
+                    $jcc(Cc.Ne, one);
+                    if rem { $mov(Rdx, Opd.I(0)); }
+                    el { $op(0, 1, 0, 0xF7, 3, Opd.R(Rax), 0); $jcc(Cc.O, $trap("o5_ovf", h, none, none)); }
+                    $jump(end);
+                    $here(one);
                 }
-                slf.b(0x48);
-                slf.b(0x99);
-                slf.op(0, 1, 0, 0xF7, 7, Opd.R(Rcx), 0);
-                slf.here(end);
-                let r = slf.spot();
-                slf.mov(r, Opd.R(rem ? Rdx : Rax));
+                $b(0x48);
+                $b(0x99);
+                $op(0, 1, 0, 0xF7, 7, Opd.R(Rcx), 0);
+                $here(end);
+                let r = $spot();
+                $mov(r, Opd.R(rem ? Rdx : Rax));
                 ret Opd.R(r);
             }
             .Shl | .Shr => {
                 let kind = op == Tok.Shl ? 4 : zeros ? 5 : 7;
                 jmp b {
                     .I(v) => {
-                        let r = slf.dst(a, none);
-                        if v < 0 || v > 63 { if zeros { slf.mov(r, none); } el { slf.shift(7, r, 63); } }
-                        el { slf.shift(kind, r, v); }
+                        let r = $dst(a, none);
+                        if v < 0 || v > 63 { if zeros { $mov(r, none); } el { $shift(7, r, 63); } }
+                        el { $shift(kind, r, v); }
                         ret Opd.R(r);
                     }
                     _ => {}
                 }
-                slf.mov(Rcx, b);
-                slf.free(b);
-                let r = slf.dst(a, none);
-                let ok = slf.label();
-                slf.alu(Alu.Cmp, Rcx, Opd.I(63));
-                slf.jcc(Cc.Be, ok);
-                if zeros { slf.mov(r, none); } el { slf.mov(Rcx, Opd.I(63)); }
-                slf.here(ok);
-                slf.op(0, 1, 0, 0xD3, kind, Opd.R(r), 0);
+                $mov(Rcx, b);
+                $free(b);
+                let r = $dst(a, none);
+                let ok = $label();
+                $alu(Alu.Cmp, Rcx, Opd.I(63));
+                $jcc(Cc.Be, ok);
+                if zeros { $mov(r, none); } el { $mov(Rcx, Opd.I(63)); }
+                $here(ok);
+                $op(0, 1, 0, 0xD3, kind, Opd.R(r), 0);
                 ret Opd.R(r);
             }
             _ => {}
         }
-        let r = slf.dst(a, b);
-        slf.alu(alu_of(op), r, b);
-        slf.free(b);
-        if op == Tok.Plus || op == Tok.Minus { slf.jcc(slf.over(h.ty), slf.trap("o5_ovf", h, none, none)); }
+        let r = $dst(a, b);
+        $alu(alu_of(op), r, b);
+        $free(b);
+        if op == Tok.Plus || op == Tok.Minus { $jcc($over(h.ty), $trap("o5_ovf", h, none, none)); }
         ret Opd.R(r);
     }
 
     // Division by a constant above 1, without the slow instruction for it.
-    divide(a: Opd, by: int, rem: bool): Opd {
-        slf.mov(Rax, a);
-        slf.free(a);
-        let r = slf.spot();
+    fn divide(a: Opd, by: int, rem: bool): Opd {
+        $mov(Rax, a);
+        $free(a);
+        let r = $spot();
         if by & by - 1 == 0 {
             let k = 0;
             lop 1 << k != by { k += 1; }
             // Rounds towards zero: negative numbers get `by - 1` more.
-            slf.b(0x48);
-            slf.b(0x99);
-            slf.shift(5, Rdx, 64 - k);
-            slf.op(0, 1, 0, 0x8D, r, Opd.MX(Rax, Rdx, 1, 0), 0);
-            if !rem { slf.shift(7, r, k); ret Opd.R(r); }
+            $b(0x48);
+            $b(0x99);
+            $shift(5, Rdx, 64 - k);
+            $op(0, 1, 0, 0x8D, r, Opd.MX(Rax, Rdx, 1, 0), 0);
+            if !rem { $shift(7, r, k); ret Opd.R(r); }
             // Only the lower `k` bits stay; rdx is still needed.
-            if fits32(by) { slf.alu(Alu.And, r, Opd.I(by - 1)); } el { slf.shift(4, r, 64 - k); slf.shift(5, r, 64 - k); }
-            slf.alu(Alu.Sub, r, Opd.R(Rdx));
+            if fits32(by) { $alu(Alu.And, r, Opd.I(by - 1)); } el { $shift(4, r, 64 - k); $shift(5, r, 64 - k); }
+            $alu(Alu.Sub, r, Opd.R(Rdx));
             ret Opd.R(r);
         }
         let m = magic(by);
-        slf.mov(r, Opd.R(Rax));
-        slf.mov(Rdx, Opd.I(m.mul));
+        $mov(r, Opd.R(Rax));
+        $mov(Rdx, Opd.I(m.mul));
         // imul rdx: the upper half of the product goes to rdx.
-        slf.op(0, 1, 0, 0xF7, 5, Opd.R(Rdx), 0);
-        if m.mul < 0 { slf.alu(Alu.Add, Rdx, Opd.R(r)); }
-        if m.by > 0 { slf.shift(7, Rdx, m.by); }
-        slf.mov(Rax, Opd.R(r));
-        slf.shift(5, Rax, 63);
-        slf.alu(Alu.Add, Rdx, Opd.R(Rax));
-        if !rem { slf.mov(r, Opd.R(Rdx)); ret Opd.R(r); }
-        if fits32(by) { slf.op(0, 1, 0, 0x69, Rdx, Opd.R(Rdx), 4); slf.i32(by); }
-        el { slf.mov(Rax, Opd.I(by)); slf.op(0, 1, 1, 0xAF, Rdx, Opd.R(Rax), 0); }
-        slf.alu(Alu.Sub, r, Opd.R(Rdx));
+        $op(0, 1, 0, 0xF7, 5, Opd.R(Rdx), 0);
+        if m.mul < 0 { $alu(Alu.Add, Rdx, Opd.R(r)); }
+        if m.by > 0 { $shift(7, Rdx, m.by); }
+        $mov(Rax, Opd.R(r));
+        $shift(5, Rax, 63);
+        $alu(Alu.Add, Rdx, Opd.R(Rax));
+        if !rem { $mov(r, Opd.R(Rdx)); ret Opd.R(r); }
+        if fits32(by) { $op(0, 1, 0, 0x69, Rdx, Opd.R(Rdx), 4); $i32(by); }
+        el { $mov(Rax, Opd.I(by)); $op(0, 1, 1, 0xAF, Rdx, Opd.R(Rax), 0); }
+        $alu(Alu.Sub, r, Opd.R(Rdx));
         ret Opd.R(r);
     }
 
     // Jumps to `to` when the condition is `sense`, else goes on.
-    branch(h: HE, to: int, sense: bool) {
+    fn branch(h: HE, to: int, sense: bool) {
         jmp h.k {
-            .Bool(v) => { if v == sense { slf.jump(to); } ret; }
-            .Not(e) => { slf.branch(e, to, !sense); ret; }
+            .Bool(v) => { if v == sense { $jump(to); } ret; }
+            .Not(e) => { $branch(e, to, !sense); ret; }
             .And(l, r) => {
                 if sense {
-                    let no = slf.label();
-                    slf.branch(l, no, fls);
-                    slf.branch(r, to, tru);
-                    slf.here(no);
-                } el { slf.branch(l, to, fls); slf.branch(r, to, fls); }
+                    let no = $label();
+                    $branch(l, no, fls);
+                    $branch(r, to, tru);
+                    $here(no);
+                } el { $branch(l, to, fls); $branch(r, to, fls); }
                 ret;
             }
             .Or(l, r) => {
-                if sense { slf.branch(l, to, tru); slf.branch(r, to, tru); }
+                if sense { $branch(l, to, tru); $branch(r, to, tru); }
                 el {
-                    let yes = slf.label();
-                    slf.branch(l, yes, tru);
-                    slf.branch(r, to, fls);
-                    slf.here(yes);
+                    let yes = $label();
+                    $branch(l, yes, tru);
+                    $branch(r, to, fls);
+                    $here(yes);
                 }
                 ret;
             }
             .IsNul(e) => {
-                let o = slf.ex(e);
-                let r = slf.ireg(o);
-                slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
-                slf.give(r);
-                slf.jcc(sense ? Cc.E : Cc.Ne, to);
+                let o = $ex(e);
+                let r = $ireg(o);
+                $op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+                $give(r);
+                $jcc(sense ? Cc.E : Cc.Ne, to);
                 ret;
             }
             .Bin(op, l, r) => {
-                if h.ty == Hir.Bool { let up = slf.mark(h.pos); slf.compare(op, l, r, to, sense); slf.mark(up); ret; }
+                if h.ty === Hir.Bool { let up = $mark(h.pos); $compare(op, l, r, to, sense); $mark(up); ret; }
             }
             _ => {}
         }
-        let r = slf.ireg(slf.ex(h));
-        slf.op(0, 1, 0, 0x85, r, Opd.R(r), 0);
-        slf.give(r);
-        slf.jcc(sense ? Cc.Ne : Cc.E, to);
+        let r = $ireg($ex(h));
+        $op(0, 1, 0, 0x85, r, Opd.R(r), 0);
+        $give(r);
+        $jcc(sense ? Cc.Ne : Cc.E, to);
     }
-    compare(op: Tok, l: HE, r: HE, to: int, sense: bool) {
-        let a = slf.args([l, r]);
+    fn compare(op: Tok, l: HE, r: HE, to: int, sense: bool) {
+        let a = $args([l, r]);
         if is_num(l.ty) {
             // Comparing the other way round makes NaN come out as false.
             let swap = op == Tok.Lt || op == Tok.Le;
-            let x = slf.xreg(a[swap ? 1 : 0]);
-            slf.op(l.ty == Hir.F32 ? 0 : 0x66, 0, 1, 0x2E, x, a[swap ? 0 : 1], 0);
-            slf.free(a[swap ? 0 : 1]);
-            slf.free(Opd.X(x));
+            let x = $xreg(a[swap ? 1 : 0]);
+            $op(l.ty === Hir.F32 ? 0 : 0x66, 0, 1, 0x2E, x, a[swap ? 0 : 1], 0);
+            $free(a[swap ? 0 : 1]);
+            $free(Opd.X(x));
             if op == Tok.EqEq || op == Tok.BangEq {
                 // Equal is ZF without PF.
                 if sense == (op == Tok.EqEq) {
-                    let no = slf.label();
-                    slf.jcc(Cc.P, no);
-                    slf.jcc(Cc.E, to);
-                    slf.here(no);
-                } el { slf.jcc(Cc.P, to); slf.jcc(Cc.Ne, to); }
+                    let no = $label();
+                    $jcc(Cc.P, no);
+                    $jcc(Cc.E, to);
+                    $here(no);
+                } el { $jcc(Cc.P, to); $jcc(Cc.Ne, to); }
                 ret;
             }
             let cc = op == Tok.Lt || op == Tok.Gt ? Cc.A : Cc.Ae;
-            slf.jcc(sense ? cc : cc.flip(), to);
+            $jcc(sense ? cc : cc.flip(), to);
             ret;
         }
-        if l.ty == Hir.Str {
+        if l.ty === Hir.Str {
             let same = op == Tok.EqEq || op == Tok.BangEq;
-            slf.rt(same ? "o5_str_eq" : "o5_str_cmp", a);
-            slf.op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
+            $rt(same ? "o5_str_eq" : "o5_str_cmp", a);
+            $op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
             let cc = jmp op { .EqEq => Cc.Ne, .BangEq => Cc.E, _ => int_cc(op) };
-            slf.jcc(sense ? cc : cc.flip(), to);
+            $jcc(sense ? cc : cc.flip(), to);
             ret;
         }
-        let x = slf.ireg(a[0]);
-        slf.alu(Alu.Cmp, x, a[1]);
-        slf.give(x);
-        slf.free(a[1]);
+        let x = $ireg(a[0]);
+        $alu(Alu.Cmp, x, a[1]);
+        $give(x);
+        $free(a[1]);
         let cc = int_cc(op);
-        if l.ty == Hir.U64 { cc = jmp op { .Lt => Cc.B, .Le => Cc.Be, .Gt => Cc.A, .Ge => Cc.Ae, _ => cc }; }
-        slf.jcc(sense ? cc : cc.flip(), to);
+        if l.ty === Hir.U64 { cc = jmp op { .Lt => Cc.B, .Le => Cc.Be, .Gt => Cc.A, .Ge => Cc.Ae, _ => cc }; }
+        $jcc(sense ? cc : cc.flip(), to);
     }
 
-    fmt(parts: []Hir.FmtPart): Opd {
-        if parts.len == 0 { ret slf.ex(dead_str()); }
-        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty == Hir.Str { ret slf.ex(parts[0].e); }
+    fn fmt(parts: []Hir.FmtPart): Opd {
+        if parts.len == 0 { ret $ex(dead_str()); }
+        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty === Hir.Str { ret $ex(parts[0].e); }
         let list: []HE;
         lop |p| parts { list.push(p.e); }
-        let a = slf.held(list);
-        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty == Hir.Str && list[1].ty == Hir.Str {
-            ret slf.rtv("o5_cat", a, Hir.Str);
+        let a = $held(list);
+        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty === Hir.Str && list[1].ty === Hir.Str {
+            ret $rtv("o5_cat", a, Hir.Str);
         }
-        slf.rt("j_fbegin", []);
+        $rt("j_fbegin", []);
         lop |p, i| parts {
             let t = p.e.ty;
             let spec = p.spec ?? Hir.Spec { prec: -1 };
-            if spec.width > 0 { slf.rt("j_fmark", []); }
+            if spec.width > 0 { $rt("j_fmark", []); }
             jmp t.k {
-                .Str => slf.rt("j_fs", [a[i]]),
-                .Num => { if spec.prec >= 0 { slf.rt("j_fixed", [a[i], Opd.I(spec.prec)]); } el { slf.rt("j_fn", [a[i]]); } }
-                .F32 => { if spec.prec >= 0 { slf.rt("j_fixed_f", [a[i], Opd.I(spec.prec)]); } el { slf.rt("j_ff", [a[i]]); } }
-                .Bool => slf.rt("j_fb", [a[i]]),
-                .Enm => slf.rt("j_fe", [Opd.LD(slf.table(t)), a[i]]),
+                .Str => $rt("j_fs", [a[i]]),
+                .Num => { if spec.prec >= 0 { $rt("j_fixed", [a[i], Opd.I(spec.prec)]); } el { $rt("j_fn", [a[i]]); } }
+                .F32 => { if spec.prec >= 0 { $rt("j_fixed_f", [a[i], Opd.I(spec.prec)]); } el { $rt("j_ff", [a[i]]); } }
+                .Bool => $rt("j_fb", [a[i]]),
+                .Enm => $rt("j_fe", [Opd.LD($table(t)), a[i]]),
                 _ => {
-                    if spec.prec >= 0 { slf.rt(t == Hir.U64 ? "j_fixed_u" : "j_fixed_int", [a[i], Opd.I(spec.prec)]); }
-                    lf spec.bits > 0 { slf.rt("j_hex", [a[i], Opd.I(spec.bits)]); }
-                    el { slf.rt(t == Hir.U64 ? "j_fu" : "j_fi", [a[i]]); }
+                    if spec.prec >= 0 { $rt(t === Hir.U64 ? "j_fixed_u" : "j_fixed_int", [a[i], Opd.I(spec.prec)]); }
+                    lf spec.bits > 0 { $rt("j_hex", [a[i], Opd.I(spec.bits)]); }
+                    el { $rt(t === Hir.U64 ? "j_fu" : "j_fi", [a[i]]); }
                 }
             }
-            if spec.width > 0 { slf.rt("j_pad", [Opd.I(spec.width), Opd.I(int(spec.left)), Opd.I(int(spec.zero))]); }
+            if spec.width > 0 { $rt("j_pad", [Opd.I(spec.width), Opd.I(int(spec.left)), Opd.I(int(spec.zero))]); }
         }
-        ret slf.rtv("j_fend", [], Hir.Str);
+        ret $rtv("j_fend", [], Hir.Str);
     }
 
-    rt_op(h: HE, op: Rt, list: []HE): Opd {
-        let a = slf.args(list);
+    fn rt_op(h: HE, op: Rt, list: []HE): Opd {
+        let a = $args(list);
         let t = h.ty;
         let o = list.len > 0 ? list[0].ty : t;
         let e = elem(o);
         let c = Opd.I(class(e));
-        let at = Opd.I(slf.pos(h));
+        let at = Opd.I($pos(h));
         let nothing = Opd.I(0);
         jmp op {
-            .Push => { slf.push_op(a, e); ret nothing; }
-            .Pop => { ret slf.rtv("j_pop", [at, a[0], c], t); }
-            .Clear => { let r = slf.ireg(a[0]); slf.store_int(Opd.M(r, 8), 0); slf.give(r); ret nothing; }
-            .Resize => { slf.rt("j_resize", [at, a[0], c, a[1], a[2]]); ret nothing; }
-            .Fill => { slf.rt_all("j_fill", at, [a[0], long_kind(o), a[1], a[2], a[3]]); ret nothing; }
-            .Over => { slf.rt_all("j_over", at, [a[0], long_kind(o), a[1], a[2], long_kind(list[2].ty), a[3], a[4]]); ret nothing; }
+            .Push => { $push_op(a, e); ret nothing; }
+            .Pop => { ret $rtv("j_pop", [at, a[0], c], t); }
+            .Clear => { let r = $ireg(a[0]); $store_int(Opd.M(r, 8), 0); $give(r); ret nothing; }
+            .Resize => { $rt("j_resize", [at, a[0], c, a[1], a[2]]); ret nothing; }
+            .Fill => { $rt_all("j_fill", at, [a[0], long_kind(o), a[1], a[2], a[3]]); ret nothing; }
+            .Over => { $rt_all("j_over", at, [a[0], long_kind(o), a[1], a[2], long_kind(list[2].ty), a[3], a[4]]); ret nothing; }
             .Append => {
-                if list[1].ty == Hir.Str { slf.rt("j_append_str", a); } el { slf.rt("j_append", [a[0], a[1], c]); }
+                if list[1].ty === Hir.Str { $rt("j_append_str", a); } el { $rt("j_append", [a[0], a[1], c]); }
                 ret nothing;
             }
-            .MapAt => { ret slf.rtv("o5_map_at", [at, a[0], a[1]], t); }
-            .MapGet => { ret slf.rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_box", a, t); }
-            .MapPeek => { ret slf.rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_get", a, t); }
-            .MapSet => { slf.rt("o5_map_set", a); ret nothing; }
-            .MapHas => { ret slf.rtv("j_map_has", a, t); }
-            .MapDel => { ret slf.rtv("o5_map_del", a, t); }
-            .MapClear => { slf.rt("o5_map_clear", a); ret nothing; }
-            .MapNext => { ret slf.rtv("o5_map_next", a, t); }
-            .MapKey => { ret slf.rtv("j_map_key", a, t); }
-            .MapVal => { ret slf.rtv("j_map_val", a, t); }
-            .BytesToStr => { ret slf.rtv("o5_bytes_str", a, t); }
-            .StrToBytes => { ret slf.rtv("o5_str_bytes", a, t); }
-            .Copy => { ret slf.rtv("o5_copy", a, t); }
-            .Steps => { ret slf.rtv("o5_steps", [at, a[0], a[1], a[2], a[3]], t); }
-            .ToEnum => { ret slf.rtv("j_enum", [at, Opd.LD(slf.table(t)), a[0]], t); }
+            .MapAt => { ret $rtv("o5_map_at", [at, a[0], a[1]], t); }
+            .MapGet => { ret $rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_box", a, t); }
+            .MapPeek => { ret $rtv(Hir.is_ref(e) ? "o5_map_ref" : "o5_map_get", a, t); }
+            .MapSet => { $rt("o5_map_set", a); ret nothing; }
+            .MapHas => { ret $rtv("j_map_has", a, t); }
+            .MapDel => { ret $rtv("o5_map_del", a, t); }
+            .MapClear => { $rt("o5_map_clear", a); ret nothing; }
+            .MapNext => { ret $rtv("o5_map_next", a, t); }
+            .MapKey => { ret $rtv("j_map_key", a, t); }
+            .MapVal => { ret $rtv("j_map_val", a, t); }
+            .BytesToStr => { ret $rtv("o5_bytes_str", a, t); }
+            .StrToBytes => { ret $rtv("o5_str_bytes", a, t); }
+            .Copy => { ret $rtv("o5_copy", a, t); }
+            .Steps => { ret $rtv("o5_steps", [at, a[0], a[1], a[2], a[3]], t); }
+            .ToEnum => { ret $rtv("j_enum", [at, Opd.LD($table(t)), a[0]], t); }
         }
     }
     // The common case of room in the buffer is done here.
-    push_op(a: []Opd, e: Type) {
-        let l = slf.ireg(a[0]);
+    fn push_op(a: []Opd, e: Type) {
+        let l = $ireg(a[0]);
         // An address or a memory operand would need rax, which is taken.
-        let v = is_num(e) ? Opd.X(slf.xreg(a[1])) : jmp a[1] { .I(v) => fits32(v) && Hir.width(e) == 8 ? a[1] : Opd.R(slf.ireg(a[1])), _ => Opd.R(slf.ireg(a[1])) };
-        let slow = slf.label();
-        let end = slf.label();
-        slf.mov(Rcx, Opd.M(l, 8));
-        slf.alu(Alu.Cmp, Rcx, Opd.M(l, 16));
-        slf.jcc(Cc.Ge, slow);
-        slf.mov(Rdx, Opd.M(l, 0));
-        if Hir.width(e) < 8 { slf.put_low(Opd.MX(Rdx, Rcx, Hir.width(e), 0), v, e); }
+        let v = is_num(e) ? Opd.X($xreg(a[1])) : jmp a[1] { .I(v) => fits32(v) && Hir.width(e) == 8 ? a[1] : Opd.R($ireg(a[1])), _ => Opd.R($ireg(a[1])) };
+        let slow = $label();
+        let end = $label();
+        $mov(Rcx, Opd.M(l, 8));
+        $alu(Alu.Cmp, Rcx, Opd.M(l, 16));
+        $jcc(Cc.Ge, slow);
+        $mov(Rdx, Opd.M(l, 0));
+        if Hir.width(e) < 8 { $put_low(Opd.MX(Rdx, Rcx, Hir.width(e), 0), v, e); }
         el {
-            slf.put(Opd.MX(Rdx, Rcx, 8, 0), v);
-            if Hir.is_ref(e) { slf.note(Opd.MX(Rdx, Rcx, 8, 0)); }
+            $put(Opd.MX(Rdx, Rcx, 8, 0), v);
+            if Hir.is_ref(e) { $note(Opd.MX(Rdx, Rcx, 8, 0)); }
         }
-        slf.op(0, 1, 0, 0x83, 0, Opd.M(l, 8), 1);
-        slf.b(1);
-        slf.jump(end);
-        slf.here(slow);
-        slf.rt("j_push", [Opd.R(l), v, Opd.I(class(e))]);
-        slf.here(end);
+        $op(0, 1, 0, 0x83, 0, Opd.M(l, 8), 1);
+        $b(1);
+        $jump(end);
+        $here(slow);
+        $rt("j_push", [Opd.R(l), v, Opd.I(class(e))]);
+        $here(end);
     }
 
     // ---- Statements ----
 
-    set_place(p: Opd, h: HE) {
-        let o = slf.ex_in(h, home_of(p));
+    fn set_place(p: Opd, h: HE) {
+        let o = $ex_in(h, home_of(p));
         jmp p {
-            .R(r) => slf.mov(r, o),
-            .X(x) => slf.movx(x, o),
-            _ => slf.put(p, o),
+            .R(r) => $mov(r, o),
+            .X(x) => $movx(x, o),
+            _ => $put(p, o),
         }
-        slf.free(o);
+        $free(o);
     }
     // `x = x + e` works on the variable itself. True when it applies.
-    in_place(v: Var, e: HE): bool {
+    fn in_place(v: Var, e: HE): bool {
         jmp e.k {
             .Bin(op, l, r) => {
-                let same = jmp l.k { .Var(w) => w == v, _ => fls };
-                if !same || Hir.fx(r) || l.ty == Hir.Str || e.ty == Hir.Bool { ret fls; }
-                jmp slf.place(v) {
+                let same = jmp l.k { .Var(w) => w === v, _ => fls };
+                if !same || Hir.fx(r) || l.ty === Hir.Str || e.ty === Hir.Bool { ret fls; }
+                jmp $place(v) {
                     .X(x) => {
                         if op == Tok.Percent { ret fls; }
-                        let o = slf.ex(r);
+                        let o = $ex(r);
                         let code = jmp op { .Plus => 0x58, .Minus => 0x5C, .Star => 0x59, _ => 0x5E };
-                        slf.op(prefix(v.ty), 0, 1, code, x, o, 0);
-                        slf.free(o);
+                        $op(prefix(v.ty), 0, 1, code, x, o, 0);
+                        $free(o);
                         ret tru;
                     }
                     .R(x) => {
                         jmp op { .Plus | .Minus | .PlusW | .MinusW | .Amp | .Pipe | .Caret => {} _ => { ret fls; } }
-                        let o = slf.ex(r);
-                        slf.alu(alu_of(op), x, o);
-                        slf.free(o);
-                        if op == Tok.Plus || op == Tok.Minus { slf.jcc(slf.over(e.ty), slf.trap("o5_ovf", e, Opd.I(0), Opd.I(0))); }
+                        let o = $ex(r);
+                        $alu(alu_of(op), x, o);
+                        $free(o);
+                        if op == Tok.Plus || op == Tok.Minus { $jcc($over(e.ty), $trap("o5_ovf", e, Opd.I(0), Opd.I(0))); }
                         ret tru;
                     }
                     _ => { ret fls; }
@@ -1641,269 +1641,269 @@ stu Jit {
             _ => { ret fls; }
         }
     }
-    st(h: HE) {
-        let up = slf.mark(h.pos);
-        slf.st_of(h);
-        slf.mark(up);
+    fn st(h: HE) {
+        let up = $mark(h.pos);
+        $st_of(h);
+        $mark(up);
     }
-    st_of(h: HE) {
-        slf.now = h.pos;
+    fn st_of(h: HE) {
+        $now = h.pos;
         jmp h.k {
             .Let(v, e) => {
-                let i = slf.infos[slf.info_of[v.id]];
-                let p = i.reg < 0 ? Opd.M(Rbp, slf.home(v)) : is_num(v.ty) ? Opd.X(i.reg) : Opd.R(i.reg);
+                let i = $infos[$info_of[v.id]];
+                let p = i.reg < 0 ? Opd.M(Rbp, $home(v)) : is_num(v.ty) ? Opd.X(i.reg) : Opd.R(i.reg);
                 // Not known to the value itself: that may still use an outer one.
-                let o = slf.ex_in(e, home_of(p));
-                slf.places[v.id] = p;
-                jmp p { .R(r) => slf.mov(r, o), .X(x) => { slf.movx(x, o); slf.xlive.push(v); } _ => slf.put(p, o) }
-                slf.free(o);
+                let o = $ex_in(e, home_of(p));
+                $places[v.id] = p;
+                jmp p { .R(r) => $mov(r, o), .X(x) => { $movx(x, o); $xlive.push(v); } _ => $put(p, o) }
+                $free(o);
             }
             .Set(v, e) => {
-                let up = slf.mark(e.pos);
-                let done = slf.in_place(v, e);
-                slf.mark(up);
+                let up = $mark(e.pos);
+                let done = $in_place(v, e);
+                $mark(up);
                 if done { ret; }
-                let p = slf.place(v);
-                slf.set_place(p, e);
-                if v.k != Hir.VarKind.Local && Hir.is_ref(v.ty) { slf.note(p); }
+                let p = $place(v);
+                $set_place(p, e);
+                if v.k != Hir.VarKind.Local && Hir.is_ref(v.ty) { $note(p); }
             }
             .SetField(o, f, e) => {
-                let a = slf.args([o, e]);
-                let to = Opd.M(slf.ireg(a[0]), f * 8);
-                slf.put(to, a[1]);
-                slf.free(a[1]);
-                if Hir.is_ref(e.ty) { slf.note(to); }
-                slf.free(to);
+                let a = $args([o, e]);
+                let to = Opd.M($ireg(a[0]), f * 8);
+                $put(to, a[1]);
+                $free(a[1]);
+                if Hir.is_ref(e.ty) { $note(to); }
+                $free(to);
             }
             .SetIndex(o, i, e) => {
-                let a = slf.args([o, i, e]);
+                let a = $args([o, i, e]);
                 let t = elem(o.ty);
                 let v = a[2];
-                let base = slf.ireg(a[0]);
+                let base = $ireg(a[0]);
                 let is_list = jmp o.ty.k { .List => tru, _ => fls };
                 let at = a[1];
                 if is_list {
-                    at = slf.bound(h, at, Opd.M(base, 8));
-                    slf.give(base);
-                    let d = slf.take();
-                    slf.mov(d, Opd.M(base, 0));
+                    at = $bound(h, at, Opd.M(base, 8));
+                    $give(base);
+                    let d = $take();
+                    $mov(d, Opd.M(base, 0));
                     base = d;
                 }
-                let to = slf.cell(base, at, t, 0);
-                slf.put_cell(to, v, t);
-                slf.free(v);
-                if Hir.is_ref(t) { slf.note(to); }
-                slf.free(to);
+                let to = $cell(base, at, t, 0);
+                $put_cell(to, v, t);
+                $free(v);
+                if Hir.is_ref(t) { $note(to); }
+                $free(to);
             }
             .Seq(sts, val) => {
-                let mark = slf.xlive.len;
-                lop |s| sts { slf.st(s); }
-                if |v| val { slf.st(v); }
-                slf.xlive.cut(mark);
+                let mark = $xlive.len;
+                lop |s| sts { $st(s); }
+                if |v| val { $st(v); }
+                $xlive.cut(mark);
             }
             .If(c, a, b) => {
-                let no = slf.label();
-                slf.branch(c, no, fls);
-                slf.st(a);
+                let no = $label();
+                $branch(c, no, fls);
+                $st(a);
                 if |e| b {
-                    let end = slf.label();
-                    if a.ty != Hir.Never { slf.jump(end); }
-                    slf.here(no);
-                    slf.st(e);
-                    slf.here(end);
-                } el { slf.here(no); }
+                    let end = $label();
+                    if a.ty !== Hir.Never { $jump(end); }
+                    $here(no);
+                    $st(e);
+                    $here(end);
+                } el { $here(no); }
             }
-            .Switch(e, arms, other) => slf.switch(e, arms, other, nul),
+            .Switch(e, arms, other) => $switch(e, arms, other, nul),
             .Loop(id, c, body, step) => {
-                let l = LoopJ { id, slf.label(), slf.label(), slf.mems.len, slf.xlive.len };
-                let top = slf.label();
-                slf.loops.push(l);
-                if |x| c { slf.branch(x, l.out_, fls); }
-                slf.here(top);
-                slf.st(body);
-                slf.here(l.skp_);
-                if |s| step { slf.st(s); }
-                slf.burn(h);
-                if |x| c { slf.branch(x, top, tru); } el { slf.jump(top); }
-                slf.here(l.out_);
-                slf.loops.pop();
+                let l = LoopJ { id, $label(), $label(), $mems.len, $xlive.len };
+                let top = $label();
+                $loops.push(l);
+                if |x| c { $branch(x, l.out_, fls); }
+                $here(top);
+                $st(body);
+                $here(l.skp_);
+                if |s| step { $st(s); }
+                $burn(h);
+                if |x| c { $branch(x, top, tru); } el { $jump(top); }
+                $here(l.out_);
+                $loops.pop();
             }
-            .Out(id) => slf.leave(id, fls),
-            .Skp(id) => slf.leave(id, tru),
+            .Out(id) => $leave(id, fls),
+            .Skp(id) => $leave(id, tru),
             .Ret(e) => {
                 if |v| e {
                     // The way out is the end of the code, so rax and xmm0 stay.
-                    let o = slf.ex_in(v, slf.mems.len == 0 && cheap(v) ? 0 : -1);
-                    if slf.f!.ret_ != Hir.Void {
-                        if slf.mems.len > 0 {
-                            o = slf.spill(o);
-                            lop slf.mems.len { slf.mem_end([], Hir.is_ref(v.ty) ? o : nul); }
+                    let o = $ex_in(v, $mems.len == 0 && cheap(v) ? 0 : -1);
+                    if $f!.ret_ !== Hir.Void {
+                        if $mems.len > 0 {
+                            o = $spill(o);
+                            lop $mems.len { $mem_end([], Hir.is_ref(v.ty) ? o : nul); }
                         }
-                        if is_num(v.ty) { slf.movx(0, o); } el { slf.mov(Rax, o); }
-                    } el { lop slf.mems.len { slf.mem_end([], nul); } }
-                    slf.free(o);
-                } el { lop slf.mems.len { slf.mem_end([], nul); } }
-                slf.jump(0);
+                        if is_num(v.ty) { $movx(0, o); } el { $mov(Rax, o); }
+                    } el { lop $mems.len { $mem_end([], nul); } }
+                    $free(o);
+                } el { lop $mems.len { $mem_end([], nul); } }
+                $jump(0);
             }
             .Mem(body, roots) => {
-                slf.rt("j_mem_begin", []);
-                slf.mems.push(roots);
-                slf.st(body);
-                slf.mems.pop();
-                if body.ty != Hir.Never { slf.mem_end(roots, nul); }
+                $rt("j_mem_begin", []);
+                $mems.push(roots);
+                $st(body);
+                $mems.pop();
+                if body.ty !== Hir.Never { $mem_end(roots, nul); }
             }
             .Trap(msg) => {
-                let o = slf.ex(msg);
-                slf.rt("o5_panic", [Opd.I(slf.pos(h)), o]);
+                let o = $ex(msg);
+                $rt("o5_panic", [Opd.I($pos(h)), o]);
             }
-            _ => { let o = slf.ex(h); slf.free(o); }
+            _ => { let o = $ex(h); $free(o); }
         }
     }
-    home(v: Var): int => slf.homes.get(v.id) ?? {
-        slf.frame += 8;
-        slf.homes[v.id] = -slf.frame;
-        -slf.frame
-    };
+    fn home(v: Var): int => $homes.get(v.id) ?? {
+        $frame += 8;
+        $homes[v.id] = -$frame;
+        -$frame
+    },
     // Ends the innermost region. `extra` is a slot with one more reference, or
     // `nul`, which has nothing to keep.
-    mem_end(roots: []Var, extra: ?Opd) {
+    fn mem_end(roots: []Var, extra: ?Opd) {
         let ps: []Opd;
-        lop |v| roots { ps.push(slf.place(v)); }
-        if |x| extra { jmp x { .I => {}, _ => ps.push(slf.same(x)) } }
-        if ps.len == 0 { slf.rt("o5_mem_end", [Opd.I(0), Opd.I(0)]); ret; }
+        lop |v| roots { ps.push($place(v)); }
+        if |x| extra { jmp x { .I => {}, _ => ps.push($same(x)) } }
+        if ps.len == 0 { $rt("o5_mem_end", [Opd.I(0), Opd.I(0)]); ret; }
         // A block of its own at the end of the frame.
-        slf.frame += ps.len * 8;
-        let at = -slf.frame;
-        lop |p, i| ps { slf.put(Opd.M(Rbp, at + i * 8), p); }
-        slf.rt("o5_mem_end", [Opd.LM(Rbp, at), Opd.I(ps.len)]);
+        $frame += ps.len * 8;
+        let at = -$frame;
+        lop |p, i| ps { $put(Opd.M(Rbp, at + i * 8), p); }
+        $rt("o5_mem_end", [Opd.LM(Rbp, at), Opd.I(ps.len)]);
         lop |p, i| ps {
-            jmp p { .R(r) => slf.mov(r, Opd.M(Rbp, at + i * 8)), _ => slf.put(p, Opd.M(Rbp, at + i * 8)) }
+            jmp p { .R(r) => $mov(r, Opd.M(Rbp, at + i * 8)), _ => $put(p, Opd.M(Rbp, at + i * 8)) }
         }
     }
-    leave(id: int, again: bool) {
-        lop |l| slf.loops {
+    fn leave(id: int, again: bool) {
+        lop |l| $loops {
             if l.id == id {
-                let i = slf.mems.len;
-                lop i > l.mems { i -= 1; slf.mem_end(slf.mems[i], nul); }
-                slf.jump(again ? l.skp_ : l.out_);
+                let i = $mems.len;
+                lop i > l.mems { i -= 1; $mem_end($mems[i], nul); }
+                $jump(again ? l.skp_ : l.out_);
             }
         }
     }
-    burn(h: HE) {
-        if !slf.fuel { ret; }
-        slf.op(0, 1, 0, 0x83, 5, Opd.M(Ctx, CFuel), 1);
-        slf.b(1);
-        slf.jcc(Cc.S, slf.trap("j_fuel", h, Opd.I(0), Opd.I(0)));
+    fn burn(h: HE) {
+        if !$fuel { ret; }
+        $op(0, 1, 0, 0x83, 5, Opd.M(Ctx, CFuel), 1);
+        $b(1);
+        $jcc(Cc.S, $trap("j_fuel", h, Opd.I(0), Opd.I(0)));
     }
-    switch(e: HE, arms: []Hir.SwArm, other: ?HE, to: ?Opd) {
-        let r = slf.ireg(slf.ex(e));
-        slf.give(r);
+    fn switch(e: HE, arms: []Hir.SwArm, other: ?HE, to: ?Opd) {
+        let r = $ireg($ex(e));
+        $give(r);
         // The register is read by the tests only, and those come first.
         let starts: []int;
         let lo = 0x7FFFFFFFFFFFFFFF;
         let hi = -lo;
         let count = 0;
         lop |a| arms {
-            starts.push(slf.label());
+            starts.push($label());
             lop |s| a.vals { lo = lo.min(s.lo); hi = hi.max(s.hi); count += 1; }
         }
-        let rest = slf.label();
-        let end = slf.label();
+        let rest = $label();
+        let end = $label();
         if count > 5 && hi -% lo >= 0 && hi -% lo < 512 {
             // A table of distances to the arms.
             let jumps: []int;
             jumps.resize(hi - lo + 1, rest);
             lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[v - lo] = starts[i]; } } }
-            slf.mov(Rcx, Opd.R(r));
-            if lo != 0 { slf.alu(Alu.Sub, Rcx, Opd.I(lo)); }
-            slf.alu(Alu.Cmp, Rcx, Opd.I(jumps.len));
-            slf.jcc(Cc.Ae, rest);
+            $mov(Rcx, Opd.R(r));
+            if lo != 0 { $alu(Alu.Sub, Rcx, Opd.I(lo)); }
+            $alu(Alu.Cmp, Rcx, Opd.I(jumps.len));
+            $jcc(Cc.Ae, rest);
             // lea rdx, [rip + 9]; movsxd rcx, [rdx + rcx * 4]; add rdx, rcx; jmp rdx
-            let table = slf.label();
-            slf.b(0x48); slf.b(0x8D); slf.b(0x15);
-            slf.jumps.push(Fix { slf.c.len, table, 0 });
-            slf.i32(0);
-            slf.b(0x48); slf.b(0x63); slf.b(0x0C); slf.b(0x8A);
-            slf.b(0x48); slf.b(0x01); slf.b(0xCA);
-            slf.b(0xFF); slf.b(0xE2);
-            slf.here(table);
-            let base = slf.c.len;
+            let table = $label();
+            $b(0x48); $b(0x8D); $b(0x15);
+            $jumps.push(Fix { $c.len, table, 0 });
+            $i32(0);
+            $b(0x48); $b(0x63); $b(0x0C); $b(0x8A);
+            $b(0x48); $b(0x01); $b(0xCA);
+            $b(0xFF); $b(0xE2);
+            $here(table);
+            let base = $c.len;
             // Fixes count from behind the word, the table from its start.
-            lop |j| jumps { slf.jumps.push(Fix { slf.c.len, j, base - slf.c.len - 4 }); slf.i32(0); }
+            lop |j| jumps { $jumps.push(Fix { $c.len, j, base - $c.len - 4 }); $i32(0); }
         } el {
             lop |a, i| arms {
                 lop |s| a.vals {
-                    if s.lo == s.hi { slf.alu(Alu.Cmp, r, Opd.I(s.lo)); slf.jcc(Cc.E, starts[i]); }
+                    if s.lo == s.hi { $alu(Alu.Cmp, r, Opd.I(s.lo)); $jcc(Cc.E, starts[i]); }
                     el {
-                        let next = slf.label();
-                        slf.alu(Alu.Cmp, r, Opd.I(s.lo));
-                        slf.jcc(Cc.L, next);
-                        slf.alu(Alu.Cmp, r, Opd.I(s.hi));
-                        slf.jcc(Cc.Le, starts[i]);
-                        slf.here(next);
+                        let next = $label();
+                        $alu(Alu.Cmp, r, Opd.I(s.lo));
+                        $jcc(Cc.L, next);
+                        $alu(Alu.Cmp, r, Opd.I(s.hi));
+                        $jcc(Cc.Le, starts[i]);
+                        $here(next);
                     }
                 }
             }
         }
-        slf.here(rest);
+        $here(rest);
         if |o| other {
-            if |x| to { slf.give_to(x, o); } el { slf.st(o); }
-            if o.ty != Hir.Never { slf.jump(end); }
-        } el { slf.b(0x0F); slf.b(0x0B); }
+            if |x| to { $give_to(x, o); } el { $st(o); }
+            if o.ty !== Hir.Never { $jump(end); }
+        } el { $b(0x0F); $b(0x0B); }
         lop |a, i| arms {
-            slf.here(starts[i]);
-            if |x| to { slf.give_to(x, a.body); } el { slf.st(a.body); }
-            if a.body.ty != Hir.Never { slf.jump(end); }
+            $here(starts[i]);
+            if |x| to { $give_to(x, a.body); } el { $st(a.body); }
+            if a.body.ty !== Hir.Never { $jump(end); }
         }
-        slf.here(end);
+        $here(end);
     }
 
     // ---- Functions ----
 
     // Numbers the nodes, and notes where each variable lives and how much it
     // is used.
-    scan(h: HE, weight: int) {
-        slf.at += 1;
-        let mark = slf.open.len;
+    fn scan(h: HE, weight: int) {
+        $at += 1;
+        let mark = $open.len;
         jmp h.k {
-            .Var(v) => slf.use(v, weight),
-            .Set(v, e) => slf.use(v, weight),
+            .Var(v) => $use(v, weight),
+            .Set(v, e) => $use(v, weight),
             _ => {}
         }
-        if h.ty != Hir.Never && jmp h.k { .Call(f, args) => !f.ext_ || math_of(f) < 0, .Seq | .If | .Switch | .Loop => fls, _ => slf.calls_itself(h) } {
-            slf.hot.push(Hot { slf.at, weight });
+        if h.ty !== Hir.Never && jmp h.k { .Call(f, args) => !f.ext_ || math_of(f) < 0, .Seq | .If | .Switch | .Loop => fls, _ => $calls_itself(h) } {
+            $hot.push(Hot { $at, weight });
         }
         let inner = jmp h.k { .Loop => (weight * 8).min(1 << 30), _ => weight };
-        lop |k| Hir.kids(h) { slf.scan(k, inner); }
+        lop |k| Hir.kids(h) { $scan(k, inner); }
         jmp h.k {
             .Let(v, e) => {
-                slf.info_of[v.id] = slf.infos.len;
-                slf.open.push(slf.infos.len);
-                slf.infos.push(Info { v: v, from: slf.at, to: slf.at, uses: weight, reg: -1 });
+                $info_of[v.id] = $infos.len;
+                $open.push($infos.len);
+                $infos.push(Info { v: v, from: $at, to: $at, uses: weight, reg: -1 });
             }
             .Seq => {
-                lop |i| mark..slf.open.len { slf.infos[slf.open[i]].to = slf.at; }
-                slf.open.cut(mark);
+                lop |i| mark..$open.len { $infos[$open[i]].to = $at; }
+                $open.cut(mark);
             }
             _ => {}
         }
     }
-    use(v: Var, weight: int) {
-        if v.k == Hir.VarKind.Local { let i = slf.infos[slf.info_of[v.id]]; i.uses = (i.uses + weight).min(1 << 40); }
+    fn use(v: Var, weight: int) {
+        if v.k == Hir.VarKind.Local { let i = $infos[$info_of[v.id]]; i.uses = (i.uses + weight).min(1 << 40); }
     }
     // The node itself makes a call, not only something below it.
-    calls_itself(h: HE): bool => jmp h.k {
+    fn calls_itself(h: HE): bool => jmp h.k {
         .CallRef | .Fmt | .Empty | .List | .Array | .Map | .Fill | .Slice | .Mem | .Op => tru,
-        .Bin(op, l, r) => l.ty == Hir.Str || op == Tok.Percent && is_num(l.ty),
-        .ToInt(e) => h.ty == Hir.U64 && is_num(e.ty),
+        .Bin(op, l, r) => l.ty === Hir.Str || op == Tok.Percent && is_num(l.ty),
+        .ToInt(e) => h.ty === Hir.U64 && is_num(e.ty),
         _ => fls,
-    };
+    },
     // The most used variables get registers; two may share one when they are
     // never alive together.
-    color() {
+    fn color() {
         let list: []Info;
-        lop |i| slf.infos { list.push(i); }
-        list.sort_by(fun(a, b) => a.uses > b.uses);
+        lop |i| $infos { list.push(i); }
+        list.sort_by(fn(a, b) => a.uses > b.uses);
         let taken: []Info;
         lop |i| list {
             let n = is_num(i.v.ty);
@@ -1911,7 +1911,7 @@ stu Jit {
             if n {
                 // Each call costs a store and a load.
                 let cost = 0;
-                lop |c| slf.hot { if c.at >= i.from && c.at <= i.to { cost += c.weight * 2; } }
+                lop |c| $hot { if c.at >= i.from && c.at <= i.to { cost += c.weight * 2; } }
                 if cost >= i.uses { skp; }
             }
             lop |r| (n ? [8, 9, 10, 11, 12, 13, 14, 15] : [3, 12, 13, 14]) {
@@ -1923,216 +1923,216 @@ stu Jit {
     }
 
     // `ps`: parameters. Label 0 of a function is its way out.
-    fun_(f: Fn, ps: []Var, sts: []HE) {
-        slf.f = f;
-        slf.infos = [];
-        slf.info_of = {};
-        slf.places = {};
-        slf.homes = {};
-        slf.at = 0;
-        slf.hot = [];
-        slf.open = [];
-        slf.ifree = Pool;
-        slf.xfree = XPool;
-        slf.slots = [];
-        slf.xlive = [];
-        slf.stubs = [];
-        slf.loops = [];
-        slf.mems = [];
-        slf.done = 16;
+    fn fun_(f: Fn, ps: []Var, sts: []HE) {
+        $f = f;
+        $infos = [];
+        $info_of = {};
+        $places = {};
+        $homes = {};
+        $at = 0;
+        $hot = [];
+        $open = [];
+        $ifree = Pool;
+        $xfree = XPool;
+        $slots = [];
+        $xlive = [];
+        $stubs = [];
+        $loops = [];
+        $mems = [];
+        $done = 16;
         lop |p| ps {
-            slf.info_of[p.id] = slf.infos.len;
-            slf.infos.push(Info { v: p, from: 0, to: 1 << 40, uses: 1, reg: -1 });
+            $info_of[p.id] = $infos.len;
+            $infos.push(Info { v: p, from: 0, to: 1 << 40, uses: 1, reg: -1 });
         }
-        lop |s| sts { slf.scan(s, 1); }
-        lop |i| slf.open { slf.infos[i].to = slf.at; }
-        slf.color();
+        lop |s| sts { $scan(s, 1); }
+        lop |i| $open { $infos[i].to = $at; }
+        $color();
 
         // Every jump to label 0 of this function is a `ret`.
-        slf.labels[0] = -1;
-        let first_jump = slf.jumps.len;
+        $labels[0] = -1;
+        let first_jump = $jumps.len;
         let saves: []int;
         lop |r| [3, 12, 13, 14] {
             let used = fls;
-            lop |i| slf.infos { if i.reg == r && !is_num(i.v.ty) { used = tru; } }
+            lop |i| $infos { if i.reg == r && !is_num(i.v.ty) { used = tru; } }
             if used { saves.push(r); }
         }
-        slf.frame = saves.len * 8;
-        slf.im.names_of.push(f.n);
-        slf.im.starts.push(slf.c.len);
-        slf.mark(f.pos);
+        $frame = saves.len * 8;
+        $im.names_of.push(f.n);
+        $im.starts.push($c.len);
+        $mark(f.pos);
         // push rbp; mov rbp, rsp; sub rsp, frame
-        slf.b(0x55);
-        slf.mov(Rbp, Opd.R(Rsp));
-        slf.b(0x48); slf.b(0x81); slf.b(0xEC);
-        let size_at = slf.c.len;
-        slf.i32(0);
+        $b(0x55);
+        $mov(Rbp, Opd.R(Rsp));
+        $b(0x48); $b(0x81); $b(0xEC);
+        let size_at = $c.len;
+        $i32(0);
         let deep = fls;
-        lop |s| sts { if slf.recurses(s) { deep = tru; } }
+        lop |s| sts { if $recurses(s) { deep = tru; } }
         if deep {
-            slf.alu(Alu.Cmp, Rsp, Opd.M(Ctx, CStack));
-            slf.jcc(Cc.B, slf.trap("j_deep", sts[0], Opd.I(0), Opd.I(0)));
-            slf.burn(dead());
+            $alu(Alu.Cmp, Rsp, Opd.M(Ctx, CStack));
+            $jcc(Cc.B, $trap("j_deep", sts[0], Opd.I(0), Opd.I(0)));
+            $burn(dead());
         }
-        lop |r, i| saves { slf.store(Opd.M(Rbp, -8 * (i + 1)), r); }
+        lop |r, i| saves { $store(Opd.M(Rbp, -8 * (i + 1)), r); }
         lop |p, i| ps {
-            let r = slf.infos[i].reg;
+            let r = $infos[i].reg;
             let from = Opd.M(Rbp, 16 + i * 8);
-            if r < 0 { slf.places[p.id] = from; }
-            lf is_num(p.ty) { slf.home(p); slf.movx(r, from); slf.places[p.id] = Opd.X(r); slf.xlive.push(p); }
-            el { slf.mov(r, from); slf.places[p.id] = Opd.R(r); }
+            if r < 0 { $places[p.id] = from; }
+            lf is_num(p.ty) { $home(p); $movx(r, from); $places[p.id] = Opd.X(r); $xlive.push(p); }
+            el { $mov(r, from); $places[p.id] = Opd.R(r); }
         }
         lop |s| sts {
-            slf.st(s);
-            if slf.ifree != Pool || slf.xfree != XPool { panic("jit: a statement of {f.n} keeps registers"); }
+            $st(s);
+            if $ifree != Pool || $xfree != XPool { panic "jit: a statement of {f.n} keeps registers"; }
         }
-        let out_at = slf.c.len;
-        lop |r, i| saves { slf.mov(r, Opd.M(Rbp, -8 * (i + 1))); }
-        slf.b(0xC9);
-        slf.b(0xC3);
+        let out_at = $c.len;
+        lop |r, i| saves { $mov(r, Opd.M(Rbp, -8 * (i + 1))); }
+        $b(0xC9);
+        $b(0xC3);
         let i = 0;
         // Stubs may add constants but no further stubs.
-        lop i < slf.stubs.len { slf.emit_stub(slf.stubs[i]); i += 1; }
+        lop i < $stubs.len { $emit_stub($stubs[i]); i += 1; }
         // Outgoing arguments: at least what a call into the runtime needs.
-        let size = (slf.frame + slf.done.max(16) * 8 + 15) ~/ 16 * 16;
-        slf.patch(size_at, size);
-        if slf.win && size > 4096 { slf.probes(size, size_at); }
-        lop |k| first_jump..slf.jumps.len {
-            let j = slf.jumps[k];
-            if j.to == 0 { slf.patch(j.at, out_at - j.at - 4); j.to = -1; }
+        let size = ($frame + $done.max(16) * 8 + 15) ~/ 16 * 16;
+        $patch(size_at, size);
+        if $win && size > 4096 { $probes(size, size_at); }
+        lop |k| first_jump..$jumps.len {
+            let j = $jumps[k];
+            if j.to == 0 { $patch(j.at, out_at - j.at - 4); j.to = -1; }
         }
     }
     // Windows gives a stack its pages one by one, when the one below the last is
     // touched. A frame that is larger has to do so before it is used: the jump
     // to this takes the place of `sub rsp, size`.
-    probes(size: int, size_at: int) {
-        let from = slf.c.len;
-        lop |k| 1..=size ~/ 4096 { slf.op(0, 0, 0, 0x85, Rax, Opd.M(Rsp, -4096 * k), 0); }
-        slf.b(0x48); slf.b(0x81); slf.b(0xEC);
-        slf.i32(size);
-        slf.b(0xE9);
-        slf.i32(size_at - slf.c.len);
+    fn probes(size: int, size_at: int) {
+        let from = $c.len;
+        lop |k| 1..=size ~/ 4096 { $op(0, 0, 0, 0x85, Rax, Opd.M(Rsp, -4096 * k), 0); }
+        $b(0x48); $b(0x81); $b(0xEC);
+        $i32(size);
+        $b(0xE9);
+        $i32(size_at - $c.len);
         // Seven bytes: the last two do nothing.
-        slf.c[size_at - 3] = 0xE9;
-        slf.patch(size_at - 2, from - size_at - 2);
-        slf.c[size_at + 2] = 0x66;
-        slf.c[size_at + 3] = 0x90;
+        $c[size_at - 3] = 0xE9;
+        $patch(size_at - 2, from - size_at - 2);
+        $c[size_at + 2] = 0x66;
+        $c[size_at + 3] = 0x90;
     }
-    recurses(h: HE): bool {
+    fn recurses(h: HE): bool {
         let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
-        ret call || Hir.kids(h).any(fun(k) => makes_calls(k));
+        ret call || Hir.kids(h).any(fn(k) => makes_calls(k));
     }
-    patch(at: int, v: int) { lop |k| 4 { slf.c[at + k] = v >> k * 8 & 255; } }
+    fn patch(at: int, v: int) { lop |k| 4 { $c[at + k] = v >> k * 8 & 255; } }
 
     // `rdsspq rax`, which processors without a shadow stack take for nothing.
-    shadow() { lop |b| [0xF3, 0x48, 0x0F, 0x1E, 0xC8] { slf.b(b); } }
+    fn shadow() { lop |b| [0xF3, 0x48, 0x0F, 0x1E, 0xC8] { $b(b); } }
 
     // C calls this as f(context, code, words, count). It returns 0 when the
     // code came to its end and 1 when the runtime gave up on it.
-    entry() {
-        let kept = slf.win ? [Rbp, 3, 12, 13, 14, Ctx, 6, 7] : [Rbp, 3, 12, 13, 14, Ctx];
-        lop |r| kept { slf.push(Opd.R(r)); }
-        if slf.win {
-            slf.alu(Alu.Sub, Rsp, Opd.I(168));
-            lop |x| 10 { slf.op(0, 0, 1, 0x29, x + 6, Opd.M(Rsp, x * 16), 0); }
+    fn entry() {
+        let kept = $win ? [Rbp, 3, 12, 13, 14, Ctx, 6, 7] : [Rbp, 3, 12, 13, 14, Ctx];
+        lop |r| kept { $push(Opd.R(r)); }
+        if $win {
+            $alu(Alu.Sub, Rsp, Opd.I(168));
+            lop |x| 10 { $op(0, 0, 1, 0x29, x + 6, Opd.M(Rsp, x * 16), 0); }
         }
-        slf.mov(Ctx, Opd.R(slf.abi(0)));
-        slf.push(Opd.M(Ctx, CSp));
+        $mov(Ctx, Opd.R($abi(0)));
+        $push(Opd.M(Ctx, CSp));
         // Where the shadow stack is, or 0 without one: only the way back after a
         // failure needs that. On Windows the stack is a multiple of 16 now.
-        slf.mov(Rax, Opd.I(0));
-        slf.shadow();
-        slf.push(Opd.R(Rax));
-        if !slf.win { slf.push(Opd.R(Rax)); }
-        slf.store(Opd.M(Ctx, CSp), Rsp);
-        slf.mov(Rax, Opd.R(slf.abi(1)));
-        slf.mov(10, Opd.R(slf.abi(2)));
-        slf.mov(11, Opd.R(slf.abi(3)));
+        $mov(Rax, Opd.I(0));
+        $shadow();
+        $push(Opd.R(Rax));
+        if !$win { $push(Opd.R(Rax)); }
+        $store(Opd.M(Ctx, CSp), Rsp);
+        $mov(Rax, Opd.R($abi(1)));
+        $mov(10, Opd.R($abi(2)));
+        $mov(11, Opd.R($abi(3)));
         // Room for the arguments, still a multiple of 16.
-        slf.op(0, 1, 0, 0x8D, Rcx, Opd.M(11, 1), 0);
-        slf.alu(Alu.And, Rcx, Opd.I(-2));
-        slf.shift(4, Rcx, 3);
-        slf.alu(Alu.Sub, Rsp, Opd.R(Rcx));
-        let top = slf.label();
-        let go = slf.label();
-        slf.here(top);
-        slf.alu(Alu.Sub, 11, Opd.I(1));
-        slf.jcc(Cc.S, go);
-        slf.mov(Rcx, Opd.MX(10, 11, 8, 0));
-        slf.store(Opd.MX(Rsp, 11, 8, 0), Rcx);
-        slf.jump(top);
-        slf.here(go);
-        slf.b(0xFF);
-        slf.b(0xD0);
-        slf.store(Opd.M(Ctx, CRet), Rax);
-        slf.storex(Opd.M(Ctx, CRetNum), 0);
-        slf.mov(Rax, Opd.I(0));
-        let leave = slf.label();
-        slf.here(leave);
-        slf.mov(Rsp, Opd.M(Ctx, CSp));
-        slf.alu(Alu.Add, Rsp, Opd.I(slf.win ? 8 : 16));
-        slf.pop(Rcx);
-        slf.store(Opd.M(Ctx, CSp), Rcx);
-        if slf.win {
-            lop |x| 10 { slf.op(0, 0, 1, 0x28, x + 6, Opd.M(Rsp, x * 16), 0); }
-            slf.alu(Alu.Add, Rsp, Opd.I(168));
+        $op(0, 1, 0, 0x8D, Rcx, Opd.M(11, 1), 0);
+        $alu(Alu.And, Rcx, Opd.I(-2));
+        $shift(4, Rcx, 3);
+        $alu(Alu.Sub, Rsp, Opd.R(Rcx));
+        let top = $label();
+        let go = $label();
+        $here(top);
+        $alu(Alu.Sub, 11, Opd.I(1));
+        $jcc(Cc.S, go);
+        $mov(Rcx, Opd.MX(10, 11, 8, 0));
+        $store(Opd.MX(Rsp, 11, 8, 0), Rcx);
+        $jump(top);
+        $here(go);
+        $b(0xFF);
+        $b(0xD0);
+        $store(Opd.M(Ctx, CRet), Rax);
+        $storex(Opd.M(Ctx, CRetNum), 0);
+        $mov(Rax, Opd.I(0));
+        let leave = $label();
+        $here(leave);
+        $mov(Rsp, Opd.M(Ctx, CSp));
+        $alu(Alu.Add, Rsp, Opd.I($win ? 8 : 16));
+        $pop(Rcx);
+        $store(Opd.M(Ctx, CSp), Rcx);
+        if $win {
+            lop |x| 10 { $op(0, 0, 1, 0x28, x + 6, Opd.M(Rsp, x * 16), 0); }
+            $alu(Alu.Add, Rsp, Opd.I(168));
         }
         let i = kept.len;
-        lop i > 0 { i -= 1; slf.pop(kept[i]); }
-        slf.b(0xC3);
+        lop i > 0 { i -= 1; $pop(kept[i]); }
+        $b(0xC3);
         // The runtime calls this instead of returning after a failure.
-        slf.im.unwind = slf.c.len;
-        slf.mov(Ctx, Opd.R(slf.abi(0)));
-        let plain = slf.label();
-        slf.mov(Rax, Opd.I(0));
-        slf.shadow();
-        slf.op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
-        slf.jcc(Cc.E, plain);
+        $im.unwind = $c.len;
+        $mov(Ctx, Opd.R($abi(0)));
+        let plain = $label();
+        $mov(Rax, Opd.I(0));
+        $shadow();
+        $op(0, 1, 0, 0x85, Rax, Opd.R(Rax), 0);
+        $jcc(Cc.E, plain);
         // All calls since then are over there too: `incsspq rax` says so for up to 255.
-        slf.mov(Rcx, Opd.M(Ctx, CSp));
-        slf.mov(Rcx, Opd.M(Rcx, 0));
-        slf.alu(Alu.Sub, Rcx, Opd.R(Rax));
-        slf.shift(5, Rcx, 3);
-        let some = slf.label();
-        slf.here(some);
-        slf.mov(Rax, Opd.I(255));
-        slf.alu(Alu.Cmp, Rcx, Opd.R(Rax));
-        slf.op(0, 1, 1, 0x42, Rax, Opd.R(Rcx), 0);
-        lop |b| [0xF3, 0x48, 0x0F, 0xAE, 0xE8] { slf.b(b); }
-        slf.alu(Alu.Sub, Rcx, Opd.R(Rax));
-        slf.jcc(Cc.Ne, some);
-        slf.here(plain);
-        slf.mov(Rax, Opd.I(1));
-        slf.jump(leave);
+        $mov(Rcx, Opd.M(Ctx, CSp));
+        $mov(Rcx, Opd.M(Rcx, 0));
+        $alu(Alu.Sub, Rcx, Opd.R(Rax));
+        $shift(5, Rcx, 3);
+        let some = $label();
+        $here(some);
+        $mov(Rax, Opd.I(255));
+        $alu(Alu.Cmp, Rcx, Opd.R(Rax));
+        $op(0, 1, 1, 0x42, Rax, Opd.R(Rcx), 0);
+        lop |b| [0xF3, 0x48, 0x0F, 0xAE, 0xE8] { $b(b); }
+        $alu(Alu.Sub, Rcx, Opd.R(Rax));
+        $jcc(Cc.Ne, some);
+        $here(plain);
+        $mov(Rax, Opd.I(1));
+        $jump(leave);
 
         // rax is an argument for the runtime, rcx says for what. Unlike a
         // normal call this changes no register.
-        slf.here(slf.save_all);
-        slf.store(Opd.M(Ctx, CFp), Rbp);
+        $here($save_all);
+        $store(Opd.M(Ctx, CFp), Rbp);
         let all = [6, 7, 8, 9, 10, 11, Rdx, Rbp];
-        lop |r| all { slf.push(Opd.R(r)); }
-        slf.mov(Rbp, Opd.R(Rsp));
-        slf.alu(Alu.Sub, Rsp, Opd.I(160));
-        slf.alu(Alu.And, Rsp, Opd.I(-16));
-        lop |x| 16 { slf.storex(Opd.M(Rsp, 32 + x * 8), x); }
-        slf.mov(10, Opd.R(Rcx));
-        slf.mov(slf.abi(1), Opd.R(Rax));
-        slf.mov(slf.abi(2), Opd.R(10));
+        lop |r| all { $push(Opd.R(r)); }
+        $mov(Rbp, Opd.R(Rsp));
+        $alu(Alu.Sub, Rsp, Opd.I(160));
+        $alu(Alu.And, Rsp, Opd.I(-16));
+        lop |x| 16 { $storex(Opd.M(Rsp, 32 + x * 8), x); }
+        $mov(10, Opd.R(Rcx));
+        $mov($abi(1), Opd.R(Rax));
+        $mov($abi(2), Opd.R(10));
         // Where the code goes on: what was pushed first.
-        slf.mov(slf.abi(3), Opd.M(Rbp, all.len * 8));
-        slf.mov(slf.abi(0), Opd.R(Ctx));
-        slf.op(0, 0, 0, 0xFF, 2, Opd.D(slf.fun_at("j_slow")), 0);
-        lop |x| 16 { slf.movx(x, Opd.M(Rsp, 32 + x * 8)); }
-        slf.mov(Rsp, Opd.R(Rbp));
+        $mov($abi(3), Opd.M(Rbp, all.len * 8));
+        $mov($abi(0), Opd.R(Ctx));
+        $op(0, 0, 0, 0xFF, 2, Opd.D($fun_at("j_slow")), 0);
+        lop |x| 16 { $movx(x, Opd.M(Rsp, 32 + x * 8)); }
+        $mov(Rsp, Opd.R(Rbp));
         i = all.len;
-        lop i > 0 { i -= 1; slf.pop(all[i]); }
-        slf.b(0xC3);
+        lop i > 0 { i -= 1; $pop(all[i]); }
+        $b(0xC3);
     }
 }
 
 // Where in a list of pairs, sorted by the first of them, the last one is that
 // starts at `at` or before.
-pub fun last(list: []int, at: int): int {
+pub fn last(list: []int, at: int): int {
     let lo = 0;
     let hi = list.len ~/ 2;
     lop lo < hi {
@@ -2141,29 +2141,29 @@ pub fun last(list: []int, at: int): int {
     }
     ret (lo - 1) * 2;
 }
-fun makes_calls(h: HE): bool {
+fn makes_calls(h: HE): bool {
     let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
     if call { ret tru; }
     lop |k| Hir.kids(h) { if makes_calls(k) { ret tru; } }
     ret fls;
 }
-fun dead(): HE => HE { Hir.Never, 1 << 62, HK.Nul };
-fun dead_str(): HE => HE { Hir.Str, 1 << 62, HK.Str("") };
-fun alu_of(op: Tok): Alu => jmp op {
+fn dead(): HE => HE { Hir.Never, 1 << 62, HK.Nul };
+fn dead_str(): HE => HE { Hir.Str, 1 << 62, HK.Str("") };
+fn alu_of(op: Tok): Alu => jmp op {
     .Plus | .PlusW => Alu.Add,
     .Minus | .MinusW => Alu.Sub,
     .Amp => Alu.And,
     .Pipe => Alu.Or,
     .Caret => Alu.Xor,
-    _ => panic("jit: no instruction for `{op}`"),
+    _ => panic "jit: no instruction for `{op}`",
 };
-fun int_cc(op: Tok): Cc => jmp op {
+fn int_cc(op: Tok): Cc => jmp op {
     .EqEq => Cc.E, .BangEq => Cc.Ne, .Lt => Cc.L, .Le => Cc.Le, .Gt => Cc.G, _ => Cc.Ge,
 };
 
-ext fun o5_num_bits(x: num): int;
+ext fn o5_num_bits(x: num): int;
 
-pub fun emit(p: Hir.Program, o: Opts): Image {
+pub fn emit(p: Hir.Program, o: Opts): Image {
     let j = Jit { want: -1, goal: -1, line: -1, p: p, o: o, win: o.win, fuel: o.fuel, regions: o.embedded || p.uses_mem, rts: o.rts };
     let im = j.im;
     im.types = o.types[0..];

@@ -1,25 +1,25 @@
 // `itf`: values of any type that has certain methods.
 itf Shape {
-    area(): num,
-    grow(by: num),
-    name(): str,
+    fn area(): num,
+    fn grow(by: num),
+    fn name(): str,
     // For all of them.
-    about(): str => "{slf.name()} of {slf.area():.1}",
+    fn about(): str => "{$name()} of {$area():.1}",
 }
-stu Circle { r: num, area(): num => 3 * slf.r * slf.r, grow(by: num) { slf.r *= by; }, name(): str => "circle" }
+stu Circle { r: num, fn area(): num => 3 * $r * $r, fn grow(by: num) { $r *= by; } fn name(): str => "circle" }
 // Without types, and with values for what the others leave out.
-stu Rect { w: num, h: num = 1, area() => slf.w * slf.h, grow(by) { slf.w *= by; slf.h *= by; }, name() => "rect" }
+stu Rect { w: num, h: num = 1, fn area() => $w * $h, fn grow(by) { $w *= by; $h *= by; } fn name() => "rect" }
 enm Special { None, Unit(n: int) }
-fun Special.area(): int => jmp slf { .None => 0, .Unit(n) => n };
-fun Special.grow(_by: num) {}
-fun Special.name() => "special";
+fn Special.area(): int => jmp slf { .None => 0, .Unit(n) => n };
+fn Special.grow(_by: num) {}
+fn Special.name() => "special";
 // A method can stand outside, here too.
-fun Shape.twice(): num => slf.area() * 2;
+fn Shape.twice(): num => $area() * 2;
 
-fun total(all: []Shape): num => all.sum_by(fun(s) => s.area());
-fun either(big: bool): Shape => big ? Rect { 9, 9 } : Circle { 1 };
-fun maybe(n: int): ?Shape { if n > 0 { ret Rect { n }; } ret nul; }
-fun sure(n: int): !Shape => maybe(n) ?? bad("no {n}");
+fn total(all: []Shape): num => all.sum_by(fn(s) => s.area());
+fn either(big: bool): Shape => big ? Rect { 9, 9 } : Circle { 1 };
+fn maybe(n: int): ?Shape { if n > 0 { ret Rect { n }; } ret nul; }
+fn sure(n: int): !Shape => maybe(n) ?? !"no {n}";
 tst "different types in one list" {
     let c = Circle { 1 };
     let all: []Shape = [c, Rect { 2, 3 }, Special.Unit(7), Special.None];
@@ -27,8 +27,8 @@ tst "different types in one list" {
     lop |s| all { s.grow(2); }
     // It is the same object, not a copy.
     asr c.r == 2 && total(all) == 12 + 24 + 7;
-    asr all.map(fun(s) => s.about()).join(", ") == "circle of 12.0, rect of 24.0, special of 7.0, special of 0.0";
-    all.sort_on(fun(s) => -s.area());
+    asr all.map(fn(s) => s.about()).join(", ") == "circle of 12.0, rect of 24.0, special of 7.0, special of 0.0";
+    all.sort_on(fn(s) => -s.area());
     asr all[0].name() == "rect" && all[0].twice() == 48;
     all.push(c);
     all[4].grow(0.5);
@@ -42,7 +42,7 @@ tst "wherever a value can be" {
     asr m["a"].area() + m["b"].area() == 7;
     let s: Shape = jmp m.len { 1 => Circle { 1 }, 2 => Special.Unit(5), _ => Rect { 1 } };
     asr s.area() == 5;
-    let f: fun(Shape): num = fun(s) => s.area();
+    let f: fn(Shape): num = fn(s) => s.area();
     asr f(s) == 5 && f(Rect { 2 }) == 2;
     // Two that have the same inside.
     let d = |m["a"]|;
@@ -56,11 +56,11 @@ tst "wherever a value can be" {
     asr keep!.area() == 27;
 }
 
-itf Named { name(): str }
-itf Text { show(): str, same(o: Text): bool }
-stu Word { s: str, show(): str => "<{slf.s}>", same(o: Text): bool => slf.show() == "{o}" }
-stu Box[T] { v: T, area(): T => slf.v, grow(by: T) { slf.v += by; }, name(): str => "box" }
-fun int.name(): str => "int {slf}";
+itf Named { fn name(): str }
+itf Text { op show(): str, op ==(o: Text): bool }
+stu Word { s: str, op show(): str => "<{$s}>", op ==(o: Text): bool => $show() == "{o}" }
+stu Box[T] { v: T, fn area(): T => $v, fn grow(by: T) { $v += by; } fn name(): str => "box" }
+fn int.name(): str => "int {slf}";
 tst "more than structs" {
     let s: Shape = Box { 1.5 };
     s.grow(2);
@@ -74,8 +74,8 @@ tst "more than structs" {
 }
 
 // One can hold others like it.
-itf Node { value(): int, next(): ?Node }
-stu Item { v: int, rest: ?Node, value(): int => slf.v, next(): ?Node => slf.rest }
+itf Node { fn value(): int, op next(): ?Node }
+stu Item { v: int, rest: ?Node, fn value(): int => $v, op next(): ?Node => $rest }
 tst "of its own kind" {
     let list: Node = Item { 1, Item { 2, Item { 3, nul } } };
     let sum = 0;
@@ -84,10 +84,10 @@ tst "of its own kind" {
     asr sum == 123;
 }
 
-itf Job { run(n: int, by: int = 2): int }
-stu Times { calls: int, run(n: int, by: int): int { slf.calls += 1; ret n * by; } }
+itf Job { fn run(n: int, by: int = 2): int }
+stu Times { calls: int, fn run(n: int, by: int): int { $calls += 1; ret n * by; } }
 sta made = 0;
-fun make(): Times { made += 1; ret Times { }; }
+fn make(): Times { made += 1; ret Times { }; }
 tst "arguments and tasks" {
     let j: Job = make();
     asr j.run(4) == 8 && j.run(4, 5) == 20 && j.run(by: 3, n: 5) == 15 && made == 1;

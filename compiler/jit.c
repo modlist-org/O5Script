@@ -190,7 +190,7 @@ COLD static void j_fuel(O5 *c, uint32_t pos) { o5_trapf(c, pos, "the program ran
     X(j_enum, j_enum(c, x, P(y), z)) \
     X(j_host, ((Jit *)c)->host(c, x, P(y)))
 
-// Those the standard library declares with `ext fun`: first the ones that
+// Those the standard library declares with `ext fn`: first the ones that
 // only compute, then those that reach the outside.
 #define J_PURE(X) \
     X(o5_parse_num, o5_parse_num(c, P(x))) \

@@ -66,146 +66,146 @@ stu Walker {
     typing: bool,
 
     // A declaration at the start of a line ends whatever is still open.
-    starts(i: int): bool {
-        let t = slf.toks[i];
-        if t.pos > 0 && slf.to.src.text[t.pos - 1] != '\n' { ret fls; }
-        ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => slf.toks[i + 1].k != Tok.LParen, .Id => i + 2 < slf.toks.len && Lex.is_far_op(t, slf.toks[i + 1].k, slf.toks[i + 2].k), _ => fls };
+    fn starts(i: int): bool {
+        let t = $toks[i];
+        if t.pos > 0 && $to.src.text[t.pos - 1] != '\n' { ret fls; }
+        ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => $toks[i + 1].k != Tok.LParen, .Id => i + 2 < $toks.len && Lex.is_far_op(t, $toks[i + 1].k, $toks[i + 2].k), _ => fls };
     }
-    look() {
-        let s = slf.to.spot;
-        if s.found || slf.at < slf.toks.len - 1 { ret; }
+    fn look() {
+        let s = $to.spot;
+        if s.found || $at < $toks.len - 1 { ret; }
         s.found = tru;
-        s.scope = slf.scope[..];
-        s.needs = slf.needs[..];
-        s.typing = slf.typing;
-        if slf.calls.len > 0 { let c = slf.calls.last(); (s.call, s.arg, s.arg_name) = (c.f, c.arg, c.name); }
-        if slf.lits.len > 0 { s.lit = slf.lits.last(); }
+        s.scope = $scope[..];
+        s.needs = $needs[..];
+        s.typing = $typing;
+        if $calls.len > 0 { let c = $calls.last(); (s.call, s.arg, s.arg_name) = (c.f, c.arg, c.name); }
+        if $lits.len > 0 { s.lit = $lits.last(); }
     }
-    adv() {
-        if slf.t.k == Tok.Eof { ret; }
-        slf.at += 1;
-        slf.look();
-        slf.t = slf.starts(slf.at) ? Token { k: Tok.Eof, pos: slf.toks[slf.at].pos, end: slf.toks[slf.at].pos } : slf.toks[slf.at];
+    fn adv() {
+        if $t.k == Tok.Eof { ret; }
+        $at += 1;
+        $look();
+        $t = $starts($at) ? Token { k: Tok.Eof, pos: $toks[$at].pos, end: $toks[$at].pos } : $toks[$at];
     }
-    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
-    is(k: Tok): bool => slf.t.k == k;
-    eat(k: Tok): bool { if slf.t.k != k { ret fls; } slf.adv(); ret tru; }
+    fn ahead(n: int): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn is(k: Tok): bool => $t.k == k,
+    fn eat(k: Tok): bool { if $t.k != k { ret fls; } $adv(); ret tru; }
     // After a dot and for fields, keywords are names too.
-    word(): bool => slf.t.s != "" && !slf.is(Tok.Str) && !slf.is(Tok.StrBeg) && !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd);
+    fn word(): bool => $t.s != "" && !$is(Tok.Str) && !$is(Tok.StrBeg) && !$is(Tok.StrMid) && !$is(Tok.StrEnd),
     // Where the last token ended.
-    end(): int => slf.at == 0 ? 0 : slf.toks[slf.at - 1].end;
-    closes(): bool => jmp slf.t.k { .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Eof => tru, _ => fls };
+    fn end(): int => $at == 0 ? 0 : $toks[$at - 1].end,
+    fn closes(): bool => jmp $t.k { .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Eof => tru, _ => fls },
 
     // ---- Names ----
 
     // The current token as a use; gives its number.
-    use(how: How, dot: int = -1, of: int = -1): int {
-        let u = Use { n: slf.t.s, pos: slf.t.pos, end: slf.t.end, how: how, dot: dot, of: of };
+    fn use(how: How, dot: int = -1, of: int = -1): int {
+        let u = Use { n: $t.s, pos: $t.pos, end: $t.end, how: how, dot: dot, of: of };
         if how == How.Name {
-            let i = slf.scope.len;
-            lop i > 0 && u.def == nul { i -= 1; if slf.scope[i].n == u.n { u.def = slf.scope[i]; } }
+            let i = $scope.len;
+            lop i > 0 && u.def == nul { i -= 1; if $scope[i].n == u.n { u.def = $scope[i]; } }
         }
-        slf.to.uses.push(u);
-        slf.adv();
-        ret slf.to.uses.len - 1;
+        $to.uses.push(u);
+        $adv();
+        ret $to.uses.len - 1;
     }
     // `$name`: a use of `slf`, which is the `$`, and one of its member.
-    mine(): int {
-        let t = slf.t;
+    fn mine(): int {
+        let t = $t;
         let u = Use { n: "slf", pos: t.pos, end: t.pos + 1, how: How.Name };
-        lop |d| slf.scope { if d.n == "slf" { u.def = d; } }
-        slf.to.uses.push(u);
-        slf.to.uses.push(Use { n: t.s[1..], pos: t.pos + 1, end: t.end, how: How.Member, dot: t.pos, of: slf.to.uses.len - 1 });
-        slf.adv();
-        ret slf.to.uses.len - 1;
+        lop |d| $scope { if d.n == "slf" { u.def = d; } }
+        $to.uses.push(u);
+        $to.uses.push(Use { n: t.s[1..], pos: t.pos + 1, end: t.end, how: How.Member, dot: t.pos, of: $to.uses.len - 1 });
+        $adv();
+        ret $to.uses.len - 1;
     }
     // The current token as the name of something new.
-    def(k: Kind, from: int): Def {
-        let d = Def { n: slf.t.s, k: k, pos: slf.t.pos, id: slf.t.pos, from: from, head: slf.t.end, to: slf.t.end };
-        slf.to.uses.push(Use { n: d.n, pos: d.pos, end: slf.t.end, how: How.Name, def: d });
-        slf.to.all[d.id] = d;
-        slf.adv();
+    fn def(k: Kind, from: int): Def {
+        let d = Def { n: $t.s, k: k, pos: $t.pos, id: $t.pos, from: from, head: $t.end, to: $t.end };
+        $to.uses.push(Use { n: d.n, pos: d.pos, end: $t.end, how: How.Name, def: d });
+        $to.all[d.id] = d;
+        $adv();
         ret d;
     }
     // A name, or several in parentheses.
-    new_names(k: Kind, from: int, to: []Def) {
-        if slf.is(Tok.Id) { to.push(slf.def(k, from)); ret; }
-        if !slf.eat(Tok.LParen) { ret; }
-        lop slf.is(Tok.Id) || slf.is(Tok.LParen) { slf.new_names(k, from, to); if !slf.eat(Tok.Comma) { out; } }
-        slf.eat(Tok.RParen);
+    fn new_names(k: Kind, from: int, to: []Def) {
+        if $is(Tok.Id) { to.push($def(k, from)); ret; }
+        if !$eat(Tok.LParen) { ret; }
+        lop $is(Tok.Id) || $is(Tok.LParen) { $new_names(k, from, to); if !$eat(Tok.Comma) { out; } }
+        $eat(Tok.RParen);
     }
     // `|a, b|` in front of what the names stand for.
-    caught(): []Def {
+    fn caught(): []Def {
         let to: []Def;
-        if !slf.is(Tok.Pipe) { ret to; }
-        slf.adv();
+        if !$is(Tok.Pipe) { ret to; }
+        $adv();
         // `|.Circle(r)|`: more than names.
         let n = 0;
-        lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Comma || slf.ahead(n) == Tok.LParen || slf.ahead(n) == Tok.RParen { n += 1; }
-        if slf.ahead(n) != Tok.Pipe && slf.ahead(n) != Tok.Eof { slf.pattern(to, Tok.Pipe, tru); slf.eat(Tok.Pipe); ret to; }
-        lop slf.is(Tok.Id) || slf.is(Tok.LParen) { slf.new_names(Kind.Bind, slf.t.pos, to); if !slf.eat(Tok.Comma) { out; } }
-        slf.eat(Tok.Pipe);
+        lop $ahead(n) == Tok.Id || $ahead(n) == Tok.Comma || $ahead(n) == Tok.LParen || $ahead(n) == Tok.RParen { n += 1; }
+        if $ahead(n) != Tok.Pipe && $ahead(n) != Tok.Eof { $pattern(to, Tok.Pipe, tru); $eat(Tok.Pipe); ret to; }
+        lop $is(Tok.Id) || $is(Tok.LParen) { $new_names(Kind.Bind, $t.pos, to); if !$eat(Tok.Comma) { out; } }
+        $eat(Tok.Pipe);
         ret to;
     }
 
     // ---- Types ----
 
     // `: type`, if there is one.
-    typed() {
-        let was = slf.typing;
-        slf.typing = tru;
-        if slf.eat(Tok.Colon) { slf.type(); }
-        slf.typing = was;
+    fn typed() {
+        let was = $typing;
+        $typing = tru;
+        if $eat(Tok.Colon) { $type(); }
+        $typing = was;
     }
-    type() {
-        jmp slf.t.k {
-            .Quest | .QQ => { slf.adv(); slf.type(); }
+    fn type() {
+        jmp $t.k {
+            .Quest | .QQ => { $adv(); $type(); }
             .Bang => {
-                let more = slf.at + 1 < slf.toks.len && slf.toks[slf.at + 1].pos == slf.t.end && Lex.is_res(slf.ahead(1));
-                slf.adv();
-                if more { slf.type(); }
+                let more = $at + 1 < $toks.len && $toks[$at + 1].pos == $t.end && Lex.is_res($ahead(1));
+                $adv();
+                if more { $type(); }
             }
             .LBrack => {
-                slf.adv();
-                if !slf.is(Tok.RBrack) { slf.run(tru); }
-                if slf.eat(Tok.RBrack) { slf.type(); }
+                $adv();
+                if !$is(Tok.RBrack) { $run(tru); }
+                if $eat(Tok.RBrack) { $type(); }
             }
             .LBrace => {
-                slf.adv();
-                slf.type();
-                if slf.eat(Tok.Colon) { slf.type(); }
-                slf.eat(Tok.RBrace);
+                $adv();
+                $type();
+                if $eat(Tok.Colon) { $type(); }
+                $eat(Tok.RBrace);
             }
             .Fun => {
-                slf.adv();
-                if slf.is(Tok.LParen) { slf.types(Tok.RParen); }
-                if slf.eat(Tok.Colon) { slf.type(); }
+                $adv();
+                if $is(Tok.LParen) { $types(Tok.RParen); }
+                if $eat(Tok.Colon) { $type(); }
             }
-            .LParen => slf.types(Tok.RParen),
+            .LParen => $types(Tok.RParen),
             .Id => {
-                let i = slf.use(How.Name);
-                if slf.is(Tok.Dot) {
-                    let dot = slf.t.pos;
-                    slf.adv();
-                    if slf.word() { slf.use(How.Member, dot, i); }
+                let i = $use(How.Name);
+                if $is(Tok.Dot) {
+                    let dot = $t.pos;
+                    $adv();
+                    if $word() { $use(How.Member, dot, i); }
                 }
-                if slf.is(Tok.LBrack) { slf.types(Tok.RBrack); }
+                if $is(Tok.LBrack) { $types(Tok.RBrack); }
             }
             _ => {}
         }
     }
-    types(close: Tok) {
-        slf.needs.push(close == Tok.RParen ? ")" : "]");
-        slf.adv();
-        lop !slf.closes() { slf.type(); if !slf.eat(Tok.Comma) { out; } }
-        slf.needs.pop();
-        slf.eat(close);
+    fn types(close: Tok) {
+        $needs.push(close == Tok.RParen ? ")" : "]");
+        $adv();
+        lop !$closes() { $type(); if !$eat(Tok.Comma) { out; } }
+        $needs.pop();
+        $eat(close);
     }
     // The `[K, V]` behind the name of something generic.
-    type_names() {
-        if !slf.eat(Tok.LBrack) { ret; }
-        lop slf.is(Tok.Id) { slf.scope.push(slf.def(Kind.Type, slf.t.pos)); if !slf.eat(Tok.Comma) { out; } }
-        slf.eat(Tok.RBrack);
+    fn type_names() {
+        if !$eat(Tok.LBrack) { ret; }
+        lop $is(Tok.Id) { $scope.push($def(Kind.Type, $t.pos)); if !$eat(Tok.Comma) { out; } }
+        $eat(Tok.RBrack);
     }
 
     // ---- Expressions ----
@@ -213,12 +213,12 @@ stu Walker {
     // Goes over one or more expressions, up to a bracket that was not opened
     // here, a `;`, or a `:` that belongs to something around them. `one`: only up
     // to a comma. `head`: a `{` starts a body.
-    run(one: bool, head: bool = fls) {
-        let mark = slf.scope.len;
-        slf.values(one, head);
-        slf.scope.cut(mark);
+    fn run(one: bool, head: bool = fls) {
+        let mark = $scope.len;
+        $values(one, head);
+        $scope.cut(mark);
     }
-    values(one: bool, head: bool) {
+    fn values(one: bool, head: bool) {
         let asks = 0;
         // Whether a value has just ended, the use that did so, and whether that
         // looks like the name of a type.
@@ -228,480 +228,480 @@ stu Walker {
         lop {
             let (was, i, typ) = (value, last, type);
             (value, last, type) = (fls, -1, fls);
-            jmp slf.t.k {
+            jmp $t.k {
                 .Eof | .Semi | .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Arrow | .Let | .Con | .Sta => { ret; }
-                .Comma => { if one { ret; } slf.adv(); }
-                .Colon => { if asks == 0 { ret; } asks -= 1; slf.adv(); }
+                .Comma => { if one { ret; } $adv(); }
+                .Colon => { if asks == 0 { ret; } asks -= 1; $adv(); }
                 .Quest => {
                     // `a?.b`
-                    if was && slf.toks[slf.at - 1].end == slf.t.pos && slf.ahead(1) == Tok.Dot && slf.toks[slf.at + 1].pos == slf.t.end { (value, last) = (was, i); } lf was { asks += 1; }
-                    slf.adv();
+                    if was && $toks[$at - 1].end == $t.pos && $ahead(1) == Tok.Dot && $toks[$at + 1].pos == $t.end { (value, last) = (was, i); } lf was { asks += 1; }
+                    $adv();
                 }
                 .Id => {
                     // `lop 0..9 by 2`.
-                    if head && was && slf.t.s == "by" { slf.adv(); skp; }
-                    type = is_type(slf.t.s);
-                    last = slf.use(How.Name);
+                    if head && was && $t.s == "by" { $adv(); skp; }
+                    type = is_type($t.s);
+                    last = $use(How.Name);
                     value = tru;
                 }
                 .Dot => {
-                    let dot = slf.t.pos;
-                    slf.adv();
-                    if !slf.word() { skp; }
-                    type = typ && is_type(slf.t.s);
-                    last = slf.use(How.Member, dot, i);
+                    let dot = $t.pos;
+                    $adv();
+                    if !$word() { skp; }
+                    type = typ && is_type($t.s);
+                    last = $use(How.Member, dot, i);
                     value = tru;
                 }
-                .LParen => { if was { slf.call(i); } el { slf.items(Tok.RParen); } value = tru; }
-                .LBrack => { slf.items(Tok.RBrack); value = tru; (last, type) = (i, typ); }
+                .LParen => { if was { $call(i); } el { $items(Tok.RParen); } value = tru; }
+                .LBrack => { $items(Tok.RBrack); value = tru; (last, type) = (i, typ); }
                 .LBrace => {
                     if head { ret; }
-                    if typ { slf.fields(i); } lf !was && slf.starts_map() { slf.map(); } el { slf.block([]); }
+                    if typ { $fields(i); } lf !was && $starts_map() { $map(); } el { $block([]); }
                     value = tru;
                 }
-                .StrBeg => { slf.string(); value = tru; }
-                .If | .Lf => slf.if_(),
-                .Lop => slf.if_(),
-                .Jmp => { slf.jmp_(); value = tru; }
-                .Fun => slf.lambda(),
-                .El => { slf.adv(); let why = slf.caught(); if slf.is(Tok.LBrace) { slf.block(why); } }
-                .Mem | .Asy | .Fin => { slf.adv(); if slf.is(Tok.LBrace) { slf.block([]); } }
-                .At => { last = slf.import(); value = tru; }
+                .StrBeg => { $string(); value = tru; }
+                .If | .Lf => $if_(),
+                .Lop => $if_(),
+                .Jmp => { $jmp_(); value = tru; }
+                .Fun => $lambda(),
+                .El => { $adv(); let why = $caught(); if $is(Tok.LBrace) { $block(why); } }
+                .Mem | .Asy | .Fin => { $adv(); if $is(Tok.LBrace) { $block([]); } }
+                .At => { last = $import(); value = tru; }
                 .Label => {
-                    if slf.ahead(1) == Tok.Colon && slf.ahead(2) == Tok.Lop { slf.scope.push(slf.def(Kind.Label, slf.t.pos)); slf.adv(); skp; }
-                    let to = slf.at > 0 ? slf.toks[slf.at - 1].k : Tok.Eof;
-                    if to == Tok.Out || to == Tok.Skp { slf.use(How.Name); skp; }
-                    last = slf.mine();
+                    if $ahead(1) == Tok.Colon && $ahead(2) == Tok.Lop { $scope.push($def(Kind.Label, $t.pos)); $adv(); skp; }
+                    let to = $at > 0 ? $toks[$at - 1].k : Tok.Eof;
+                    if to == Tok.Out || to == Tok.Skp { $use(How.Name); skp; }
+                    last = $mine();
                     value = tru;
                 }
                 // Not like a function: what it takes is an expression.
-                .Panic => { slf.use(How.Name); }
-                .Int | .Num | .Str | .Tru | .Fls | .Nul => { slf.adv(); value = tru; }
-                .Bang => { slf.adv(); value = was; }
-                .QQ => { slf.adv(); if slf.is(Tok.Pipe) && Lex.is_why(slf.ahead(1), slf.ahead(2), slf.ahead(3), head) { slf.scope.append(slf.caught()); } }
-                _ => slf.adv(),
+                .Panic => { $use(How.Name); }
+                .Int | .Num | .Str | .Tru | .Fls | .Nul => { $adv(); value = tru; }
+                .Bang => { $adv(); value = was; }
+                .QQ => { $adv(); if $is(Tok.Pipe) && Lex.is_why($ahead(1), $ahead(2), $ahead(3), head) { $scope.append($caught()); } }
+                _ => $adv(),
             }
         }
     }
     // Whatever stands in brackets, with commas between.
-    items(close: Tok) {
-        slf.needs.push(close == Tok.RParen ? ")" : "]");
-        slf.adv();
-        lop !slf.is(close) {
-            let from = slf.at;
-            slf.run(tru);
-            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+    fn items(close: Tok) {
+        $needs.push(close == Tok.RParen ? ")" : "]");
+        $adv();
+        lop !$is(close) {
+            let from = $at;
+            $run(tru);
+            if !$eat(Tok.Comma) && $at == from { if $closes() { out; } $adv(); }
         }
-        slf.needs.pop();
-        slf.eat(close);
+        $needs.pop();
+        $eat(close);
     }
-    call(f: int) {
+    fn call(f: int) {
         let c = Call { f };
-        slf.calls.push(c);
-        slf.needs.push(")");
-        slf.adv();
-        lop !slf.is(Tok.RParen) {
-            let from = slf.at;
-            if slf.is(Tok.Id) && slf.ahead(1) == Tok.Colon {
-                c.name = slf.t.s;
-                slf.use(How.Arg, -1, f);
-                slf.adv();
+        $calls.push(c);
+        $needs.push(")");
+        $adv();
+        lop !$is(Tok.RParen) {
+            let from = $at;
+            if $is(Tok.Id) && $ahead(1) == Tok.Colon {
+                c.name = $t.s;
+                $use(How.Arg, -1, f);
+                $adv();
             }
-            slf.run(tru);
+            $run(tru);
             c.name = "";
-            if slf.is(Tok.Comma) { c.arg += 1; slf.adv(); } lf slf.at == from { if slf.closes() { out; } slf.adv(); }
+            if $is(Tok.Comma) { c.arg += 1; $adv(); } lf $at == from { if $closes() { out; } $adv(); }
         }
-        slf.needs.pop();
-        slf.calls.pop();
-        slf.eat(Tok.RParen);
+        $needs.pop();
+        $calls.pop();
+        $eat(Tok.RParen);
     }
     // `{ x: 1, y: 2 }` behind the type with the number `of`.
-    fields(of: int) {
-        slf.needs.push("}");
-        slf.lits.push(of);
-        slf.adv();
-        lop !slf.is(Tok.RBrace) {
-            let from = slf.at;
-            if slf.word() && slf.ahead(1) == Tok.Colon { slf.use(How.Field, -1, of); slf.adv(); }
-            slf.lits.push(-1);
-            slf.run(tru);
-            slf.lits.pop();
-            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+    fn fields(of: int) {
+        $needs.push("}");
+        $lits.push(of);
+        $adv();
+        lop !$is(Tok.RBrace) {
+            let from = $at;
+            if $word() && $ahead(1) == Tok.Colon { $use(How.Field, -1, of); $adv(); }
+            $lits.push(-1);
+            $run(tru);
+            $lits.pop();
+            if !$eat(Tok.Comma) && $at == from { if $closes() { out; } $adv(); }
         }
-        slf.needs.pop();
-        slf.lits.pop();
-        slf.eat(Tok.RBrace);
+        $needs.pop();
+        $lits.pop();
+        $eat(Tok.RBrace);
     }
     // Looks for `{ key:`, as the parser does.
-    starts_map(): bool {
-        let k = slf.ahead(1);
-        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
-        if k == Tok.Label && slf.ahead(2) == Tok.Colon { ret slf.ahead(3) != Tok.Lop; }
+    fn starts_map(): bool {
+        let k = $ahead(1);
+        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret $ahead(2) == Tok.Colon; }
+        if k == Tok.Label && $ahead(2) == Tok.Colon { ret $ahead(3) != Tok.Lop; }
         let n = k == Tok.Label ? 2 : 1;
-        lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
-        ret n > 1 && slf.ahead(n) == Tok.Colon;
+        lop $ahead(n) == Tok.Id || $ahead(n) == Tok.Dot { n += 1; }
+        ret n > 1 && $ahead(n) == Tok.Colon;
     }
-    map() {
-        slf.needs.push("}");
-        slf.adv();
-        lop !slf.is(Tok.RBrace) {
-            let from = slf.at;
-            slf.needs.push(": 0");
-            slf.run(tru);
-            slf.needs.pop();
-            if slf.eat(Tok.Colon) { slf.run(tru); }
-            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+    fn map() {
+        $needs.push("}");
+        $adv();
+        lop !$is(Tok.RBrace) {
+            let from = $at;
+            $needs.push(": 0");
+            $run(tru);
+            $needs.pop();
+            if $eat(Tok.Colon) { $run(tru); }
+            if !$eat(Tok.Comma) && $at == from { if $closes() { out; } $adv(); }
         }
-        slf.needs.pop();
-        slf.eat(Tok.RBrace);
+        $needs.pop();
+        $eat(Tok.RBrace);
     }
-    string() {
-        slf.needs.push("}\"");
-        slf.adv();
-        lop !slf.is(Tok.Eof) {
-            let from = slf.at;
-            slf.run(fls);
+    fn string() {
+        $needs.push("}\"");
+        $adv();
+        lop !$is(Tok.Eof) {
+            let from = $at;
+            $run(fls);
             // What follows a colon is no code.
-            if slf.is(Tok.Colon) { lop !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) && !slf.is(Tok.Eof) { slf.adv(); } }
-            if slf.is(Tok.StrEnd) { out; }
-            if slf.is(Tok.StrMid) || slf.at == from { slf.adv(); }
+            if $is(Tok.Colon) { lop !$is(Tok.StrMid) && !$is(Tok.StrEnd) && !$is(Tok.Eof) { $adv(); } }
+            if $is(Tok.StrEnd) { out; }
+            if $is(Tok.StrMid) || $at == from { $adv(); }
         }
-        slf.needs.pop();
-        slf.eat(Tok.StrEnd);
+        $needs.pop();
+        $eat(Tok.StrEnd);
     }
     // `if`, `lf` and `lop`.
-    if_() {
-        slf.adv();
-        let names = slf.caught();
-        slf.needs.push(` {}`);
-        slf.run(fls, tru);
-        slf.needs.pop();
-        if slf.is(Tok.LBrace) { slf.block(names); }
+    fn if_() {
+        $adv();
+        let names = $caught();
+        $needs.push(` {}`);
+        $run(fls, tru);
+        $needs.pop();
+        if $is(Tok.LBrace) { $block(names); }
     }
-    jmp_() {
-        slf.adv();
-        slf.needs.push(` {}`);
-        slf.run(fls, tru);
-        slf.needs.pop();
-        if !slf.is(Tok.LBrace) { ret; }
-        slf.needs.push("}");
-        slf.adv();
-        lop !slf.is(Tok.RBrace) {
-            let from = slf.at;
+    fn jmp_() {
+        $adv();
+        $needs.push(` {}`);
+        $run(fls, tru);
+        $needs.pop();
+        if !$is(Tok.LBrace) { ret; }
+        $needs.push("}");
+        $adv();
+        lop !$is(Tok.RBrace) {
+            let from = $at;
             let names: []Def;
-            slf.needs.push(" => 0");
+            $needs.push(" => 0");
             lop {
-                slf.pattern(names, Tok.Arrow, tru);
-                if !slf.eat(Tok.Pipe) { out; }
+                $pattern(names, Tok.Arrow, tru);
+                if !$eat(Tok.Pipe) { out; }
             }
-            let mark = slf.scope.len;
-            slf.scope.append(names);
-            if slf.eat(Tok.If) { slf.run(tru); }
-            slf.needs.pop();
-            if slf.is(Tok.Arrow) {
-                slf.adv();
-                if !slf.is(Tok.LBrace) { slf.run(tru); } lf slf.starts_map() { slf.map(); } el { slf.block([]); }
+            let mark = $scope.len;
+            $scope.append(names);
+            if $eat(Tok.If) { $run(tru); }
+            $needs.pop();
+            if $is(Tok.Arrow) {
+                $adv();
+                if !$is(Tok.LBrace) { $run(tru); } lf $starts_map() { $map(); } el { $block([]); }
             }
-            slf.scope.cut(mark);
-            if !slf.eat(Tok.Comma) && slf.at == from { if slf.closes() { out; } slf.adv(); }
+            $scope.cut(mark);
+            if !$eat(Tok.Comma) && $at == from { if $closes() { out; } $adv(); }
         }
-        slf.needs.pop();
-        slf.eat(Tok.RBrace);
+        $needs.pop();
+        $eat(Tok.RBrace);
     }
     // One pattern, up to `end`, a `|` or a comma; its names go into `names`. `top`: not
     // inside of another one.
-    pattern(names: []Def, end: Tok, top: bool) {
+    fn pattern(names: []Def, end: Tok, top: bool) {
         // Whether something is there already, so that a `|` comes after it.
         let any = fls;
-        lop !slf.is(end) && !slf.is(Tok.Arrow) && !slf.is(Tok.If) && !slf.is(Tok.Comma) && !slf.is(Tok.Semi) && !slf.closes() {
-            let from = slf.at;
-            jmp slf.t.k {
+        lop !$is(end) && !$is(Tok.Arrow) && !$is(Tok.If) && !$is(Tok.Comma) && !$is(Tok.Semi) && !$closes() {
+            let from = $at;
+            jmp $t.k {
                 .Pipe => {
                     if any { ret; }
                     // `|n|`
-                    slf.adv();
-                    if slf.is(Tok.Id) { names.push(slf.def(Kind.Bind, slf.t.pos)); }
-                    slf.eat(Tok.Pipe);
+                    $adv();
+                    if $is(Tok.Id) { names.push($def(Kind.Bind, $t.pos)); }
+                    $eat(Tok.Pipe);
                 }
-                .StrBeg => slf.string(),
-                .LParen => slf.patterns(names, Tok.RParen),
-                .LBrack => slf.patterns(names, Tok.RBrack),
-                .Label => { slf.mine(); }
+                .StrBeg => $string(),
+                .LParen => $patterns(names, Tok.RParen),
+                .LBrack => $patterns(names, Tok.RBrack),
+                .Label => { $mine(); }
                 .DotDot => {
-                    slf.adv();
-                    if !any && !top && slf.is(Tok.Id) { names.push(slf.def(Kind.Bind, slf.t.pos)); }
+                    $adv();
+                    if !any && !top && $is(Tok.Id) { names.push($def(Kind.Bind, $t.pos)); }
                 }
                 .Id => {
-                    let next = slf.ahead(1);
+                    let next = $ahead(1);
                     let alone = !any && (next == Tok.Arrow || next == Tok.Comma || next == Tok.RParen || next == Tok.RBrack || next == Tok.Pipe || next == Tok.If);
-                    if slf.t.s == "_" { slf.adv(); }
-                    lf alone && !is_type(slf.t.s) { names.push(slf.def(Kind.Bind, slf.t.pos)); }
+                    if $t.s == "_" { $adv(); }
+                    lf alone && !is_type($t.s) { names.push($def(Kind.Bind, $t.pos)); }
                     el {
-                        let of = slf.use(How.Name);
-                        if slf.is(Tok.Dot) { slf.variant(names, of); }
+                        let of = $use(How.Name);
+                        if $is(Tok.Dot) { $variant(names, of); }
                     }
                 }
-                .Dot => slf.variant(names, -1),
-                _ => slf.adv(),
+                .Dot => $variant(names, -1),
+                _ => $adv(),
             }
             any = tru;
-            if slf.at == from { ret; }
+            if $at == from { ret; }
         }
     }
-    patterns(names: []Def, close: Tok) {
-        slf.needs.push(close == Tok.RParen ? ")" : "]");
-        slf.adv();
-        lop !slf.is(close) {
-            let from = slf.at;
-            slf.pattern(names, close, fls);
-            if !slf.eat(Tok.Comma) && !slf.eat(Tok.Pipe) && slf.at == from { out; }
+    fn patterns(names: []Def, close: Tok) {
+        $needs.push(close == Tok.RParen ? ")" : "]");
+        $adv();
+        lop !$is(close) {
+            let from = $at;
+            $pattern(names, close, fls);
+            if !$eat(Tok.Comma) && !$eat(Tok.Pipe) && $at == from { out; }
         }
-        slf.needs.pop();
-        slf.eat(close);
+        $needs.pop();
+        $eat(close);
     }
     // `.Circle(r)`; `of` is the use in front of the dot.
-    variant(names: []Def, of: int) {
-        let dot = slf.t.pos;
-        slf.adv();
-        if !slf.word() { ret; }
-        slf.use(How.Member, dot, of);
-        if slf.is(Tok.LParen) { slf.patterns(names, Tok.RParen); }
+    fn variant(names: []Def, of: int) {
+        let dot = $t.pos;
+        $adv();
+        if !$word() { ret; }
+        $use(How.Member, dot, of);
+        if $is(Tok.LParen) { $patterns(names, Tok.RParen); }
     }
-    lambda() {
-        slf.adv();
-        let mark = slf.scope.len;
+    fn lambda() {
+        $adv();
+        let mark = $scope.len;
         let names: []Def;
-        if slf.is(Tok.LParen) { names = slf.params(); }
-        slf.typed();
-        if slf.is(Tok.LBrace) { slf.block(names); ret; }
-        slf.scope.append(names);
-        if slf.eat(Tok.Arrow) { slf.run(tru); }
-        slf.scope.cut(mark);
+        if $is(Tok.LParen) { names = $params(); }
+        $typed();
+        if $is(Tok.LBrace) { $block(names); ret; }
+        $scope.append(names);
+        if $eat(Tok.Arrow) { $run(tru); }
+        $scope.cut(mark);
     }
-    params(): []Def {
+    fn params(): []Def {
         let to: []Def;
-        slf.needs.push(")");
-        slf.adv();
-        lop !slf.closes() {
-            let from = slf.at;
-            let pos = slf.t.pos;
-            slf.eat(Tok.Con);
+        $needs.push(")");
+        $adv();
+        lop !$closes() {
+            let from = $at;
+            let pos = $t.pos;
+            $eat(Tok.Con);
             let first = to.len;
-            slf.new_names(Kind.Par, pos, to);
-            slf.typed();
-            if slf.eat(Tok.Eq) { slf.run(tru); }
-            lop |d| to[first..] { d.head = slf.end(); d.to = d.head; }
-            if to.len > first { to[first].id = pos; slf.to.all[pos] = to[first]; }
-            if !slf.eat(Tok.Comma) && slf.at == from { slf.adv(); }
+            $new_names(Kind.Par, pos, to);
+            $typed();
+            if $eat(Tok.Eq) { $run(tru); }
+            lop |d| to[first..] { d.head = $end(); d.to = d.head; }
+            if to.len > first { to[first].id = pos; $to.all[pos] = to[first]; }
+            if !$eat(Tok.Comma) && $at == from { $adv(); }
         }
-        slf.needs.pop();
-        slf.eat(Tok.RParen);
+        $needs.pop();
+        $eat(Tok.RParen);
         ret to;
     }
     // Gives the number of the path.
-    import(): int {
-        slf.adv();
-        let type = slf.is(Tok.Id) && slf.t.s == "type";
-        let file = slf.eat(Tok.Id);
-        if !slf.eat(Tok.LParen) { ret -1; }
-        if type { slf.run(fls); slf.eat(Tok.RParen); ret -1; }
+    fn import(): int {
+        $adv();
+        let type = $is(Tok.Id) && $t.s == "type";
+        let file = $eat(Tok.Id);
+        if !$eat(Tok.LParen) { ret -1; }
+        if type { $run(fls); $eat(Tok.RParen); ret -1; }
         let i = -1;
-        if slf.is(Tok.Str) { if file { slf.adv(); } el { i = slf.use(How.Path); } }
-        slf.eat(Tok.RParen);
+        if $is(Tok.Str) { if file { $adv(); } el { i = $use(How.Path); } }
+        $eat(Tok.RParen);
         ret i;
     }
 
     // ---- Statements ----
 
     // `names` can be seen in all of it.
-    block(names: []Def) {
-        let mark = slf.scope.len;
-        slf.scope.append(names);
-        slf.needs.push(";}");
-        slf.calls.push(Call { -1 });
-        slf.lits.push(-1);
-        slf.adv();
-        lop !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) {
-            let from = slf.at;
-            slf.stmt();
-            if slf.at == from { slf.adv(); }
+    fn block(names: []Def) {
+        let mark = $scope.len;
+        $scope.append(names);
+        $needs.push(";}");
+        $calls.push(Call { -1 });
+        $lits.push(-1);
+        $adv();
+        lop !$is(Tok.RBrace) && !$is(Tok.Eof) {
+            let from = $at;
+            $stmt();
+            if $at == from { $adv(); }
         }
-        slf.needs.pop();
-        slf.calls.pop();
-        slf.lits.pop();
-        slf.scope.cut(mark);
-        slf.eat(Tok.RBrace);
+        $needs.pop();
+        $calls.pop();
+        $lits.pop();
+        $scope.cut(mark);
+        $eat(Tok.RBrace);
     }
-    stmt() {
-        jmp slf.t.k {
-            .Let => slf.bind(Kind.Let),
-            .Con => slf.bind(Kind.Con),
-            .Sta => slf.bind(Kind.Sta),
-            .Semi => slf.adv(),
+    fn stmt() {
+        jmp $t.k {
+            .Let => $bind(Kind.Let),
+            .Con => $bind(Kind.Con),
+            .Sta => $bind(Kind.Sta),
+            .Semi => $adv(),
             _ => {
-                if slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta { slf.adv(); ret; }
-                slf.run(fls);
-                slf.eat(Tok.Semi);
+                if $is(Tok.Asy) && $ahead(1) == Tok.Sta { $adv(); ret; }
+                $run(fls);
+                $eat(Tok.Semi);
             }
         }
     }
-    bind(k: Kind) {
-        let from = slf.t.pos;
-        slf.adv();
+    fn bind(k: Kind) {
+        let from = $t.pos;
+        $adv();
         let names: []Def;
-        slf.new_names(k, from, names);
-        slf.typed();
-        let head = slf.end();
-        if slf.eat(Tok.Eq) { slf.run(tru); }
-        lop |d| names { d.head = head; d.to = slf.end(); }
-        slf.scope.append(names);
-        slf.eat(Tok.Semi);
+        $new_names(k, from, names);
+        $typed();
+        let head = $end();
+        if $eat(Tok.Eq) { $run(tru); }
+        lop |d| names { d.head = head; d.to = $end(); }
+        $scope.append(names);
+        $eat(Tok.Semi);
     }
 
     // ---- Declarations ----
 
-    top(d: Def) {
-        slf.to.tops.push(d);
-        if d.owner == "" && d.k != Kind.Test && !slf.to.by_name.has(d.n) { slf.to.by_name[d.n] = d; }
+    fn top(d: Def) {
+        $to.tops.push(d);
+        if d.owner == "" && d.k != Kind.Test && !$to.by_name.has(d.n) { $to.by_name[d.n] = d; }
     }
-    item() {
-        slf.t = slf.toks[slf.at];
-        let from = slf.t.pos;
+    fn item() {
+        $t = $toks[$at];
+        let from = $t.pos;
         // Declarations do not see the variables of the main program.
-        let main = slf.scope;
-        slf.eat(Tok.Pub);
-        if slf.is(Tok.Ext) {
-            slf.adv();
-            if slf.is(Tok.Str) { slf.adv(); slf.eat(Tok.Semi); ret; }
-            if !slf.is(Tok.Fun) { slf.global(Kind.Con, from); ret; }
+        let main = $scope;
+        $eat(Tok.Pub);
+        if $is(Tok.Ext) {
+            $adv();
+            if $is(Tok.Str) { $adv(); $eat(Tok.Semi); ret; }
+            if !$is(Tok.Fun) { $global(Kind.Con, from); ret; }
         }
-        jmp slf.t.k {
+        jmp $t.k {
             .Fun => {
-                slf.adv();
-                if !slf.word() { ret; }
-                slf.scope = [];
-                slf.top(slf.fun_(from, nul));
+                $adv();
+                if !$word() { ret; }
+                $scope = [];
+                $top($fun_(from, nul));
             }
             .Stu | .Enm | .Itf => {
-                let k = slf.is(Tok.Stu) ? Kind.Stu : slf.is(Tok.Enm) ? Kind.Enm : Kind.Itf;
-                slf.adv();
-                if !slf.is(Tok.Id) { ret; }
-                slf.scope = [];
-                let d = slf.def(k, from);
-                slf.top(d);
-                slf.type_names();
-                d.head = slf.end();
-                if slf.is(Tok.LBrace) { slf.parts(d); }
-                d.to = slf.end();
+                let k = $is(Tok.Stu) ? Kind.Stu : $is(Tok.Enm) ? Kind.Enm : Kind.Itf;
+                $adv();
+                if !$is(Tok.Id) { ret; }
+                $scope = [];
+                let d = $def(k, from);
+                $top(d);
+                $type_names();
+                d.head = $end();
+                if $is(Tok.LBrace) { $parts(d); }
+                d.to = $end();
             }
             .Id => {
                 // `op V.+(o: V): V => ...`
-                if !Lex.is_far_op(slf.t, slf.ahead(1), slf.ahead(2)) { slf.stmt(); } el {
-                    slf.adv();
-                    slf.scope = [];
-                    slf.top(slf.fun_(from, nul, tru));
+                if !Lex.is_far_op($t, $ahead(1), $ahead(2)) { $stmt(); } el {
+                    $adv();
+                    $scope = [];
+                    $top($fun_(from, nul, tru));
                 }
             }
-            .Con => { slf.adv(); slf.global(Kind.Con, from); }
-            .Sta => { slf.adv(); slf.global(Kind.Sta, from); }
-            .Asy => { if slf.ahead(1) == Tok.Sta { slf.adv(); slf.adv(); slf.global(Kind.Sta, from); } el { slf.stmt(); } }
+            .Con => { $adv(); $global(Kind.Con, from); }
+            .Sta => { $adv(); $global(Kind.Sta, from); }
+            .Asy => { if $ahead(1) == Tok.Sta { $adv(); $adv(); $global(Kind.Sta, from); } el { $stmt(); } }
             .Tst => {
-                slf.adv();
-                let d = Def { n: slf.t.s, k: Kind.Test, pos: slf.t.pos, id: -1, from: from, head: slf.t.end };
-                slf.eat(Tok.Str);
-                slf.scope = [];
-                if slf.is(Tok.LBrace) { slf.block([]); }
-                d.to = slf.end();
-                slf.top(d);
+                $adv();
+                let d = Def { n: $t.s, k: Kind.Test, pos: $t.pos, id: -1, from: from, head: $t.end };
+                $eat(Tok.Str);
+                $scope = [];
+                if $is(Tok.LBrace) { $block([]); }
+                d.to = $end();
+                $top(d);
             }
-            _ => slf.stmt(),
+            _ => $stmt(),
         }
-        slf.scope = main;
+        $scope = main;
     }
     // From its name on.
-    global(k: Kind, from: int) {
-        if !slf.is(Tok.Id) { ret; }
-        let d = slf.def(k, from);
-        slf.top(d);
-        slf.typed();
-        d.head = slf.end();
-        if slf.eat(Tok.Eq) {
-            if slf.is(Tok.At) && slf.ahead(1) == Tok.LParen && slf.ahead(2) == Tok.Str { d.path = slf.toks[slf.at + 2].s; }
-            slf.run(tru);
+    fn global(k: Kind, from: int) {
+        if !$is(Tok.Id) { ret; }
+        let d = $def(k, from);
+        $top(d);
+        $typed();
+        d.head = $end();
+        if $eat(Tok.Eq) {
+            if $is(Tok.At) && $ahead(1) == Tok.LParen && $ahead(2) == Tok.Str { d.path = $toks[$at + 2].s; }
+            $run(tru);
         }
-        d.to = slf.end();
-        slf.eat(Tok.Semi);
+        d.to = $end();
+        $eat(Tok.Semi);
     }
     // The sign of an operator, as in `[]=`, as the name of something new.
-    sign(from: int): Def {
-        let d = Def { k: Kind.Method, pos: slf.t.pos, id: slf.t.pos, from: from };
-        lop Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2)) { d.n += str(slf.t.k); slf.adv(); }
-        d.head = slf.end();
+    fn sign(from: int): Def {
+        let d = Def { k: Kind.Method, pos: $t.pos, id: $t.pos, from: from };
+        lop Lex.sign_len($t.k, $ahead(1), $ahead(2)) { d.n += "{$t.k}"; $adv(); }
+        d.head = $end();
         d.to = d.head;
-        slf.to.uses.push(Use { n: d.n, pos: d.pos, end: d.to, how: How.Name, def: d });
+        $to.uses.push(Use { n: d.n, pos: d.pos, end: d.to, how: How.Name, def: d });
         ret d;
     }
     // `owner`: the type whose braces this is in.
-    fun_(from: int, owner: ?Def, op: bool = fls): Def {
-        let mark = slf.scope.len;
-        let id = slf.t.pos;
+    fn fun_(from: int, owner: ?Def, op: bool = fls): Def {
+        let mark = $scope.len;
+        let id = $t.pos;
         let type = owner;
-        if owner == nul && slf.ahead(1) == Tok.Dot {
-            type = Def { n: slf.t.s, k: Kind.Type, pos: id };
-            slf.use(How.Name);
-            slf.adv();
+        if owner == nul && $ahead(1) == Tok.Dot {
+            type = Def { n: $t.s, k: Kind.Type, pos: id };
+            $use(How.Name);
+            $adv();
         }
-        let sign = op && Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2)) > 0;
-        let d = sign ? slf.sign(from) : slf.def(type == nul ? Kind.Fun : Kind.Method, from);
+        let sign = op && Lex.sign_len($t.k, $ahead(1), $ahead(2)) > 0;
+        let d = sign ? $sign(from) : $def(type == nul ? Kind.Fun : Kind.Method, from);
         d.op = op;
         d.id = id;
         if |o| type { d.owner = o.n; }
-        slf.to.all[id] = d;
-        slf.type_names();
-        slf.needs.push(` {}`);
-        if slf.is(Tok.LParen) { d.kids = slf.params(); }
-        slf.typed();
-        slf.needs.pop();
-        d.head = slf.end();
-        if |o| type { slf.scope.push(Def { n: "slf", k: Kind.Slf, pos: o.pos, id: o.pos, from: o.pos, head: o.pos, to: o.pos }); }
-        if slf.is(Tok.LBrace) { slf.block(d.kids); }
+        $to.all[id] = d;
+        $type_names();
+        $needs.push(` {}`);
+        if $is(Tok.LParen) { d.kids = $params(); }
+        $typed();
+        $needs.pop();
+        d.head = $end();
+        if |o| type { $scope.push(Def { n: "slf", k: Kind.Slf, pos: o.pos, id: o.pos, from: o.pos, head: o.pos, to: o.pos }); }
+        if $is(Tok.LBrace) { $block(d.kids); }
         el {
-            slf.scope.append(d.kids);
-            if slf.eat(Tok.Arrow) { slf.run(tru); }
+            $scope.append(d.kids);
+            if $eat(Tok.Arrow) { $run(tru); }
         }
-        slf.scope.cut(mark);
-        d.to = slf.end();
-        if !slf.eat(Tok.Comma) { slf.eat(Tok.Semi); }
+        $scope.cut(mark);
+        d.to = $end();
+        if !$eat(Tok.Comma) { $eat(Tok.Semi); }
         ret d;
     }
     // What is in the braces of `stu`, `enm` and `itf`.
-    parts(d: Def) {
-        slf.needs.push("}");
-        slf.adv();
-        lop !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) {
-            let from = slf.t.pos;
-            if d.k != Kind.Enm && Lex.is_op(slf.t, slf.ahead(1), slf.ahead(2)) { slf.adv(); d.kids.push(slf.fun_(from, d, tru)); skp; }
-            if slf.is(Tok.Fun) && slf.ahead(1) != Tok.Colon { slf.adv(); }
-            if !slf.word() { slf.adv(); skp; }
-            let next = slf.ahead(1);
-            if d.k != Kind.Enm && (next == Tok.LParen || next == Tok.LBrack) { d.kids.push(slf.fun_(from, d)); skp; }
-            let x = slf.def(d.k != Kind.Enm ? Kind.Field : Kind.Variant, from);
+    fn parts(d: Def) {
+        $needs.push("}");
+        $adv();
+        lop !$is(Tok.RBrace) && !$is(Tok.Eof) {
+            let from = $t.pos;
+            if d.k != Kind.Enm && Lex.is_op($t, $ahead(1), $ahead(2)) { $adv(); d.kids.push($fun_(from, d, tru)); skp; }
+            if $is(Tok.Fun) && $ahead(1) != Tok.Colon { $adv(); }
+            if !$word() { $adv(); skp; }
+            let next = $ahead(1);
+            if d.k != Kind.Enm && (next == Tok.LParen || next == Tok.LBrack) { d.kids.push($fun_(from, d)); skp; }
+            let x = $def(d.k != Kind.Enm ? Kind.Field : Kind.Variant, from);
             x.owner = d.n;
             d.kids.push(x);
-            if slf.is(Tok.LParen) { x.kids = slf.params(); }
-            slf.typed();
-            if slf.eat(Tok.Eq) { slf.run(tru); }
-            x.head = slf.end();
+            if $is(Tok.LParen) { x.kids = $params(); }
+            $typed();
+            if $eat(Tok.Eq) { $run(tru); }
+            x.head = $end();
             x.to = x.head;
-            slf.eat(Tok.Comma);
+            $eat(Tok.Comma);
         }
-        slf.needs.pop();
-        slf.eat(Tok.RBrace);
+        $needs.pop();
+        $eat(Tok.RBrace);
     }
 }
-fun is_type(n: str): bool => n != "" && n[0] >= 'A' && n[0] <= 'Z';
+fn is_type(n: str): bool => n != "" && n[0] >= 'A' && n[0] <= 'Z';
 
-pub fun read(src: Lex.Source, toks: []Token): Names {
+pub fn read(src: Lex.Source, toks: []Token): Names {
     let to = Names { src, toks };
     let w = Walker { to: to, toks: toks, t: toks[0] };
     w.look();

@@ -11,11 +11,11 @@ sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
 sta dir = Fs.temp_dir("o5s-pack")!;
 fin Fs.remove_all(dir)!;
 sta failed = 0;
-fun bad(what: str) { Io.out("pack: {what}"); failed += 1; }
+fn bad(what: str) { Io.out("pack: {what}"); failed += 1; }
 
 // ---- The bytes in pack.o5s are those of unpack.s ----
 
-fun assembled() {
+fn assembled() {
     if !Os.sh("as --version 2>&1 | grep GNU && objcopy --version").ok() { ret; }
     let names = {
         "BASE": 0x400000, "COUNT": 1, "PAGES": 3, "MORE": 2, "SPEED": 0x46BC, "STEP": 0x1AAB, "FACTORS": 0x1543000, "CONTEXTS": 12, "HASH": 0x9E3779B1, "FIRST": 0xE8, "SHIFT": 10, "TABLE": 0x543000,
@@ -31,20 +31,20 @@ fun assembled() {
     if want.same(have) { ret; }
     let at = 0;
     lop at < want.len.min(have.len) && want[at] == have[at] { at += 1; }
-    bad("unpack.s and pack.o5s differ from byte {at} on, in {want.len} and {have.len} bytes. The first has:\n{want.map(fun(x) => "{x:02x}").join("")}");
+    bad("unpack.s and pack.o5s differ from byte {at} on, in {want.len} and {have.len} bytes. The first has:\n{want.map(fn(x) => "{x:02x}").join("")}");
 }
 assembled();
 
 // ---- They do the same ----
 
 // Builds a program in both ways, and gives what each one says to the same command.
-fun both(name: str, text: str, commands: []str, flags: str = "") {
+fn both(name: str, text: str, commands: []str, flags: str = "") {
     Io.write("{dir}/{name}.o5s", text)!;
     let made = Os.sh("cd {dir} && mkdir -p a b && {o5s} build {name}.o5s --bare {flags} -o a/{name} 2>&1 && {o5s} build {name}.o5s --bare --pack {flags} -o b/{name} 2>&1");
     if !made.ok() { bad("`{name}` cannot be built: {made.out.trim()}"); ret; }
     if !made.out.has("packed, from") || Fs.size("{dir}/b/{name}")! >= Fs.size("{dir}/a/{name}")! { bad("`{name}` is not smaller: {made.out}"); }
     lop |c| commands {
-        let run = fun(n: str) => Os.sh("cd {dir}/{n} && ({c.replace("PROGRAM", "./{name}")}) 2>&1; echo \"code $?\"").out;
+        let run = fn(n: str) => Os.sh("cd {dir}/{n} && ({c.replace("PROGRAM", "./{name}")}) 2>&1; echo \"code $?\"").out;
         let a = run("a");
         let b = run("b");
         if a != b || a.has("code 127") { bad("`{name}` {flags} differs with `{c}`\n{Txt.diff(a, b).take(20).join("\n")}"); }
@@ -55,14 +55,14 @@ con Many = `con Io = @("std.io");
 con Os = @("std.os");
 con Fs = @("std.fs");
 con Sys = @("std.sys");
-fun deep(n: int): int => n == 0 ? 0 : deep(n - 1) + n % 3;
-fun ever(n: int): int => ever(n + 1) + n;
+fn deep(n: int): int => n == 0 ? 0 : deep(n - 1) + n % 3;
+fn ever(n: int): int => ever(n + 1) + n;
 let a = Io.args();
 let m = {"one": 1, "two": 2};
 Io.out("{a} {m} {Io.env("WORD")} {Os.envs().len} {0.1 + 0.2} {deep(1000)}");
 jmp a.len == 0 ? "" : a[0] {
     "index" => { Io.out(a[a.len + 3]); }
-    "panic" => { panic("no way"); }
+    "panic" => { panic "no way"; }
     "full" => { Io.out(ever(0)); }
     "exit" => { Io.exit(7); }
     "all" => { Io.put(Io.all()); }
@@ -100,12 +100,12 @@ both("many", Many, [
 
 // Tables that are hard to guess, that are easy to guess, and memory that begins as zeros.
 let r = Rng.gen(7);
-let noise = [0..20000].map(fun(_) => r.between(0, 255));
+let noise = [0..20000].map(fn(_) => r.between(0, 255));
 // Among the code, bytes that look like calls and addresses, often one inside of the other.
 let looks = [0x48, 0x8B, 0x05, 0xE8, 0x0F, 0x4D, 0xC5, 0xFF, 0];
-let tricky = [0..4000].map(fun(_) => looks[r.between(0, looks.len - 1)]);
-Io.write("{dir}/tables.c", "static const unsigned char noise[] = \{{noise.join(",")}\};
-static unsigned char easy[40000] = \{1, [20000] = 2, [39999] = 3\};
+let tricky = [0..4000].map(fn(_) => looks[r.between(0, looks.len - 1)]);
+Io.write("{dir}/tables.c", "static const unsigned char noise[] = \{{noise.join(",")}};
+static unsigned char easy[40000] = \{1, [20000] = 2, [39999] = 3};
 static int empty[300000];
 asm(\".pushsection .text\\n.globl o5t_tricky\\no5t_tricky: .byte {tricky.join(",")}\\n.popsection\");
 extern const unsigned char o5t_tricky[];
@@ -118,16 +118,16 @@ static i64 tables(O5 *c, i64 k) \{
     for (int i = 0; i < 40000; i++) h = h * 31 + easy[i];
     for (int i = 0; i < 4000; i++) h = h * 31 + o5t_tricky[i];
     return h >> 1;
-\}
+}
 ")!;
 con Tables = `con Io = @("std.io");
 ext "tables.c";
-ext fun tables(k: int): int;
+ext fn tables(k: int): int;
 Io.out("{tables(5)} {tables(-tables(5) % 1 + 77)}");
 `;
 both("tables", Tables, ["PROGRAM"]);
 // `pack` takes the smallest one of some ways. All have to be right.
-fun ways(name: str) {
+fn ways(name: str) {
     let plain = Io.read("{dir}/a/{name}")!;
     let want = Os.sh("{dir}/a/{name}").out;
     lop |way| [Pack.Ways.Plain, .Calls, .Places] {
@@ -141,20 +141,20 @@ ways("tables");
 // The same few long texts in any order. Inside of one it is so certain that a 1 comes next that nothing
 // of the range is left for a 0.
 let order = Rng.gen(1);
-let ones = fun(): int => order.between(0, 255) | order.between(0, 255) | order.between(0, 255);
-let words = [0..8].map(fun(_) => [0..order.between(2, 300)].map(fun(_) => ones()));
+let ones = fn(): int => order.between(0, 255) | order.between(0, 255) | order.between(0, 255);
+let words = [0..8].map(fn(_) => [0..order.between(2, 300)].map(fn(_) => ones()));
 let certain: []int;
 lop certain.len < 40000 { certain.append(words[order.between(0, words.len - 1)]); }
-Io.write("{dir}/words.c", "static const unsigned char words[] = \{{certain.join(",")}\};
+Io.write("{dir}/words.c", "static const unsigned char words[] = \{{certain.join(",")}};
 static i64 sum(O5 *c) \{
     unsigned long h = 7;
     for (int i = 0; i < sizeof words; i++) h = h * 31 + words[i];
     return h >> 1;
-\}
+}
 ")!;
 both("words", `con Io = @("std.io");
 ext "words.c";
-ext fun sum(): int;
+ext fn sum(): int;
 Io.out(sum());
 `, ["PROGRAM"]);
 ways("words");
@@ -169,7 +169,7 @@ both("trees", Io.read("bench/trees.o5s")!, ["PROGRAM"]);
 // many processors work on it.
 if Os.sh("cc --version").out.has("Free Software") {
     Io.write("{dir}/tried.o5s", Io.read("bench/structs.o5s")!)!;
-    let build = fun(flag: str, to: str, env: str = ""): int { Os.sh("cd {dir} && {env} {o5s} build tried.o5s --bare --small {flag} -o {to} 2>&1"); ret Fs.size("{dir}/{to}") ?? 0; };
+    let build = fn(flag: str, to: str, env: str = ""): int { Os.sh("cd {dir} && {env} {o5s} build tried.o5s --bare --small {flag} -o {to} 2>&1"); ret Fs.size("{dir}/{to}") ?? 0; };
     let sizes = [build("", "t0"), build("--pack", "t1"), build("--squeeze", "t2"), build("--pack", "t3", "O5S_THREADS=1")];
     if sizes[2] == 0 || sizes[2] >= sizes[1] || sizes[1] >= sizes[0] { bad("--squeeze gives these sizes: {sizes}"); }
     if Io.read("{dir}/t1")! != Io.read("{dir}/t3")! { bad("--pack does not give the same twice"); }
@@ -181,21 +181,21 @@ if Os.sh("cc --version").out.has("Free Software") {
     lop |s, i| ["INT", "TERM", "INT"] {
         let to = i == 2 ? "t0" : "t4";
         Os.sh("cd {dir} && TMPDIR={dir}/left timeout -s {s} 0.{3 + i * 2} {o5s} build tried.o5s --bare --small --squeeze -o {to} 2>&1; sleep 0.3");
-        let left = Fs.list(dir)!.keep(fun(f) => f.starts("{to}.") || f == "t4");
-        left.append(Fs.list("{dir}/left")!.keep(fun(f) => f.starts("o5s-")));
+        let left = Fs.list(dir)!.keep(fn(f) => f.starts("{to}.") || f == "t4");
+        left.append(Fs.list("{dir}/left")!.keep(fn(f) => f.starts("o5s-")));
         if left.len > 0 || Fs.size("{dir}/t0")! != sizes[0] { bad("--squeeze that was stopped with {s} leaves {left}"); }
     }
 }
 // GCC puts code on the stack for a function inside of another one.
-Io.write("{dir}/inner.c", "static int twice(int (*f)(int)) \{ return f(f(1)); \}\nstatic i64 inner(O5 *c, i64 k) \{ int add(int x) \{ return x + k; \} int (*volatile f)(int) = add; return twice(f); \}\n")!;
-if Os.sh("cc --version").out.has("Free Software") { both("inner", `con Io = @("std.io"); ext "inner.c"; ext fun inner(k: int): int; con M = {"a": 1, "b": 2}; Io.out("{inner(Io.args().len + 5)} {M} {0.1 + 0.2}");`, ["PROGRAM", "PROGRAM a b"]); }
+Io.write("{dir}/inner.c", "static int twice(int (*f)(int)) \{ return f(f(1)); }\nstatic i64 inner(O5 *c, i64 k) \{ int add(int x) \{ return x + k; } int (*volatile f)(int) = add; return twice(f); }\n")!;
+if Os.sh("cc --version").out.has("Free Software") { both("inner", `con Io = @("std.io"); ext "inner.c"; ext fn inner(k: int): int; con M = {"a": 1, "b": 2}; Io.out("{inner(Io.args().len + 5)} {M} {0.1 + 0.2}");`, ["PROGRAM", "PROGRAM a b"]); }
 
 // ---- What is damaged fails, and does nothing else ----
 
 let whole = Io.read("{dir}/b/trees")!;
 Io.write("{dir}/bad", whole)!;
 Fs.chmod("{dir}/bad", "755")!;
-let ends = fun(what: str, text: str) {
+let ends = fn(what: str, text: str) {
     Io.write("{dir}/bad", text)!;
     let got = Os.sh("cd {dir} && ulimit -c 0; timeout 20 ./bad 2>/dev/null");
     if got.code == 0 || got.code == 124 || got.out != "" { bad("a program with {what} gives {got.code} {got.out[..got.out.len.min(100)]}"); }
@@ -204,10 +204,10 @@ let ends = fun(what: str, text: str) {
 // last of it says where to go, and that may be right by chance.
 lop |i| 30 {
     let at = r.between(400, whole.len - 16);
-    ends("a wrong byte at {at}", whole[..at] + str([whole[at] ^ 1 << i % 8]) + whole[at + 1..]);
+    ends("a wrong byte at {at}", whole[..at] + "{[whole[at] ^ 1 << i % 8]}" + whole[at + 1..]);
     ends("only {at} bytes", whole[..at - 1]);
 }
-ends("noise in it", whole[..400] + str([400..whole.len].map(fun(_) => r.between(0, 255))));
+ends("noise in it", whole[..400] + "{[400..whole.len].map(fn(_) => r.between(0, 255))}");
 lop |s| ["", "\x7FELF", whole[..200], Io.read("compiler/unpack.s")!] { if Pack.pack(s).ok() { bad("something that is no program was packed"); } }
 
 // ---- What it says ----

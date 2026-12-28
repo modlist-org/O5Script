@@ -1,29 +1,29 @@
 // `!T`: a value or why there is none, `bad` for the reason, and `try` to hand it on.
 
-fun port(s: str): !int {
-    let n = s.int() ?? ret bad("`{s}` is no number");
-    if n > 65535 { ret bad("{n} is too large"); }
+fn port(s: str): !int {
+    let n = s.int() ?? ret !"`{s}` is no number";
+    if n > 65535 { ret !"{n} is too large"; }
     ret n;
 }
-fun twice(s: str): !num => try port(s) * 2.5;
+fn twice(s: str): !num => try port(s) * 2.5;
 tst "a value or a reason" {
     asr [port("80"), port("x"), port("70000")].join(", ") == "Ok(80), Bad(`x` is no number), Bad(70000 is too large)";
     asr "{twice("2")} {twice("y")}" == "Ok(5) Bad(`y` is no number)";
     asr port("1").ok() && !port("").ok() && port("1").why() == "" && port("?").why() == "`?` is no number";
     asr port("5").opt() == 5 && port("").opt() == nul;
     asr port("12") ?? 0 == 12 && port("") ?? -1 == -1 && port("9")! + 1 == 10;
-    asr port("4").same(port("4")) && !port("4").same(port("")) && port("a").same(bad("`a` is no number"));
+    asr port("4").same(port("4")) && !port("4").same(port("")) && port("a").same(!"`a` is no number");
 }
 
-fun check(s: str): !() {
+fn check(s: str): !() {
     let n = try port(s);
-    if n == 0 { ret bad("0 is nobody"); }
+    if n == 0 { ret !"0 is nobody"; }
     if n == 1 { ret; }
     seen += n;
 }
 sta seen = 0;
-fun arrow(s: str): !() => try check(s);
-fun guess(s: str) { try check(s); seen += 100; }
+fn arrow(s: str): !() => try check(s);
+fn guess(s: str) { try check(s); seen += 100; }
 tst "nothing but that it went well" {
     asr check("5").ok() && check("1").ok() && check("0").why() == "0 is nobody" && check("z").why() == "`z` is no number";
     asr seen == 5 && "{check("1")} {check("0")}" == "Ok Bad(0 is nobody)";
@@ -38,31 +38,31 @@ tst "nothing but that it went well" {
 
 // What the function gives is found out from what it does.
 sta out_ = "";
-fun both(a: str, b: str) { fin out_ += "."; let x = try port(a); ret x + try port(b); }
-fun quiet(s: str) { let a = try s.int(); ret a + 1; }
-fun first[T](xs: []T): !T => xs.len > 0 ? xs[0] : bad("empty");
-fun all(xs: []str): ![]int { let to: []int; lop |x| xs { to.push(try port(x)); } ret to; }
+fn both(a: str, b: str) { fin out_ += "."; let x = try port(a); ret x + try port(b); }
+fn quiet(s: str) { let a = try s.int(); ret a + 1; }
+fn first[T](xs: []T): !T => xs.len > 0 ? xs[0] : !"empty";
+fn all(xs: []str): ![]int { let to: []int; lop |x| xs { to.push(try port(x)); } ret to; }
 tst "without a type" {
     asr "{both("1", "2")} {both("1", "b")} {both("a", "2")}" == "Ok(3) Bad(`b` is no number) Bad(`a` is no number)" && out_ == "...";
     asr quiet("1") == 2 && quiet("a") == nul;
     let none: []str;
     asr "{first([1, 2])} {first(["a"])} {first(none)}" == "Ok(1) Ok(a) Bad(empty)";
     asr "{all(["1", "2"])} {all(["1", "z"])}" == "Ok([1, 2]) Bad(`z` is no number)";
-    asr ["1", "x"].map(port).keep(fun(r) => r.ok()).len == 1;
-    let f = fun(s: str) => try port(s) + 1;
-    let g: fun(str): !int = fun(s) => s.int() ?? bad("lambda");
+    asr ["1", "x"].map(port).keep(fn(r) => r.ok()).len == 1;
+    let f = fn(s: str) => try port(s) + 1;
+    let g: fn(str): !int = fn(s) => s.int() ?? !"lambda";
     asr "{f("1")} {f("")} {g("1")} {g("a")}" == "Ok(2) Bad(`` is no number) Ok(1) Bad(lambda)";
 }
 
-fun told(s: str): str {
+fn told(s: str): str {
     if |n| port(s) { ret "n {n}"; } el |why| { ret "no: {why}"; }
 }
-fun chain(a: str, b: str): str => if |n| port(a) { "a {n}" } lf |n| port(b) { "b {n}" } el |why| { why };
-fun arms(r: !int): str => jmp r { .Ok(0) => "zero", .Ok(n) if n < 10 => "few", .Ok(n) => "{n}", .Bad(why) => why };
+fn chain(a: str, b: str): str => if |n| port(a) { "a {n}" } lf |n| port(b) { "b {n}" } el |why| { why };
+fn arms(r: !int): str => jmp r { .Ok(0) => "zero", .Ok(n) if n < 10 => "few", .Ok(n) => "{n}", .Bad(why) => why };
 tst "looking inside" {
     asr told("7") == "n 7" && told("7x") == "no: `7x` is no number";
     asr chain("1", "2") == "a 1" && chain("", "2") == "b 2" && chain("", "?") == "`?` is no number";
-    asr arms(port("0")) + arms(5) + arms(10) + arms(bad("why")) == "zerofew10why";
+    asr arms(port("0")) + arms(5) + arms(10) + arms(!"why") == "zerofew10why";
     let went = "";
     if |_| check("0") { went += "fine"; } el |why| { went += why; }
     if |_| check("1") { went += ", fine"; } el |_| { went += "no"; }
@@ -70,10 +70,10 @@ tst "looking inside" {
     asr went == "0 is nobody, fine!";
 }
 
-fun line(n: int, s: str): !int => port(s) ?? |why| ret bad("line {n}: {why}");
-fun once(s: str): !() => check(s) ?? |why| check(why.len > 11 ? "1" : "0");
+fn line(n: int, s: str): !int => port(s) ?? |why| ret !"line {n}: {why}";
+fn once(s: str): !() => check(s) ?? |why| check(why.len > 11 ? "1" : "0");
 sta told_ = "";
-fun tell(s: str) { told_ += s; }
+fn tell(s: str) { told_ += s; }
 tst "what went wrong, for what is done instead" {
     asr "{line(3, "x")} {line(3, "5")}" == "Bad(line 3: `x` is no number) Ok(5)";
     asr port("x") ?? |why| why.len == 16 && port("x") ?? |w| -w.len == -16;
@@ -81,18 +81,20 @@ tst "what went wrong, for what is done instead" {
     asr port("x") ?? |a| port("7") ?? |b| (a + b).len == 7;
     let n = port("70000") ?? |why| { tell(why); 1 };
     asr n == 1 && told_ == "70000 is too large";
-    // Without an expression behind it `|a|` is a copy.
-    let a = 4;
-    asr port("") ?? |a| + 1 == 5 && port("") ?? |a| == 4 && [port("") ?? |a|].len == 1;
+    // A copy needs brackets there: bars behind `??` name the reason.
+    let l = [4];
+    let none: ![]int = !"none";
+    let copy = none ?? (|l|);
+    asr copy.same(l) && copy !== l && (none ?? (|l|)).len + 1 == 2 && [none ?? (|l|)][0][0] == 4;
     asr "{port("z") ?? |why| why.len + 1:4}" == "  17";
 }
 tst "one after the other" {
     asr "{once("1")} {once("0")} {once("no")}" == "Ok Bad(0 is nobody) Ok";
-    let f = fun(a: str, b: str) => check(a) ?? check(b);
-    let g = fun(a: str, b: str): !int => port(a) ?? port(b);
+    let f = fn(a: str, b: str) => check(a) ?? check(b);
+    let g = fn(a: str, b: str): !int => port(a) ?? port(b);
     asr "{f("1", "0")} {f("0", "1")} {f("", "0")}" == "Ok Ok Bad(0 is nobody)";
     asr "{g("1", "")} {g("", "1")} {g("", "0x")}" == "Ok(1) Ok(1) Bad(`0x` is no number)";
-    asr (check("0") ?? bad("other")).why() == "other";
+    asr (check("0") ?? !"other").why() == "other";
 }
 tst "alone in a line" {
     told_ = "";
@@ -106,35 +108,35 @@ tst "alone in a line" {
 }
 
 // `T` is nothing where a function only succeeds or fails.
-fun again[T](n: int, f: fun(int): !T): !T { lop |i| n { let r = f(i); if r.ok() { ret r; } } ret bad("{n} times"); }
-fun hand[T](r: !T): !T => r;
+fn again[T](n: int, f: fn(int): !T): !T { lop |i| n { let r = f(i); if r.ok() { ret r; } } ret !"{n} times"; }
+fn hand[T](r: !T): !T => r;
 tst "of any type, or of none" {
-    asr "{again(3, fun(i) => port(i == 1 ? "8" : ""))} {again(1, fun(i) => port(""))}" == "Ok(8) Bad(1 times)";
+    asr "{again(3, fn(i) => port(i == 1 ? "8" : ""))} {again(1, fn(i) => port(""))}" == "Ok(8) Bad(1 times)";
     seen = 0;
-    let r = again(3, fun(i) { seen += 1; try check("{i}"); });
-    asr r.ok() && seen == 2 && again(0, fun(i) => check("1")).why() == "0 times";
+    let r = again(3, fn(i) { seen += 1; try check("{i}"); });
+    asr r.ok() && seen == 2 && again(0, fn(i) => check("1")).why() == "0 times";
     asr hand(check("1")).ok() && hand(check("0")).why() == "0 is nobody" && hand(port("3")) ?? 0 == 3;
 }
 
-stu Conf { a: !int, b: !str = bad("not read") }
+stu Conf { a: !int, b: !str = !"not read" }
 tst "in other things" {
     let c = Conf { 5 };
-    asr "{c}" == "Conf \{ a: Ok(5), b: Bad(not read) \}";
-    c.a = bad("later");
+    asr "{c}" == "Conf \{ a: Ok(5), b: Bad(not read) }";
+    c.a = !"later";
     c.b = "text";
     asr c.a.why() == "later" && c.b.opt() == "text";
-    let list: []!int = [1, bad("a"), port("3")];
+    let list: []!int = [1, !"a", port("3")];
     asr "{list}" == "[Ok(1), Bad(a), Ok(3)]";
     let a: !?int = nul;
     let b: !{str: int} = { "a": 1 };
     let d: !(int, str) = (1, "a");
-    asr "{a} {b} {d}" == "Ok(nul) Ok(\{a: 1\}) Ok((1, a))";
-    let e = list.len > 5 ? 1 : bad(list.len);
+    asr "{a} {b} {d}" == "Ok(nul) Ok(\{a: 1}) Ok((1, a))";
+    let e = list.len > 5 ? 1 : !"{list.len}";
     asr e.why() == "3";
     if |.Ok((_, s))| d { asr s == "a"; } el { asr fls; }
 }
 
-fun later(s: str): !int => try wat asy port(s);
+fn later(s: str): !int => try wat asy port(s);
 tst "from a task" { asr later("5")! == 5 && later("").why() == "`` is no number"; }
 
 // `!"..."` is a failure with this text as the reason.
@@ -150,10 +152,10 @@ fn parts(n: int): ![]int => n > 9 ? !"{n:04} is {"too"} large" : [n];
 fn nothing(n: int): !() { if n > 0 { ret !"seen {n}"; } }
 fn deeper(n: int) { let x = try below(n, "one"); ret x + (try below(x, "")); }
 tst "a text as the reason" {
-    asr [-1, 0, 1, 2, 3].map(fn(n) => below(n, "why")).join(", ") == "Bad(below 0: -1), Bad(\{zero\}), Bad(why), Bad(), Ok(3)";
+    asr [-1, 0, 1, 2, 3].map(fn(n) => below(n, "why")).join(", ") == "Bad(below 0: -1), Bad(\{zero}), Bad(why), Bad(), Ok(3)";
     asr below(1, "x").why() == "x" && below(-5, "").why() == "below 0: -5" && never("a\nb").why() == "a\nb";
     asr "{parts(12)} {parts(3)}" == "Bad(0012 is too large) Ok([3])" && nothing(3).why() == "seen 3" && nothing(0).ok();
-    asr "{deeper(1)} {deeper(4)}" == "Bad(one) Ok(8)" && below(0, "").same(bad("\{zero\}"));
+    asr "{deeper(1)} {deeper(4)}" == "Bad(one) Ok(8)" && below(0, "").same(!"\{zero}");
     let r: !int = !"first";
     asr !r.ok() && r ?? 5 == 5;
     r = 3;

@@ -10,8 +10,8 @@ con Jit = @("jit.o5s");
 con Ui = @("ui.o5s");
 
 ext "prof.c";
-ext fun prof_start(h: int, starts: []int): int;
-ext fun prof_take(): []int;
+ext fn prof_start(h: int, starts: []int): int;
+ext fn prof_take(): []int;
 
 // One call on the way to a sample. `at`: where the function was declared, which
 // also tells one from another; `pos`: where it was just then.
@@ -37,100 +37,100 @@ stu Report {
 
     // What the code at `pc` belongs to, from the inside out: bodies that replaced
     // calls count as calls.
-    at(pc: int): []Call => slf.calls.get(pc) ?? {
-        let im = slf.l.im;
+    fn at(pc: int): []Call => $calls.get(pc) ?? {
+        let im = $l.im;
         let list: []Call;
         let pos = im.lines[Jit.last(im.lines, pc) + 1];
         lop pos < 1 << 62 && pos >> 48 > 0 {
-            let x = slf.l.p.inlines[(pos >> 48) - 1];
+            let x = $l.p.inlines[(pos >> 48) - 1];
             list.push(Call { x.n, x.at, pos & 0xFFFFFFFFFFFF });
             pos = x.pos;
         }
-        let f = slf.starts[Jit.last(slf.starts, pc) + 1];
+        let f = $starts[Jit.last($starts, pc) + 1];
         let name = im.names_of[f];
         let at = im.lines[Jit.last(im.lines, im.starts[f]) + 1];
         if name != Hir.Way { list.push(name == "" ? Call { "globals", Globals, pos } : Call { name, at, pos }); }
-        slf.calls[pc] = list;
+        $calls[pc] = list;
         list
-    };
+    },
     // `ms` milliseconds at the end of these calls.
-    add(way: []Call, ms: int) {
+    fn add(way: []Call, ms: int) {
         let seen: []int;
         let line = -1;
-        slf.ms += ms;
+        $ms += ms;
         lop |c, i| way {
             if !seen.has(c.at) {
                 seen.push(c.at);
-                let r = slf.rows.get_or_set(c.at, Row { name: c.name, at: c.at });
+                let r = $rows.get_or_set(c.at, Row { name: c.name, at: c.at });
                 r.all += ms;
                 if i == 0 { r.here += ms; }
             }
             // For what the library does, the line that asked for it.
-            if line < 0 && slf.own(c.pos) { line = slf.line(c.pos); }
+            if line < 0 && $own(c.pos) { line = $line(c.pos); }
         }
-        if line >= 0 { slf.lines.add(line, ms); }
+        if line >= 0 { $lines.add(line, ms); }
     }
-    own(pos: int): bool => Hir.file_of(pos) < slf.l.p.srcs.len && !slf.l.p.srcs[pos >> 32].path.starts("std.");
-    line(pos: int): int => pos >> 32 << 32 | slf.l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF);
-    place(key: int): str => "{slf.l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}";
-    where(r: Row): str => r.at <= 0 ? "" : slf.place(slf.line(r.at));
+    fn own(pos: int): bool => Hir.file_of(pos) < $l.p.srcs.len && !$l.p.srcs[pos >> 32].path.starts("std."),
+    fn line(pos: int): int => pos >> 32 << 32 | $l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF),
+    fn place(key: int): str => "{$l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}",
+    fn where(r: Row): str => r.at <= 0 ? "" : $place($line(r.at)),
     // As the tools for flame graphs want it: from the outside in.
-    fold(way: []Call, ms: int) {
-        let names = way.map(fun(c) => c.name == "fun" ? "fun {slf.place(slf.line(c.at))}" : c.name);
+    fn fold(way: []Call, ms: int) {
+        let names = way.map(fn(c) => c.name == "fn" ? "fn {$place($line(c.at))}" : c.name);
         names.reverse();
-        slf.folded.add(names.join(";"), ms);
+        $folded.add(names.join(";"), ms);
     }
 
-    read(d: []int) {
+    fn read(d: []int) {
         let i = 3;
         lop i < d.len {
             let way: []Call;
-            lop |k| i + 2..i + 2 + d[i + 1] { way.append(slf.at(d[k])); }
-            if way.len == 0 { way.push(Call { slf.l.p.tasks ? "between tasks" : "start and end", Outside, 1 << 62 }); }
-            if d[i + 1] > 0 { lop |c| slf.at(d[i + 2]) { slf.took.add(c.at <= 0 ? "globals" : Hot.key(slf.l.p.srcs[c.at >> 32].path, c.name), d[i]); } }
-            slf.add(way, d[i]);
-            slf.fold(way, d[i]);
+            lop |k| i + 2..i + 2 + d[i + 1] { way.append($at(d[k])); }
+            if way.len == 0 { way.push(Call { $l.p.tasks ? "between tasks" : "start and end", Outside, 1 << 62 }); }
+            if d[i + 1] > 0 { lop |c| $at(d[i + 2]) { $took.add(c.at <= 0 ? "globals" : Hot.key($l.p.srcs[c.at >> 32].path, c.name), d[i]); } }
+            $add(way, d[i]);
+            $fold(way, d[i]);
             i += d[i + 1] + 2;
         }
     }
-    share(ms: int): str => "{int(ms * 100 / slf.ms + 0.5)}%";
-    time(ms: int): str => ms == 0 ? "" : Ui.time(ms / 1000);
+    fn share(ms: int): str => "{int(ms * 100 / $ms + 0.5)}%",
+    fn time(ms: int): str => ms == 0 ? "" : Ui.time(ms / 1000),
     // How much of the time a function takes itself, and with all that it calls.
-    bar(here: int, all: int, n: int): str {
-        let a = int(here * n / slf.ms + 0.5).max(here.min(1));
-        let b = int(all * n / slf.ms + 0.5).max(a);
+    fn bar(here: int, all: int, n: int): str {
+        let a = int(here * n / $ms + 0.5).max(here.min(1));
+        let b = int(all * n / $ms + 0.5).max(a);
         let to = "";
         lop |i| b { to += i < a ? Ui.tint(i / (n - 1), Ui.Load, "━") : Ui.dim(Ui.color ? "━" : "─"); }
         ret to + Ui.meter(0, n - b, Ui.Load);
     }
-    functions() {
-        let list = slf.rows.vals();
-        list.sort_by(fun(a, b) => a.here != b.here ? a.here > b.here : a.all > b.all);
+    fn functions() {
+        let list = $rows.vals();
+        list.sort_by(fn(a, b) => a.here != b.here ? a.here > b.here : a.all > b.all);
         // What takes next to nothing only hides the rest.
-        list = list.keep(fun(r) => r.all * 200 >= slf.ms).take(16);
-        let w = list.map(fun(r) => Ui.width(r.name)).max().min(36);
+        list = list.keep(fn(r) => r.all * 200 >= $ms).take(16);
+        let w = list.map(fn(r) => Ui.width(r.name)).max().min(36);
         let n = (Ui.cols() - w - 60).clamp(10, 30);
         Io.err(Ui.dim("  self           total"));
         lop |r| list {
-            let head = "  {slf.share(r.here):>4} {slf.time(r.here):>6}    {slf.share(r.all):>4} {slf.time(r.all):>6}  ";
+            let head = "  {$share(r.here):>4} {$time(r.here):>6}    {$share(r.all):>4} {$time(r.all):>6}  ";
             let name = Ui.pad(Txt.short(r.name, w), w);
-            Io.err("{head}{Ui.rich ? "{slf.bar(r.here, r.all, n)}  " : ""}{Ui.bold(name)}  {Ui.dim(slf.where(r))}".trim_end());
+            Io.err("{head}{Ui.rich ? "{$bar(r.here, r.all, n)}  " : ""}{Ui.bold(name)}  {Ui.dim($where(r))}".trim_end());
         }
     }
-    hottest() {
-        let list = slf.lines.keys();
-        list.sort_by(fun(a, b) => slf.lines[a] != slf.lines[b] ? slf.lines[a] > slf.lines[b] : a < b);
-        list = list.keep(fun(k) => slf.lines[k] * 100 >= slf.ms).take(10);
+    fn hottest() {
+        let list = $lines.keys();
+        list.sort_by(fn(a, b) => $lines[a] != $lines[b] ? $lines[a] > $lines[b] : a < b);
+        list = list.keep(fn(k) => $lines[k] * 100 >= $ms).take(10);
         if list.len == 0 { ret; }
-        let w = list.map(fun(k) => Ui.width(slf.place(k))).max();
+        let w = list.map(fn(k) => Ui.width($place(k))).max();
         Io.err(Ui.dim("\n  hottest lines"));
         lop |k| list {
-            let ms = slf.lines[k];
-            let src = slf.l.p.srcs[k >> 32];
+            let ms = $lines[k];
+            let src = $l.p.srcs[k >> 32];
             let n = k & 0xFFFFFFFF;
             let text = src.text[src.start(n)..src.stop(n)].replace("\t", " ").trim();
             if Ui.rich { text = Diag.highlight(Txt.short(text, (Ui.cols() - w - 32).max(20))); }
-            Io.err("  {slf.share(ms):>4} {slf.time(ms):>6}  {Ui.rich ? "{slf.bar(ms, ms, 12)}  " : ""}{Ui.blue(Ui.pad(slf.place(k), w))}  {text}");
+            Io.err("  {$share(ms):>4} {$time(ms):>6}  {Ui.rich ? "{$bar(ms, ms, 12)}  " : ""}{Ui.blue(Ui.pad($place(k), w))}  {text}");
         }
     }
 }
@@ -138,7 +138,7 @@ stu Report {
 // Goes on in a copy of this process, which runs the program. The one that was
 // called waits for its end, shows what it did and ends too. `stacks`: a file for
 // flame graphs, or "". `hot`: one for `o5s build --hot`, or "".
-pub fun run(l: Exec.Loaded, stacks: str, hot: str) {
+pub fn run(l: Exec.Loaded, stacks: str, hot: str) {
     let t = Io.clock();
     let code = prof_start(l.h, l.im.starts);
     if code == -1 { ret; }
@@ -162,7 +162,7 @@ pub fun run(l: Exec.Loaded, stacks: str, hot: str) {
         Io.err("{Ui.rich ? "  {Ui.green("✓")} " : ""}{hot} is for `o5s build --hot`");
     }
     if stacks != "" {
-        let text = r.folded.pairs().map(fun((way, ms)) => "{way} {ms}\n").join("");
+        let text = r.folded.pairs().map(fn((way, ms)) => "{way} {ms}\n").join("");
         Io.write(stacks, text) ?? |why| { Io.err("o5s: cannot write {why}"); Io.exit(2) };
         Io.err("{Ui.rich ? "  {Ui.green("✓")} " : ""}{stacks} is for speedscope or flamegraph.pl");
     }

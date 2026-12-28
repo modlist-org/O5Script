@@ -18,26 +18,26 @@ A script says what it takes from the host and what it gives back:
 ext Bpm: num;
 ext Combo: int;
 // A function the host provides.
-ext fun beep(hz: num);
+ext fn beep(hz: num);
 
 // Stays from call to call.
 sta shown = 0.0;
 
-pub fun Pace(): str => Bpm >= 200 ? "FAST" : "NORMAL";
+pub fn Pace(): str => Bpm >= 200 ? "FAST" : "NORMAL";
 
-pub fun Smooth(): str {
+pub fn Smooth(): str {
     shown += (Bpm - shown) * 0.25;
     ret "{shown:.0}";
 }
 
-pub fun Hit(good: bool) { if !good { beep(220); } }
+pub fn Hit(good: bool) { if !good { beep(220); } }
 
 "{Combo}x"
 ```
 
 - `ext Name: type;` is an input. It keeps its value until the host sets it again.
-- `ext fun name(...): type;` is a function the host provides.
-- `pub fun` is a function the host can call.
+- `ext fn name(...): type;` is a function the host provides.
+- `pub fn` is a function the host can call.
 - What stands outside of functions is the main program. Its last expression is
   its value.
 - `int`, `num`, `bool` and `str` can cross the border.
@@ -83,7 +83,7 @@ long as the text stays the same. A call takes some 20 ns.
 | `SetInput(name or index, value)` | Refuses values of the wrong type; `int` fits `num` |
 | `Run()`, `Call(name or index, args)` | Throw `O5RunException` when the script fails |
 | `TryCall`, `TryCallText` | Return `false` instead; `LastError` has the reason |
-| `Bind(name, function)` | Provides an `ext fun`. An exception in it fails the script |
+| `Bind(name, function)` | Provides an `ext fn`. An exception in it fails the script |
 | `Functions`, `Inputs`, `HostFunctions`, `Warnings` | What the script has |
 | `UsesInput(function, input)` | Whether a call may read an input. If not, the host need not work it out |
 | `SetLimit(steps)`, `Reset()`, `TakeOutput()` | See [below](#what-a-script-may-do) |
@@ -108,7 +108,7 @@ makes both, and needs `zig` for it.
 #include <string.h>
 
 int main(void) {
-    const char *text = "ext Bpm: num;\npub fun Pace(): str => Bpm >= 200 ? \"FAST\" : \"NORMAL\";";
+    const char *text = "ext Bpm: num;\npub fn Pace(): str => Bpm >= 200 ? \"FAST\" : \"NORMAL\";";
     o5s_program *p = o5s_compile(text, strlen(text), "hud.o5s");
     for (int i = 0; i < o5s_notes(p); i++) {
         int line, col;
@@ -117,7 +117,7 @@ int main(void) {
     }
     o5s_input_values(p)[0].num = 187;
     o5s_value v;
-    // Function 0 is the main program, so the first `pub fun` is 1.
+    // Function 0 is the main program, so the first `pub fn` is 1.
     if (o5s_call(p, 1, 0, 0, &v) == O5S_OK) printf("%.*s\n", (int)v.len, v.str);
     else puts(o5s_failure(p, 0, 0));
     o5s_free(p);
@@ -150,12 +150,12 @@ The machine code needs x86-64. Elsewhere `Compile` reports an error.
 
 ## C code in a program
 
-`ext "file.c";` pastes a C file into a program, and `ext fun` says what is in it:
+`ext "file.c";` pastes a C file into a program, and `ext fn` says what is in it:
 
 ```text
 ext "tools.c";
-ext fun twice(x: int): int;
-ext fun hello(name: str): str;
+ext fn twice(x: int): int;
+ext fn hello(name: str): str;
 ```
 
 ```c
@@ -171,7 +171,7 @@ static void *hello(O5 *c, void *name) {
 
 Every function gets the runtime `c` first. `int` and `bool` are `i64`, `num` is
 `double`, and `str` is a `void *` to an `O5Str` with the length `n` and the bytes
-`b`. `o5_str(c, bytes, length)` makes a new text. A `fun` parameter gets the
+`b`. `o5_str(c, bytes, length)` makes a new text. A `fn` parameter gets the
 address of the code, and takes only the name of a function or one that uses
 nothing from around it.
 
@@ -186,12 +186,12 @@ file that needs C code brings it along, so whoever imports it notices nothing.
 
 ## C libraries and assembly
 
-A function of a C library can be declared with its library in front of `fun`:
+A function of a C library can be declared with its library in front of `fn`:
 
 ```text
-ext "c" fun strlen(s: str): int;     // libc, linked anyway
-ext "m" fun cos(x: num): num;        // libm, linked as -lm
-ext "GL" fun glClear(mask: int);     // libGL, linked as -lGL
+ext "c" fn strlen(s: str): int;     // libc, linked anyway
+ext "m" fn cos(x: num): num;        // libm, linked as -lm
+ext "GL" fn glClear(mask: int);     // libGL, linked as -lGL
 ```
 
 The library name is what goes behind `-l` for the C compiler; a name with `.so`
@@ -202,12 +202,12 @@ from C is copied into a new O5Script text, and a null pointer becomes `""`.
 Other types are refused. Calls are made by the C compiler, so a program with
 one always takes the `--native` way.
 
-`asm fun name(params): type => "text";` defines a function written in
+`asm fn name(params): type => "text";` defines a function written in
 assembly. It follows the same C calling convention as a C library function
 and can be called from O5Script like any other function:
 
 ```text
-asm fun sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+asm fn sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
 
 let s = "hello\n";
 let n = sys_write(1, s, s.len);
@@ -220,25 +220,25 @@ compiler. On System V x86-64 (Linux, macOS) the first integer arguments are in
 integer registers. A `str` arrives as a pointer to its bytes, so the length is
 not next to it; pass `s.len` as another argument when the assembly needs the
 length. `o5s build --bare` links no C library at all, and on Linux it is the usual way
-to make a small program with system calls written as `asm fun`. There one of one or two
+to make a small program with system calls written as `asm fn`. There one of one or two
 simple instructions, and one that is called from a single place, stands where it is called:
 no `ret`, and no other registers than those in its text. It has to follow the convention all the
 same, and nothing else about it changes.
 
 On a [chip](chips.md) the text is what its assembler takes, in the unified syntax for
-ARM. There an `int` takes two registers and a `u32` one: `asm fun f(a: int, b: u32)`
+ARM. There an `int` takes two registers and a `u32` one: `asm fn f(a: int, b: u32)`
 gets `a` in `r0` and `r1`, and `b` in `r2`. Addresses have 32 bits, but each word of an
 object still has 64, so a C file declares references in a struct as `O5_WORD void *name;`.
 
 ## A library in O5Script
 
 `o5s build --lib` makes a shared library. A C file is its interface: `o5_lib` sets
-the program up, and each `pub fun name` is there as `o5x_name`.
+the program up, and each `pub fn name` is there as `o5x_name`.
 
 ```text
 // fib.o5s
 ext "fib.c";
-pub fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+pub fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
 ```
 
 ```c

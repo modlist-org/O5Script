@@ -153,7 +153,7 @@ quick as a loop:
 
 ```o5s
 let sizes = [3, 8, 1, 9, 4];
-let big = sizes.lazy().map(fun(n) => n * n).keep(fun(n) => n > 10);
+let big = sizes.lazy().map(fn(n) => n * n).keep(fn(n) => n > 10);
 Io.out(big.sum()); // => 161
 Io.out(big.take(2).list()); // => [64, 81]
 ```
@@ -162,10 +162,10 @@ Io.out(big.take(2).list()); // => [64, 81]
 let names = ["Grace", "Ada", "Alan"];
 names.sort();
 Io.out(names); // => [Ada, Alan, Grace]
-names.sort_on(fun(n) => -n.len);
+names.sort_on(fn(n) => -n.len);
 Io.out(names.join(" ")); // => Grace Alan Ada
-Io.out(names.zip(names.map(fun(n) => n.len)).to_map()); // => {Grace: 5, Alan: 4, Ada: 3}
-let (short, long) = names.part(fun(n) => n.len < 4);
+Io.out(names.zip(names.map(fn(n) => n.len)).to_map()); // => {Grace: 5, Alan: 4, Ada: 3}
+let (short, long) = names.part(fn(n) => n.len < 4);
 Io.out("{short} {long}"); // => [Ada] [Grace, Alan]
 Io.out([1, 2, 3, 4, 5].chunks(2)); // => [[1, 2], [3, 4], [5]]
 ```
@@ -193,7 +193,7 @@ Io.out([1, 2, 3, 4, 5].chunks(2)); // => [[1, 2], [3, 4], [5]]
 let seen: {str: int};
 lop |w| "to be or not to be".words() { seen.add(w, 1); }
 let list = seen.pairs();
-list.sort_on(fun((word, n)) => -n);
+list.sort_on(fn((word, n)) => -n);
 lop |(word, n)| list.take(2) { Io.out("{word} {n}"); }
 ```
 
@@ -240,10 +240,11 @@ A small number such as a `u8` has the methods of an `int`.
 | :--- | :--- |
 | `int(x)`, `u8(x)` ... | A `num` without its fraction, a `bool` as 0 or 1, the number of an enum, any other number. Fails for what does not fit |
 | `num(n)`, `f32(n)` | |
-| `str(x)` | Any value as text, a `[]u8` as the text in it |
+| `"{x}"` | Any value as text |
+| `bytes.str()` | The text in a `[]u8` |
 | `Color(5)` | The variant of a plain enum with this number |
-| `panic(x)` | Ends the program with `x` as the reason |
-| `bad(x)` | A `!T` without a value, with `x` as the reason |
+| `panic x` | Ends the program with `x` as the reason |
+| `!"text"` | A `!T` without a value, with the text as the reason |
 
 ## What can fail
 
@@ -624,7 +625,7 @@ let d = Draw.sheet(12, 5);
 d.box(1, 1, 4, 3, 0xFFFFFF);
 d.line(6, 4, 10, 0, 0xFF0000);
 lop |y| d.height {
-    Io.out(d.pixels[y * 12..y * 12 + 12].map(fun(p) => jmp p { 0 => ".", 0xFF0000 => "/", _ => "#" }).join(""));
+    Io.out(d.pixels[y * 12..y * 12 + 12].map(fn(p) => jmp p { 0 => ".", 0xFF0000 => "/", _ => "#" }).join(""));
 }
 // => ........../.
 // => .####..../..
@@ -671,7 +672,7 @@ d.alpha = 0.5;
 d.dot(0, 0, 0xFF0000);
 d.add = tru;
 d.dot(1, 0, 0xFF0000);
-Io.out(d.pixels.map(fun(p) => "{p:06x}")); // => [901010, a02020, 202020]
+Io.out(d.pixels.map(fn(p) => "{p:06x}")); // => [901010, a02020, 202020]
 ```
 
 `Draw.sprite(rows, signs, colors)` makes a picture from text. Each of the `signs` stands
@@ -819,13 +820,13 @@ has what `asy` gives, and what tasks need to work together.
 
 ```o5s
 con Tsk = @("std.tsk");
-fun is_prime(n: int): bool {
+fn is_prime(n: int): bool {
     lop |d| 2..n { if d * d > n { ret tru; } if n % d == 0 { ret fls; } }
     ret n > 1;
 }
 let list = [];
 lop |i| 1000 { list.push(i); }
-Io.out(Tsk.map(list, is_prime).count(fun(p) => p)); // => 168
+Io.out(Tsk.map(list, is_prime).count(fn(p) => p)); // => 168
 
 let words: Tsk.Chan[str];
 asy { lop |w| "one two three".words() { words.send(w); } words.close(); };
@@ -887,7 +888,7 @@ time holds up nobody:
 
 ```o5s
 con Net = @("std.net");
-fun visit(c: Net.Conn, me: Net.Cert) {
+fn visit(c: Net.Conn, me: Net.Cert) {
     c.encrypt_as(me, 10) ?? ret;
     c.write("you said: {c.line() ?? ""}\n") ?? {};
     c.close();
@@ -931,7 +932,7 @@ con Web = @("std.web");
 con Tsk = @("std.tsk");
 let hits = Tsk.Count {};
 let server = Web.listen("localhost", 0)!;
-let running = asy server.run(fun(r) => jmp r.path() {
+let running = asy server.run(fn(r) => jmp r.path() {
     "/" => Web.page("<h1>Hello</h1>"),
     "/hits" => Web.json({ "hits": hits.add(1) }),
     _ => Web.fail(404),
@@ -964,7 +965,7 @@ A server reads its certificate at the start, so start it again after a new one.
 ```o5s
 con Web = @("std.web");
 let server = Web.listen("localhost", 0)!;
-let running = asy server.run(fun(r) => Web.upgrade(r, fun(s) {
+let running = asy server.run(fn(r) => Web.upgrade(r, fn(s) {
     lop { mem { s.send("you said: {s.next() ?? out}") ?? out; } }
 }));
 let s = Web.socket("ws://localhost:{server.port}/")!;
@@ -1121,7 +1122,7 @@ Io.out(users[0]); // => User { id: 1, name: Ada, age: 36 }
 let old: str = db.one("SELECT name FROM users WHERE age > ?", 30)!;
 Io.out(old); // => Ada
 
-let r = db.atomic(fun() {
+let r = db.atomic(fn() {
     try db.run("DELETE FROM users");
     try db.run("INSERT INTO user VALUES (1)");
 });
@@ -1340,16 +1341,16 @@ like `2.0.0-rc.1` only fits a rule that names such a one, as `>=2.0.0-beta` does
 | `Tree[K, V]` | A map in the order of its keys: `t[k]` `t[k] = v` `get` `del` `first` `last` `up_to` `from` `between` `each` |
 | `Lru[K, V]` | Remembers the last `most` entries that were used: `set` `get` |
 | `Bits` | A set of whole numbers from 0 on, one bit for each |
-| `Grid[T]` | A board: `Grid.new(w, h, x)`, `at(x, y)`, `set(x, y, v)`, `row(y)` |
+| `Grid[T]` | A board: `Grid.new(w, h, x)`, `g[x, y]`, `g[x, y] = v`, `row(y)` |
 
 ```o5s
 con Col = @("std.col");
-let next = Col.Heap[(int, str)] { fun(a, b) => a.0 < b.0 };
+let next = Col.Heap[(int, str)] { fn(a, b) => a.0 < b.0 };
 next.push((3, "sleep"));
 next.push((1, "wake up"));
 Io.out(next.pop()!.1); // => wake up
 let t: Col.Tree[int, str];
-lop |n| [10, 30, 20] { t.set(n, "at {n}"); }
+lop |n| [10, 30, 20] { t[n] = "at {n}"; }
 Io.out("{t.keys()} {t.up_to(25)!}"); // => [10, 20, 30] 20
 Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
 ```
@@ -1384,7 +1385,7 @@ Io.out("{Mat.sqrt(small)} {Mat.sqrt(2)}"); // => 1.4142135 1.4142135623730951
 ## std.big
 
 Whole numbers of any size: `of(n)`, `parse(text)` and `factorial(n)`. They work
-with `+ - * %` and comparisons, `div` for the whole part, and `pow`, `pow_mod`,
+with `+ - * / %` and comparisons, where `/` gives the whole part, and `pow`, `pow_mod`,
 `div_rem`, `mod`, `sqrt`, `gcd`, `abs`, `int()`, `num()` and `digits()`.
 
 ```o5s

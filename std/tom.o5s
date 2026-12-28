@@ -18,37 +18,39 @@ pub stu When {
     kind: Kind,
 
     // As TOML writes it, with all digits of the second.
-    show(): str {
-        let d = slf.date;
-        if slf.kind == .Day { ret d.text("%F"); }
-        let s = d.text(slf.kind == .Time ? "%T" : "%FT%T");
+    op show(): str {
+        let d = $date;
+        if $kind == .Day { ret d.text("%F"); }
+        let s = d.text($kind == .Time ? "%T" : "%FT%T");
         if d.nano > 0 {
             let part = "{d.nano:09}";
             let n = 9;
             lop part[n - 1] == '0' { n -= 1; }
             s += ".{part[..n]}";
         }
-        if slf.kind != .Full { ret s; }
+        if $kind != .Full { ret s; }
         let z = d.text("%z");
         ret s + (d.zone == 0 ? "Z" : "{z[..3]}:{z[3..]}");
     }
+    fn get_toml(r: Reader, t: Toml): When { ret t.when() ?? { r.fail("a date or a time", t); When { } }; }
+    fn to_toml(): Toml => .When(slf),
 }
 
 // ---- Reading ----
 
 // Any TOML. The whole of it is a table.
-pub fun parse(text: str): !Toml => mem {
+pub fn parse(text: str): !Toml => mem {
     let r = Scan { s: text };
-    Toml.Map(r.all() ?? ret bad(r.bad))
+    Toml.Map(r.all() ?? ret !"{r.bad}")
 };
 // TOML as a type: structs by the names of their fields, lists, maps, plain
 // enums by the text of their variants, optionals, `Tim.Date` and `When`. A field
 // that is not there keeps its default, and what has no field is left out.
-pub fun read[T](text: str): !T => mem { from(try parse(text)) };
-pub fun from[T](t: Toml): !T {
+pub fn read[T](text: str): !T => mem { from(try parse(text)) };
+pub fn from[T](t: Toml): !T {
     let r = Reader { };
     let x: T = get(r, t);
-    ret r.bad == "" ? x : bad(r.bad);
+    ret r.bad == "" ? x : !"{r.bad}";
 }
 
 // A table while it is read: `[a.b]` may come long after `[a]`.
@@ -73,79 +75,79 @@ stu Scan {
     deep: int,
     bad: str,
 
-    fail(what: str) { slf.bad = "{Chr.place(slf.s, slf.at)}: {what}"; }
+    fn fail(what: str) { $bad = "{Chr.place($s, $at)}: {what}"; }
     // The same about a place further up.
-    fail_at(at: int, what: str) { slf.at = at; slf.fail(what); }
-    byte(i: int): int => i < slf.s.len ? slf.s[i] : 0,
-    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
-    next_is(w: str): bool {
-        lop |c, i| w { if slf.byte(slf.at + i) != c { ret fls; } }
+    fn fail_at(at: int, what: str) { $at = at; $fail(what); }
+    fn byte(i: int): int => i < $s.len ? $s[i] : 0,
+    fn here(): int => $at < $s.len ? $s[$at] : 0,
+    fn next_is(w: str): bool {
+        lop |c, i| w { if $byte($at + i) != c { ret fls; } }
         ret tru;
     }
-    enter(n: int): bool {
-        slf.deep += n;
-        if slf.deep > 1000 { slf.fail("this is nested too deeply"); }
-        ret slf.deep <= 1000;
+    fn enter(n: int): bool {
+        $deep += n;
+        if $deep > 1000 { $fail("this is nested too deeply"); }
+        ret $deep <= 1000;
     }
-    space() { lop slf.here() == ' ' || slf.here() == '\t' { slf.at += 1; } }
+    fn space() { lop $here() == ' ' || $here() == '\t' { $at += 1; } }
     // The rest of a line that may only have a comment, and its end.
-    line_end(): bool {
-        slf.space();
-        if slf.here() == '#' { lop slf.here() >= ' ' && slf.here() != 127 || slf.here() == '\t' { slf.at += 1; } }
-        if slf.at == slf.s.len { ret tru; }
-        if slf.here() == '\r' && slf.byte(slf.at + 1) == '\n' { slf.at += 1; }
-        if slf.here() == '\n' { slf.at += 1; ret tru; }
-        let c = slf.here();
-        slf.fail(c < ' ' || c == 127 ? "a control character has no place here" : "expected the end of the line");
+    fn line_end(): bool {
+        $space();
+        if $here() == '#' { lop $here() >= ' ' && $here() != 127 || $here() == '\t' { $at += 1; } }
+        if $at == $s.len { ret tru; }
+        if $here() == '\r' && $byte($at + 1) == '\n' { $at += 1; }
+        if $here() == '\n' { $at += 1; ret tru; }
+        let c = $here();
+        $fail(c < ' ' || c == 127 ? "a control character has no place here" : "expected the end of the line");
         ret fls;
     }
     // Everything up to the next value in a list, also over several lines.
-    blank(): bool {
+    fn blank(): bool {
         lop {
-            slf.space();
-            let c = slf.here();
+            $space();
+            let c = $here();
             if c != '\n' && c != '\r' && c != '#' { ret tru; }
-            if !slf.line_end() { ret fls; }
+            if !$line_end() { ret fls; }
         }
     }
 
-    all(): ?{str: Toml} {
-        if |i| Chr.broken(slf.s) { slf.fail_at(i, "this is no UTF-8"); ret nul; }
+    fn all(): ?{str: Toml} {
+        if |i| Chr.broken($s) { $fail_at(i, "this is no UTF-8"); ret nul; }
         let root = Table { };
         let t = root;
-        if slf.next_is("\u{FEFF}") { slf.at = 3; }
-        lop slf.at < slf.s.len {
-            slf.space();
-            let c = slf.here();
-            if c == '[' { t = slf.header(root) ?? ret nul; }
-            lf c > ' ' && c != '#' { if !slf.entry(t) { ret nul; } }
-            if !slf.line_end() { ret nul; }
+        if $next_is("\u{FEFF}") { $at = 3; }
+        lop $at < $s.len {
+            $space();
+            let c = $here();
+            if c == '[' { t = $header(root) ?? ret nul; }
+            lf c > ' ' && c != '#' { if !$entry(t) { ret nul; } }
+            if !$line_end() { ret nul; }
         }
         ret root.m;
     }
     // `[a.b]` or `[[a.b]]`: gives the table that the next lines belong to.
-    header(root: Table): ?Table {
-        let many = slf.byte(slf.at + 1) == '[';
-        slf.at += many ? 2 : 1;
-        slf.space();
-        let from = slf.at;
-        let names = slf.names() ?? ret nul;
-        let end = slf.at;
-        if slf.here() != ']' || many && slf.byte(slf.at + 1) != ']' { slf.fail(many ? "expected `]]`" : "expected `]`"); ret nul; }
-        slf.deep = 0;
-        if !slf.enter(names.len) { ret nul; }
+    fn header(root: Table): ?Table {
+        let many = $byte($at + 1) == '[';
+        $at += many ? 2 : 1;
+        $space();
+        let from = $at;
+        let names = $names() ?? ret nul;
+        let end = $at;
+        if $here() != ']' || many && $byte($at + 1) != ']' { $fail(many ? "expected `]]`" : "expected `]`"); ret nul; }
+        $deep = 0;
+        if !$enter(names.len) { ret nul; }
         let t = root;
         lop |n| names[..names.len - 1] {
-            t = t.sub.get(n) ?? slf.add(t, n, .Passed) ?? {
-                slf.fail_at(from, "`{n}` is a value already, and no table that can get more");
+            t = t.sub.get(n) ?? $add(t, n, .Passed) ?? {
+                $fail_at(from, "`{n}` is a value already, and no table that can get more");
                 ret nul;
             };
         }
         let n = names.last();
-        slf.at = end + (many ? 2 : 1);
+        $at = end + (many ? 2 : 1);
         let old = t.sub.get(n) ?? {
-            let to = slf.add(t, n, .Named, many);
-            if to == nul { slf.fail_at(from, "`{n}` is there already"); }
+            let to = $add(t, n, .Named, many);
+            if to == nul { $fail_at(from, "`{n}` is there already"); }
             ret to;
         };
         if many {
@@ -156,11 +158,11 @@ stu Scan {
                 ret to;
             }
         } lf old.list == nul && old.how == .Passed { old.how = .Named; ret old; }
-        slf.fail_at(from, "the table `{n}` is there already");
+        $fail_at(from, "the table `{n}` is there already");
         ret nul;
     }
     // A new table in `t`, or nul when the name is taken.
-    add(t: Table, n: str, how: How, many: bool = fls): ?Table {
+    fn add(t: Table, n: str, how: How, many: bool = fls): ?Table {
         if t.m.has(n) { ret nul; }
         let to = Table { how: how };
         if many {
@@ -172,198 +174,198 @@ stu Scan {
         ret to;
     }
     // `a.b = value`
-    entry(t: Table): bool {
-        let from = slf.at;
-        let names = slf.names() ?? ret fls;
-        if slf.here() != '=' { slf.fail("expected `=`"); ret fls; }
-        slf.at += 1;
-        slf.space();
-        if !slf.enter(names.len) { ret fls; }
+    fn entry(t: Table): bool {
+        let from = $at;
+        let names = $names() ?? ret fls;
+        if $here() != '=' { $fail("expected `=`"); ret fls; }
+        $at += 1;
+        $space();
+        if !$enter(names.len) { ret fls; }
         lop |n| names[..names.len - 1] {
-            let to = t.sub.get(n) ?? slf.add(t, n, .Dotted);
-            if to == nul || to!.how == .Named { slf.fail_at(from, "`{n}` is there already, and gets no more in this way"); ret fls; }
+            let to = t.sub.get(n) ?? $add(t, n, .Dotted);
+            if to == nul || to!.how == .Named { $fail_at(from, "`{n}` is there already, and gets no more in this way"); ret fls; }
             t = to!;
             t.how = .Dotted;
         }
         let n = names.last();
-        if t.m.has(n) { slf.fail_at(from, "`{n}` is there already"); ret fls; }
-        t.m[n] = slf.value() ?? ret fls;
-        slf.deep -= names.len;
+        if t.m.has(n) { $fail_at(from, "`{n}` is there already"); ret fls; }
+        t.m[n] = $value() ?? ret fls;
+        $deep -= names.len;
         ret tru;
     }
     // `a."b c".d`, and the space around it.
-    names(): ?[]str {
+    fn names(): ?[]str {
         let to: []str;
         lop {
-            slf.space();
-            let from = slf.at;
-            let c = slf.here();
-            if c == '"' || c == '\'' { to.push(slf.text(fls) ?? ret nul); }
+            $space();
+            let from = $at;
+            let c = $here();
+            if c == '"' || c == '\'' { to.push($text(fls) ?? ret nul); }
             el {
-                lop Chr.is_word(slf.here()) || slf.here() == '-' { slf.at += 1; }
-                if slf.at == from { slf.fail(c >= 128 ? "a name with letters like this one needs quotes" : "expected a name"); ret nul; }
-                to.push(slf.s[from..slf.at]);
+                lop Chr.is_word($here()) || $here() == '-' { $at += 1; }
+                if $at == from { $fail(c >= 128 ? "a name with letters like this one needs quotes" : "expected a name"); ret nul; }
+                to.push($s[from..$at]);
             }
-            slf.space();
-            if slf.here() != '.' { ret to; }
-            slf.at += 1;
+            $space();
+            if $here() != '.' { ret to; }
+            $at += 1;
         }
     }
 
-    value(): ?Toml {
-        let c = slf.here();
+    fn value(): ?Toml {
+        let c = $here();
         jmp c {
-            '"' => { ret Toml.Str(slf.text(slf.next_is(Quotes)) ?? ret nul); }
-            '\'' => { ret Toml.Str(slf.text(slf.next_is("'''")) ?? ret nul); }
+            '"' => { ret Toml.Str($text($next_is(Quotes)) ?? ret nul); }
+            '\'' => { ret Toml.Str($text($next_is("'''")) ?? ret nul); }
             '[' => {
-                if !slf.enter(1) { ret nul; }
-                slf.at += 1;
-                let v = slf.list();
-                slf.deep -= 1;
+                if !$enter(1) { ret nul; }
+                $at += 1;
+                let v = $list();
+                $deep -= 1;
                 ret v;
             }
             // Its names count as steps down.
-            '{' => { slf.at += 1; ret slf.table(); }
+            '{' => { $at += 1; ret $table(); }
             _ => {}
         }
-        if slf.next_is("true") { slf.at += 4; ret Toml.Bool(tru); }
-        if slf.next_is("false") { slf.at += 5; ret Toml.Bool(fls); }
+        if $next_is("true") { $at += 4; ret Toml.Bool(tru); }
+        if $next_is("false") { $at += 5; ret Toml.Bool(fls); }
         // Four digits and `-`, or two and `:`.
         let n = 0;
-        lop n < 5 && Chr.is_digit(slf.byte(slf.at + n)) { n += 1; }
-        let after = slf.byte(slf.at + n);
-        ret n == 4 && after == '-' || n == 2 && after == ':' ? slf.when(n == 2) : slf.number();
+        lop n < 5 && Chr.is_digit($byte($at + n)) { n += 1; }
+        let after = $byte($at + n);
+        ret n == 4 && after == '-' || n == 2 && after == ':' ? $when(n == 2) : $number();
     }
-    list(): ?Toml {
+    fn list(): ?Toml {
         let l: []Toml;
         lop {
-            if !slf.blank() { ret nul; }
-            if slf.here() == ']' { slf.at += 1; ret Toml.List(l); }
-            l.push(slf.value() ?? ret nul);
-            if !slf.blank() { ret nul; }
-            if slf.here() == ',' { slf.at += 1; } lf slf.here() != ']' { slf.miss("expected `,` or `]`"); ret nul; }
+            if !$blank() { ret nul; }
+            if $here() == ']' { $at += 1; ret Toml.List(l); }
+            l.push($value() ?? ret nul);
+            if !$blank() { ret nul; }
+            if $here() == ',' { $at += 1; } lf $here() != ']' { $miss("expected `,` or `]`"); ret nul; }
         }
     }
     // One that is written as a value stays on its line and is complete.
-    table(): ?Toml {
+    fn table(): ?Toml {
         let t = Table { };
-        slf.space();
-        if slf.here() == '}' { slf.at += 1; ret Toml.Map(t.m); }
+        $space();
+        if $here() == '}' { $at += 1; ret Toml.Map(t.m); }
         lop {
-            slf.space();
-            if !slf.entry(t) { ret nul; }
-            slf.space();
-            let c = slf.here();
-            if c != ',' && c != '}' { slf.miss("expected `,` or `}`"); ret nul; }
-            slf.at += 1;
+            $space();
+            if !$entry(t) { ret nul; }
+            $space();
+            let c = $here();
+            if c != ',' && c != '}' { $miss("expected `,` or `}`"); ret nul; }
+            $at += 1;
             if c == '}' { ret Toml.Map(t.m); }
         }
     }
-    miss(what: str) { slf.fail(slf.at < slf.s.len ? what : "the text ends too early"); }
+    fn miss(what: str) { $fail($at < $s.len ? what : "the text ends too early"); }
 
-    number(): ?Toml {
-        let from = slf.at;
-        let sign = slf.here();
-        if sign == '-' || sign == '+' { slf.at += 1; }
-        if slf.next_is("inf") { slf.at += 3; ret Toml.Num(sign == '-' ? -1.0 / 0.0 : 1.0 / 0.0); }
-        if slf.next_is("nan") { slf.at += 3; ret Toml.Num(0.0 / 0.0); }
-        let first = slf.here();
-        let start = slf.at;
-        if first == '0' && slf.at == from {
-            let base = jmp slf.byte(slf.at + 1) { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 };
+    fn number(): ?Toml {
+        let from = $at;
+        let sign = $here();
+        if sign == '-' || sign == '+' { $at += 1; }
+        if $next_is("inf") { $at += 3; ret Toml.Num(sign == '-' ? -1.0 / 0.0 : 1.0 / 0.0); }
+        if $next_is("nan") { $at += 3; ret Toml.Num(0.0 / 0.0); }
+        let first = $here();
+        let start = $at;
+        if first == '0' && $at == from {
+            let base = jmp $byte($at + 1) { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 };
             if base > 0 {
-                slf.at += 2;
-                if !slf.digits(base) { ret nul; }
-                ret slf.whole(from, slf.s[from + 2..slf.at], base);
+                $at += 2;
+                if !$digits(base) { ret nul; }
+                ret $whole(from, $s[from + 2..$at], base);
             }
         }
         if !Chr.is_digit(first) {
-            slf.at = from;
-            slf.miss(Chr.is_letter(first) || first >= 128 ? "expected a value; a text needs quotes" : "expected a value");
+            $at = from;
+            $miss(Chr.is_letter(first) || first >= 128 ? "expected a value; a text needs quotes" : "expected a value");
             ret nul;
         }
-        if !slf.digits(10) { ret nul; }
-        if first == '0' && slf.at > start + 1 { slf.fail_at(start, "a number does not start with 0"); ret nul; }
+        if !$digits(10) { ret nul; }
+        if first == '0' && $at > start + 1 { $fail_at(start, "a number does not start with 0"); ret nul; }
         let real = fls;
-        if slf.here() == '.' {
+        if $here() == '.' {
             real = tru;
-            slf.at += 1;
-            if !slf.digits(10) { ret nul; }
+            $at += 1;
+            if !$digits(10) { ret nul; }
         }
-        if slf.here() | 32 == 'e' {
+        if $here() | 32 == 'e' {
             real = tru;
-            slf.at += 1;
-            if slf.here() == '+' || slf.here() == '-' { slf.at += 1; }
-            if !slf.digits(10) { ret nul; }
+            $at += 1;
+            if $here() == '+' || $here() == '-' { $at += 1; }
+            if !$digits(10) { ret nul; }
         }
-        let s = slf.s[from..slf.at];
-        ret real ? Toml.Num(s.replace("_", "").num() ?? 0) : slf.whole(from, s, 10);
+        let s = $s[from..$at];
+        ret real ? Toml.Num(s.replace("_", "").num() ?? 0) : $whole(from, s, 10);
     }
-    whole(from: int, s: str, base: int): ?Toml {
+    fn whole(from: int, s: str, base: int): ?Toml {
         if |v| s.replace("_", "").int(base) { ret Toml.Int(v); }
-        slf.fail_at(from, "this number has more than 64 bits");
+        $fail_at(from, "this number has more than 64 bits");
         ret nul;
     }
     // Some digits, with single `_` between them.
-    digits(base: int): bool {
+    fn digits(base: int): bool {
         lop {
-            let from = slf.at;
-            lop (Chr.digit(slf.here()) ?? 99) < base { slf.at += 1; }
-            if slf.at == from { slf.fail("expected a digit"); ret fls; }
-            if slf.here() != '_' { ret tru; }
-            slf.at += 1;
+            let from = $at;
+            lop (Chr.digit($here()) ?? 99) < base { $at += 1; }
+            if $at == from { $fail("expected a digit"); ret fls; }
+            if $here() != '_' { ret tru; }
+            $at += 1;
         }
     }
 
     // `n` digits after `sign`, or a number that is too large for anything here.
-    part(sign: int, n: int): int {
-        if sign != 0 { if slf.here() != sign { ret 9999; } slf.at += 1; }
+    fn part(sign: int, n: int): int {
+        if sign != 0 { if $here() != sign { ret 9999; } $at += 1; }
         let v = 0;
         lop n {
-            if !Chr.is_digit(slf.here()) { ret 9999; }
-            v = v * 10 + slf.here() - '0';
-            slf.at += 1;
+            if !Chr.is_digit($here()) { ret 9999; }
+            v = v * 10 + $here() - '0';
+            $at += 1;
         }
         ret v;
     }
-    when(time: bool): ?Toml {
-        let from = slf.at;
+    fn when(time: bool): ?Toml {
+        let from = $at;
         let d = Tim.Date { };
         let kind = Kind.Time;
         if !time {
-            d.year = slf.part(0, 4);
-            d.month = slf.part('-', 2);
-            d.day = slf.part('-', 2);
-            if d.month < 1 || d.month > 12 || d.day < 1 || d.day > Tim.days_in(d.year, d.month) { slf.fail_at(from, "there is no such day"); ret nul; }
-            let c = slf.here();
-            if c != 'T' && c != 't' && !(c == ' ' && Chr.is_digit(slf.byte(slf.at + 1))) { ret Toml.When(When { d, .Day }); }
-            slf.at += 1;
+            d.year = $part(0, 4);
+            d.month = $part('-', 2);
+            d.day = $part('-', 2);
+            if d.month < 1 || d.month > 12 || d.day < 1 || d.day > Tim.days_in(d.year, d.month) { $fail_at(from, "there is no such day"); ret nul; }
+            let c = $here();
+            if c != 'T' && c != 't' && !(c == ' ' && Chr.is_digit($byte($at + 1))) { ret Toml.When(When { d, .Day }); }
+            $at += 1;
             kind = .Local;
         }
-        d.hour = slf.part(0, 2);
-        d.minute = slf.part(':', 2);
-        d.second = slf.part(':', 2);
+        d.hour = $part(0, 2);
+        d.minute = $part(':', 2);
+        d.second = $part(':', 2);
         // A second may be put in at the end of a year.
-        if d.hour > 23 || d.minute > 59 || d.second > 60 { slf.fail_at(from, "there is no such time; it needs hours, minutes and seconds"); ret nul; }
-        if slf.here() == '.' {
-            slf.at += 1;
+        if d.hour > 23 || d.minute > 59 || d.second > 60 { $fail_at(from, "there is no such time; it needs hours, minutes and seconds"); ret nul; }
+        if $here() == '.' {
+            $at += 1;
             let unit = 100000000;
-            let start = slf.at;
-            lop Chr.is_digit(slf.here()) {
-                d.nano += (slf.here() - '0') * unit;
+            let start = $at;
+            lop Chr.is_digit($here()) {
+                d.nano += ($here() - '0') * unit;
                 unit = unit ~/ 10;
-                slf.at += 1;
+                $at += 1;
             }
-            if slf.at == start { slf.fail("expected a digit"); ret nul; }
+            if $at == start { $fail("expected a digit"); ret nul; }
         }
         if kind == .Time { ret Toml.When(When { d, kind }); }
-        let c = slf.here();
-        if c == 'Z' || c == 'z' { slf.at += 1; kind = .Full; }
+        let c = $here();
+        if c == 'Z' || c == 'z' { $at += 1; kind = .Full; }
         if c == '+' || c == '-' {
-            let start = slf.at;
-            let h = slf.part(c, 2);
-            let m = slf.part(':', 2);
-            if h > 23 || m > 59 { slf.fail_at(start, "a zone is written as `+09:00`"); ret nul; }
+            let start = $at;
+            let h = $part(c, 2);
+            let m = $part(':', 2);
+            if h > 23 || m > 59 { $fail_at(start, "a zone is written as `+09:00`"); ret nul; }
             d.zone = (h * 3600 + m * 60) * (c == '-' ? -1 : 1);
             kind = .Full;
         }
@@ -371,58 +373,58 @@ stu Scan {
     }
 
     // From its first quote on; `long` ones start and end with three.
-    text(long: bool): ?str {
-        let q = slf.here();
-        let start = slf.at;
-        slf.at += long ? 3 : 1;
+    fn text(long: bool): ?str {
+        let q = $here();
+        let start = $at;
+        $at += long ? 3 : 1;
         if long {
             // A line end right there does not count.
-            if slf.here() == '\r' && slf.byte(slf.at + 1) == '\n' { slf.at += 1; }
-            if slf.here() == '\n' { slf.at += 1; }
+            if $here() == '\r' && $byte($at + 1) == '\n' { $at += 1; }
+            if $here() == '\n' { $at += 1; }
         }
-        let from = slf.at;
+        let from = $at;
         // Most need no more than a part of the whole text. Others are put
         // together here.
         let to: ?[]u8;
         lop {
-            let c = slf.here();
+            let c = $here();
             if c == q {
                 let n = 1;
-                if long { lop n < 5 && slf.byte(slf.at + n) == q { n += 1; } }
+                if long { lop n < 5 && $byte($at + n) == q { n += 1; } }
                 if !long || n >= 3 {
                     // Of five quotes, two belong to the text.
-                    let end = slf.at + (long ? n - 3 : 0);
-                    slf.at += n;
-                    if |b| to { lop end - slf.at + n { b.push(q); } ret str(b); }
-                    ret slf.s[from..end];
+                    let end = $at + (long ? n - 3 : 0);
+                    $at += n;
+                    if |b| to { lop end - $at + n { b.push(q); } ret b.str(); }
+                    ret $s[from..end];
                 }
             }
             if c == '\\' && q == '"' {
-                let b = to ?? slf.s[from..slf.at].bytes();
+                let b = to ?? $s[from..$at].bytes();
                 to = b;
-                if !slf.escape(b, long) { ret nul; }
+                if !$escape(b, long) { ret nul; }
                 skp;
             }
             if c < ' ' && c != '\t' || c == 127 {
-                if slf.at == slf.s.len { slf.fail_at(start, "this text is never closed"); ret nul; }
-                let cr = c == '\r' && slf.byte(slf.at + 1) == '\n';
+                if $at == $s.len { $fail_at(start, "this text is never closed"); ret nul; }
+                let cr = c == '\r' && $byte($at + 1) == '\n';
                 if !long || c != '\n' && !cr {
-                    slf.fail(c == '\n' || cr ? "this text is not closed on its line" : q == '"' ? "a control character has to be written as `\\u{c:04x}`" : "a control character has no place here");
+                    $fail(c == '\n' || cr ? "this text is not closed on its line" : q == '"' ? "a control character has to be written as `\\u{c:04x}`" : "a control character has no place here");
                     ret nul;
                 }
                 // The same text on every system.
                 if cr {
-                    if to == nul { to = slf.s[from..slf.at].bytes(); }
-                    slf.at += 1;
+                    if to == nul { to = $s[from..$at].bytes(); }
+                    $at += 1;
                     skp;
                 }
             }
             if |b| to { b.push(c); }
-            slf.at += 1;
+            $at += 1;
         }
     }
-    escape(to: []u8, long: bool): bool {
-        let c = slf.byte(slf.at + 1);
+    fn escape(to: []u8, long: bool): bool {
+        let c = $byte($at + 1);
         jmp c {
             'n' => to.push('\n'),
             't' => to.push('\t'),
@@ -434,27 +436,27 @@ stu Scan {
                 let n = c == 'u' ? 4 : 8;
                 let v = 0;
                 lop |i| n {
-                    let c = slf.byte(slf.at + 2 + i);
-                    if !Chr.is_hex(c) { slf.fail("`\\{Chr.text(n == 4 ? 'u' : 'U')}` needs {n} digits"); ret fls; }
+                    let c = $byte($at + 2 + i);
+                    if !Chr.is_hex(c) { $fail("`\\{Chr.text(n == 4 ? 'u' : 'U')}` needs {n} digits"); ret fls; }
                     v = v << 4 | Chr.digit(c)!;
                 }
-                if v > 0x10FFFF || v >= 0xD800 && v < 0xE000 { slf.fail("there is no character with this number"); ret fls; }
+                if v > 0x10FFFF || v >= 0xD800 && v < 0xE000 { $fail("there is no character with this number"); ret fls; }
                 Chr.put(to, v);
-                slf.at += n;
+                $at += n;
             }
             ' ' | '\t' | '\r' | '\n' => {
                 // At the end of a line: goes on with the next one that has something.
-                let i = slf.at + 1;
-                lop slf.byte(i) == ' ' || slf.byte(i) == '\t' { i += 1; }
-                if slf.byte(i) == '\r' { i += 1; }
-                if !long || slf.byte(i) != '\n' { slf.fail("unknown escape"); ret fls; }
-                lop slf.byte(i) == ' ' || slf.byte(i) == '\t' || slf.byte(i) == '\n' || slf.byte(i) == '\r' && slf.byte(i + 1) == '\n' { i += 1; }
-                slf.at = i;
+                let i = $at + 1;
+                lop $byte(i) == ' ' || $byte(i) == '\t' { i += 1; }
+                if $byte(i) == '\r' { i += 1; }
+                if !long || $byte(i) != '\n' { $fail("unknown escape"); ret fls; }
+                lop $byte(i) == ' ' || $byte(i) == '\t' || $byte(i) == '\n' || $byte(i) == '\r' && $byte(i + 1) == '\n' { i += 1; }
+                $at = i;
                 ret tru;
             }
-            _ => { slf.fail("unknown escape"); ret fls; }
+            _ => { $fail("unknown escape"); ret fls; }
         }
-        slf.at += 2;
+        $at += 2;
         ret tru;
     }
 }
@@ -463,39 +465,38 @@ stu Scan {
 pub stu Reader {
     path: []str,
     bad: str,
-    fail(want: str, t: Toml) {
-        if slf.bad != "" { ret; }
-        let at = slf.path.join("").strip_start(".");
-        slf.bad = "{at == "" ? "" : "`{at}`: "}expected {want}, but found {jmp t { .List => "a list", .Map => "a table", _ => "{t}" }}";
+    fn fail(want: str, t: Toml) {
+        if $bad != "" { ret; }
+        let at = $path.join("").strip_start(".");
+        $bad = "{at == "" ? "" : "`{at}`: "}expected {want}, but found {jmp t { .List => "a list", .Map => "a table", _ => "{t}" }}";
     }
 }
 // A type can say itself how it is read, with a function of this name.
-pub fun get[T](r: Reader, t: Toml): T => T.get_toml(r, t);
-fun some[T](r: Reader, t: Toml): ?T { let x: T = get(r, t); ret x; }
+pub fn get[T](r: Reader, t: Toml): T => T.get_toml(r, t);
+fn some[T](r: Reader, t: Toml): ?T { let x: T = get(r, t); ret x; }
 
-fun Toml.get_toml(r: Reader, t: Toml): Toml => t;
-fun int.get_toml(r: Reader, t: Toml): slf => whole(r, t);
+fn Toml.get_toml(r: Reader, t: Toml): Toml => t;
+fn int.get_toml(r: Reader, t: Toml): slf => whole(r, t);
 // TOML has no whole numbers above those of an `int`; they are written as a text.
-fun u64.get_toml(r: Reader, t: Toml): u64 {
+fn u64.get_toml(r: Reader, t: Toml): u64 {
     if |s| t.str() { if |v| u64.from(s) { ret v; } }
     ret whole(r, t);
 }
-fun whole[T](r: Reader, t: Toml): T {
+fn whole[T](r: Reader, t: Toml): T {
     let v = t.int() ?? { r.fail("a whole number", t); ret 0; };
     ret T.fit(v) ?? { r.fail("a whole number from {T.min} to {T.max}", t); ret 0; };
 }
-fun num.get_toml(r: Reader, t: Toml): num { ret t.num() ?? { r.fail("a number", t); 0.0 }; }
-fun bool.get_toml(r: Reader, t: Toml): bool { ret t.bool() ?? { r.fail("true or false", t); fls }; }
-fun str.get_toml(r: Reader, t: Toml): str { ret t.str() ?? { r.fail("a text", t); "" }; }
-fun When.get_toml(r: Reader, t: Toml): When { ret t.when() ?? { r.fail("a date or a time", t); When { } }; }
+fn num.get_toml(r: Reader, t: Toml): num { ret t.num() ?? { r.fail("a number", t); 0.0 }; }
+fn bool.get_toml(r: Reader, t: Toml): bool { ret t.bool() ?? { r.fail("true or false", t); fls }; }
+fn str.get_toml(r: Reader, t: Toml): str { ret t.str() ?? { r.fail("a text", t); "" }; }
 // Without a zone it is UTC, as for `Tim.parse`.
-fun Date.get_toml(r: Reader, t: Toml): Date {
+fn Date.get_toml(r: Reader, t: Toml): Date {
     if |w| t.when() { if w.kind != .Time { ret w.date; } }
     r.fail("a date", t);
     ret Tim.Date { };
 }
-fun opt.get_toml(r: Reader, t: Toml): slf => some(r, t);
-fun list.get_toml(r: Reader, t: Toml): slf {
+fn opt.get_toml(r: Reader, t: Toml): slf => some(r, t);
+fn list.get_toml(r: Reader, t: Toml): slf {
     let to: slf;
     let l = t.list() ?? { r.fail("a list", t); ret to; };
     lop |x, i| l {
@@ -505,7 +506,7 @@ fun list.get_toml(r: Reader, t: Toml): slf {
     }
     ret to;
 }
-fun arr.get_toml(r: Reader, t: Toml): slf {
+fn arr.get_toml(r: Reader, t: Toml): slf {
     let to: slf;
     let l = t.list() ?? { r.fail("a list", t); ret to; };
     if l.len != to.len { r.fail("{to.len} values", .Int(l.len)); ret to; }
@@ -516,7 +517,7 @@ fun arr.get_toml(r: Reader, t: Toml): slf {
     }
     ret to;
 }
-fun map.get_toml(r: Reader, t: Toml): slf {
+fn map.get_toml(r: Reader, t: Toml): slf {
     let to: slf;
     let m = t.map() ?? { r.fail("a table", t); ret to; };
     lop |k, v| m {
@@ -527,9 +528,9 @@ fun map.get_toml(r: Reader, t: Toml): slf {
     ret to;
 }
 // What is no name for a key says so as it does for a value.
-fun key[K](r: Reader, k: str): K => from_text[K](k) ?? get(r, .Str(k));
-fun from_text[K](k: str): ?K => K.from(k);
-fun stu.get_toml(r: Reader, t: Toml): slf {
+fn key[K](r: Reader, k: str): K => from_text[K](k) ?? get(r, .Str(k));
+fn from_text[K](k: str): ?K => K.from(k);
+fn stu.get_toml(r: Reader, t: Toml): slf {
     let to: slf;
     let m = t.map() ?? { r.fail("a table", t); ret to; };
     lop |name, x| to {
@@ -541,37 +542,37 @@ fun stu.get_toml(r: Reader, t: Toml): slf {
     }
     ret to;
 }
-fun enm.get_toml(r: Reader, t: Toml): slf {
+fn enm.get_toml(r: Reader, t: Toml): slf {
     let all: []slf = options();
     if |s| t.str() { lop |x| all { if "{x}" == s { ret x; } } }
-    r.fail("one of {all.map(fun(x) => "\"{x}\"").join(", ")}", t);
+    r.fail("one of {all.map(fn(x) => "\"{x}\"").join(", ")}", t);
     ret all[0];
 }
-fun options[T](): []T => T.all();
+fn options[T](): []T => T.all();
 
 // ---- Looking into a value of any shape ----
 
 // The entry of a table, or the element of a list.
-fun Toml.get(name: str): ?Toml => jmp slf { .Map(m) => m.get(name), _ => nul };
-fun Toml.at(i: int): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Toml.get(name: str): ?Toml => jmp slf { .Map(m) => m.get(name), _ => nul };
+fn Toml.at(i: int): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `t.path("servers.0.name")`.
-fun Toml.path(names: str): ?Toml {
+fn Toml.path(names: str): ?Toml {
     let t = slf;
     lop |n| names.split(".") { t = (jmp t { .List(l) => l.get(n.int() ?? -1), _ => t.get(n) }) ?? ret nul; }
     ret t;
 }
 // The value as what it is; nul when it is something else.
-fun Toml.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
-fun Toml.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
-fun Toml.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
-fun Toml.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
-fun Toml.when(): ?When => jmp slf { .When(v) => v, _ => nul };
-fun Toml.list(): ?[]Toml => jmp slf { .List(v) => v, _ => nul };
-fun Toml.map(): ?{str: Toml} => jmp slf { .Map(v) => v, _ => nul };
+fn Toml.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
+fn Toml.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
+fn Toml.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), _ => nul };
+fn Toml.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
+fn Toml.when(): ?When => jmp slf { .When(v) => v, _ => nul };
+fn Toml.list(): ?[]Toml => jmp slf { .List(v) => v, _ => nul };
+fn Toml.map(): ?{str: Toml} => jmp slf { .Map(v) => v, _ => nul };
 // In one line, as it would stand behind a `=`.
-fun Toml.show(): str { let to: []u8; put(to, slf); ret str(to); }
+op Toml.show(): str { let to: []u8; put(to, slf); ret to.str(); }
 // The order of the names in a table does not matter, but 1 is not 1.0.
-fun Toml.same(other: Toml): bool => jmp slf {
+op Toml.==(other: Toml): bool => jmp slf {
     .Bool(v) => other.bool() == v,
     .Int(v) => other.int() == v,
     .Num(v) => jmp other { .Num(w) => v.same(w), _ => fls },
@@ -585,44 +586,43 @@ fun Toml.same(other: Toml): bool => jmp slf {
 
 // A struct or a map as TOML. A field that is nul is left out, since TOML has no
 // word for it. Anything else is written as it would stand behind a `=`.
-pub fun text(x): str => mem {
+pub fn text(x): str => mem {
     let to: []u8;
     let t: Toml = x.to_toml();
     jmp t { .Map(m) => lines(to, "", m), _ => put(to, t), }
-    str(to)
+    to.str()
 };
 
-// A type can say itself how it is written: `fun Name.to_toml(): Toml`.
-fun Toml.to_toml(): Toml => slf;
-fun int.to_toml(): Toml => .Int(slf);
-fun u64.to_toml(): Toml => slf > int.max ? .Str("{slf}") : .Int(int.wrap(slf));
-fun num.to_toml(): Toml => .Num(slf);
-fun bool.to_toml(): Toml => .Bool(slf);
-fun str.to_toml(): Toml => .Str(slf);
-fun When.to_toml(): Toml => .When(slf);
-fun Date.to_toml(): Toml => .When(When { slf, .Full });
-fun enm.to_toml(): Toml => .Str("{slf}");
-fun opt.to_toml(): ?Toml { if |x| slf { ret x.to_toml(); } ret nul; }
-fun list.to_toml(): Toml { let l: []Toml; lop |x| slf { l.push(x.to_toml()); } ret .List(l); }
-fun map.to_toml(): Toml {
+// A type can say itself how it is written: `fn Name.to_toml(): Toml`.
+fn Toml.to_toml(): Toml => slf;
+fn int.to_toml(): Toml => .Int(slf);
+fn u64.to_toml(): Toml => slf > int.max ? .Str("{slf}") : .Int(int.wrap(slf));
+fn num.to_toml(): Toml => .Num(slf);
+fn bool.to_toml(): Toml => .Bool(slf);
+fn str.to_toml(): Toml => .Str(slf);
+fn Date.to_toml(): Toml => .When(When { slf, .Full });
+fn enm.to_toml(): Toml => .Str("{slf}");
+fn opt.to_toml(): ?Toml { if |x| slf { ret x.to_toml(); } ret nul; }
+fn list.to_toml(): Toml { let l: []Toml; lop |x| slf { l.push(x.to_toml()); } ret .List(l); }
+fn map.to_toml(): Toml {
     let m: {str: Toml};
     lop |k, x| slf { let v: ?Toml = x.to_toml(); m["{k}"] = v ?? skp; }
     ret .Map(m);
 }
-fun stu.to_toml(): Toml {
+fn stu.to_toml(): Toml {
     let m: {str: Toml};
     lop |name, x| slf { let v: ?Toml = x.to_toml(); if |t| v { m[name] = t; } }
     ret .Map(m);
 }
 
 // Whether it gets lines of its own, below `[name]` or `[[name]]`.
-fun has_lines(t: Toml): bool => jmp t {
+fn has_lines(t: Toml): bool => jmp t {
     .Map => tru,
-    .List(l) => l.len > 0 && l.all(fun(x) => x.map() != nul),
+    .List(l) => l.len > 0 && l.all(fn(x) => x.map() != nul),
     _ => fls,
 };
 // First what fits on one line: behind `[a.b]` it would belong to that table.
-fun lines(to: []u8, path: str, m: {str: Toml}) {
+fn lines(to: []u8, path: str, m: {str: Toml}) {
     lop |k, v| m {
         if has_lines(v) { skp; }
         put_key(to, k);
@@ -635,11 +635,11 @@ fun lines(to: []u8, path: str, m: {str: Toml}) {
         let name: []u8;
         if path != "" { name.append("{path}."); }
         put_key(name, k);
-        let p = str(name);
+        let p = name.str();
         jmp v {
             .Map(t) => {
                 // `[a.b]` alone says that there is an `a`.
-                if t.len == 0 || t.any(fun(k, x) => !has_lines(x)) { head(to, "[{p}]\n"); }
+                if t.len == 0 || t.any(fn(k, x) => !has_lines(x)) { head(to, "[{p}]\n"); }
                 lines(to, p, t);
             }
             .List(l) => { lop |x| l { head(to, "[[{p}]]\n"); lines(to, p, x.map()!); } }
@@ -647,17 +647,17 @@ fun lines(to: []u8, path: str, m: {str: Toml}) {
         }
     }
 }
-fun head(to: []u8, s: str) {
+fn head(to: []u8, s: str) {
     if to.len > 0 { to.push('\n'); }
     to.append(s);
 }
-fun put_key(to: []u8, k: str) {
+fn put_key(to: []u8, k: str) {
     let plain = k != "";
     lop |c| k { if !Chr.is_word(c) && c != '-' { plain = fls; out; } }
     if plain { to.append(k); } el { quote(to, k); }
 }
 // A value in one line.
-fun put(to: []u8, t: Toml) {
+fn put(to: []u8, t: Toml) {
     jmp t {
         .Bool(v) => to.append(v ? "true" : "false"),
         .Int(v) => to.append("{v}"),
@@ -688,7 +688,7 @@ fun put(to: []u8, t: Toml) {
         }
     }
 }
-fun quote(to: []u8, text: str) {
+fn quote(to: []u8, text: str) {
     // Bytes that are no text could not be read again.
     let s = Chr.valid(text) ? text : Chr.join(text.chars());
     to.push('"');

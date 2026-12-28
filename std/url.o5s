@@ -21,31 +21,31 @@ pub stu Url {
     raw: str,
 
     // The port of the address, or the usual one.
-    dial_port(): int => slf.port != 0 ? slf.port : slf.scheme == "https" || slf.scheme == "wss" ? 443 : 80,
+    fn dial_port(): int => $port != 0 ? $port : $scheme == "https" || $scheme == "wss" ? 443 : 80,
     // What a server gets to see: path and query, encoded.
-    target(): str {
+    fn target(): str {
         let to: []u8;
-        lop |c| (slf.path == "" ? "/" : slf.path) + slf.asked() { if c < 0x80 { to.push(c); } el { to.append("%{c:x}".upper()); } }
-        ret str(to);
+        lop |c| ($path == "" ? "/" : $path) + $asked() { if c < 0x80 { to.push(c); } el { to.append("%{c:x}".upper()); } }
+        ret to.str();
     }
     // The query with its `?`, or "".
-    asked(): str {
-        let s = (read_query(slf.raw) ?? {}).same(slf.query) ? slf.raw : query(slf.query);
+    fn asked(): str {
+        let s = (read_query($raw) ?? {}).same($query) ? $raw : query($query);
         ret s == "" ? "" : "?" + s;
     }
     // The whole address again.
-    show(): str {
-        let s = slf.scheme == "" ? "" : slf.scheme + ":";
-        if slf.host != "" { s += "//{slf.user == "" ? "" : slf.user + "@"}{slf.host}{slf.port == 0 ? "" : ":{slf.port}"}"; }
-        ret s + slf.path + slf.asked() + (slf.hash == "" ? "" : "#" + slf.hash);
+    op show(): str {
+        let s = $scheme == "" ? "" : $scheme + ":";
+        if $host != "" { s += "//{$user == "" ? "" : $user + "@"}{$host}{$port == 0 ? "" : ":{$port}"}"; }
+        ret s + $path + $asked() + ($hash == "" ? "" : "#" + $hash);
     }
 }
 
 // nul when it is no address. Parts of one, like "/a?b", are fine.
-pub fun parse(text: str): ?Url {
+pub fn parse(text: str): ?Url {
     let u = Url { };
     let s = text.trim();
-    if s.bytes().any(fun(c) => c <= ' ') { ret nul; }
+    if s.bytes().any(fn(c) => c <= ' ') { ret nul; }
     if |(a, b)| s.split_once("#") { s = a; u.hash = b; }
     if |(a, b)| s.split_once("?") { s = a; u.raw = b; u.query = read_query(b) ?? ret nul; }
     if |(a, b)| s.split_once(":") { if is_scheme(a) { u.scheme = a.lower(); s = b; } }
@@ -59,24 +59,24 @@ pub fun parse(text: str): ?Url {
         let colon = host.rfind(":") ?? -1;
         if colon > (host.rfind("]") ?? -1) {
             let p = host[colon + 1..];
-            if !p.bytes().all(fun(c) => Chr.is_digit(c)) { ret nul; }
+            if !p.bytes().all(fn(c) => Chr.is_digit(c)) { ret nul; }
             if p != "" { u.port = p.int() ?? ret nul; }
             if u.port > 65535 { ret nul; }
             host = host[..colon];
         }
         // Only a number in brackets has colons, and brackets are only for that.
-        if [":", "[", "]"].any(fun(c) => host.has(c)) && !(host.starts("[") && host.find("]") == host.len - 1) { ret nul; }
+        if [":", "[", "]"].any(fn(c) => host.has(c)) && !(host.starts("[") && host.find("]") == host.len - 1) { ret nul; }
         if host == "" && u.scheme != "file" { ret nul; }
         u.host = host.lower();
     } el { u.path = s; }
     ret u;
 }
 
-fun is_scheme(s: str): bool => s != "" && Chr.is_letter(s[0]) && s.bytes().all(fun(c) => Chr.is_letter(c) || Chr.is_digit(c) || c == '+' || c == '-' || c == '.');
+fn is_scheme(s: str): bool => s != "" && Chr.is_letter(s[0]) && s.bytes().all(fn(c) => Chr.is_letter(c) || Chr.is_digit(c) || c == '+' || c == '-' || c == '.');
 
 // "a=1&b=x%20y" as a map. Of a name that comes twice it has the last value. nul
 // when a `%` makes no sense.
-pub fun read_query(s: str): ?{str: str} {
+pub fn read_query(s: str): ?{str: str} {
     let to: {str: str};
     lop |part| s.split("&") {
         if part == "" { skp; }
@@ -86,7 +86,7 @@ pub fun read_query(s: str): ?{str: str} {
     ret to;
 }
 // The other way: a map as "a=1&b=x%20y".
-pub fun query(m: {str: str}): str {
+pub fn query(m: {str: str}): str {
     let to: []str;
     lop |k, v| m { to.push(v == "" ? Enc.percent(k) : "{Enc.percent(k)}={Enc.percent(v)}"); }
     ret to.join("&");
@@ -94,7 +94,7 @@ pub fun query(m: {str: str}): str {
 
 // Where a link leads that was found at `base`: "b.html" at "http://x/a/" is
 // "http://x/a/b.html". nul when it is no address.
-pub fun join(base: Url, link: str): ?Url {
+pub fn join(base: Url, link: str): ?Url {
     let u = parse(link) ?? ret nul;
     if u.scheme != "" { ret u; }
     u.scheme = base.scheme;

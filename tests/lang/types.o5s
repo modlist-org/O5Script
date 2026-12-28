@@ -1,16 +1,16 @@
-// Type names: `stu Set[T]`, `enm Res[T, E]`, `fun first[T](...)`, and code
+// Type names: `stu Set[T]`, `enm Res[T, E]`, `fn first[T](...)`, and code
 // that works for every struct, enum and optional.
 stu Queue[T] {
     items: []T,
     head: int,
-    push(x: T) { slf.items.push(x); }
-    pop(): ?T {
-        if slf.head == slf.items.len { ret nul; }
-        slf.head += 1;
-        ret slf.items[slf.head - 1];
+    fn push(x: T) { $items.push(x); }
+    fn pop(): ?T {
+        if $head == $items.len { ret nul; }
+        $head += 1;
+        ret $items[$head - 1];
     }
-    of(xs: []T): Queue[T] => Queue[T] { items: xs[..] },
-    map(f) => Queue { items: slf.items.map(f) }
+    fn of(xs: []T): Queue[T] => Queue[T] { items: xs[..] },
+    fn map(f) => Queue { items: $items.map(f) }
 }
 stu Pair[A, B] { a: A, b: B }
 enm Res[T, E] { Ok(v: T), Bad(e: E) }
@@ -19,33 +19,33 @@ stu Conf { name: str, port: int, ratio: num, on: bool, tags: []str, more: ?int }
 con Names = Queue[str];
 sta waiting: Queue[int];
 
-fun first[T](xs: []T): ?T => xs.len == 0 ? nul : xs[0];
-fun swap[A, B](p: Pair[A, B]): Pair[B, A] => Pair { a: p.b, b: p.a };
-fun larger[T](a: T, b: T): T => a > b ? a : b;
-fun empty[T](): T { let x: T; ret x; }
-fun half(x: int): Res[int, str] {
+fn first[T](xs: []T): ?T => xs.len == 0 ? nul : xs[0];
+fn swap[A, B](p: Pair[A, B]): Pair[B, A] => Pair { a: p.b, b: p.a };
+fn larger[T](a: T, b: T): T => a > b ? a : b;
+fn empty[T](): T { let x: T; ret x; }
+fn half(x: int): Res[int, str] {
     if x % 2 != 0 { ret Res.Bad("{x} is odd"); }
     ret .Ok(x ~/ 2);
 }
-fun apply[T, R](xs: []T, f: fun(T): R): []R {
+fn apply[T, R](xs: []T, f: fn(T): R): []R {
     let to: []R;
     lop |x| xs { to.push(f(x)); }
     ret to;
 }
 
-fun chain[A, B, C](f: fun(A): B, g: fun(B): C): fun(A): C => fun(x) => g(f(x));
+fn chain[A, B, C](f: fn(A): B, g: fn(B): C): fn(A): C => fn(x) => g(f(x));
 
 tst "structs with types" {
     let q: Queue[int];
     q.push(3);
     q.push(4);
     asr q.pop()! == 3;
-    asr "{q}" == "Queue \{ items: [3, 4], head: 1 \}";
+    asr "{q}" == "Queue \{ items: [3, 4], head: 1 }";
     let s = Queue.of(["x", "y"]);
     asr s.pop()! + s.pop()! == "xy";
     asr s.pop() == nul;
     asr Names { ["abc"] }.pop()! == "abc";
-    asr Queue { [1, 2] }.map(fun(x) => x * 1.5).items.same([1.5, 3]);
+    asr Queue { [1, 2] }.map(fn(x) => x * 1.5).items.same([1.5, 3]);
     waiting.push(1);
     asr waiting.items.len == 1;
     let deep: Queue[Queue[[]int]] = Queue { [Queue { [[]] }] };
@@ -56,7 +56,7 @@ tst "bytes stay bytes" {
     let raw: Queue[u8];
     raw.push(65);
     raw.push(66);
-    asr str(raw.items) == "AB";
+    asr raw.items.str() == "AB";
     asr raw.pop()! + 300 == 365;
     asr first("hi".bytes())! == 'h';
 }
@@ -67,10 +67,10 @@ tst "functions with types" {
     asr none == nul;
     asr swap(Pair { a: 1, b: "z" }).a == "z";
     asr larger(1, 2.5) == 2.5 && larger("a", "b") == "b";
-    asr apply([1, 2], fun(x) => "<{x}>").same(["<1>", "<2>"]);
-    asr chain(fun(x: int) => x + 1, fun(y: int) => "<{y}>")(4) == "<5>";
-    asr [[1], [2, 3]].map(first).map(fun(x) => x!).sum() == 3;
-    let f: fun([]int): ?int = first;
+    asr apply([1, 2], fn(x) => "<{x}>").same(["<1>", "<2>"]);
+    asr chain(fn(x: int) => x + 1, fn(y: int) => "<{y}>")(4) == "<5>";
+    asr [[1], [2, 3]].map(first).map(fn(x) => x!).sum() == 3;
+    let f: fn([]int): ?int = first;
     asr f([9])! == 9;
     let m: {str: int} = empty();
     m["a"] = empty[int]();
@@ -80,9 +80,9 @@ tst "functions with types" {
     asr pairs(1, 2).same([[1, 2], [2, 1]]) && pairs("a", "b")[1].join("") == "ba";
 }
 // What `T` is counts in the head of the functions inside too.
-fun pairs[T](a: T, b: T): [][]T {
-    let two = fun(x: T, y: T): []T => [x, y];
-    let again: fun(T, T): []T = fun(x: T, y: T) => two(y, x);
+fn pairs[T](a: T, b: T): [][]T {
+    let two = fn(x: T, y: T): []T => [x, y];
+    let again: fn(T, T): []T = fn(x: T, y: T) => two(y, x);
     ret [two(a, b), again(a, b)];
 }
 tst "enums with types" {
@@ -99,14 +99,14 @@ tst "every variant" {
     asr int(Color.all()[2]) == 9;
 }
 
-fun int.next(): slf => slf + 1;
-fun num.next(): slf => slf + 0.5;
-fun str.next(): slf => slf + "!";
-fun bool.next(): slf => !slf;
-fun list.next(): slf => slf.map(fun(x) => x.next());
-fun stu.next(): slf { lop |n, x| slf { x = x.next(); } ret slf; }
-fun enm.next(): str => "enum {slf}";
-fun opt.next(): slf { if |x| slf { ret x.next(); } ret nul; }
+fn int.next(): slf => slf + 1;
+fn num.next(): slf => slf + 0.5;
+fn str.next(): slf => slf + "!";
+fn bool.next(): slf => !slf;
+fn list.next(): slf => $map(fn(x) => x.next());
+fn stu.next(): slf { lop |n, x| slf { x = x.next(); } ret slf; }
+fn enm.next(): str => "enum {slf}";
+fn opt.next(): slf { if |x| slf { ret x.next(); } ret nul; }
 tst "the fields of a struct" {
     let c = Conf { name: "a", port: 80, tags: ["t"] };
     let list = [];
@@ -122,12 +122,12 @@ tst "the fields of a struct" {
     }
     asr list.same(["name1", "ratio1"]);
     c.next();
-    asr "{c}" == "Conf \{ name: a!, port: 81, ratio: 0.5, on: tru, tags: [t!], more: nul \}";
+    asr "{c}" == "Conf \{ name: a!, port: 81, ratio: 0.5, on: tru, tags: [t!], more: nul }";
     let sum = 0;
     lop |_, x| (Pair { a: 3, b: 4 }) { sum += x; }
     asr sum == 7;
 }
-fun find(c: Conf, name: str): str {
+fn find(c: Conf, name: str): str {
     lop |n, x| c { if n == name { ret "{x}"; } }
     ret "none";
 }
@@ -142,8 +142,8 @@ stu Start {
     x: num, y: num, hp: int, name: str, list: []int, a: int, b: int, c: num, d: num, e: int, f: int, g: f32, h: bool, i: int, j: int, k: int,
     l: int, m: int, n: []num, o: ?str, p: ?int, q: int, r: int, s: int, t: int, u: num, v: num, w: int, next: ?Start,
 }
-fun at_first(): Start => Start { 1, 2, 100, "you", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, 11, 12, 13, [0.5], nul, nul, 5, 6, 7, 8, 9, 10, 11, nul };
-fun once_more(n: int): Start => Start { 1, 2.5, 100, "me", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, -11, 12, 13, [0.75], "", nul, n, 6, 7, 8, 9, 10, 11, nul };
+fn at_first(): Start => Start { 1, 2, 100, "you", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, 11, 12, 13, [0.5], nul, nul, 5, 6, 7, 8, 9, 10, 11, nul };
+fn once_more(n: int): Start => Start { 1, 2.5, 100, "me", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, -11, 12, 13, [0.75], "", nul, n, 6, 7, 8, 9, 10, 11, nul };
 tst "large structs that are nearly the same" {
     let (a, b, c) = (at_first(), once_more(77), at_first());
     b.list.push(4);

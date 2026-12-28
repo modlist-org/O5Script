@@ -60,7 +60,7 @@ O5S_API const char *o5s_note(const o5s_program *, int note, int *line, int *col,
 /* ---- What a script has ---- */
 
 /* Function 0 is the main program, without a name; the others are the
- * `pub fun`s with at most 32 parameters, all of them of the types above. `type`
+ * `pub fn`s with at most 32 parameters, all of them of the types above. `type`
  * gets the result's type and `params` their number. */
 O5S_API int o5s_functions(const o5s_program *);
 O5S_API const char *o5s_function(const o5s_program *, int fun, o5s_type *type, int *params);
@@ -75,7 +75,7 @@ O5S_API o5s_value *o5s_input_values(o5s_program *);
 /* Whether calling `fun` may read the input: if not, there is no need to set it. */
 O5S_API int o5s_uses(const o5s_program *, int fun, int input);
 
-/* `ext fun beep(hz: num): bool;` is a function that the host provides. Calling
+/* `ext fn beep(hz: num): bool;` is a function that the host provides. Calling
  * one that is not bound fails, and so does one that returns something other
  * than 0. It may use other programs, but not the one that calls it, and has to
  * return: no longjmp and no exception may pass through the script. */

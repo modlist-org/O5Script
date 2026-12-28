@@ -28,18 +28,18 @@ stu Body {
     types: []Type,
 }
 
-fun kind_of(ps: []Type): str => ps.map(fun(t) => str(t.id)).join(",");
-fun kind(f: Fn): str => f.ps.len == 0 ? "" : kind_of(f.ps[1..].map(fun(p) => p.ty));
+fn kind_of(ps: []Type): str => ps.map(fn(t) => "{t.id}").join(",");
+fn kind(f: Fn): str => f.ps.len == 0 ? "" : kind_of(f.ps[1..].map(fn(p) => p.ty));
 
 // Nobody can change such a value but by putting another one in its place.
-fun plain(t: Type, deep: int): bool => jmp t.k {
+fn plain(t: Type, deep: int): bool => jmp t.k {
     .List | .Array | .Map | .Fun | .Itf => fls,
     .Opt(e) => plain(e, deep),
-    .Stu(d) => !d.mut && deep < 8 && d.fields.all(fun(f) => plain(f.ty, deep + 1)),
-    .Enm(d) => deep < 8 && d.vars.all(fun(v) => v.fields.all(fun(f) => plain(f.ty, deep + 1))),
+    .Stu(d) => !d.mut && deep < 8 && d.fields.all(fn(f) => plain(f.ty, deep + 1)),
+    .Enm(d) => deep < 8 && d.vars.all(fn(v) => v.fields.all(fn(f) => plain(f.ty, deep + 1))),
     _ => tru,
 };
-fun caps(t: Type): []Hir.CapT => jmp t.k { .Stu(d) => d.lit == nul ? [] : d.caps, _ => [] };
+fn caps(t: Type): []Hir.CapT => jmp t.k { .Stu(d) => d.lit == nul ? [] : d.caps, _ => [] };
 
 stu Scan {
     b: Body,
@@ -50,103 +50,103 @@ stu Scan {
     // A copy counts as the object itself: that of a constant is one, see `o5_copy_one`.
     same: bool,
 
-    taken_at(t: Type, i: int): Var => slf.taken.get("{t.id}.{i}") ?? {
-        let c = caps(t).keep(fun(c) => c.at == i);
-        let v = Var { id: -2 - slf.taken.len, n: c.len == 0 ? "" : c[0].n, ty: Hir.Void };
-        slf.taken["{t.id}.{i}"] = v;
+    fn taken_at(t: Type, i: int): Var => $taken.get("{t.id}.{i}") ?? {
+        let c = caps(t).keep(fn(c) => c.at == i);
+        let v = Var { id: -2 - $taken.len, n: c.len == 0 ? "" : c[0].n, ty: Hir.Void };
+        $taken["{t.id}.{i}"] = v;
         v
-    };
+    },
     // The variable that `h` is a part of.
-    root(h: HE): ?Var => jmp h.k {
+    fn root(h: HE): ?Var => jmp h.k {
         .Var(v) => v,
-        .Index(o, i) => slf.root(o),
-        .Row(o, i) => slf.root(o),
-        .Field(o, f) => caps(o.ty).len > 0 && jmp o.k { .Var => tru, _ => fls } ? slf.taken_at(o.ty, f) : slf.root(o),
-        .Payload(e, v, f) => slf.root(e),
-        .Unwrap(e, check) => slf.root(e),
-        .Some(e) => slf.root(e),
-        .Seq(sts, val) => sts.len > 0 || val == nul ? nul : slf.root(val!),
-        .Op(op, args) => jmp op { .MapAt | .MapGet | .MapPeek | .MapKey | .MapVal => slf.root(args[0]), .Copy => slf.same ? slf.root(args[0]) : nul, _ => nul },
+        .Index(o, i) => $root(o),
+        .Row(o, i) => $root(o),
+        .Field(o, f) => caps(o.ty).len > 0 && jmp o.k { .Var => tru, _ => fls } ? $taken_at(o.ty, f) : $root(o),
+        .Payload(e, v, f) => $root(e),
+        .Unwrap(e, check) => $root(e),
+        .Some(e) => $root(e),
+        .Seq(sts, val) => sts.len > 0 || val == nul ? nul : $root(val!),
+        .Op(op, args) => jmp op { .MapAt | .MapGet | .MapPeek | .MapKey | .MapVal => $root(args[0]), .Copy => $same ? $root(args[0]) : nul, _ => nul },
         _ => nul,
-    };
-    list(hs: []HE) { lop |h| hs { slf.go(h); } }
+    },
+    fn list(hs: []HE) { lop |h| hs { $go(h); } }
     // What is worked out on the way from a variable to a part of it.
-    way(h: HE) {
+    fn way(h: HE) {
         jmp h.k {
-            .Var(v) => { if v.k == Hir.VarKind.Global { slf.b.uses.push(v); } }
-            .Op(op, args) => { slf.way(args[0]); slf.list(args[1..]); }
+            .Var(v) => { if v.k == Hir.VarKind.Global { $b.uses.push(v); } }
+            .Op(op, args) => { $way(args[0]); $list(args[1..]); }
             _ => {
                 let ks = Hir.kids(h);
-                slf.way(ks[0]);
-                slf.list(ks[1..]);
+                $way(ks[0]);
+                $list(ks[1..]);
             }
         }
     }
-    flow(h: HE, to: Var) {
-        let v = slf.root(h) ?? { slf.go(h); ret; };
-        slf.seen[v.id] = tru;
-        if !plain(h.ty, 0) { slf.b.flows.push(Flow { v, to, h.pos }); }
-        slf.way(h);
+    fn flow(h: HE, to: Var) {
+        let v = $root(h) ?? { $go(h); ret; };
+        $seen[v.id] = tru;
+        if !plain(h.ty, 0) { $b.flows.push(Flow { v, to, h.pos }); }
+        $way(h);
     }
     // `h` is only looked at.
-    read(h: HE) {
-        let v = slf.root(h) ?? { slf.go(h); ret; };
-        slf.seen[v.id] = tru;
-        slf.way(h);
+    fn read(h: HE) {
+        let v = $root(h) ?? { $go(h); ret; };
+        $seen[v.id] = tru;
+        $way(h);
     }
-    change(h: HE, pos: int) {
-        let v = slf.root(h) ?? { slf.go(h); ret; };
-        slf.b.muts.push(Change { v, pos });
-        slf.way(h);
+    fn change(h: HE, pos: int) {
+        let v = $root(h) ?? { $go(h); ret; };
+        $b.muts.push(Change { v, pos });
+        $way(h);
     }
-    go(h: HE) {
-        if |v| slf.root(h) {
-            slf.seen[v.id] = tru;
-            if plain(h.ty, 0) { slf.way(h); ret; }
+    fn go(h: HE) {
+        if |v| $root(h) {
+            $seen[v.id] = tru;
+            if plain(h.ty, 0) { $way(h); ret; }
         }
         jmp h.k {
             // Who knows where it goes: `Anywhere` stands for that.
             .Var(v) => {
-                if v.k == Hir.VarKind.Global { slf.b.uses.push(v); }
-                slf.b.flows.push(Flow { v, Anywhere, h.pos });
+                if v.k == Hir.VarKind.Global { $b.uses.push(v); }
+                $b.flows.push(Flow { v, Anywhere, h.pos });
             }
-            .Let(v, e) => slf.flow(e, v),
-            .Set(v, e) => { slf.b.sets.push(Change { v, h.pos }); slf.flow(e, v); }
-            .SetField(o, f, e) => { slf.change(o, h.pos); slf.go(e); }
-            .SetIndex(o, i, e) => { slf.change(o, h.pos); slf.go(i); slf.go(e); }
-            .Len(o) => slf.read(o),
+            .Let(v, e) => $flow(e, v),
+            .Set(v, e) => { $b.sets.push(Change { v, h.pos }); $flow(e, v); }
+            .SetField(o, f, e) => { $change(o, h.pos); $go(e); }
+            .SetIndex(o, i, e) => { $change(o, h.pos); $go(i); $go(e); }
+            .Len(o) => $read(o),
             .Slice(o, a, b) => {
                 let part = jmp o.ty.k { .List(e) => plain(e, 0), .Array(n, e) => plain(e, 0), _ => tru };
-                if part { slf.read(o); } el { slf.go(o); }
-                slf.go(a);
-                slf.go(b);
+                if part { $read(o); } el { $go(o); }
+                $go(a);
+                $go(b);
             }
             .Op(op, args) => {
                 jmp op {
-                    .Push | .Pop | .Append | .Clear | .Resize | .Fill | .Over | .MapSet | .MapDel | .MapClear => slf.change(args[0], h.pos),
-                    .MapHas | .MapNext | .BytesToStr | .StrToBytes => slf.read(args[0]),
-                    .Copy => { if slf.same { slf.go(args[0]); } el { slf.read(args[0]); } }
-                    _ => slf.go(args[0]),
+                    .Push | .Pop | .Append | .Clear | .Resize | .Fill | .Over | .MapSet | .MapDel | .MapClear => $change(args[0], h.pos),
+                    .MapHas | .MapNext | .BytesToStr | .StrToBytes => $read(args[0]),
+                    .Copy => { if $same { $go(args[0]); } el { $read(args[0]); } }
+                    _ => $go(args[0]),
                 }
-                slf.list(args[1..]);
+                $list(args[1..]);
             }
             .Call(f, args) => {
-                slf.b.calls.push(f);
-                if f.ext_ && f.n.starts("tsk_") { slf.b.types.push(h.ty); }
-                lop |a, i| args { if i < f.ps.len { slf.flow(a, f.ps[i]); } el { slf.go(a); } }
+                $b.calls.push(f);
+                if f.ext_ && f.n.starts("tsk_") { $b.types.push(h.ty); }
+                lop |a, i| args { if i < f.ps.len { $flow(a, f.ps[i]); } el { $go(a); } }
             }
             .CallRef(f, args, at) => {
-                jmp Hir.code_type(f.ty, at).k { .Fun(ps) => slf.b.kinds.push(kind_of(ps)), _ => {} }
-                slf.go(f);
-                slf.list(args);
+                jmp Hir.code_type(f.ty, at).k { .Fun(ps) => $b.kinds.push(kind_of(ps)), _ => {} }
+                $go(f);
+                $list(args);
             }
             // The first word of a function that is a value is seen as a number.
-            .FunRef(f) => { slf.b.refs.push(f); if h.ty != Hir.Int { slf.b.outs.push(f); } }
+            .FunRef(f) => { $b.refs.push(f); if h.ty !== Hir.Int { $b.outs.push(f); } }
             .New(vals) => {
-                if caps(h.ty).len == 0 { slf.list(vals); ret; }
-                lop |v, i| vals { slf.flow(v, slf.taken_at(h.ty, i)); }
+                if caps(h.ty).len == 0 { $list(vals); ret; }
+                lop |v, i| vals { $flow(v, $taken_at(h.ty, i)); }
             }
-            _ => slf.list(Hir.kids(h)),
+            _ => $list(Hir.kids(h)),
         }
     }
 }
@@ -168,89 +168,89 @@ pub stu Reach {
     seen: {int: bool},
     same: bool,
 
-    body(sts: []HE): Body {
-        let s = Scan { taken: slf.taken, seen: slf.seen, same: slf.same };
+    fn body(sts: []HE): Body {
+        let s = Scan { taken: $taken, seen: $seen, same: $same };
         s.list(sts);
         ret s.b;
     }
     // `sure`: the task itself does this, not a function that it may get.
-    note(c: Change, sure: bool) {
+    fn note(c: Change, sure: bool) {
         let v = c.v;
         let how = "write `asy sta {v.n}` if each task shall have its own";
         if v.k == Hir.VarKind.Global { if v.own { ret; } } el {
             // Something from around the task may be there to work with, but not
             // if nobody ever looks at it.
-            if v.id > -2 || v.n == "" || !sure || slf.seen.has(v.id) { ret; }
+            if v.id > -2 || v.n == "" || !sure || $seen.has(v.id) { ret; }
             how = "keep it in a `Tsk.cell`";
         }
         let pos = c.pos;
-        let src = slf.p.srcs[Hir.file_of(pos)];
+        let src = $p.srcs[Hir.file_of(pos)];
         Lex.note(src, pos & 0xFFFFFFFF, "a task has its own copy of `{v.n}`, so this change would be lost; give the result back, send it through a channel, or {how}", fls);
     }
 
     // Finds out what changes, and gives the functions that are used as values. With
     // `out`, a function that is not in O5Script may do anything to what it gets, and who
     // changes a copy needs one that is not the original.
-    scan(out_: bool): {int: bool} {
-        slf.same = out_;
+    fn scan(out_: bool): {int: bool} {
+        $same = out_;
         let all: []Body;
-        lop |f| slf.p.fns { if |b| f.body { slf.bodies[f.id] = slf.body([b]); all.push(slf.bodies[f.id]); } }
-        all.push(slf.body([slf.p.main.body!]));
-        lop |h| slf.p.init {
+        lop |f| $p.fns { if |b| f.body { $bodies[f.id] = $body([b]); all.push($bodies[f.id]); } }
+        all.push($body([$p.main.body!]));
+        lop |h| $p.init {
             jmp h.k {
                 // What a global starts with is no change.
                 .Set(v, e) => {
-                    let b = slf.body([e]);
+                    let b = $body([e]);
                     all.push(b);
-                    if v.fixed { slf.held[v.id] = b.refs[0]; }
+                    if v.fixed { $held[v.id] = b.refs[0]; }
                 }
-                _ => all.push(slf.body([h])),
+                _ => all.push($body([h])),
             }
         }
-        lop |g| slf.p.goes { slf.begins[g.f.id] = tru; }
+        lop |g| $p.goes { $begins[g.f.id] = tru; }
         let used: {int: bool};
         lop |b| all {
             lop |f| b.refs {
                 used[f.id] = tru;
-                if !slf.begins.has(f.id) { slf.by_kind.get_or_set(kind(f), []).push(f); }
+                if !$begins.has(f.id) { $by_kind.get_or_set(kind(f), []).push(f); }
             }
-            lop |c| b.sets { slf.set[c.v.id] = tru; }
-            lop |c| b.muts { slf.changed[c.v.id] = tru; slf.loose[c.v.id] = tru; }
+            lop |c| b.sets { $set[c.v.id] = tru; }
+            lop |c| b.muts { $changed[c.v.id] = tru; $loose[c.v.id] = tru; }
         }
-        slf.loose[Anywhere.id] = tru;
-        if out_ { lop |f| slf.p.fns { if f.body == nul { lop |v| f.ps { slf.loose[v.id] = tru; } } } }
+        $loose[Anywhere.id] = tru;
+        if out_ { lop |f| $p.fns { if f.body == nul { lop |v| f.ps { $loose[v.id] = tru; } } } }
         let more = tru;
         lop more {
             more = fls;
             lop |b| all {
                 lop |f| b.flows {
-                    if slf.loose.has(f.to.id) && !slf.loose.has(f.from.id) { slf.loose[f.from.id] = tru; more = tru; }
+                    if $loose.has(f.to.id) && !$loose.has(f.from.id) { $loose[f.from.id] = tru; more = tru; }
                     // One that is set again may be something else by then.
-                    if slf.changed.has(f.to.id) && !slf.changed.has(f.from.id) && !f.to.assigned { slf.changed[f.from.id] = tru; more = tru; }
+                    if $changed.has(f.to.id) && !$changed.has(f.from.id) && !f.to.assigned { $changed[f.from.id] = tru; more = tru; }
                 }
             }
         }
         ret used;
     }
-    run() {
-        let used = slf.scan(fls);
-        lop |g| slf.p.goes { if used.has(g.f.id) { slf.task(g); } }
+    fn run() {
+        let used = $scan(fls);
+        lop |g| $p.goes { if used.has(g.f.id) { $task(g); } }
     }
     // Whether `v` always stands for the same object, and nobody ever changes that.
-    still(v: Var): bool => !slf.set.has(v.id) && !slf.loose.has(v.id) && !slf.changed.has(v.id),
+    fn still(v: Var): bool => !$set.has(v.id) && !$loose.has(v.id) && !$changed.has(v.id),
     // The functions that run for certain, or at least are called by name.
-    straight(f: Fn): {int: bool} {
+    fn straight(f: Fn): {int: bool} {
         let seen = {f.id: tru};
         let list = [f];
         lop list.len > 0 {
-            lop |c| slf.bodies[list.pop().id].calls {
+            lop |c| $bodies[list.pop().id].calls {
                 if c.body != nul && !seen.has(c.id) { seen[c.id] = tru; list.push(c); }
             }
         }
         ret seen;
     }
     // The globals that one task can get to.
-    task(g: Hir.Go) {
+    fn task(g: Hir.Go) {
         let seen: {int: bool};
         let list = [g.f];
         let kinds: {str: bool};
@@ -258,13 +258,13 @@ pub stu Reach {
         let types: {int: bool};
         let own: {str: []Fn};
         let vars: {int: Var};
-        let add = fun(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
+        let add = fn(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
         seen[g.f.id] = tru;
         enter(g.f.ps[0].ty, types, come);
         let i = 0;
         lop {
             lop i < list.len {
-                let b = slf.bodies[list[i].id];
+                let b = $bodies[list[i].id];
                 i += 1;
                 lop |f| b.calls { add(f); }
                 lop |k| b.kinds { kinds[k] = tru; }
@@ -272,23 +272,23 @@ pub stu Reach {
                 let refs = b.refs[0..];
                 lop |v| b.uses {
                     vars[v.id] = v;
-                    if |f| slf.held.get(v.id) { refs.push(f); } el { enter(v.ty, types, come); }
+                    if |f| $held.get(v.id) { refs.push(f); } el { enter(v.ty, types, come); }
                 }
                 // A task that this one starts, or a function it may call later.
-                lop |f| refs { if slf.begins.has(f.id) { add(f); } el { own.get_or_set(kind(f), []).push(f); } }
+                lop |f| refs { if $begins.has(f.id) { add(f); } el { own.get_or_set(kind(f), []).push(f); } }
             }
             lop |k| kinds {
                 lop |f| own.get(k) ?? [] { add(f); }
-                if come.has(k) { lop |f| slf.by_kind.get(k) ?? [] { add(f); } }
+                if come.has(k) { lop |f| $by_kind.get(k) ?? [] { add(f); } }
             }
             if i == list.len { out; }
         }
-        let sure = slf.straight(g.f);
+        let sure = $straight(g.f);
         lop |f| list {
-            let b = slf.bodies[f.id];
-            lop |c| b.sets { slf.note(c, sure.has(f.id)); }
-            lop |c| b.muts { slf.note(c, sure.has(f.id)); }
-            lop |c| b.flows { if slf.changed.has(c.to.id) && !c.to.assigned { slf.note(Change { c.from, c.pos }, fls); } }
+            let b = $bodies[f.id];
+            lop |c| b.sets { $note(c, sure.has(f.id)); }
+            lop |c| b.muts { $note(c, sure.has(f.id)); }
+            lop |c| b.flows { if $changed.has(c.to.id) && !c.to.assigned { $note(Change { c.from, c.pos }, fls); } }
         }
         let needs: []Hir.Need;
         let ids = vars.keys();
@@ -296,16 +296,16 @@ pub stu Reach {
         ids.sort();
         lop |id| ids {
             let v = vars[id];
-            let still = v.fixed || !slf.p.session && !slf.set.has(id) && !slf.loose.has(id);
+            let still = v.fixed || !$p.session && !$set.has(id) && !$loose.has(id);
             needs.push(Hir.Need { v, !Hir.is_ref(v.ty) ? Hir.Share.Plain : still ? Hir.Share.Still : v.own && is_gen(v.ty) ? Hir.Share.Seed : Hir.Share.Copy });
         }
-        slf.p.sets.push(needs);
-        g.args[1].k = Hir.HK.Int(slf.p.sets.len);
+        $p.sets.push(needs);
+        g.args[1].k = Hir.HK.Int($p.sets.len);
     }
 }
-fun is_gen(t: Type): bool => jmp t.k { .Stu(d) => d.n == "Gen" && d.d.m.src.path == "std.rng", _ => fls };
+fn is_gen(t: Type): bool => jmp t.k { .Stu(d) => d.n == "Gen" && d.d.m.src.path == "std.rng", _ => fls };
 // Notes the kinds of functions that a value of this type can bring along.
-fun enter(t: Type, types: {int: bool}, to: {str: bool}) {
+fn enter(t: Type, types: {int: bool}, to: {str: bool}) {
     if types.has(t.id) { ret; }
     types[t.id] = tru;
     jmp t.k {
@@ -323,7 +323,7 @@ fun enter(t: Type, types: {int: bool}, to: {str: bool}) {
 
 // The globals that change after the start and that interrupt handlers of a chip can
 // get to: the C compiler must not take it that they stay as they are meanwhile.
-pub fun shared(p: Hir.Program): {int: bool} {
+pub fn shared(p: Hir.Program): {int: bool} {
     let r = Reach { p: p };
     let bodies: {int: Body};
     let all: []Body;
@@ -339,7 +339,7 @@ pub fun shared(p: Hir.Program): {int: bool} {
     let to: {int: bool};
     let seen: {int: bool};
     let list: []Fn;
-    let add = fun(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
+    let add = fn(f: Fn) { if f.body != nul && !seen.has(f.id) { seen[f.id] = tru; list.push(f); } };
     // What mcu.c calls.
     lop |f| p.fns { if p.srcs[Hir.file_of(f.pos)].path == "std.mcu" && ["handle", "write"].has(f.n) { add(f); } }
     lop list.len > 0 {
@@ -353,12 +353,12 @@ pub fun shared(p: Hir.Program): {int: bool} {
 }
 
 // Whether something in `h` itself takes memory.
-fun takes(h: HE): bool => jmp h.k {
+fn takes(h: HE): bool => jmp h.k {
     // A struct that is a value has its place already.
     .New(vals) => Hir.val_words(h.ty) == 0 || vals.any(takes),
     .Fmt | .Empty | .NewVariant | .List | .Array | .Map | .Fill | .Slice => tru,
     .Some(e) => !Hir.is_ref(e.ty) || takes(e),
-    .Bin(op, l, r) => h.ty == Hir.Str || takes(l) || takes(r),
+    .Bin(op, l, r) => h.ty === Hir.Str || takes(l) || takes(r),
     .Op(op, args) => jmp op { .Pop | .Clear | .MapPeek | .MapAt | .MapHas | .MapDel | .MapClear | .MapNext | .ToEnum | .Steps => args.any(takes), _ => tru },
     .Call(f, args) => f.ext_ && Hir.is_ref(f.ret_) || args.any(takes),
     // The message of a failure is the last thing that happens.
@@ -366,27 +366,27 @@ fun takes(h: HE): bool => jmp h.k {
     _ => Hir.kids(h).any(takes),
 };
 // Rounds of endless loops that take no memory have none to give back.
-pub fun rounds(p: Hir.Program) {
+pub fn rounds(p: Hir.Program) {
     let r = Reach { p: p };
     let bodies: {int: Body};
     let by_kind: {str: []Fn};
     let some: {int: bool};
     let outs: []Fn;
-    let look = fun(b: Body): Body { lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); } outs.append(b.outs); ret b; };
-    let all = p.fns.keep(fun(f) => f.body != nul);
+    let look = fn(b: Body): Body { lop |f| b.refs { by_kind.get_or_set(kind(f), []).push(f); } outs.append(b.outs); ret b; };
+    let all = p.fns.keep(fn(f) => f.body != nul);
     all.push(p.main);
     lop |f| all { bodies[f.id] = look(r.body([f.body!])); if takes(f.body!) { some[f.id] = tru; } }
     lop |h| p.init { look(r.body([jmp h.k { .Set(v, e) => e, _ => h }])); }
     // C code can call one that takes some.
-    let does = fun(b: Body): bool => b.calls.any(fun(f) => some.has(f.id) || f.ext_ && outs.any(fun(f) => some.has(f.id))) || b.kinds.any(fun(k) => (by_kind.get(k) ?? []).any(fun(f) => some.has(f.id)));
+    let does = fn(b: Body): bool => b.calls.any(fn(f) => some.has(f.id) || f.ext_ && outs.any(fn(f) => some.has(f.id))) || b.kinds.any(fn(k) => (by_kind.get(k) ?? []).any(fn(f) => some.has(f.id)));
     let more = tru;
     lop more {
         more = fls;
         lop |f| all { if !some.has(f.id) && does(bodies[f.id]) { some[f.id] = tru; more = tru; } }
     }
-    lop |f| all { ease(f.body!, p, fun(b: HE): bool => takes(b) || does(r.body([b]))); }
+    lop |f| all { ease(f.body!, p, fn(b: HE): bool => takes(b) || does(r.body([b]))); }
 }
-fun ease(h: HE, p: Hir.Program, uses: fun(HE): bool) {
+fn ease(h: HE, p: Hir.Program, uses: fn(HE): bool) {
     jmp h.k {
         .Loop(id, c, body, step) => jmp body.k {
             .Mem(b, roots) => {
@@ -401,8 +401,8 @@ fun ease(h: HE, p: Hir.Program, uses: fun(HE): bool) {
 }
 
 // What is known about the variables of a whole program.
-pub fun look(p: Hir.Program): Reach { let r = Reach { p: p }; r.scan(tru); ret r; }
-pub fun run(p: Hir.Program) {
-    p.tasks = p.goes.len > 0 || p.fns.any(fun(f) => f.ext_ && f.n.starts("tsk_"));
+pub fn look(p: Hir.Program): Reach { let r = Reach { p: p }; r.scan(tru); ret r; }
+pub fn run(p: Hir.Program) {
+    p.tasks = p.goes.len > 0 || p.fns.any(fn(f) => f.ext_ && f.n.starts("tsk_"));
     if p.goes.len > 0 { let r = Reach { p: p }; r.run(); }
 }

@@ -21,7 +21,7 @@ something is missing.
 ## What it looks like
 
 ```o5s
-fun primes(limit: int): []int {
+fn primes(limit: int): []int {
     let composite: []bool;
     composite.resize(limit + 1, fls);
     let found: []int;
@@ -75,7 +75,7 @@ These are only ways to write it. What they become is what one would write by han
 - What no program uses: a function, a module or a check that cannot fail is not there.
 
 What does cost something: a value of an [`itf`](language-guide.md#interfaces) type finds
-its methods while running, and a `fun(int): int` that is kept somewhere is called through
+its methods while running, and a `fn(int): int` that is kept somewhere is called through
 a pointer.
 
 ## Memory

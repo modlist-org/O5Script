@@ -19,12 +19,12 @@ con Check = @("check.o5s");
 con Ui = @("ui.o5s");
 
 ext "pkg.c";
-ext fun pkg_run(args: []str, log: str): int;
-ext fun pkg_lock(path: str): int;
-ext fun o5_why(): str;
+ext fn pkg_run(args: []str, log: str): int;
+ext fn pkg_lock(path: str): int;
+ext fn o5_why(): str;
 
 // Ends the program with a message and advice, as all commands do.
-pub sta die: ?fun(str, str): !;
+pub sta die: ?fn(str, str): !;
 
 // ---- What is needed ----
 
@@ -43,32 +43,32 @@ stu Need {
     home: str,
     took: num,
 
-    dir(): bool => slf.ver == nul && slf.commit == "",
-    label(): str => slf.ver != nul ? "{slf.ver!}" : slf.commit != "" ? slf.commit[..7] : "from `{slf.from}`",
+    fn dir(): bool => $ver == nul && $commit == "",
+    fn label(): str => $ver != nul ? "{$ver!}" : $commit != "" ? $commit[..7] : "from `{$from}`",
     // Two that differ in this cannot stand for each other. A new major version
     // breaks things, so it counts as something else.
-    slot(): str => slf.dir() ? slf.from : "{key(slf.from)} {slf.ver != nul ? "{slf.ver!.major}" : slf.commit}",
+    fn slot(): str => $dir() ? $from : "{key($from)} {$ver != nul ? "{$ver!.major}" : $commit}",
     // Whether a package that was found is good enough for this.
-    takes(p: Need): bool => slf.slot() == p.slot() && (slf.ver == nul || p.ver! >= slf.ver!)
+    fn takes(p: Need): bool => $slot() == p.slot() && ($ver == nul || p.ver! >= $ver!)
 }
 // What a file names, and what is wrong with it, or "".
 stu Named {
     list: []Need,
     bad: str,
 
-    get(n: str): ?Need => slf.list.first_by(fun(w) => w.n == n),
+    fn get(n: str): ?Need => $list.first_by(fn(w) => w.n == n),
     // A commit or a directory that the program itself names is meant for all.
-    pin(n: str): ?Need => slf.list.first_by(fun(w) => w.n == n && w.ver == nul)
+    fn pin(n: str): ?Need => $list.first_by(fn(w) => w.n == n && w.ver == nul)
 }
 
 // The name is a directory, on systems too that do not tell `Vec` from `vec`.
-fun is_name(s: str): bool => s != "" && s != "std" && s[0] >= 'a' && s[0] <= 'z' && s.bytes().all(fun(c) => c >= 'a' && c <= 'z' || Chr.is_digit(c) || c == '_' || c == '-');
-fun is_hash(s: str): bool => (s.len == 40 || s.len == 64) && s.bytes().all(fun(c) => Chr.is_digit(c) || c >= 'a' && c <= 'f');
+fn is_name(s: str): bool => s != "" && s != "std" && s[0] >= 'a' && s[0] <= 'z' && s.bytes().all(fn(c) => c >= 'a' && c <= 'z' || Chr.is_digit(c) || c == '_' || c == '-');
+fn is_hash(s: str): bool => (s.len == 40 || s.len == 64) && s.bytes().all(fn(c) => Chr.is_digit(c) || c >= 'a' && c <= 'f');
 // "git@host:path", the short form of ssh.
-fun is_short(s: str): bool { let (a, _) = s.split_once(":") ?? ret fls; ret a.has("@") && !a.has("/"); }
-fun is_remote(s: str): bool => s.has("://") || is_short(s);
+fn is_short(s: str): bool { let (a, _) = s.split_once(":") ?? ret fls; ret a.has("@") && !a.has("/"); }
+fn is_remote(s: str): bool => s.has("://") || is_short(s);
 // What is the same for all addresses of a repository.
-fun key(from: str): str {
+fn key(from: str): str {
     let s = is_remote(from) ? from : Fs.full(from) ?? from;
     if |(_, b)| s.split_once("://") { s = b; } lf is_short(s) { s = s.replace(":", "/"); }
     let end = s.find("/") ?? s.len;
@@ -78,8 +78,8 @@ fun key(from: str): str {
 }
 // What is wrong with an address, or "". With some of them git would run a
 // program, and others let anybody on the way change what comes.
-fun wrong(from: str): str {
-    let good = from.bytes().all(fun(c) => Chr.is_letter(c) || Chr.is_digit(c) || "-._~:/@%+=?,".bytes().has(c));
+fn wrong(from: str): str {
+    let good = from.bytes().all(fn(c) => Chr.is_letter(c) || Chr.is_digit(c) || "-._~:/@%+=?,".bytes().has(c));
     let (scheme, rest) = from.split_once("://") ?? ("ssh", from);
     let host = rest.split("/")[0];
     let name = host.split("@").last();
@@ -90,14 +90,14 @@ fun wrong(from: str): str {
     ret "";
 }
 // Text from elsewhere, without what a terminal takes for commands.
-fun shown(s: str): str {
+fn shown(s: str): str {
     let to: []u8;
     lop |c| s { to.push(c < ' ' || c == 127 ? '?' : c); }
-    ret str(to);
+    ret to.str();
 }
 
 // What a file names in a section. `by` is what messages call it.
-fun named(file: str, section: str, by: str): Named {
+fn named(file: str, section: str, by: str): Named {
     let to = Named { };
     let text = Io.read(file) ?? {
         if Fs.exists(file) { to.bad = "cannot read `{file}`"; }
@@ -122,17 +122,17 @@ fun named(file: str, section: str, by: str): Named {
     }
     ret to;
 }
-fun needs(root: str): Named => named("{root}o5s.ini", "needs", "`o5s.ini`");
-fun locked(root: str): Named => named("{root}o5s.lock", "packages", "`o5s.lock`");
+fn needs(root: str): Named => named("{root}o5s.ini", "needs", "`o5s.ini`");
+fn locked(root: str): Named => named("{root}o5s.lock", "packages", "`o5s.lock`");
 
 // A directory as the start of a path.
-fun slashed(dir: str): str => dir == "." || dir == "" ? "" : dir.ends("/") ? dir : dir + "/";
+fn slashed(dir: str): str => dir == "." || dir == "" ? "" : dir.ends("/") ? dir : dir + "/";
 // The closest directory with one of these files, from `dir` upwards.
-fun above(dir: str, names: []str): ?str {
+fn above(dir: str, names: []str): ?str {
     let at = dir == "" ? "." : dir;
     lop Pth.parts(Fs.full(at) ?? ret nul).len {
         let d = slashed(Pth.clean(at));
-        if names.any(fun(n) => Fs.is_file(d + n)) { ret d; }
+        if names.any(fn(n) => Fs.is_file(d + n)) { ret d; }
         at += "/..";
     }
     ret nul;
@@ -145,7 +145,7 @@ fun above(dir: str, names: []str): ?str {
 //   [chip]
 //   name = pico
 //   stack = 4K
-pub fun chip(main: str): str {
+pub fn chip(main: str): str {
     let root = above(Pth.dir(main), ["o5s.ini"]) ?? ret "";
     let all = Ini.parse(Io.read("{root}o5s.ini") ?? "").get("chip") ?? ret "";
     let to: []str;
@@ -158,17 +158,17 @@ pub fun chip(main: str): str {
 //
 //   [build]
 //   max-size = 16K
-pub fun max_size(main: str): str {
+pub fn max_size(main: str): str {
     let root = above(Pth.dir(main), ["o5s.ini"]) ?? ret "";
     let all = Ini.parse(Io.read("{root}o5s.ini") ?? "").get("build") ?? ret "";
     ret all.get("max-size") ?? "";
 }
 
 // Where `@("vec")` and `@("vec.shape")` lead, see `Check.packages`.
-pub fun find(main: str, home: str, path: str): ?Check.Found {
+pub fn find(main: str, home: str, path: str): ?Check.Found {
     let parts = path.split(".");
     let n = parts[0];
-    if !is_name(n) || parts.len > 1 && parts.last() == "o5s" || parts.any(fun(p) => p == "" || p.bytes().any(fun(c) => !Lex.is_word(c) && c != '-')) { ret nul; }
+    if !is_name(n) || parts.len > 1 && parts.last() == "o5s" || parts.any(fn(p) => p == "" || p.bytes().any(fn(c) => !Lex.is_word(c) && c != '-')) { ret nul; }
     let root = above(Pth.dir(main), ["o5s.ini"]) ?? "";
     let own = home == "" ? root : home;
     // Editors also check a file of a package by itself.
@@ -176,7 +176,7 @@ pub fun find(main: str, home: str, path: str): ?Check.Found {
         root = main[..i];
         if home == "" { own = "{root}.o5s/{main[i + 5..].split("/")[0]}/"; }
     }
-    let bad = fun(why: str) => Check.Found { bad: why };
+    let bad = fn(why: str) => Check.Found { bad: why };
     let asks = own == root ? needs(root) : named("{own}o5s.ini", "needs", "`{own}o5s.ini`");
     if asks.bad != "" { ret bad(asks.bad); }
     let w = asks.get(n) ?? ret own == root ? nul : bad("this package does not name `{n}` in its `o5s.ini`");
@@ -203,16 +203,16 @@ stu Offer {
     head: str,
 
     // The highest version; one for tests only when there is nothing else.
-    newest(ok: fun(Ver.Version): bool): ?Ver.Version {
-        let list = slf.vers.keep(ok);
-        let done = list.keep(fun(v) => v.pre == "");
+    fn newest(ok: fn(Ver.Version): bool): ?Ver.Version {
+        let list = $vers.keep(ok);
+        let done = list.keep(fn(v) => v.pre == "");
         ret list.len == 0 ? nul : (done.len > 0 ? done : list).max();
     }
 }
 
 // Removes what is there. Windows keeps files that are read-only, like those of
 // git.
-fun wipe(path: str) {
+fn wipe(path: str) {
     if Os.name() == "windows" { lop |f| Fs.walk(path) { Fs.chmod(f, "644") ?? {}; } }
     Fs.remove_all(path) ?? {};
 }
@@ -230,44 +230,44 @@ stu Work {
     // What git said last.
     said: str,
 
-    stop(what: str, advice: str): ! { slf.end(); die!(what, advice) }
+    fn stop(what: str, advice: str): ! { $end(); die!(what, advice) }
     // The same for a text with both.
-    refuse(text: str): ! { let (a, b) = text.split_once("; ") ?? (text, ""); slf.stop(a, b) }
-    end() {
+    fn refuse(text: str): ! { let (a, b) = text.split_once("; ") ?? (text, ""); $stop(a, b) }
+    fn end() {
         Ui.rest();
-        wipe(slf.tmp);
+        wipe($tmp);
         // Stays unless it is empty.
-        Fs.remove(slf.base) ?? {};
+        Fs.remove($base) ?? {};
     }
 
-    git(args: []str): bool {
+    fn git(args: []str): bool {
         let all = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "credential.interactive=false", "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
         all.append(args);
-        let code = pkg_run(all, "{slf.tmp}log");
-        if code < 0 { slf.stop("cannot start `git`, which brings the packages", "install it, and try again"); }
-        slf.said = Io.read("{slf.tmp}log") ?? "";
+        let code = pkg_run(all, "{$tmp}log");
+        if code < 0 { $stop("cannot start `git`, which brings the packages", "install it, and try again"); }
+        $said = Io.read("{$tmp}log") ?? "";
         ret code == 0;
     }
-    failed(p: Need): ! {
-        let from = slf.address(p);
-        if ["could not read Username", "could not read Password", "unable to get password", "Authentication failed", "Permission denied", "Host key verification failed"].any(fun(s) => slf.said.has(s)) {
-            slf.stop("git may not read `{from}`", "either there is no such repository, or it wants to know who you are: try `git ls-remote {from}`");
+    fn failed(p: Need): ! {
+        let from = $address(p);
+        if ["could not read Username", "could not read Password", "unable to get password", "Authentication failed", "Permission denied", "Host key verification failed"].any(fn(s) => $said.has(s)) {
+            $stop("git may not read `{from}`", "either there is no such repository, or it wants to know who you are: try `git ls-remote {from}`");
         }
-        let lines = slf.said.lines().keep(fun(l) => l.trim() != "" && !["warning:", "remote:", "hint:"].any(fun(s) => l.lower().starts(s)));
-        slf.stop("git cannot read `{from}`", shown(lines.len == 0 ? "" : lines[0].strip_start("fatal: ").strip_start("error: ")))
+        let lines = $said.lines().keep(fn(l) => l.trim() != "" && !["warning:", "remote:", "hint:"].any(fn(s) => l.lower().starts(s)));
+        $stop("git cannot read `{from}`", shown(lines.len == 0 ? "" : lines[0].strip_start("fatal: ").strip_start("error: ")))
     }
     // A path is whole for git, so that it can never look like something else.
-    address(p: Need): str => is_remote(p.from) ? p.from : Fs.full(p.from) ?? slf.stop("there is no directory `{p.from}`", "{p.by} names it for `{p.n}`"),
+    fn address(p: Need): str => is_remote(p.from) ? p.from : Fs.full(p.from) ?? $stop("there is no directory `{p.from}`", "{p.by} names it for `{p.n}`"),
 
-    offer(w: Need): Offer {
-        if |o| slf.offers.get(w.from) { ret o; }
-        let from = slf.address(w);
+    fn offer(w: Need): Offer {
+        if |o| $offers.get(w.from) { ret o; }
+        let from = $address(w);
         Ui.busy("{Ui.bold("Asking")} for the versions of {w.n}");
-        let ok = slf.git(["ls-remote", "--", from, "HEAD", "refs/tags/*"]);
+        let ok = $git(["ls-remote", "--", from, "HEAD", "refs/tags/*"]);
         Ui.rest();
-        if !ok { slf.failed(w); }
+        if !ok { $failed(w); }
         let refs: {str: str};
-        lop |l| slf.said.lines() {
+        lop |l| $said.lines() {
             // A tag with a text of its own comes twice, and the second one, with
             // `^{}` behind it, is the commit.
             if |(hash, ref)| l.split_once("\t") { if is_hash(hash) { refs[ref.strip_end(`^{}`)] = hash; } }
@@ -280,188 +280,188 @@ stu Work {
             o.vers.push(v);
             o.commits["{v}"] = hash;
         }
-        slf.offers[w.from] = o;
+        $offers[w.from] = o;
         ret o;
     }
 
     // The package with its files, from here or from where it comes from.
-    get(w: Need): Need {
+    fn get(w: Need): Need {
         let p = Need { n: w.n, from: w.from, ver: w.ver, commit: w.commit, by: w.by };
         if p.dir() {
             p.home = slashed(p.from);
-            if !Fs.is_file("{p.home}lib.o5s") { slf.stop("`{p.from}` is no package", "there is no `lib.o5s` in it"); }
+            if !Fs.is_file("{p.home}lib.o5s") { $stop("`{p.from}` is no package", "there is no `lib.o5s` in it"); }
             ret p;
         }
         if p.commit == "" {
-            let old = slf.lock.get(p.n);
+            let old = $lock.get(p.n);
             if old != nul && old!.ver != nul && "{old!.ver!}" == "{p.ver!}" && old!.slot() == p.slot() { p.commit = old!.commit; }
-            el { p.commit = slf.offer(p).commits.get("{p.ver!}") ?? slf.no_version(p, "{p.ver!}"); }
+            el { p.commit = $offer(p).commits.get("{p.ver!}") ?? $no_version(p, "{p.ver!}"); }
         }
         let id = "{p.n} {p.commit}";
-        if |x| slf.got.get(id) {
+        if |x| $got.get(id) {
             p.home = x.home;
             p.took = x.took;
             ret p;
         }
-        p.home = "{slf.base}{p.n}/";
-        if Io.read("{p.home}.commit").opt() != p.commit { slf.fetch(p); }
-        slf.got[id] = p;
+        p.home = "{$base}{p.n}/";
+        if Io.read("{p.home}.commit").opt() != p.commit { $fetch(p); }
+        $got[id] = p;
         ret p;
     }
-    no_version(w: Need, v: str): ! {
-        let best = slf.offer(w).newest(fun(_) => tru);
-        slf.stop("there is no version {v} of `{w.n}`", best == nul ? "it has no tags with versions" : "the newest is {best!}")
+    fn no_version(w: Need, v: str): ! {
+        let best = $offer(w).newest(fn(_) => tru);
+        $stop("there is no version {v} of `{w.n}`", best == nul ? "it has no tags with versions" : "the newest is {best!}")
     }
     // Gets one commit into a directory of its own.
-    fetch(p: Need) {
+    fn fetch(p: Need) {
         let t = Io.clock();
-        let from = slf.address(p);
-        p.home = "{slf.tmp}{p.n}-{p.commit}/";
+        let from = $address(p);
+        p.home = "{$tmp}{p.n}-{p.commit}/";
         let at = p.home;
         Ui.busy("{Ui.bold("Fetching")} {p.n} {p.label()}");
         Os.set_env("GIT_DEFAULT_HASH", p.commit.len == 64 ? "sha256" : "sha1");
-        if !slf.git(["init", "-q", "--template=", at]) { slf.failed(p); }
+        if !$git(["init", "-q", "--template=", at]) { $failed(p); }
         let get = ["-C", at, "fetch", "-q", "--no-recurse-submodules"];
         let one = get[..];
         one.append(["--no-tags", "--depth", "1", "--", from, p.commit]);
-        if !slf.git(one) {
+        if !$git(one) {
             // Some servers only give what has a name, and some only everything.
-            if !["not our ref", "unadvertised", "shallow", "dumb http"].any(fun(s) => slf.said.has(s)) { slf.failed(p); }
+            if !["not our ref", "unadvertised", "shallow", "dumb http"].any(fn(s) => $said.has(s)) { $failed(p); }
             get.append(["--", from, "+refs/heads/*:refs/o5s/heads/*", "+refs/tags/*:refs/o5s/tags/*"]);
-            if !slf.git(get) { slf.failed(p); }
-            if !slf.git(["-C", at, "cat-file", "-e", p.commit]) { slf.stop("`{from}` no longer has the commit {p.commit[..12]} of `{p.n}`", "`o5s update {p.n}` takes a newer one"); }
+            if !$git(get) { $failed(p); }
+            if !$git(["-C", at, "cat-file", "-e", p.commit]) { $stop("`{from}` no longer has the commit {p.commit[..12]} of `{p.n}`", "`o5s update {p.n}` takes a newer one"); }
         }
         // From here on nothing of what this user has set for git may matter:
         // filters run programs, and line ends would differ.
-        let set = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].map(fun(n) => (n, Io.env(n)));
+        let set = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"].map(fn(n) => (n, Io.env(n)));
         Os.set_env("GIT_CONFIG_GLOBAL", "/dev/null");
         Os.set_env("GIT_CONFIG_NOSYSTEM", "1");
-        let ok = slf.git(["-C", at, "checkout", "-q", "--detach", p.commit, "--"]);
+        let ok = $git(["-C", at, "checkout", "-q", "--detach", p.commit, "--"]);
         lop |(n, old)| set { Os.set_env(n, old); }
-        if !ok { slf.failed(p); }
+        if !ok { $failed(p); }
         Ui.rest();
         wipe("{at}.git");
         wipe("{at}.commit");
-        if !Fs.is_file("{at}lib.o5s") { slf.stop("`{p.from}` is no package", "there is no `lib.o5s` in {p.label()}"); }
-        Io.write("{at}.commit", p.commit) ?? |why| slf.stop("cannot write {why}", "");
+        if !Fs.is_file("{at}lib.o5s") { $stop("`{p.from}` is no package", "there is no `lib.o5s` in {p.label()}"); }
+        Io.write("{at}.commit", p.commit) ?? |why| $stop("cannot write {why}", "");
         p.took = Io.clock() - t;
     }
 
     // What a package needs itself.
-    needs_of(p: Need): []Need {
+    fn needs_of(p: Need): []Need {
         let x = named("{p.home}o5s.ini", "needs", "`{p.n}`");
-        if x.bad != "" { slf.refuse(x.bad); }
+        if x.bad != "" { $refuse(x.bad); }
         let near = p.dir() || !is_remote(p.from) || p.from.starts("file://");
         lop |w| x.list {
             // A path means something only on the machine where it was written.
             let path = !is_remote(w.from) || w.from.starts("file://") && !near;
-            if path && !p.dir() && slf.asks.pin(w.n) == nul { slf.stop("`{p.n}` needs `{w.n}` from a directory, which only its author has", "name a directory or a commit for `{w.n}` in `o5s.ini`"); }
+            if path && !p.dir() && $asks.pin(w.n) == nul { $stop("`{p.n}` needs `{w.n}` from a directory, which only its author has", "name a directory or a commit for `{w.n}` in `o5s.ini`"); }
         }
         ret x.list;
     }
     // Everything that the program needs, directly or not. `pick` gives the
     // package for a need, or nul to give up.
-    walk(pick: fun(Need): ?Need): ?{str: Need} {
+    fn walk(pick: fn(Need): ?Need): ?{str: Need} {
         let to: {str: Need};
         let first: {str: Need};
-        let todo = slf.asks.list[..];
+        let todo = $asks.list[..];
         lop |ask| todo {
-            let w = slf.asks.pin(ask.n) ?? ask;
+            let w = $asks.pin(ask.n) ?? ask;
             let p = pick(w) ?? ret nul;
-            if p.n != w.n { slf.stop("{w.by} says `{w.n}` to what {p.by} calls `{p.n}`", "both are {p.from}; use one name"); }
+            if p.n != w.n { $stop("{w.by} says `{w.n}` to what {p.by} calls `{p.n}`", "both are {p.from}; use one name"); }
             if |old| to.get(w.n) {
-                if old.slot() != p.slot() { slf.clash(first[w.n], w); }
+                if old.slot() != p.slot() { $clash(first[w.n], w); }
                 skp;
             }
             to[w.n] = p;
             first[w.n] = w;
-            todo.append(slf.needs_of(p));
+            todo.append($needs_of(p));
         }
         ret to;
     }
-    clash(a: Need, b: Need): ! {
-        if key(a.from) != key(b.from) { slf.stop("two packages are called `{a.n}`: {a.by} means {a.from}, and {b.by} means {b.from}", "a commit or a directory for `{a.n}` in `o5s.ini` decides it for all"); }
-        slf.stop("{a.by} needs `{a.n}` {a.label()}, but {b.by} needs {b.label()}, and these do not go together", "a commit or a directory for `{a.n}` in `o5s.ini` decides it for all")
+    fn clash(a: Need, b: Need): ! {
+        if key(a.from) != key(b.from) { $stop("two packages are called `{a.n}`: {a.by} means {a.from}, and {b.by} means {b.from}", "a commit or a directory for `{a.n}` in `o5s.ini` decides it for all"); }
+        $stop("{a.by} needs `{a.n}` {a.label()}, but {b.by} needs {b.label()}, and these do not go together", "a commit or a directory for `{a.n}` in `o5s.ini` decides it for all")
     }
     // What the lock says, as long as that is enough.
-    keep(): ?{str: Need} => slf.walk(fun(w) => {
-        let p = slf.lock.get(w.n) ?? ret nul;
-        w.takes(p) ? slf.get(p) : nul
+    fn keep(): ?{str: Need} => $walk(fn(w) => {
+        let p = $lock.get(w.n) ?? ret nul;
+        w.takes(p) ? $get(p) : nul
     }),
     // Works it out anew: of every package the highest version that anybody asks
     // for, also in versions that are not taken in the end. So the order does not
     // matter, and nothing is ever newer than someone has tried.
-    solve(): {str: Need} {
+    fn solve(): {str: Need} {
         let best: {str: Need};
         let seen: {str: bool};
-        let todo = slf.asks.list[..];
+        let todo = $asks.list[..];
         lop |ask| todo {
-            let w = slf.asks.pin(ask.n) ?? ask;
+            let w = $asks.pin(ask.n) ?? ask;
             let id = "{w.slot()} {w.ver == nul ? "" : "{w.ver!}"}";
             if seen.has(id) { skp; }
             seen[id] = tru;
-            let p = slf.get(w);
+            let p = $get(w);
             let old = best.get(w.slot());
             if old == nul || w.ver != nul && w.ver! > old!.ver! { best[w.slot()] = p; }
-            todo.append(slf.needs_of(p));
+            todo.append($needs_of(p));
         }
-        ret slf.walk(fun(w) => best[w.slot()])!;
+        ret $walk(fn(w) => best[w.slot()])!;
     }
 
     // How a need is written into a file of the program.
-    written(p: Need): str {
-        let from = is_remote(p.from) || Pth.is_abs(p.from) ? p.from : Pth.rel(Pth.clean(slf.root), p.from);
+    fn written(p: Need): str {
+        let from = is_remote(p.from) || Pth.is_abs(p.from) ? p.from : Pth.rel(Pth.clean($root), p.from);
         ret "{from}{p.ver == nul ? "" : " {p.ver!}"}{p.commit == "" ? "" : " {p.commit}"}";
     }
-    save(name: str, text: str) {
-        let path = slf.root + name;
+    fn save(name: str, text: str) {
+        let path = $root + name;
         if (Io.read(path) ?? "") == text { ret; }
-        (text == "" ? Fs.remove(path) : Fs.replace(path, text)) ?? |why| slf.stop("cannot write {why}", "");
+        (text == "" ? Fs.remove(path) : Fs.replace(path, text)) ?? |why| $stop("cannot write {why}", "");
     }
     // Puts everything in its place, now that all of it is there, and says how
     // many packages that were.
-    settle(all: {str: Need}): int {
+    fn settle(all: {str: Need}): int {
         let n = 0;
         lop |name, p| all {
-            let old = slf.lock.get(name);
+            let old = $lock.get(name);
             let was = old == nul || old!.label() == p.label() ? "" : "{old!.label()} → ";
-            if was == "" && !p.home.starts(slf.tmp) { skp; }
-            if p.home.starts(slf.tmp) {
-                let to = slf.base + name;
-                let away = "{slf.tmp}{name}-old";
+            if was == "" && !p.home.starts($tmp) { skp; }
+            if p.home.starts($tmp) {
+                let to = $base + name;
+                let away = "{$tmp}{name}-old";
                 let moved = Fs.rename(to, away).ok();
                 Fs.rename(p.home.strip_end("/"), to) ?? |why| {
                     if moved { Fs.rename(away, to) ?? {}; }
-                    slf.stop("cannot move {why}", "")
+                    $stop("cannot move {why}", "")
                 };
             }
             n += 1;
             Ui.done(was == "" ? "Fetched" : "Updated", Ui.prose("{name} {was}{p.label()}"), p.ver == nul ? "" : p.commit[..7], p.took);
         }
-        lop |x| Fs.list(slf.base) ?? [] {
+        lop |x| Fs.list($base) ?? [] {
             let stays = x[0] == '.' || all.has(x) && !all[x].dir();
-            if !stays { wipe(slf.base + x); }
+            if !stays { wipe($base + x); }
         }
         let lines = ["; Made by `o5s`. It belongs into git: with it everybody gets the same commits.", "[packages]"];
         let names = all.keys();
         names.sort();
-        lop |x| names { lines.push("{x} = {slf.written(all[x])}"); }
-        slf.save("o5s.lock", all.len == 0 ? "" : lines.join("\n") + "\n");
-        if all.any(fun(_, p) => !p.dir()) {
-            let old = Io.read("{slf.root}.gitignore") ?? "";
-            if !old.lines().has("/.o5s/") { slf.save(".gitignore", "{old}{old == "" || old.ends("\n") ? "" : "\n"}/.o5s/\n"); }
+        lop |x| names { lines.push("{x} = {$written(all[x])}"); }
+        $save("o5s.lock", all.len == 0 ? "" : lines.join("\n") + "\n");
+        if all.any(fn(_, p) => !p.dir()) {
+            let old = Io.read("{$root}.gitignore") ?? "";
+            if !old.lines().has("/.o5s/") { $save(".gitignore", "{old}{old == "" || old.ends("\n") ? "" : "\n"}/.o5s/\n"); }
         }
         ret n;
     }
     // Changes the line for a package in `o5s.ini`, or takes it out without `w`.
     // The rest stays as someone wrote it.
-    note(n: str, w: ?Need) {
+    fn note(n: str, w: ?Need) {
         let to: []str;
         let here = fls;
         // Behind which line of the section a new one goes.
         let end = -1;
-        let line = w == nul ? "" : "{n} = {slf.written(w!)}";
-        lop |raw| (Io.read("{slf.root}o5s.ini") ?? "").lines() {
+        let line = w == nul ? "" : "{n} = {$written(w!)}";
+        lop |raw| (Io.read("{$root}o5s.ini") ?? "").lines() {
             let l = raw.trim();
             if l.starts("[") { here = l[1..].strip_end("]").trim() == "needs"; }
             let hit = here && l.split("=")[0].trim() == n;
@@ -479,12 +479,12 @@ stu Work {
             to.insert(end, line);
         }
         let text = to.join("\n").trim();
-        slf.save("o5s.ini", text == "[needs]" || text == "" ? "" : to.join("\n").trim_end() + "\n");
+        $save("o5s.ini", text == "[needs]" || text == "" ? "" : to.join("\n").trim_end() + "\n");
     }
 }
 
 // Starts a command: from here on no other one is at work in this directory.
-fun begin(root: str): Work {
+fn begin(root: str): Work {
     let dir = "{root}.o5s";
     Ui.busy("{Ui.bold("Waiting")} for another `o5s` in this directory");
     let how = pkg_lock(dir);
@@ -507,7 +507,7 @@ fun begin(root: str): Work {
 
 // ---- Commands ----
 
-pub fun add(spec: str) {
+pub fn add(spec: str) {
     let t = Io.clock();
     let root = above("", ["o5s.ini", "main.o5s", "lib.o5s"]) ?? die!("there is no `main.o5s` here or above", "`o5s init` makes one");
     let from = spec;
@@ -538,11 +538,11 @@ pub fun add(spec: str) {
     // it.
     lf is_remote(p.from) || !Fs.is_file("{p.from}/lib.o5s") {
         let o = w.offer(p);
-        p.ver = o.newest(fun(_) => tru);
+        p.ver = o.newest(fn(_) => tru);
         if p.ver == nul { p.commit = o.head; }
         if p.dir() { w.stop("`{p.from}` has no commits yet", ""); }
     }
-    w.asks.list = w.asks.list.keep(fun(x) => x.n != p.n);
+    w.asks.list = w.asks.list.keep(fn(x) => x.n != p.n);
     w.asks.list.push(p);
     let all = w.solve();
     w.settle(all);
@@ -551,15 +551,15 @@ pub fun add(spec: str) {
     Ui.done("Added", Ui.prose("{p.n} {p.label()}"), "con {p.n.replace("-", "_").capital()} = @(\"{p.n}\");", Io.clock() - t);
 }
 
-pub fun remove(n: str) {
+pub fn remove(n: str) {
     let t = Io.clock();
     let root = above("", ["o5s.ini"]) ?? die!("there is no `o5s.ini` here or above", "so there are no packages");
     let w = begin(root);
     if w.asks.get(n) == nul {
-        let near = Txt.nearest(n, w.asks.list.map(fun(x) => x.n)) ?? "";
+        let near = Txt.nearest(n, w.asks.list.map(fn(x) => x.n)) ?? "";
         w.stop("`o5s.ini` names no package `{shown(n)}`", near != "" ? "did you mean `{near}`?" : w.lock.get(n) != nul ? "another package needs it" : "");
     }
-    w.asks.list = w.asks.list.keep(fun(x) => x.n != n);
+    w.asks.list = w.asks.list.keep(fn(x) => x.n != n);
     let all = w.keep() ?? w.solve();
     w.settle(all);
     w.note(n, nul);
@@ -567,7 +567,7 @@ pub fun remove(n: str) {
     Ui.done("Removed", n, all.has(n) ? "another package still needs it" : "", Io.clock() - t);
 }
 
-pub fun fetch() {
+pub fn fetch() {
     let t = Io.clock();
     let root = above("", ["o5s.ini"]) ?? { Ui.info("nothing to fetch: there is no {Ui.prose("`o5s.ini`")} here or above"); ret; };
     let w = begin(root);
@@ -578,7 +578,7 @@ pub fun fetch() {
 }
 
 // Takes the newest versions that do not break anything, of one package or all.
-pub fun update(only: str) {
+pub fn update(only: str) {
     let t = Io.clock();
     let root = above("", ["o5s.ini"]) ?? die!("there is no `o5s.ini` here or above", "so there are no packages");
     let w = begin(root);
@@ -590,9 +590,9 @@ pub fun update(only: str) {
         let o = w.offer(x);
         let p = Need { n: x.n, from: x.from, ver: x.ver, commit: x.commit, by: x.by };
         list.push(p);
-        let best = o.newest(fun(_) => tru);
+        let best = o.newest(fn(_) => tru);
         if |v| x.ver {
-            p.ver = o.newest(fun(b) => b.major == v.major && b >= v) ?? v;
+            p.ver = o.newest(fn(b) => b.major == v.major && b >= v) ?? v;
             if best != nul && best!.major > v.major { more.push("{x.n} {best!} is out, and not everything stays as it was; `o5s add {x.from}@{best!}` takes it"); }
             let old = w.lock.get(x.n);
             if old != nul && old!.ver != nul && "{old!.ver!}" == "{p.ver!}" && (o.commits.get("{p.ver!}") ?? old!.commit) != old!.commit {

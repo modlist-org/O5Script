@@ -5,7 +5,7 @@ con Net = @("std.net");
 
 let port = Io.args()[0].int()!;
 let u = "http://localhost:{port}";
-fun raw(port: int, s: str): str {
+fn raw(port: int, s: str): str {
     let c = Net.dial("localhost", port)!;
     c.limit(5);
     c.write(s)!;
@@ -13,15 +13,15 @@ fun raw(port: int, s: str): str {
     c.close();
     ret t.replace("\r", "");
 }
-fun list_of(n: int): []int { let to: []int; lop |i| n { to.push(i); } ret to; }
-fun line(port: int, s: str): str => raw(port, s).lines()[0];
+fn list_of(n: int): []int { let to: []int; lop |i| n { to.push(i); } ret to; }
+fn line(port: int, s: str): str => raw(port, s).lines()[0];
 
 let r = Web.get(u)!;
 asr r.ok() && r.body == "<h1>Hello</h1>" && r.headers["content-type"] == "text/html; charset=utf-8";
-asr Web.get(u + "/go")!.body == "GET 0 \{gone: 1\} nul";
+asr Web.get(u + "/go")!.body == "GET 0 \{gone: 1} nul";
 asr Web.get(u + "/loop")!.status == 303;
-asr Web.post(u + "/echo?q=%ED%95%9C", "hey")!.body == "POST 3 \{q: 한\} nul";
-asr Web.get(u + "/echo", { "X-A": "b" })!.body == "GET 0 \{\} b";
+asr Web.post(u + "/echo?q=%ED%95%9C", "hey")!.body == "POST 3 \{q: 한} nul";
+asr Web.get(u + "/echo", { "X-A": "b" })!.body == "GET 0 \{} b";
 asr Web.post(u + "/form", "a=1&b=c+d", "application/x-www-form-urlencoded")!.body == `{"a":"1","b":"c d"}`;
 asr Web.get(u + "/nope")!.status == 404;
 asr Web.get(u + "/broken")!.status == 500 && Web.get(u)!.ok();
@@ -47,15 +47,15 @@ asr line(port, "GET / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunke
 asr line(port, "GET /%zz HTTP/1.1\r\n\r\n").has("400") && line(port, "GET / HTTP/1.1\r\na(b: c\r\n\r\n").has("400");
 asr line(port, "garbage\r\n\r\n").has("400") && line(port, "GET /{"a".times(70000)} HTTP/1.1\r\n").has("431");
 asr raw(port, "GET /hits HTTP/1.1\r\n\r\nGET /hits HTTP/1.1\r\nConnection: close\r\n\r\n").count("hits") == 2;
-asr raw(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nconnection: close\r\n\r\n3;x=1\r\nabc\r\n2\r\nde\r\n0\r\nT: 1\r\n\r\n").ends("POST 5 \{\} nul");
+asr raw(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\nconnection: close\r\n\r\n3;x=1\r\nabc\r\n2\r\nde\r\n0\r\nT: 1\r\n\r\n").ends("POST 5 \{} nul");
 asr line(port, "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").has("400");
 // In pieces, one byte at a time.
 let c = Net.dial("localhost", port)!;
 let slow = "POST /echo HTTP/1.1\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab";
 lop |i| slow.len { c.write(slow[i..i + 1])!; }
-asr c.all().ends("POST 2 \{\} nul");
+asr c.all().ends("POST 2 \{} nul");
 // Many at once, while one of them says nothing.
 let idle = Net.dial("localhost", port)!;
-let all = wat list_of(100).map(fun(i) => asy Web.get("{u}/slow?{i}"));
-asr all.all(fun(r) => r!.body == "slow");
+let all = wat list_of(100).map(fn(i) => asy Web.get("{u}/slow?{i}"));
+asr all.all(fn(r) => r!.body == "slow");
 idle.close();

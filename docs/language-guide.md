@@ -58,8 +58,8 @@ program. A `sta` inside of a function keeps its value between calls:
 
 ```o5s
 sta score = 0;
-fun add(n: int) { score += n; }
-fun next_id(): int { sta id = 0; id += 1; ret id; }
+fn add(n: int) { score += n; }
+fn next_id(): int { sta id = 0; id += 1; ret id; }
 add(5);
 add(2);
 next_id();
@@ -134,7 +134,7 @@ that both sides have, and `wrap` keeps the lowest bits of any number:
 ```o5s
 let red: u8 = 200;
 Io.out("{red +% 100} {u8.wrap(1000)} {i8.wrap(200)}"); // => 44 232 -56
-fun hash(text: str): u32 {
+fn hash(text: str): u32 {
     let h = 2166136261u32;
     lop |b| text.bytes() { h = (h ^ b) *% 16777619; }
     ret h;
@@ -155,7 +155,7 @@ let name = "Ada";
 let hp = 7;
 Io.out("{name} has {hp * 10}%"); // => Ada has 70%
 Io.out("{3.14159:.2}|{hp:3}|{hp:<3}|{hp:03}|{255:x}"); // => 3.14|  7|7  |007|ff
-Io.out("a \{brace\} and a \"quote\""); // => a {brace} and a "quote"
+Io.out("a \{brace} and a \"quote\""); // => a {brace} and a "quote"
 ```
 
 | Format | Meaning |
@@ -191,7 +191,7 @@ Io.out("a,b,c".split(",").join(" + ")); // => a + b + c
 
 `+` joins two texts. To build a long one, collect the pieces in a list and
 `join` them, or `append` them to a `[]u8` and turn that into text with
-`str(bytes)`.
+`bytes.str()`.
 
 ## Conditions
 
@@ -276,13 +276,13 @@ Io.out(who); // => Alan
 
 Something in the loop has to change the value, or it never ends.
 
-A struct with a method `next` that gives an optional can be looped over too, until
+A struct with an `op next` that gives an optional can be looped over too, until
 that is `nul`:
 
 ```o5s
 stu Countdown {
     n: int,
-    next(): ?int { slf.n -= 1; ret slf.n < 0 ? nul : slf.n; }
+    op next(): ?int { $n -= 1; ret $n < 0 ? nul : $n; }
 }
 lop |x| (Countdown { 3 }) { Io.put("{x} "); }
 Io.out("go"); // => 2 1 0 go
@@ -304,7 +304,7 @@ Io.out(p.hp); // => name: Ada; hp: 7; 7
 `jmp` picks the first arm that fits:
 
 ```o5s
-fun grade(acc: num): str => jmp acc {
+fn grade(acc: num): str => jmp acc {
     100 => "PP",
     95..100 => "S",
     90..95 => "A",
@@ -329,7 +329,7 @@ A name takes the rest too, and stands for the value from there on. With `if` an 
 gets a condition:
 
 ```o5s
-fun size(n: int): str => jmp n {
+fn size(n: int): str => jmp n {
     0 => "nothing",
     n if n < 0 => "{-n} too few",
     1..10 => "some",
@@ -342,15 +342,15 @@ Io.out([0, -2, 5, 70].map(size).join("; ")); // => nothing; 2 too few; some; 70,
 as needed:
 
 ```o5s
-fun fizz(n: int): str => jmp (n % 3, n % 5) {
+fn fizz(n: int): str => jmp (n % 3, n % 5) {
     (0, 0) => "FizzBuzz",
     (0, _) => "Fizz",
     (_, 0) => "Buzz",
-    _ => str(n),
+    _ => "{n}",
 };
 Io.out([9..=15].map(fizz).join(" ")); // => Fizz Buzz 11 Fizz 13 14 FizzBuzz
 
-fun run(args: []str): str => jmp args {
+fn run(args: []str): str => jmp args {
     [] => "help",
     ["add", name] => "add {name}",
     ["add", name, ..more] => "add {name} and {more.len} more",
@@ -358,10 +358,10 @@ fun run(args: []str): str => jmp args {
 };
 Io.out(run(["add", "a", "b", "c"])); // => add a and 2 more
 
-fun add(a: ?int, b: ?int): int => jmp (a, b) {
-    (|a|, |b|) => a + b,
-    (|x|, nul) | (nul, |x|) => x,
+fn add(a: ?int, b: ?int): int => jmp (a, b) {
     (nul, nul) => 0,
+    (x, nul) | (nul, x) => x,
+    (a, b) => a + b,
 };
 Io.out("{add(1, 2)} {add(nul, 2)}"); // => 3 2
 ```
@@ -373,7 +373,7 @@ Io.out("{add(1, 2)} {add(nul, 2)}"); // => 3 2
 | `.Circle(r)` | A variant of an [enum](#enums), and what it carries |
 | `(x, 0)` | A tuple, or a struct by the order of its fields |
 | `[x, y]` `[x, ..]` `[x, ..rest, y]` | A list of this length, or at least that long |
-| `nul` `\|x\|` | No value, and any value; see [below](#values-that-may-be-missing) |
+| `nul` | No value. A name in an arm behind it has one; see [below](#values-that-may-be-missing) |
 | `p \| q` `p if c` | Either; and only if `c` is true |
 
 Where one pattern is enough, it can stand in an `if`:
@@ -385,9 +385,9 @@ if |(name, value)| "speed=5".split_once("=") { Io.out("{name}: {value}"); } // =
 ## Functions
 
 ```o5s
-fun area(w: num, h: num): num { ret w * h; }
-fun square(x: int): int => x * x;
-fun hello(name: str) { Io.out("hello {name}"); }
+fn area(w: num, h: num): num { ret w * h; }
+fn square(x: int): int => x * x;
+fn hello(name: str) { Io.out("hello {name}"); }
 hello("you"); // => hello you
 Io.out(area(2, 1.5) + square(3)); // => 12
 ```
@@ -400,7 +400,7 @@ compiler makes one version for each combination of types, so this costs nothing
 while running:
 
 ```o5s
-fun largest(list) {
+fn largest(list) {
     let best = list[0];
     lop |x| list { if x > best { best = x; } }
     ret best;
@@ -410,13 +410,13 @@ Io.out(largest(["pear", "fig"])); // => pear
 ```
 
 Where it matters that two types are the same, or which one comes back, give the
-type a name: `fun first[T](list: []T): ?T`.
+type a name: `fn first[T](list: []T): ?T`.
 
 A parameter with a value of its own can be left out. In a call, arguments can have
 the name of their parameter:
 
 ```o5s
-fun box(text: str, width: int = 10, fill: str = "."): str => text.pad_end(width, fill);
+fn box(text: str, width: int = 10, fill: str = "."): str => text.pad_end(width, fill);
 Io.out(box("a")); // => a.........
 Io.out(box("a", 4)); // => a...
 Io.out(box("a", fill: "-")); // => a---------
@@ -430,14 +430,14 @@ changing.
 
 ## Functions as values
 
-`fun(x) => ...` is a function without a name. It can use the variables around it:
+`fn(x) => ...` is a function without a name. It can use the variables around it:
 
 ```o5s
 let least = 3;
 let xs = [1, 5, 2, 7];
-Io.out(xs.keep(fun(x) => x >= least)); // => [5, 7]
-Io.out(xs.map(fun(x) => x * 0.5)); // => [0.5, 2.5, 1, 3.5]
-Io.out(xs.fold(0, fun(sum, x) => sum + x)); // => 15
+Io.out(xs.keep(fn(x) => x >= least)); // => [5, 7]
+Io.out(xs.map(fn(x) => x * 0.5)); // => [0.5, 2.5, 1, 3.5]
+Io.out(xs.fold(0, fn(sum, x) => sum + x)); // => 15
 ```
 
 It copies those variables when it is made. Later changes do not reach it, and it
@@ -446,31 +446,31 @@ the same object:
 
 ```o5s
 let step = 1;
-let add = fun(x: int) => x + step;
+let add = fn(x: int) => x + step;
 step = 100;
 Io.out(add(1)); // => 2
 
 let seen: []int;
-let note = fun(x: int) { seen.push(x); };
+let note = fn(x: int) { seen.push(x); };
 note(4);
 note(5);
 Io.out(seen); // => [4, 5]
 ```
 
-The type of a function is written `fun(int): int`. A value of that type can hold
+The type of a function is written `fn(int): int`. A value of that type can hold
 any function with these parameters and this result:
 
 ```o5s
-fun adder(k: int): fun(int): int => fun(x) => x + k;
-fun twice(x: int): int => x * 2;
-stu Button { label: str, press: fun() }
+fn adder(k: int): fn(int): int => fn(x) => x + k;
+fn twice(x: int): int => x * 2;
+stu Button { label: str, press: fn() }
 
-let steps: []fun(int): int = [adder(1), twice, fun(x) => x * x];
+let steps: []fn(int): int = [adder(1), twice, fn(x) => x * x];
 let x = 3;
 lop |f| steps { x = f(x); }
 Io.out(x); // => 64
 
-let b = Button { "ok", fun() { Io.out("pressed"); } };
+let b = Button { "ok", fn() { Io.out("pressed"); } };
 b.press(); // => pressed
 ```
 
@@ -501,7 +501,7 @@ Io.out(words.len); // => 0
 
 ```o5s
 Io.out("{[0..5]} {[1..=3]} {[10..0 by -5]}"); // => [0, 1, 2, 3, 4] [1, 2, 3] [10, 5]
-let board = [0..2].map(fun(y) => [0..3].map(fun(x) => x * y));
+let board = [0..2].map(fn(y) => [0..3].map(fn(x) => x * y));
 Io.out(board); // => [[0, 0, 0], [0, 1, 2]]
 ```
 
@@ -570,7 +570,7 @@ Parentheses put a few values together that do not need a name. This is how a
 function gives back more than one:
 
 ```o5s
-fun min_max(list: []int): (int, int) => (list.min(), list.max());
+fn min_max(list: []int): (int, int) => (list.min(), list.max());
 
 let r = min_max([3, 9, 4]);
 Io.out("{r} {r.0} {r.1}"); // => (3, 9) 3 9
@@ -588,7 +588,7 @@ sorts by several things at once:
 
 ```o5s
 let words = ["pear", "fig", "kiwi"];
-words.sort_on(fun(w) => (w.len, w));
+words.sort_on(fn(w) => (w.len, w));
 Io.out(words); // => [fig, kiwi, pear]
 ```
 
@@ -599,7 +599,7 @@ in `if |...|` and in parameters. `_` leaves one out.
 let ages = { "Ada": 36, "Alan": 41 };
 lop |(name, age), i| ages.pairs() { Io.put("{i}: {name} {age}; "); }
 if |(host, _)| "localhost:80".split_once(":") { Io.put(host); }
-Io.out(ages.pairs().map(fun((name, _)) => name)); // => 0: Ada 36; 1: Alan 41; localhost[Ada, Alan]
+Io.out(ages.pairs().map(fn((name, _)) => name)); // => 0: Ada 36; 1: Alan 41; localhost[Ada, Alan]
 ```
 
 With more than two or three parts, or when it is not clear which is which, a struct
@@ -612,12 +612,12 @@ stu Vec {
     x: num,
     y: num = 1,
 
-    len2(): num => slf.x * slf.x + slf.y * slf.y,
-    add(o: Vec): Vec => Vec { slf.x + o.x, slf.y + o.y },
-    grow(k: num): slf { slf.x *= k; slf.y *= k; ret slf; }
-    unit(): slf => Vec { x: 1, y: 0 },
+    fn len2(): num => $x * $x + $y * $y,
+    fn add(o: Vec): Vec => Vec { $x + o.x, $y + o.y },
+    fn grow(k: num): slf { $x *= k; $y *= k; ret slf; }
+    fn dot(o: Vec): num => $x * o.x + $y * o.y,
+    fn unit(): slf => Vec { x: 1, y: 0 },
 }
-fun Vec.dot(o: Vec): num => slf.x * o.x + slf.y * o.y;
 
 let v = Vec { x: 3 };
 Io.out("{v} {v.len2()}"); // => Vec { x: 3, y: 1 } 10
@@ -628,9 +628,8 @@ Io.out(Vec.unit().dot(v)); // => 3
 - Type names start with a capital letter.
 - Fields come by name or in order, those in order first. One that is left out gets
   its default, or the empty value of its type.
-- Methods stand in the struct or outside as `fun Vec.dot(...)`. `slf` is the value
-  before the dot. A method that never mentions `slf` is called on the type:
-  `Vec.unit()`.
+- Methods stand in the struct. `slf` is the value before the dot, and `$x` is short
+  for `slf.x`. A method that mentions neither is called on the type: `Vec.unit()`.
 - `==` asks whether two variables mean the same object, and `a.same(b)` whether
   everything in them is equal.
 - `..` makes a new one that differs only in the fields that are given:
@@ -642,18 +641,18 @@ let title = Style { ..plain, size: 20, bold: tru };
 Io.out("{title.color} {title.size} {plain.size}"); // => black 20 12
 ```
 
-Some methods have a meaning for the language: `add` `sub` `mul` `div` `rem` `neg`
-for the operators, `cmp` for `<` and sorting, `same` for `==`, `at` and `set` for
-`[ ]`, `show` for text, `next` for loops and `wait` for `wat`.
+A method that the language itself uses starts with `op`: `op +` `op -` `op *` `op /`
+`op %` for the operators, `op cmp` for `<` and sorting, `op ==`, `op []` and `op []=`,
+`op show` for text, `op next` for loops and `op wait` for `wat`.
 
 ```o5s
 stu Money {
     cents: int,
-    add(o: Money): Money => Money { slf.cents + o.cents },
-    mul(k: int): Money => Money { slf.cents * k },
-    cmp(o: Money): int => slf.cents - o.cents,
-    same(o: Money): bool => slf.cents == o.cents,
-    show(): str => "${slf.cents ~/ 100}.{slf.cents % 100:02}",
+    op +(o: Money): Money => Money { $cents + o.cents },
+    op *(k: int): Money => Money { $cents * k },
+    op cmp(o: Money): int => $cents - o.cents,
+    op ==(o: Money): bool => $cents == o.cents,
+    op show(): str => "${$cents ~/ 100}.{$cents % 100:02}",
 }
 let price = Money { 250 };
 Io.out(price * 2 + Money { 5 }); // => $5.05
@@ -663,9 +662,9 @@ Io.out(price + price == price * 2); // => tru
 
 ```o5s
 stu Board {
-    cells: []str = [0..9].map(fun(_) => "."),
-    at(x: int, y: int): str => slf.cells[y * 3 + x],
-    set(x: int, y: int, to: str) { slf.cells[y * 3 + x] = to; }
+    cells: []str = [0..9].map(fn(_) => "."),
+    op [](x: int, y: int): str => $cells[y * 3 + x],
+    op []=(x: int, y: int, to: str) { $cells[y * 3 + x] = to; }
 }
 let b = Board { };
 b[1, 1] = "x";
@@ -673,11 +672,11 @@ b[2, 1] += "!";
 Io.out("{b[1, 1]} {b[2, 1]}"); // => x .!
 ```
 
-Methods can be added to built-in types the same way:
+Methods can be added to built-in types from outside:
 
 ```o5s
-fun str.shout(): str => slf.upper() + "!";
-fun list.second() => slf[1];
+fn str.shout(): str => $upper() + "!";
+fn list.second() => slf[1];
 Io.out("hey".shout() + ["a", "b"].second()); // => HEY!b
 ```
 
@@ -701,13 +700,13 @@ Variants may carry fields, and `jmp` takes them out:
 
 ```o5s
 enm Shape { Dot, Circle(r: num), Rect(w: num, h: num) }
-fun Shape.area(): num => jmp slf {
+fn Shape.area(): num => jmp slf {
     .Dot => 0,
     .Circle(r) => 3.14 * r * r,
     .Rect(w, h) => w * h,
 };
 let shapes: []Shape = [.Circle(1), .Rect(2, 3), .Dot];
-Io.out(shapes.map(fun(s) => s.area())); // => [3.14, 6, 0]
+Io.out(shapes.map(fn(s) => s.area())); // => [3.14, 6, 0]
 Io.out(shapes[1]); // => Rect(2, 3)
 ```
 
@@ -718,7 +717,7 @@ In a variant there can be more [patterns](#pattern-matching):
 
 ```o5s
 enm Ex { Num(v: num), Neg(of: Ex), Mul(a: Ex, b: Ex) }
-fun Ex.simple(): Ex => jmp slf {
+fn Ex.simple(): Ex => jmp slf {
     .Neg(.Neg(x)) => x.simple(),
     .Mul(.Num(0), _) | .Mul(_, .Num(0)) => .Num(0),
     .Mul(.Num(a), .Num(b)) => .Num(a * b),
@@ -735,23 +734,23 @@ has them, so different ones fit in one list:
 
 ```o5s
 itf Shape {
-    area(): num,
-    name(): str,
-    about(): str => "{slf.name()} of {slf.area()}",
+    fn area(): num,
+    fn name(): str,
+    fn about(): str => "{$name()} of {$area()}",
 }
-stu Circle { r: num, area(): num => 3 * slf.r * slf.r, name(): str => "circle" }
-stu Square { a: num, area(): num => slf.a * slf.a, name(): str => "square" }
+stu Circle { r: num, fn area(): num => 3 * $r * $r, fn name(): str => "circle" }
+stu Square { a: num, fn area(): num => $a * $a, fn name(): str => "square" }
 
 let shapes: []Shape = [Circle { 1 }, Square { 2 }];
 lop |s| shapes { Io.out(s.about()); } // => circle of 3
-Io.out(shapes.sum_by(fun(s) => s.area())); // => square of 4
+Io.out(shapes.sum_by(fn(s) => s.area())); // => square of 4
                                            // => 7
 ```
 
 - A type says nowhere that it is a `Shape`. It becomes one where a `Shape` is wanted.
   If a method is missing, the compiler names it there.
 - A method with a body, such as `about`, is there for all of them. More can be added
-  outside: `fun Shape.twice(): num => slf.area() * 2;`.
+  outside: `fn Shape.twice(): num => $area() * 2;`.
 - It stays the same object: what a method changes, everyone sees.
 - The way back does not exist. When all types are known, an [enum](#enums) is the
   better choice: `jmp` can tell its variants apart, and it is faster. When only one type
@@ -765,11 +764,11 @@ type of its own:
 ```o5s
 stu Stack[T] {
     items: []T,
-    push(x: T) { slf.items.push(x); }
-    pop(): ?T => slf.items.len == 0 ? nul : slf.items.pop(),
+    fn push(x: T) { $items.push(x); }
+    fn pop(): ?T => $items.len == 0 ? nul : $items.pop(),
 }
 enm Tree[T] { Leaf(v: T), Fork(a: Tree[T], b: Tree[T]) }
-fun Tree.all(): []T => jmp slf {
+fn Tree.all(): []T => jmp slf {
     .Leaf(v) => [v],
     .Fork(a, b) => { let to = a.all(); to.append(b.all()); to }
 };
@@ -789,7 +788,7 @@ made like this.
 `?int` is an `int` or `nul`. Every other type is never `nul`.
 
 ```o5s
-fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fn half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
 
 Io.out(half(8) ?? 0); // => 4
 if |h| half(6) { Io.out("half is {h}"); } // => half is 3
@@ -810,7 +809,7 @@ Io.out(half(4)! + 1); // => 3
 The right side of `??` may leave the function or go on with the loop:
 
 ```o5s
-fun sum(text: str): ?int {
+fn sum(text: str): ?int {
     let total = 0;
     lop |part| text.split("+") { total += part.trim().int() ?? ret nul; }
     ret total;
@@ -838,9 +837,9 @@ people.get("Eve")?.pet = Pet { "Tom" }; // there is no Eve
 `!int` is an `int`, or the reason why there is none. `bad` makes one of those:
 
 ```o5s
-fun port(text: str): !int {
-    let n = text.int() ?? ret bad("`{text}` is no number");
-    ret n < 65536 ? n : bad("{n} is too large");
+fn port(text: str): !int {
+    let n = text.int() ?? ret !"`{text}` is no number";
+    ret n < 65536 ? n : !"{n} is too large";
 }
 
 Io.out(port("80") ?? 0); // => 80
@@ -852,12 +851,12 @@ Io.out(port("99999").why()); // => 99999 is too large
 there and fails for the same reason:
 
 ```o5s
-fun port(text: str): !int => text.int() ?? bad("`{text}` is no number");
-fun range(text: str): !(int, int) {
-    let (from, to) = text.split_once("-") ?? ret bad("there is no `-`");
+fn port(text: str): !int => text.int() ?? !"`{text}` is no number";
+fn range(text: str): !(int, int) {
+    let (from, to) = text.split_once("-") ?? ret !"there is no `-`";
     let a = try port(from);
     let b = try port(to);
-    ret a <= b ? (a, b) : bad("{a} comes after {b}");
+    ret a <= b ? (a, b) : !"{a} comes after {b}";
 }
 Io.out("{range("80-90")} {range("80")} {range("80-x")}"); // => Ok((80, 90)) Bad(there is no `-`) Bad(`x` is no number)
 ```
@@ -865,15 +864,15 @@ Io.out("{range("80-90")} {range("80")} {range("80-x")}"); // => Ok((80, 90)) Bad
 `?? |why|` has the reason for what is done instead, for example to say more about it:
 
 ```o5s
-fun port(text: str): !int => text.int() ?? bad("`{text}` is no number");
-fun line(n: int, text: str): !int => port(text) ?? |why| ret bad("line {n}: {why}");
+fn port(text: str): !int => text.int() ?? !"`{text}` is no number";
+fn line(n: int, text: str): !int => port(text) ?? |why| ret !"line {n}: {why}";
 Io.out(line(3, "x").why()); // => line 3: `x` is no number
 
 let p = port("http") ?? |why| { Io.out("{why}, so it is 80"); 80 }; // => `http` is no number, so it is 80
 port("-") ?? |why| Io.out(why); // => `-` is no number
 ```
 
-- `!()` is for what has no value: `fun save(): !()`. It went well when the end is
+- `!()` is for what has no value: `fn save(): !()`. It went well when the end is
   reached.
 - The compiler warns when nobody looks at what such a call gives. `save() ?? {};`
   says that it does not matter.
@@ -881,7 +880,7 @@ port("-") ?? |why| Io.out(why); // => `-` is no number
   `.Ok(v)` and `.Bad(why)`.
 - `r.ok()` asks, `r.why()` is the reason, and `r.opt()` a `?T`.
 
-There are no exceptions. `panic("why")` is for mistakes in the program itself and
+There are no exceptions. `panic "why"` is for mistakes in the program itself and
 ends it. Only a [task](#tasks) can fail without the rest of the program.
 
 ## Cleaning up
@@ -890,7 +889,7 @@ ends it. Only a [task](#tasks) can fail without the rest of the program.
 happens. Write it right after what it undoes:
 
 ```o5s
-fun work(n: int): str {
+fn work(n: int): str {
     Io.put("open ");
     fin Io.put("close ");
     if n == 0 { ret "nothing"; }
@@ -949,7 +948,7 @@ file.
 end and is what the function gave:
 
 ```o5s
-fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
 
 let a = asy fib(20);
 let b = asy { ret fib(21) + 1; };
@@ -963,10 +962,10 @@ or for another task takes nothing away from the others:
 
 ```o5s
 con Tim = @("std.tim");
-fun load(name: str): str { Tim.sleep(0.05); ret "<{name}>"; }
+fn load(name: str): str { Tim.sleep(0.05); ret "<{name}>"; }
 
 let from = Tim.clock();
-let pages = wat ["a", "b", "c"].map(fun(n) => asy load(n));
+let pages = wat ["a", "b", "c"].map(fn(n) => asy load(n));
 Io.out(pages); // => [<a>, <b>, <c>]
 Io.out(Tim.clock() - from < 0.14); // => tru
 ```
@@ -983,7 +982,7 @@ so:
 
 ```o5s
 sta hits = 0;
-fun visit() { hits += 1; } // error: a task has its own copy of `hits`
+fn visit() { hits += 1; } // error: a task has its own copy of `hits`
 wat asy visit();
 ```
 
@@ -994,9 +993,9 @@ What several tasks work on goes into something that is made for it, all in
 con Tsk = @("std.tsk");
 let hits = Tsk.Count {};
 let names = Tsk.cell(["Ada"]);
-wat [1, 2, 3].map(fun(i) => asy {
+wat [1, 2, 3].map(fn(i) => asy {
     hits.add(i);
-    names.with(fun(list) { list.push("user {i}"); });
+    names.with(fn(list) { list.push("user {i}"); });
 });
 Io.out("{hits.get()} {names.get().len}"); // => 6 4
 ```
@@ -1033,7 +1032,7 @@ A failure ends the task, and those it has started. `wat` passes it on to whoever
 waits; `t.ok()` looks at it instead:
 
 ```o5s
-fun risky(n: int): int { if n > 2 { panic("{n} is too much"); } ret n; }
+fn risky(n: int): int { if n > 2 { panic "{n} is too much"; } ret n; }
 
 let t = asy risky(5);
 if t.ok() { Io.out(wat t); } el { Io.out("failed: {t.why()}"); } // => failed: 5 is too much
@@ -1054,7 +1053,7 @@ Every file is a module. `pub` makes a name visible outside:
 // shop.o5s
 pub con Max = 3;
 pub stu Item { name: str, price: num }
-pub fun cheap(i: Item): bool => i.price < 10;
+pub fn cheap(i: Item): bool => i.price < 10;
 
 // main.o5s
 con Shop = @("shop.o5s");
@@ -1082,14 +1081,14 @@ Shop.cheap(tea);
 
 ## C libraries and assembly
 
-`ext "lib" fun name(params): type;` takes a function from a C library. The
-library is linked as `-l<lib>`, as in `ext "m" fun cos(x: num): num;`. With
+`ext "lib" fn name(params): type;` takes a function from a C library. The
+library is linked as `-l<lib>`, as in `ext "m" fn cos(x: num): num;`. With
 `"c"` it is the C library, which is linked anyway. The C compiler makes the
 program (`o5s run` takes its native path), not the JIT.
 
 ```text
-ext "c" fun strlen(s: str): int;
-ext "m" fun cos(x: num): num;
+ext "c" fn strlen(s: str): int;
+ext "m" fn cos(x: num): num;
 Io.out(strlen("hello")); // 5
 Io.out(cos(0.0));        // 1
 ```
@@ -1101,12 +1100,12 @@ an O5Script text. Of a list or an array of numbers the function gets the address
 of the first one and may write there, so its length has to go along as another
 argument. Other types are refused.
 
-`asm fun name(params): type => "...";` defines a function whose body is
+`asm fn name(params): type => "...";` defines a function whose body is
 assembly, called like any other function and following the C calling
 convention. The text is assembled by the C compiler in Intel syntax:
 
 ```text
-asm fun sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+asm fn sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
 
 let s = "hello\n";
 let n = sys_write(1, s, s.len); // writes 6 bytes to fd 1
@@ -1121,7 +1120,7 @@ libraries such as `"user32"`. On Linux it speaks to the system only through syst
 ## Tests
 
 ```o5s
-fun double(x: int): int => x * 2;
+fn double(x: int): int => x * 2;
 
 tst "double" {
     asr double(4) == 8;

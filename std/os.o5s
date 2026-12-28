@@ -2,20 +2,20 @@
 con Io = @("std.io");
 con Pth = @("std.pth");
 con Chr = @("std.chr");
-ext fun sys_os(): str;
-ext fun sys_cpu(): str;
-ext fun sys_cores(): int;
-ext fun sys_machine(): str;
-ext fun sys_pid(): int;
-ext fun sys_self(): str;
-ext fun sys_set_env(name: str, value: ?str): bool;
-ext fun sys_envs(): []str;
-ext fun sys_sh(cmd: str): ?str;
-ext fun sys_code(): int;
-ext fun sys_spawn(args: []str): int;
-ext fun sys_wait(h: int, block: bool): int;
-ext fun sys_kill(h: int, hard: bool): bool;
-ext fun o5_why(): str;
+ext fn sys_os(): str;
+ext fn sys_cpu(): str;
+ext fn sys_cores(): int;
+ext fn sys_machine(): str;
+ext fn sys_pid(): int;
+ext fn sys_self(): str;
+ext fn sys_set_env(name: str, value: ?str): bool;
+ext fn sys_envs(): []str;
+ext fn sys_sh(cmd: str): ?str;
+ext fn sys_code(): int;
+ext fn sys_spawn(args: []str): int;
+ext fn sys_wait(h: int, block: bool): int;
+ext fn sys_kill(h: int, hard: bool): bool;
+ext fn o5_why(): str;
 
 pub con args = Io.args;
 pub con env = Io.env;
@@ -24,26 +24,26 @@ pub con run = Io.run;
 
 // "linux", "windows", "macos" or "unix", and "x86-64", "arm64", "riscv" or
 // "unknown".
-pub fun name(): str => sys_os();
-pub fun cpu(): str => sys_cpu();
+pub fn name(): str => sys_os();
+pub fn cpu(): str => sys_cpu();
 // How many threads the processor runs at once.
-pub fun cores(): int => sys_cores();
+pub fn cores(): int => sys_cores();
 // The name of the machine in its network.
-pub fun machine(): str => sys_machine();
+pub fn machine(): str => sys_machine();
 // The number that the system has given to this process.
-pub fun pid(): int => sys_pid();
+pub fn pid(): int => sys_pid();
 // The file of the program that runs. For `o5s run` that is `o5s`.
-pub fun self(): str { let p = sys_self(); ret name() == "windows" ? Pth.clean(p) : p; }
+pub fn self(): str { let p = sys_self(); ret name() == "windows" ? Pth.clean(p) : p; }
 // The directory of the user, or nul when nothing tells.
-pub fun home(): ?str => (Io.env("HOME") ?? Io.env("USERPROFILE")).map(fun(p) => Pth.clean(p));
+pub fn home(): ?str => (Io.env("HOME") ?? Io.env("USERPROFILE")).map(fn(p) => Pth.clean(p));
 // The name of the user, or "".
-pub fun user(): str => Io.env("USER") ?? Io.env("USERNAME") ?? "";
+pub fn user(): str => Io.env("USER") ?? Io.env("USERNAME") ?? "";
 
 // Sets a variable for this process and those it starts; nul removes it. No name has a
 // `=` in it, and no value a `\0`.
-pub fun set_env(name: str, value: ?str) { if !sys_set_env(name, value) { panic("the variable `{name}` cannot be set: {o5_why()}"); } }
+pub fn set_env(name: str, value: ?str) { if !sys_set_env(name, value) { panic "the variable `{name}` cannot be set: {o5_why()}"; } }
 // All variables with their values.
-pub fun envs(): {str: str} {
+pub fn envs(): {str: str} {
     let to: {str: str};
     lop |s| sys_envs() { if |(k, v)| s.split_once("=") { to[k] = v; } }
     ret to;
@@ -52,17 +52,17 @@ pub fun envs(): {str: str} {
 // ---- Other programs ----
 
 // What a command printed, and its exit code.
-pub stu Done { code: int, out: str, ok(): bool => slf.code == 0 }
+pub stu Done { code: int, out: str, fn ok(): bool => $code == 0 }
 // Runs a shell command and collects what it prints. Errors go where those of
 // this program go, unless the command ends in `2>&1`.
-pub fun sh(cmd: str): Done {
+pub fn sh(cmd: str): Done {
     let text = sys_sh(cmd) ?? ret Done { 127, "" };
     ret Done { sys_code(), text };
 }
 // Text as one word of a shell command, whatever is in it.
-pub fun quote(word: str): str {
+pub fn quote(word: str): str {
     if sys_os() == "windows" { ret quote_cmd(word); }
-    let plain = word != "" && word.bytes().all(fun(c) => jmp c {
+    let plain = word != "" && word.bytes().all(fn(c) => jmp c {
         '-' | '.' | '/' | '=' | ':' | ',' | '+' | '@' | '%' => tru,
         _ => Chr.is_word(c),
     });
@@ -71,7 +71,7 @@ pub fun quote(word: str): str {
 
 // Programs there take the line apart themselves: backslashes count in front of
 // a quote, and only there.
-fun quote_cmd(word: str): str {
+fn quote_cmd(word: str): str {
     let to: []u8 = ['"'];
     let back = 0;
     lop |c| word {
@@ -82,13 +82,13 @@ fun quote_cmd(word: str): str {
     to.append(`\`.times(back) + "\"");
     // Before that the shell looks for its own signs, but not between quotes, and
     // for variables everywhere. So here it gets to see neither.
-    if !word.has("\"") && word.count("%") < 2 { ret str(to); }
+    if !word.has("\"") && word.count("%") < 2 { ret to.str(); }
     let safe: []u8;
     lop |c| to {
         if "\"%&|<>^()!".bytes().has(c) { safe.push('^'); }
         safe.push(c);
     }
-    ret str(safe);
+    ret safe.str();
 }
 
 // A program that runs beside this one.
@@ -99,25 +99,25 @@ pub stu Process {
     over: bool,
 
     // Waits for its end and gives its exit code.
-    wait(): int {
-        if !slf.over { slf.code = sys_wait(slf.h, tru); slf.over = tru; }
-        ret slf.code;
+    op wait(): int {
+        if !$over { $code = sys_wait($h, tru); $over = tru; }
+        ret $code;
     }
     // Whether it still does something, without waiting.
-    running(): bool {
-        if slf.over { ret fls; }
-        let c = sys_wait(slf.h, fls);
-        if c >= 0 { slf.code = c; slf.over = tru; }
-        ret !slf.over;
+    fn running(): bool {
+        if $over { ret fls; }
+        let c = sys_wait($h, fls);
+        if c >= 0 { $code = c; $over = tru; }
+        ret !$over;
     }
     // Asks it to end; `kill` does not ask.
-    stop(): !() => slf.end(fls),
-    kill(): !() => slf.end(tru),
-    end(hard: bool): !() { if !slf.over && !sys_kill(slf.h, hard) { ret bad(o5_why()); } }
+    fn stop(): !() => $end(fls),
+    fn kill(): !() => $end(tru),
+    fn end(hard: bool): !() { if !$over && !sys_kill($h, hard) { ret !"{o5_why()}"; } }
 }
 // Starts a program with its arguments, without a shell: nothing in them has a
 // special meaning.
-pub fun start(args: []str): !Process {
+pub fn start(args: []str): !Process {
     let h = sys_spawn(args);
-    ret h == 0 ? bad("`{args.get(0) ?? ""}`: {o5_why()}") : Process { h };
+    ret h == 0 ? !"`{args.get(0) ?? ""}`: {o5_why()}" : Process { h };
 }

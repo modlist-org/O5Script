@@ -33,18 +33,18 @@ const string Source = """
     ext Bpm: num;
     ext Acc: num;
     ext Title: str;
-    fun half(n: num): num => n / 2;
-    pub fun Number(): num => Bpm * 2 + 1;
-    pub fun Calls(): num => half(Bpm) + half(Acc);
-    pub fun Label(): str => Bpm > 300 ? "FAST" : "NORMAL";
-    pub fun Text(): str => "{Title} @ {Bpm}";
-    pub fun Args(a: num, b: int, c: bool): num => c ? a + b : a;
-    pub fun Size(a: str): int => a.len;
-    ext fun next(x: num): num;
-    ext fun play(name: str);
-    pub fun Host(): num => next(Bpm);
-    pub fun HostText() { play("hit.wav"); }
-    pub fun Loop(): num { let s = 0.0; lop |i| 1000 { s += i * 2; } ret s; }
+    fn half(n: num): num => n / 2;
+    pub fn Number(): num => Bpm * 2 + 1;
+    pub fn Calls(): num => half(Bpm) + half(Acc);
+    pub fn Label(): str => Bpm > 300 ? "FAST" : "NORMAL";
+    pub fn Text(): str => "{Title} @ {Bpm}";
+    pub fn Args(a: num, b: int, c: bool): num => c ? a + b : a;
+    pub fn Size(a: str): int => a.len;
+    ext fn next(x: num): num;
+    ext fn play(name: str);
+    pub fn Host(): num => next(Bpm);
+    pub fn HostText() { play("hit.wav"); }
+    pub fn Loop(): num { let s = 0.0; lop |i| 1000 { s += i * 2; } ret s; }
     """;
 
 using var p = O5ScriptEngine.Compile(Source);

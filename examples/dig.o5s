@@ -34,75 +34,75 @@ stu Cave {
     done: bool,
 
     // Everything makes one step. `way` is one of `Ways`, or 0 to stay.
-    step(way: int) {
-        slf.walk(way);
+    fn step(way: int) {
+        $walk(way);
         // From the bottom up, so that nothing falls twice.
-        lop |i| slf.rock.len - Wide..Wide by -1 { slf.fall(i); }
-        slf.bats.remove_by(fun(b) => slf.rock[b.at] != 'w');
-        lop |b| slf.bats { slf.fly(b); }
-        slf.air -= Tick;
-        if slf.air <= 0 { slf.die(); }
+        lop |i| $rock.len - Wide..Wide by -1 { $fall(i); }
+        $bats.remove_by(fn(b) => $rock[b.at] != 'w');
+        lop |b| $bats { $fly(b); }
+        $air -= Tick;
+        if $air <= 0 { $die(); }
     }
-    walk(way: int) {
-        let to = slf.you + way;
-        jmp slf.rock[to] {
+    fn walk(way: int) {
+        let to = $you + way;
+        jmp $rock[to] {
             ' ' => {}
             '.' => { Snd.tone(900, 400, 0.04, 0.1, "noise"); }
             'v' | 'V' => {
-                slf.got += 1;
+                $got += 1;
                 Snd.tone(880, 1320, 0.12, 0.2, "triangle");
-                if slf.got == slf.need { Snd.play("g5 c6:2", 480, 0.2, "square"); }
+                if $got == $need { Snd.play("g5 c6:2", 480, 0.2, "square"); }
             }
-            'o' if way.abs() == 1 && slf.rock[to + way] == ' ' => { slf.rock[to + way] = 'o'; }
-            'w' => { slf.die(); ret; }
-            'd' => { slf.done = slf.got >= slf.need; ret; }
+            'o' if way.abs() == 1 && $rock[to + way] == ' ' => { $rock[to + way] = 'o'; }
+            'w' => { $die(); ret; }
+            'd' => { $done = $got >= $need; ret; }
             _ => { ret; }
         }
-        slf.rock[slf.you] = ' ';
-        slf.rock[to] = '@';
-        slf.you = to;
+        $rock[$you] = ' ';
+        $rock[to] = '@';
+        $you = to;
     }
     // A stone or a gem falls, rolls off another one, or lies still.
-    fall(i: int) {
+    fn fall(i: int) {
         // The small letter, which is what lies still.
-        let it = slf.rock[i] | 32;
-        let fell = slf.rock[i] != it;
+        let it = $rock[i] | 32;
+        let fell = $rock[i] != it;
         if it != 'o' && it != 'v' { ret; }
-        let below = slf.rock[i + Wide];
+        let below = $rock[i + Wide];
         let to = below == ' ' ? Wide : 0;
         if below == 'o' || below == 'v' {
-            to = [Wide - 1, Wide + 1].first_by(fun(k) => slf.rock[i + k] == ' ' && slf.rock[i + k - Wide] == ' ') ?? 0;
+            to = [Wide - 1, Wide + 1].first_by(fn(k) => $rock[i + k] == ' ' && $rock[i + k - Wide] == ' ') ?? 0;
         }
-        slf.rock[i] = it;
+        $rock[i] = it;
         if to != 0 {
-            slf.rock[i] = ' ';
-            slf.rock[i + to] = it - 32;
+            $rock[i] = ' ';
+            $rock[i + to] = it - 32;
         } lf fell {
             Snd.tone(140, 50, 0.1, 0.2);
-            if below == '@' && it == 'o' { slf.die(); }
+            if below == '@' && it == 'o' { $die(); }
             if below == 'w' {
                 Snd.tone(3000, 200, 0.5, 0.4, "noise");
-                lop |k| Around { if !"#d@".has(slf.rock[i + Wide + k].char()) { slf.rock[i + Wide + k] = 'v'; } }
+                lop |k| Around { if !("#d@".has($rock[i + Wide + k].char())) { $rock[i + Wide + k] = 'v'; } }
             }
         }
     }
     // A bat keeps to the wall on its left, and turns around where nothing else is left.
-    fly(b: Bat) {
-        let turn = [3, 0, 1, 2].first_by(fun(k) => " @".has(slf.rock[b.at + Ways[(b.way + k) % 4]].char())) ?? ret;
+    fn fly(b: Bat) {
+        let turn = [3, 0, 1, 2].first_by(fn(k) => " @".has($rock[b.at + Ways[(b.way + k) % 4]].char())) ?? ret;
         b.way = (b.way + turn) % 4;
-        if slf.rock[b.at + Ways[b.way]] == '@' { slf.die(); ret; }
-        slf.rock[b.at] = ' ';
+        if $rock[b.at + Ways[b.way]] == '@' { $die(); ret; }
+        $rock[b.at] = ' ';
         b.at += Ways[b.way];
-        slf.rock[b.at] = 'w';
+        $rock[b.at] = 'w';
     }
-    die() {
-        if !slf.dead { Snd.tone(400, 60, 0.6, 0.3, "saw"); }
-        slf.dead = tru;
+    fn die() {
+        if !$dead { Snd.tone(400, 60, 0.6, 0.3, "saw"); }
+        $dead = tru;
     }
 }
 
 // Cave number `n`. One that is too hard is thrown away, and another one is tried.
-fun cave(n: int): Cave {
+fn cave(n: int): Cave {
     let rng = Rng.gen(n);
     lop {
         let c = Cave { need: (7 + n).min(16), you: Wide * 2 + 2 };
@@ -129,11 +129,11 @@ fun cave(n: int): Cave {
     }
 }
 // How many gems there is a way to without moving a stone. All that it passes becomes wall.
-fun flood(rock: []u8, at: int): int {
+fn flood(rock: []u8, at: int): int {
     let c = rock[at];
     if c == '#' || c == 'o' { ret 0; }
     rock[at] = '#';
-    ret int(c == 'v') + Ways.map(fun(way) => flood(rock, at + way)).sum();
+    ret int(c == 'v') + Ways.map(fn(way) => flood(rock, at + way)).sum();
 }
 
 // ---- What it looks like ----
@@ -152,12 +152,12 @@ con Tiles = "
 con Colors = [0x76849A, 0x465166, 0xA3ADB8, 0xF0F4F8, 0x6B7683, 0x38D9C0, 0xD8FFF8, 0x1B9A8A, 0xF6C945, 0xF5D0A9, 0x4299E1, 0xC084F5, 0xC05621, 0xF56565];
 // The earth has another color in each cave than in the one before.
 con Earths = [[0x5A3E28, 0x74522F], [0x3B4A2F, 0x51663C], [0x4A3550, 0x63476B], [0x2F4858, 0x406277]];
-con Sheets = Earths.map(fun(two) => Draw.sprite(Tiles, "EeWwSszGgtYfUPBR", [two, Colors].flat()));
+con Sheets = Earths.map(fn(two) => Draw.sprite(Tiles, "EeWwSszGgtYfUPBR", [two, Colors].flat()));
 
 // Where the picture starts, so that `at` is in the middle of it or the cave ends there.
-fun begin(at: int, all: int, room: int): int => (at * Size + (Size - room) ~/ 2).clamp(0, (all * Size - room).max(0));
+fn begin(at: int, all: int, room: int): int => (at * Size + (Size - room) ~/ 2).clamp(0, (all * Size - room).max(0));
 
-fun show(d: Draw.Pen, c: Cave, n: int, time: num) {
+fn show(d: Draw.Pen, c: Cave, n: int, time: num) {
     let left = begin(c.you % Wide, Wide, d.width);
     let top = begin(c.you ~/ Wide, High, d.height - Head) - Head;
     let beat = int(time * 6);
@@ -179,9 +179,9 @@ fun show(d: Draw.Pen, c: Cave, n: int, time: num) {
         if k == 3 && (i * 7 + beat) % 17 == 0 { d.box(x + 2, y + 1, 2, 2, 0xFFFFFF); }
     }
 }
-fun tile(d: Draw.Pen, n: int, k: int, x: int, y: int) { d.copy(Sheets[n % 4], x, y, k * Size, 0, Size, Size, Draw.Clear); }
+fn tile(d: Draw.Pen, n: int, k: int, x: int, y: int) { d.copy(Sheets[n % 4], x, y, k * Size, 0, Size, Size, Draw.Clear); }
 // Gems, tries that are left, points, and a line for the air.
-fun show_head(d: Draw.Pen, c: Cave, tries: int, score: int) {
+fn show_head(d: Draw.Pen, c: Cave, tries: int, score: int) {
     d.box(0, 0, d.width, Head, 0x14121A);
     tile(d, 0, 3, 1, 1);
     d.text(9, 1, "{c.got}/{c.need}", c.got >= c.need ? 0xF6C945 : 0xFFFFFF);
@@ -189,8 +189,8 @@ fun show_head(d: Draw.Pen, c: Cave, tries: int, score: int) {
     d.text(d.width - 1 - Draw.text_width("{score}"), 1, "{score}", 0xFFFFFF);
     d.box(0, Head - 1, int(d.width * c.air / Air), 1, c.air < 15 ? 0xF56565 : 0x4299E1);
 }
-fun show_note(d: Draw.Pen, note: str, y: int) {
-    let middle = fun(s: str, down: int, color: int) { d.text((d.width - Draw.text_width(s)) ~/ 2, y + down, s, color); };
+fn show_note(d: Draw.Pen, note: str, y: int) {
+    let middle = fn(s: str, down: int, color: int) { d.text((d.width - Draw.text_width(s)) ~/ 2, y + down, s, color); };
     d.box(0, y, d.width, 23, 0x14121A);
     middle(note, 3, 0xF6C945);
     middle("press space", 13, 0xA3ADB8);
@@ -200,7 +200,7 @@ fun show_note(d: Draw.Pen, note: str, y: int) {
 
 con Keys = ["left a", "up w", "right d", "down s"];
 
-fun play(win: Win.Window, first: int) {
+fn play(win: Win.Window, first: int) {
     let d = Draw.on(win);
     let n = first;
     let c = cave(n);
@@ -253,20 +253,20 @@ fun play(win: Win.Window, first: int) {
 
 let args = Io.args();
 let first = (args.get(0) ?? "").int() ?? 1;
-let term = fun() => Win.term(0, 0, "Dig");
+let term = fn() => Win.term(0, 0, "Dig");
 play(args.get(1) == "term" ? term() : Win.try_open(Wide * Size, High * Size + Head, "Dig", 5) ?? term(), first.max(1));
 
 // ---- Tests ----
 
 // What becomes of a small cave: its rows with a `/` between them, and all the rest is wall.
-fun after(rows: str, ways: []int): str {
+fn after(rows: str, ways: []int): str {
     let c = Cave { need: 1 };
     let all = "/{rows}/".split("/");
     lop |row| all { c.rock.append(row.pad_end(Wide, "#")); }
     c.you = c.rock.find('@') ?? 0;
     if |at| c.rock.find('w') { c.bats.push(Bat { at, 0 }); }
     lop |way| ways { c.step(way); }
-    let now = c.rock.chunks(Wide).map(fun(row) => str(row[..all[1].len]));
+    let now = c.rock.chunks(Wide).map(fn(row) => row[..all[1].len].str());
     ret now[1..now.len - 1].join("/") + (c.dead ? " dead" : c.done ? " done" : "");
 }
 tst "you dig, push stones, and leave with enough gems" {

@@ -10,7 +10,7 @@ using O5Script.Native;
 namespace O5Script;
 
 /// <summary>
-/// What an `ext fun` of a script does. An exception fails the script. It may use
+/// What an `ext fn` of a script does. An exception fails the script. It may use
 /// other programs, but not the one that calls it, on this thread or by waiting
 /// for another one that does: that would wait forever.
 /// </summary>
@@ -80,7 +80,7 @@ public sealed unsafe class O5ScriptProgram : IDisposable {
 
     /// <summary>The main program: what stands outside of functions. Its value is the last expression.</summary>
     public O5Function Main => _functions[0];
-    /// <summary>The main program at 0, then every `pub fun` in the order of the script.</summary>
+    /// <summary>The main program at 0, then every `pub fn` in the order of the script.</summary>
     public IReadOnlyList<O5Function> Functions => _functions;
     /// <summary>Every `ext Name: type;` in the order of the script.</summary>
     public IReadOnlyList<O5Input> Inputs => _inputs;
@@ -136,7 +136,7 @@ public sealed unsafe class O5ScriptProgram : IDisposable {
 
     // ---- What there is ----
 
-    /// <summary>The index of a `pub fun`, or -1.</summary>
+    /// <summary>The index of a `pub fn`, or -1.</summary>
     public int FindFunction(string name) => _byName.TryGetValue(name, out int i) ? i : -1;
     /// <summary>The index of an input, or -1.</summary>
     public int FindInput(string name) => _inputByName.TryGetValue(name, out int i) ? i : -1;
@@ -320,7 +320,7 @@ public sealed unsafe class O5ScriptProgram : IDisposable {
     /// <inheritdoc cref="Call(int, ReadOnlySpan{O5Value})"/>
     public O5Value Call(string function, params ReadOnlySpan<O5Value> args) {
         int i = FindFunction(function);
-        return i >= 0 ? Call(i, args) : throw new ArgumentException($"The script has no `pub fun {function}`.");
+        return i >= 0 ? Call(i, args) : throw new ArgumentException($"The script has no `pub fn {function}`.");
     }
     /// <summary>Runs the main program.</summary>
     /// <exception cref="O5RunException">The script failed.</exception>
@@ -328,7 +328,7 @@ public sealed unsafe class O5ScriptProgram : IDisposable {
 
     // ---- Around it ----
 
-    /// <summary>Provides an `ext fun`. Returns false when the script has none like that.</summary>
+    /// <summary>Provides an `ext fn`. Returns false when the script has none like that.</summary>
     public bool Bind(string name, O5HostFunction function) {
         if (function == null) throw new ArgumentNullException(nameof(function));
         int i = Array.FindIndex(_hosts, x => x.Name == name);

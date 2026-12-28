@@ -114,7 +114,7 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   objects either, no lists, no closures and no text that is made while it runs, the heap goes as
   well, and that is another 100 to 200 bytes. A struct with nothing but numbers in a `sta` is the
   same, and so `std.rng` needs no heap.
-- **Write a text where you make it.** `Io.out("{n} points")`, `panic("no {n}")` and `Io.err` put
+- **Write a text where you make it.** `Io.out("{n} points")`, `panic "no {n}"` and `Io.err` put
   each part where it goes, and there never is an object. `let s = "{n} points";` makes one. When
   every template of the program is only written, what makes texts is not there at all.
 - **`Sys.at(Io.env("DISPLAY") ?? "")`** gives the place where the system has put that text already.
@@ -145,9 +145,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   reads from somewhere, brings all names and the search for them: some 300 bytes. What a program never asks a window
   for is not in it either: `win.hit`, the buttons of the mouse, its place and its wheel cost 20 to
   100 bytes each.
-- **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
+- **`Sys.call` instead of an `asm fn` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest. An
-  `asm fun` that takes an `int` is enough for texts and arrays too: `f(Sys.at(text))`.
+  `asm fn` that takes an `int` is enough for texts and arrays too: `f(Sys.at(text))`.
 - **Fields may stay that only some programs need.** With `--bare` one that nobody reads takes no
   room, and what is worked out only for it is not there: `win.fps` and the mouse of a window cost
   something once a program asks for them.
@@ -231,7 +231,7 @@ con Tiles = Draw.sprite("
     #-## .oo. ..g.
 ", "#-og", [0x76849A, 0x465166, 0xA3ADB8, 0x38D9C0]);
 let d = Draw.sheet(64, 48);
-fun tile(d: Draw.Pen, k: int, x: int, y: int) { d.copy(Tiles, x, y, k * 4, 0, 4, 4, Draw.Clear); }
+fn tile(d: Draw.Pen, k: int, x: int, y: int) { d.copy(Tiles, x, y, k * 4, 0, 4, 4, Draw.Clear); }
 tile(d, 2, 10, 10);
 Io.out("{d.pixels[10 * 64 + 11]:x}"); // => 38d9c0
 ```

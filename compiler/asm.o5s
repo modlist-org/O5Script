@@ -1,4 +1,4 @@
-// `asm fun` without a call. Its text is that of a whole function: it finds its arguments in
+// `asm fn` without a call. Its text is that of a whole function: it finds its arguments in
 // certain registers, may use some more, and ends with `ret`. When that is all, it can stand
 // in the middle of a C function, if the C compiler knows which registers it needs and
 // changes. That is read from the text, and only from instructions that are known here: for
@@ -8,7 +8,7 @@ con Chr = @("std.chr");
 
 // What one register is called, the whole and its parts. The first six are for arguments.
 pub con Names = ["rdi edi di dil", "rsi esi si sil", "rdx edx dx dl dh", "rcx ecx cx cl ch", "r8 r8d r8w r8b", "r9 r9d r9w r9b",
-    "rax eax ax al ah", "r10 r10d r10w r10b", "r11 r11d r11w r11b"].map(fun(l) => l.words());
+    "rax eax ax al ah", "r10 r10d r10w r10b", "r11 r11d r11w r11b"].map(fn(l) => l.words());
 con Dx = 2;
 con Cx = 3;
 con Ax = 6;
@@ -29,12 +29,12 @@ con Leaves = [15, 56, 58, 435];
 // `sets`: which registers it looks at or changes, by their places in `Names`.
 pub stu Inside { body: str, steps: int, uses: {int: bool}, sets: {int: bool} }
 
-fun reg(w: str): int => Names.find_by(fun(l) => l.has(w)) ?? -1;
+fn reg(w: str): int => Names.find_by(fn(l) => l.has(w)) ?? -1;
 // The value of such a text for certain: to an assembler a 0 in front means another one.
-fun number(w: str): ?int => w.starts("0x") ? w[2..].int(16) : w.starts("0") && w != "0" ? nul : w.int();
+fn number(w: str): ?int => w.starts("0x") ? w[2..].int(16) : w.starts("0") && w != "0" ? nul : w.int();
 
 // `params`: how many registers have an argument in them. nul: it has to stay a function.
-pub fun inside(text: str, params: int): ?Inside {
+pub fn inside(text: str, params: int): ?Inside {
     let to = Inside { "", 0, {}, {} };
     let out_: []str;
     let done = fls;
@@ -56,7 +56,7 @@ pub fun inside(text: str, params: int): ?Inside {
             if l == "" { skp; }
         }
         let w = l.words()[0].lower();
-        let ops = l[w.len..].trim() == "" ? [] : l[w.len..].split(",").map(fun(o) => o.trim());
+        let ops = l[w.len..].trim() == "" ? [] : l[w.len..].split(",").map(fn(o) => o.trim());
         if w == "ret" { if ops.len > 0 { ret nul; } done = tru; out_.pop(); if l.len != line.trim().len { ret nul; } skp; }
         to.steps += 1;
         // What is behind a jump is a number with a direction, and no name.
@@ -73,7 +73,7 @@ pub fun inside(text: str, params: int): ?Inside {
             }
         }
         // Only what stands there without brackets is the register itself.
-        let set = fun(i: int) { let r = i < ops.len ? reg(ops[i].lower()) : -1; if r >= 0 { to.sets[r] = tru; } };
+        let set = fn(i: int) { let r = i < ops.len ? reg(ops[i].lower()) : -1; if r >= 0 { to.sets[r] = tru; } };
         if Changes.has(w) || w.starts("set") && Ends.has(w[3..]) || w.starts("cmov") && Ends.has(w[4..]) || w == "imul" && ops.len > 1 { set(0); }
         lf Looks.has(w) {}
         lf Both.has(w) { set(0); set(1); }
@@ -90,14 +90,14 @@ pub fun inside(text: str, params: int): ?Inside {
         let at = ops.len == 2 && ["rax", "eax"].has(ops[0].lower()) ? ops[1].lower() : "";
         if at != "" && w == "mov" { call = number(at); }
         lf at != "" && w == "xor" && at == ops[0].lower() { call = 0; }
-        lf !Looks.has(w) && (ops.len == 0 || Wide.has(w) || ops.any(fun(o) => reg(o.lower()) == Ax)) { call = nul; }
+        lf !Looks.has(w) && (ops.len == 0 || Wide.has(w) || ops.any(fn(o) => reg(o.lower()) == Ax)) { call = nul; }
     }
     if !done { ret nul; }
     lop |r| to.sets.keys() { to.uses[r] = tru; }
     to.body = out_.join("\n");
     ret to;
 }
-fun words(o: str): []str {
+fn words(o: str): []str {
     let to: []str;
     let from = 0;
     lop |i| o.len + 1 {
@@ -110,11 +110,11 @@ fun words(o: str): []str {
 
 // Such a function in C: `sig` is what stands in front of its body, `types` those of its
 // arguments `a0`, `a1` and so on, and `gives` that of its result, or nothing.
-pub fun c_text(f: Inside, sig: str, types: []str, gives: str, quote: fun(str): str): ?str {
+pub fn c_text(f: Inside, sig: str, types: []str, gives: str, quote: fn(str): str): ?str {
     if gives != "" && !f.sets.has(Ax) { ret nul; }
     let o = "static inline __attribute__((always_inline)) {sig} \{\n";
     // Where something is, as a number: no instruction at all.
-    lop |i| types.len.min(Ax) { if gives != "" && f.body == "mov rax, {Names[i][0]}" { ret "{o}return ({gives})a{i};\n\}\n"; } }
+    lop |i| types.len.min(Ax) { if gives != "" && f.body == "mov rax, {Names[i][0]}" { ret "{o}return ({gives})a{i};\n}\n"; } }
     let outs: []str;
     let ins: []str;
     let gone: []str;
@@ -130,5 +130,5 @@ pub fun c_text(f: Inside, sig: str, types: []str, gives: str, quote: fun(str): s
     }
     gone.push("\"memory\"");
     gone.push("\"cc\"");
-    ret "{o}__asm__ __volatile__({quote(".intel_syntax noprefix\n{f.body}\n.att_syntax prefix")} : {outs.join(", ")} : {ins.join(", ")} : {gone.join(", ")});\n{gives == "" ? "" : "return r;\n"}\}\n";
+    ret "{o}__asm__ __volatile__({quote(".intel_syntax noprefix\n{f.body}\n.att_syntax prefix")} : {outs.join(", ")} : {ins.join(", ")} : {gone.join(", ")});\n{gives == "" ? "" : "return r;\n"}}\n";
 }

@@ -15,17 +15,17 @@ pub stu Tag {
     attrs: {str: str},
     kids: []Node,
 
-    attr(name: str): ?str => slf.attrs.get(name),
+    fn attr(name: str): ?str => $attrs.get(name),
     // All text in it, also that of the elements in it.
-    text(): str {
-        if slf.kids.len == 1 { jmp slf.kids[0] { .Text(s) => { ret s; } _ => {} } }
-        ret mem { let to: []u8; words(to, slf); str(to) };
+    fn text(): str {
+        if $kids.len == 1 { jmp $kids[0] { .Text(s) => { ret s; } _ => {} } }
+        ret mem { let to: []u8; words(to, slf); to.str() };
     }
     // The first element in it with this name, or several steps further down:
     // `t.child("channel/title")`. `*` is any name.
-    child(path: str): ?Tag {
+    fn child(path: str): ?Tag {
         let (name, rest) = path.split_once("/") ?? (path, "");
-        lop |k| slf.kids {
+        lop |k| $kids {
             jmp k {
                 .Tag(t) => {
                     if t.name != name && name != "*" { skp; }
@@ -38,17 +38,17 @@ pub stu Tag {
         ret nul;
     }
     // All of them, in their order.
-    all(path: str): []Tag { let to: []Tag; collect(to, slf, path); ret to; }
+    fn all(path: str): []Tag { let to: []Tag; collect(to, slf, path); ret to; }
     // Those with this name at any depth.
-    deep(name: str): []Tag { let to: []Tag; search(to, slf, name); ret to; }
-    show(): str => text(slf),
+    fn deep(name: str): []Tag { let to: []Tag; search(to, slf, name); ret to; }
+    op show(): str => text(slf),
 }
-fun Node.same(other: Node): bool => jmp slf {
+op Node.==(other: Node): bool => jmp slf {
     .Tag(a) => jmp other { .Tag(b) => a.same(b), _ => fls },
     .Text(a) => jmp other { .Text(b) => a == b, _ => fls },
 };
-fun words(to: []u8, t: Tag) { lop |k| t.kids { jmp k { .Tag(x) => words(to, x), .Text(s) => to.append(s), } } }
-fun collect(to: []Tag, t: Tag, path: str) {
+fn words(to: []u8, t: Tag) { lop |k| t.kids { jmp k { .Tag(x) => words(to, x), .Text(s) => to.append(s), } } }
+fn collect(to: []Tag, t: Tag, path: str) {
     let (name, rest) = path.split_once("/") ?? (path, "");
     lop |k| t.kids {
         jmp k {
@@ -57,7 +57,7 @@ fun collect(to: []Tag, t: Tag, path: str) {
         }
     }
 }
-fun search(to: []Tag, t: Tag, name: str) {
+fn search(to: []Tag, t: Tag, name: str) {
     lop |k| t.kids {
         jmp k {
             .Tag(x) => { if x.name == name || name == "*" { to.push(x); } search(to, x, name); }
@@ -68,16 +68,16 @@ fun search(to: []Tag, t: Tag, name: str) {
 
 // Whether an element or an attribute can have this name. Of the signs outside of
 // ASCII, XML forbids a few more.
-pub fun is_name(s: str): bool {
+pub fn is_name(s: str): bool {
     lop |c, i| s { if !in_name(c, i == 0) { ret fls; } }
     ret s != "";
 }
-fun in_name(c: int, first: bool): bool => Chr.is_letter(c) || c == '_' || c == ':' || c >= 128 || !first && (Chr.is_digit(c) || c == '-' || c == '.');
+fn in_name(c: int, first: bool): bool => Chr.is_letter(c) || c == '_' || c == ':' || c >= 128 || !first && (Chr.is_digit(c) || c == '-' || c == '.');
 
 // ---- Reading ----
 
 // The outermost element.
-pub fun parse(text: str): !Tag => mem { let r = Scan { s: text }; r.all() ?? bad(r.bad) };
+pub fn parse(text: str): !Tag => mem { let r = Scan { s: text }; r.all() ?? !"{r.bad}" };
 
 stu Scan {
     s: str,
@@ -93,304 +93,304 @@ stu Scan {
     names: [256]str,
     bad: str,
 
-    fail(what: str) { slf.bad = "{Chr.place(slf.s, slf.at)}: {what}"; }
-    byte(i: int): int => i < slf.s.len ? slf.s[i] : 0,
-    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
-    next_is(w: str): bool {
-        lop |c, i| w { if slf.byte(slf.at + i) != c { ret fls; } }
+    fn fail(what: str) { $bad = "{Chr.place($s, $at)}: {what}"; }
+    fn byte(i: int): int => i < $s.len ? $s[i] : 0,
+    fn here(): int => $at < $s.len ? $s[$at] : 0,
+    fn next_is(w: str): bool {
+        lop |c, i| w { if $byte($at + i) != c { ret fls; } }
         ret tru;
     }
-    space() { lop slf.here() == ' ' || slf.here() == '\n' || slf.here() == '\r' || slf.here() == '\t' { slf.at += 1; } }
+    fn space() { lop $here() == ' ' || $here() == '\n' || $here() == '\r' || $here() == '\t' { $at += 1; } }
 
-    all(): ?Tag {
-        if !slf.head() || !slf.clean() { ret nul; }
+    fn all(): ?Tag {
+        if !$head() || !$clean() { ret nul; }
         let root: ?Tag;
         lop {
-            if slf.open.len == 0 {
-                slf.space();
-                if slf.at == slf.s.len {
-                    if root == nul { slf.fail("there is no element"); }
+            if $open.len == 0 {
+                $space();
+                if $at == $s.len {
+                    if root == nul { $fail("there is no element"); }
                     ret root;
                 }
-                if slf.here() != '<' { slf.fail(root == nul ? "expected `<`" : "there is text behind the last element"); ret nul; }
+                if $here() != '<' { $fail(root == nul ? "expected `<`" : "there is text behind the last element"); ret nul; }
             } el {
-                slf.add(slf.run('<') ?? ret nul);
-                if slf.at == slf.s.len {
-                    slf.at = slf.starts.last();
-                    slf.fail("`<{slf.open.last().name}>` is never closed");
+                $add($run('<') ?? ret nul);
+                if $at == $s.len {
+                    $at = $starts.last();
+                    $fail("`<{$open.last().name}>` is never closed");
                     ret nul;
                 }
             }
-            jmp slf.byte(slf.at + 1) {
-                '/' => { if !slf.close() { ret nul; } }
-                '!' => { if !slf.special(root != nul) { ret nul; } }
-                '?' => { if !slf.order() { ret nul; } }
+            jmp $byte($at + 1) {
+                '/' => { if !$close() { ret nul; } }
+                '!' => { if !$special(root != nul) { ret nul; } }
+                '?' => { if !$order() { ret nul; } }
                 _ => {
-                    if slf.open.len == 0 && root != nul { slf.fail("there is another element behind the outermost one"); ret nul; }
-                    let t = slf.tag() ?? ret nul;
+                    if $open.len == 0 && root != nul { $fail("there is another element behind the outermost one"); ret nul; }
+                    let t = $tag() ?? ret nul;
                     root = root ?? t;
                 }
             }
         }
     }
     // `<?xml version="1.0" encoding="UTF-8"?>`, which may be missing.
-    head(): bool {
-        if slf.s.len > 1 && (slf.next_is("\xff\xfe") || slf.next_is("\xfe\xff") || slf.next_is("<\0") || slf.next_is("\0<")) {
-            slf.fail("this is UTF-16; only UTF-8 can be read");
+    fn head(): bool {
+        if $s.len > 1 && ($next_is("\xff\xfe") || $next_is("\xfe\xff") || $next_is("<\0") || $next_is("\0<")) {
+            $fail("this is UTF-16; only UTF-8 can be read");
             ret fls;
         }
-        if slf.next_is("\u{FEFF}") { slf.at = 3; }
-        if !slf.next_is("<?xml") || in_name(slf.byte(slf.at + 5), fls) { ret tru; }
-        let from = slf.at;
-        slf.at += 5;
+        if $next_is("\u{FEFF}") { $at = 3; }
+        if !$next_is("<?xml") || in_name($byte($at + 5), fls) { ret tru; }
+        let from = $at;
+        $at += 5;
         let a: {str: str};
-        if !slf.attrs(a) { ret fls; }
+        if !$attrs(a) { ret fls; }
         let code = a.get("encoding") ?? "UTF-8";
         jmp code.lower() {
             "utf-8" | "utf8" | "us-ascii" | "ascii" => {}
-            _ => { slf.at = from; slf.fail("this is written in `{code}`; only UTF-8 can be read"); ret fls; }
+            _ => { $at = from; $fail("this is written in `{code}`; only UTF-8 can be read"); ret fls; }
         }
         let known = jmp a.keys().join(" ") { "version" | "version encoding" | "version standalone" | "version encoding standalone" => tru, _ => fls };
-        if !known || !a["version"].starts("1.") || a["version"].num() == nul { slf.at = from; slf.fail("this is no `<?xml version=\"1.0\" encoding=\"UTF-8\"?>`"); ret fls; }
-        if !slf.next_is("?>") { slf.fail("expected `?>`"); ret fls; }
-        slf.at += 2;
+        if !known || !a["version"].starts("1.") || a["version"].num() == nul { $at = from; $fail("this is no `<?xml version=\"1.0\" encoding=\"UTF-8\"?>`"); ret fls; }
+        if !$next_is("?>") { $fail("expected `?>`"); ret fls; }
+        $at += 2;
         ret tru;
     }
     // Looks for bytes that may be nowhere, so that nothing else has to.
-    clean(): bool {
-        let back = slf.at;
-        slf.at = Chr.broken(slf.s) ?? slf.s.len;
-        if slf.at < slf.s.len { slf.fail("this is no UTF-8"); ret fls; }
-        lop |c, i| slf.s {
-            if c < ' ' && c != '\n' && c != '\r' && c != '\t' || c >= 0xBE && no_sign(slf.s, i) {
-                slf.at = i;
-                slf.fail("XML does not allow this character");
+    fn clean(): bool {
+        let back = $at;
+        $at = Chr.broken($s) ?? $s.len;
+        if $at < $s.len { $fail("this is no UTF-8"); ret fls; }
+        lop |c, i| $s {
+            if c < ' ' && c != '\n' && c != '\r' && c != '\t' || c >= 0xBE && no_sign($s, i) {
+                $at = i;
+                $fail("XML does not allow this character");
                 ret fls;
             }
         }
-        slf.at = back;
+        $at = back;
         ret tru;
     }
 
-    name(): ?str {
-        let from = slf.at;
+    fn name(): ?str {
+        let from = $at;
         let h = 0;
-        lop in_name(slf.here(), slf.at == from) { h = h * 31 + slf.here() & 255; slf.at += 1; }
-        let n = slf.at - from;
-        if n == 0 { slf.fail("expected a name"); ret nul; }
-        let old = slf.names[h];
-        if old.len == n && slf.was(from, old) { ret old; }
-        let s = slf.s[from..slf.at];
-        slf.names[h] = s;
+        lop in_name($here(), $at == from) { h = h * 31 + $here() & 255; $at += 1; }
+        let n = $at - from;
+        if n == 0 { $fail("expected a name"); ret nul; }
+        let old = $names[h];
+        if old.len == n && $was(from, old) { ret old; }
+        let s = $s[from..$at];
+        $names[h] = s;
         ret s;
     }
-    was(from: int, w: str): bool {
-        lop |c, i| w { if slf.s[from + i] != c { ret fls; } }
+    fn was(from: int, w: str): bool {
+        lop |c, i| w { if $s[from + i] != c { ret fls; } }
         ret tru;
     }
-    tag(): ?Tag {
-        let from = slf.at;
-        slf.at += 1;
-        if !in_name(slf.here(), tru) { slf.at = from; slf.fail("`<` has to be written as `&lt;` when it starts no element"); ret nul; }
-        let t = Tag { name: slf.name() ?? ret nul };
-        if !slf.attrs(t.attrs) { ret nul; }
-        let empty = slf.here() == '/';
-        if slf.byte(slf.at + (empty ? 1 : 0)) != '>' {
-            if slf.at == slf.s.len { slf.at = from; slf.fail("this tag is never closed"); } el { slf.fail("expected an attribute or `>`"); }
+    fn tag(): ?Tag {
+        let from = $at;
+        $at += 1;
+        if !in_name($here(), tru) { $at = from; $fail("`<` has to be written as `&lt;` when it starts no element"); ret nul; }
+        let t = Tag { name: $name() ?? ret nul };
+        if !$attrs(t.attrs) { ret nul; }
+        let empty = $here() == '/';
+        if $byte($at + (empty ? 1 : 0)) != '>' {
+            if $at == $s.len { $at = from; $fail("this tag is never closed"); } el { $fail("expected an attribute or `>`"); }
             ret nul;
         }
-        slf.at += empty ? 2 : 1;
-        slf.put_text();
-        if slf.open.len > 0 { slf.open.last().kids.push(.Tag(t)); }
+        $at += empty ? 2 : 1;
+        $put_text();
+        if $open.len > 0 { $open.last().kids.push(.Tag(t)); }
         if empty { ret t; }
-        if slf.open.len == 1000 { slf.at = from; slf.fail("this is nested too deeply"); ret nul; }
-        slf.open.push(t);
-        slf.starts.push(from);
+        if $open.len == 1000 { $at = from; $fail("this is nested too deeply"); ret nul; }
+        $open.push(t);
+        $starts.push(from);
         ret t;
     }
     // ` name="value"`, any number of them, and the space behind.
-    attrs(to: {str: str}): bool {
+    fn attrs(to: {str: str}): bool {
         lop {
-            let from = slf.at;
-            slf.space();
-            if !in_name(slf.here(), tru) { ret tru; }
-            if slf.at == from { slf.fail("expected a space before the next attribute"); ret fls; }
-            let start = slf.at;
-            let k = slf.name() ?? ret fls;
-            slf.space();
-            if slf.here() != '=' { slf.fail("expected `=` and a value for `{k}`"); ret fls; }
-            slf.at += 1;
-            slf.space();
-            let q = slf.here();
-            if q != '"' && q != '\'' { slf.fail("the value of `{k}` needs quotes"); ret fls; }
-            slf.at += 1;
-            let v = slf.run(q) ?? ret fls;
-            if slf.at == slf.s.len { slf.at = start; slf.fail("the value of `{k}` is never closed"); ret fls; }
-            slf.at += 1;
-            if to.has(k) { slf.at = start; slf.fail("`{k}` is there already"); ret fls; }
+            let from = $at;
+            $space();
+            if !in_name($here(), tru) { ret tru; }
+            if $at == from { $fail("expected a space before the next attribute"); ret fls; }
+            let start = $at;
+            let k = $name() ?? ret fls;
+            $space();
+            if $here() != '=' { $fail("expected `=` and a value for `{k}`"); ret fls; }
+            $at += 1;
+            $space();
+            let q = $here();
+            if q != '"' && q != '\'' { $fail("the value of `{k}` needs quotes"); ret fls; }
+            $at += 1;
+            let v = $run(q) ?? ret fls;
+            if $at == $s.len { $at = start; $fail("the value of `{k}` is never closed"); ret fls; }
+            $at += 1;
+            if to.has(k) { $at = start; $fail("`{k}` is there already"); ret fls; }
             to[k] = v;
         }
     }
-    close(): bool {
-        let from = slf.at;
-        if slf.open.len == 0 { slf.fail("this closes nothing"); ret fls; }
-        slf.at += 2;
-        let k = slf.name() ?? ret fls;
-        let t = slf.open.last();
+    fn close(): bool {
+        let from = $at;
+        if $open.len == 0 { $fail("this closes nothing"); ret fls; }
+        $at += 2;
+        let k = $name() ?? ret fls;
+        let t = $open.last();
         if t.name != k {
-            slf.at = from;
-            slf.fail("`</{k}>` does not close `<{t.name}>` from {Chr.place(slf.s, slf.starts.last())}");
+            $at = from;
+            $fail("`</{k}>` does not close `<{t.name}>` from {Chr.place($s, $starts.last())}");
             ret fls;
         }
-        slf.space();
-        if slf.here() != '>' { slf.fail("expected `>`"); ret fls; }
-        slf.at += 1;
-        slf.put_text();
-        slf.open.pop();
-        slf.starts.pop();
+        $space();
+        if $here() != '>' { $fail("expected `>`"); ret fls; }
+        $at += 1;
+        $put_text();
+        $open.pop();
+        $starts.pop();
         ret tru;
     }
     // Everything that starts with `<!`.
-    special(late: bool): bool {
-        if slf.next_is("<!--") { ret slf.comment(); }
-        if slf.open.len > 0 && slf.next_is("<![CDATA[") {
-            let from = slf.at + 9;
-            if !slf.skip(from, "]]>", "this CDATA is never closed") { ret fls; }
-            slf.add(line_ends(slf.s[from..slf.at - 3]));
+    fn special(late: bool): bool {
+        if $next_is("<!--") { ret $comment(); }
+        if $open.len > 0 && $next_is("<![CDATA[") {
+            let from = $at + 9;
+            if !$skip(from, "]]>", "this CDATA is never closed") { ret fls; }
+            $add(line_ends($s[from..$at - 3]));
             ret tru;
         }
-        if slf.open.len == 0 && !late && slf.next_is("<!DOCTYPE") { ret slf.doctype(); }
-        slf.fail("`<!` starts nothing that has its place here");
+        if $open.len == 0 && !late && $next_is("<!DOCTYPE") { ret $doctype(); }
+        $fail("`<!` starts nothing that has its place here");
         ret fls;
     }
     // Goes on behind the next `end`.
-    skip(from: int, end: str, what: str): bool {
-        if |i| slf.s.find(end, from) { slf.at = i + end.len; ret tru; }
-        slf.fail(what);
+    fn skip(from: int, end: str, what: str): bool {
+        if |i| $s.find(end, from) { $at = i + end.len; ret tru; }
+        $fail(what);
         ret fls;
     }
-    comment(): bool {
-        if !slf.skip(slf.at + 4, "--", "this comment is never closed") { ret fls; }
-        if slf.here() != '>' { slf.at -= 2; slf.fail("`--` may only stand at the end of a comment"); ret fls; }
-        slf.at += 1;
+    fn comment(): bool {
+        if !$skip($at + 4, "--", "this comment is never closed") { ret fls; }
+        if $here() != '>' { $at -= 2; $fail("`--` may only stand at the end of a comment"); ret fls; }
+        $at += 1;
         ret tru;
     }
-    order(): bool {
-        let from = slf.at;
-        slf.at += 2;
-        let k = slf.name() ?? ret fls;
-        let good = slf.next_is("?>") || slf.here() == ' ' || slf.here() == '\n' || slf.here() == '\r' || slf.here() == '\t';
-        slf.at = from;
-        if k.alike("xml") { slf.fail("`<?xml` may only stand at the very start"); ret fls; }
-        if !good { slf.fail("expected `?>`"); ret fls; }
-        ret slf.skip(from + 2 + k.len, "?>", "this is never closed with `?>`");
+    fn order(): bool {
+        let from = $at;
+        $at += 2;
+        let k = $name() ?? ret fls;
+        let good = $next_is("?>") || $here() == ' ' || $here() == '\n' || $here() == '\r' || $here() == '\t';
+        $at = from;
+        if k.alike("xml") { $fail("`<?xml` may only stand at the very start"); ret fls; }
+        if !good { $fail("expected `?>`"); ret fls; }
+        ret $skip(from + 2 + k.len, "?>", "this is never closed with `?>`");
     }
-    doctype(): bool {
-        let from = slf.at;
+    fn doctype(): bool {
+        let from = $at;
         // Between `[` and `]` there are declarations with a `>` of their own.
         let inside = fls;
-        lop slf.at < slf.s.len {
-            let c = slf.here();
+        lop $at < $s.len {
+            let c = $here();
             jmp c {
-                '"' | '\'' => { if !slf.skip(slf.at + 1, Chr.text(c), "this text is never closed") { ret fls; } skp; }
+                '"' | '\'' => { if !$skip($at + 1, Chr.text(c), "this text is never closed") { ret fls; } skp; }
                 '<' => {
-                    if slf.next_is("<!--") { if !slf.comment() { ret fls; } skp; }
-                    if slf.next_is("<?") { if !slf.order() { ret fls; } skp; }
+                    if $next_is("<!--") { if !$comment() { ret fls; } skp; }
+                    if $next_is("<?") { if !$order() { ret fls; } skp; }
                 }
                 '[' => { inside = tru; }
                 ']' => { inside = fls; }
-                '>' => { if !inside { slf.at += 1; ret tru; } }
+                '>' => { if !inside { $at += 1; ret tru; } }
                 _ => {}
             }
-            slf.at += 1;
+            $at += 1;
         }
-        slf.at = from;
-        slf.fail("this DOCTYPE is never closed");
+        $at = from;
+        $fail("this DOCTYPE is never closed");
         ret fls;
     }
 
-    add(s: str) {
+    fn add(s: str) {
         if s == "" { ret; }
-        if slf.one == "" && slf.more.len == 0 { slf.one = s; ret; }
-        slf.more.append(slf.one);
-        slf.one = "";
-        slf.more.append(s);
+        if $one == "" && $more.len == 0 { $one = s; ret; }
+        $more.append($one);
+        $one = "";
+        $more.append(s);
     }
-    put_text() {
-        let s = slf.more.len > 0 ? str(slf.more) : slf.one;
-        slf.one = "";
-        slf.more.clear();
-        if s != "" { slf.open.last().kids.push(.Text(s)); }
+    fn put_text() {
+        let s = $more.len > 0 ? $more.str() : $one;
+        $one = "";
+        $more.clear();
+        if s != "" { $open.last().kids.push(.Text(s)); }
     }
     // Text up to `end`, which is `<` or the quote around a value, or up to the
     // end of everything.
-    run(end: int): ?str {
-        let from = slf.at;
+    fn run(end: int): ?str {
+        let from = $at;
         // Only for text that is not the same as what is written.
         let to: ?[]u8;
-        lop slf.at < slf.s.len {
-            let c = slf.s[slf.at];
+        lop $at < $s.len {
+            let c = $s[$at];
             if c == end { out; }
-            if c > '>' || c > '\r' && c != '&' && c != '<' && c != '>' { if |b| to { b.push(c); } slf.at += 1; skp; }
-            if c == '<' { slf.fail("`<` in a value has to be written as `&lt;`"); ret nul; }
-            if c == '>' && end == '<' && slf.at >= from + 2 && slf.s[slf.at - 1] == ']' && slf.s[slf.at - 2] == ']' { slf.fail("`]]>` in a text has to be written as `]]&gt;`"); ret nul; }
+            if c > '>' || c > '\r' && c != '&' && c != '<' && c != '>' { if |b| to { b.push(c); } $at += 1; skp; }
+            if c == '<' { $fail("`<` in a value has to be written as `&lt;`"); ret nul; }
+            if c == '>' && end == '<' && $at >= from + 2 && $s[$at - 1] == ']' && $s[$at - 2] == ']' { $fail("`]]>` in a text has to be written as `]]&gt;`"); ret nul; }
             // A line end is one `\n`, and in a value every space is ` `.
             let sign = c == '>' || c == '&' ? c : end != '<' ? ' ' : c == '\r' ? '\n' : c;
-            if to == nul && (sign != c || c == '&') { to = slf.s[from..slf.at].bytes(); }
-            if c == '&' { if !slf.entity(to!) { ret nul; } skp; }
-            if c == '\r' && slf.byte(slf.at + 1) == '\n' { slf.at += 1; }
+            if to == nul && (sign != c || c == '&') { to = $s[from..$at].bytes(); }
+            if c == '&' { if !$entity(to!) { ret nul; } skp; }
+            if c == '\r' && $byte($at + 1) == '\n' { $at += 1; }
             if |b| to { b.push(sign); }
-            slf.at += 1;
+            $at += 1;
         }
-        if |b| to { ret str(b); }
-        ret slf.s[from..slf.at];
+        if |b| to { ret b.str(); }
+        ret $s[from..$at];
     }
-    entity(to: []u8): bool {
-        if slf.byte(slf.at + 1) == '#' {
-            let hex = slf.byte(slf.at + 2) == 'x';
-            let start = slf.at + (hex ? 3 : 2);
+    fn entity(to: []u8): bool {
+        if $byte($at + 1) == '#' {
+            let hex = $byte($at + 2) == 'x';
+            let start = $at + (hex ? 3 : 2);
             let i = start;
             let v = 0;
             lop {
-                let d = Chr.digit(slf.byte(i)) ?? 99;
+                let d = Chr.digit($byte(i)) ?? 99;
                 if d >= (hex ? 16 : 10) { out; }
                 // More digits do not make it right again.
                 v = (v * (hex ? 16 : 10) + d).min(0x110000);
                 i += 1;
             }
-            if i == start || slf.byte(i) != ';' { slf.fail("a character is written as `&#233;` or `&#xE9;`"); ret fls; }
+            if i == start || $byte(i) != ';' { $fail("a character is written as `&#233;` or `&#xE9;`"); ret fls; }
             if v < ' ' && v != '\n' && v != '\r' && v != '\t' || v >= 0xD800 && v < 0xE000 || v == 0xFFFE || v == 0xFFFF || v > 0x10FFFF {
-                slf.fail("XML does not allow the character with this number");
+                $fail("XML does not allow the character with this number");
                 ret fls;
             }
             Chr.put(to, v);
-            slf.at = i + 1;
+            $at = i + 1;
             ret tru;
         }
         lop |(name, sign)| Known {
-            if slf.next_is(name) { to.push(sign); slf.at += name.len; ret tru; }
+            if $next_is(name) { to.push(sign); $at += name.len; ret tru; }
         }
-        let i = slf.at + 1;
-        lop in_name(slf.byte(i), i == slf.at + 1) { i += 1; }
-        slf.fail(i > slf.at + 1 && slf.byte(i) == ';' ? "`{slf.s[slf.at..i + 1]}` is not known; only `&lt;` `&gt;` `&amp;` `&quot;` `&apos;` and numbers are, and nothing from a DOCTYPE" : "`&` has to be written as `&amp;`");
+        let i = $at + 1;
+        lop in_name($byte(i), i == $at + 1) { i += 1; }
+        $fail(i > $at + 1 && $byte(i) == ';' ? "`{$s[$at..i + 1]}` is not known; only `&lt;` `&gt;` `&amp;` `&quot;` `&apos;` and numbers are, and nothing from a DOCTYPE" : "`&` has to be written as `&amp;`");
         ret fls;
     }
 }
 con Known = [("&lt;", '<'), ("&gt;", '>'), ("&amp;", '&'), ("&quot;", '"'), ("&apos;", '\'')];
-fun line_ends(s: str): str => s.has("\r") ? s.replace("\r\n", "\n").replace("\r", "\n") : s;
+fn line_ends(s: str): str => s.has("\r") ? s.replace("\r\n", "\n").replace("\r", "\n") : s;
 // Whether the last byte of U+FFFE or U+FFFF is here: they are UTF-8, but no text.
-fun no_sign(s: str, i: int): bool => i > 1 && s[i] & 0xFE == 0xBE && s[i - 1] == 0xBF && s[i - 2] == 0xEF;
+fn no_sign(s: str, i: int): bool => i > 1 && s[i] & 0xFE == 0xBE && s[i - 1] == 0xBF && s[i - 2] == 0xEF;
 
 // ---- Writing ----
 
 // An element as XML, exactly as it is; and with a line for each element that has
 // no text beside it. What must not be in XML becomes U+FFFD in a text, and stops
 // the program in a name: ask `is_name` when it comes from outside.
-pub fun text(t: Tag): str => mem { let to: []u8; put(to, t, "", 0); str(to) };
-pub fun pretty(t: Tag, by: str = "  "): str => mem { let to: []u8; put(to, t, by, 0); str(to) };
+pub fn text(t: Tag): str => mem { let to: []u8; put(to, t, "", 0); to.str() };
+pub fn pretty(t: Tag, by: str = "  "): str => mem { let to: []u8; put(to, t, by, 0); to.str() };
 
 // Without `by` nothing is added.
-fun put(to: []u8, t: Tag, by: str, deep: int) {
+fn put(to: []u8, t: Tag, by: str, deep: int) {
     to.push('<');
     put_name(to, t.name);
     lop |k, v| t.attrs {
@@ -402,7 +402,7 @@ fun put(to: []u8, t: Tag, by: str, deep: int) {
     }
     if t.kids.len == 0 { to.append("/>"); ret; }
     to.push('>');
-    let apart = by != "" && t.attr("xml:space") != "preserve" && t.child("*") != nul && t.kids.all(fun(k) => jmp k { .Text(s) => s.trim() == "", _ => tru });
+    let apart = by != "" && t.attr("xml:space") != "preserve" && t.child("*") != nul && t.kids.all(fn(k) => jmp k { .Text(s) => s.trim() == "", _ => tru });
     lop |k| t.kids {
         jmp k {
             .Tag(x) => {
@@ -417,12 +417,12 @@ fun put(to: []u8, t: Tag, by: str, deep: int) {
     to.append(t.name);
     to.push('>');
 }
-fun line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
-fun put_name(to: []u8, s: str) {
-    if !is_name(s) { panic("`{s}` is no name for an element or an attribute"); }
+fn line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
+fn put_name(to: []u8, s: str) {
+    if !is_name(s) { panic "`{s}` is no name for an element or an attribute"; }
     to.append(s);
 }
-fun escape(to: []u8, text: str, quoted: bool) {
+fn escape(to: []u8, text: str, quoted: bool) {
     let s = Chr.valid(text) ? text : Chr.join(text.chars());
     lop |c, i| s {
         jmp c {

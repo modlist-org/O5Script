@@ -48,19 +48,19 @@ pub stu Source {
     lines: ?[]int,
 
     // Where line `n` starts, counted from 1, and where it ends.
-    start(n: int): int => n < 2 ? 0 : slf.ends()[n - 2];
-    stop(n: int): int => n - 1 < slf.ends().len ? slf.ends()[n - 1] - 1 : slf.text.len;
-    ends(): []int {
-        if slf.lines == nul {
+    fn start(n: int): int => n < 2 ? 0 : $ends()[n - 2],
+    fn stop(n: int): int => n - 1 < $ends().len ? $ends()[n - 1] - 1 : $text.len,
+    fn ends(): []int {
+        if $lines == nul {
             let made: []int;
-            lop |i| slf.text.len { if slf.text[i] == '\n' { made.push(i + 1); } }
-            slf.lines = made;
+            lop |i| $text.len { if $text[i] == '\n' { made.push(i + 1); } }
+            $lines = made;
         }
-        ret slf.lines!;
+        ret $lines!;
     }
     // 1-based line of a byte offset.
-    line(at: int): int {
-        let lines = slf.ends();
+    fn line(at: int): int {
+        let lines = $ends();
         let lo = 0;
         let hi = lines.len;
         lop lo < hi {
@@ -70,35 +70,35 @@ pub stu Source {
         ret lo + 1;
     }
     // 1-based column, counting characters.
-    col(at: int): int {
+    fn col(at: int): int {
         let n = 1;
-        lop |i| slf.start(slf.line(at))..at.min(slf.text.len) { if (slf.text[i] & 0xC0) != 0x80 { n += 1; } }
+        lop |i| $start($line(at))..at.min($text.len) { if ($text[i] & 0xC0) != 0x80 { n += 1; } }
         ret n;
     }
     // Line and column in one number, the way the runtime takes them.
-    place(at: int): int => slf.line(at) << 10 | slf.col(at).min(1023);
+    fn place(at: int): int => $line(at) << 10 | $col(at).min(1023),
 
     // "path:line:col: kind: what", all in one line for editors, the line itself
     // and a marker under it.
-    report(at: int, kind: str, what: str): str {
-        let beg = at < slf.text.len ? at : slf.text.len;
-        lop beg > 0 && slf.text[beg - 1] != '\n' { beg -= 1; }
+    fn report(at: int, kind: str, what: str): str {
+        let beg = at < $text.len ? at : $text.len;
+        lop beg > 0 && $text[beg - 1] != '\n' { beg -= 1; }
         let end = beg;
-        lop end < slf.text.len && slf.text[end] != '\n' { end += 1; }
+        lop end < $text.len && $text[end] != '\n' { end += 1; }
         let mark: []u8;
         let col = 1;
         lop |i| beg..(at < end ? at : end) {
-            let c = slf.text[i];
+            let c = $text[i];
             if c == '\t' { mark.push('\t'); }
             // Count characters, not the bytes that continue one.
             lf (c & 0xC0) != 0x80 { mark.push(' '); }
             if (c & 0xC0) != 0x80 { col += 1; }
         }
-        ret "{slf.path}:{slf.line(at)}:{col}: {kind}: {what.replace("\n", "\\n")}\n    {slf.text[beg..end]}\n    {str(mark)}^";
+        ret "{$path}:{$line(at)}:{col}: {kind}: {what.replace("\n", "\\n")}\n    {$text[beg..end]}\n    {mark.str()}^";
     }
 }
 
-ext fun o5_fail(msg: str): !;
+ext fn o5_fail(msg: str): !;
 
 // Another place that has to do with a mistake.
 pub stu Spot { src: Source, at: int, what: str }
@@ -110,17 +110,17 @@ pub sta told = 0;
 // Every file read for the program, also after mistakes.
 pub sta files: []str;
 
-pub fun note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
+pub fn note(src: Source, at: int, what: str, warn: bool, near: ?Spot = nul) {
     // Copies of a generic function all have the same mistake.
-    lop |d| diags { if d.src == src && d.at == at && d.what == what { ret; } }
+    lop |d| diags { if d.src === src && d.at == at && d.what == what { ret; } }
     diags.push(Diag { src, at, what, warn, near });
 }
 // Whether a `!` with this right behind it is `!T`, and not the `!` of what never comes
 // back.
-pub fun is_res(next: Tok): bool => jmp next { .Id | .Quest | .LBrack | .LBrace | .LParen | .Fun => tru, _ => fls };
+pub fn is_res(next: Tok): bool => jmp next { .Id | .Quest | .LBrack | .LBrace | .LParen | .Fun => tru, _ => fls };
 // Whether `|a|`, with `a` and the next two tokens after a `??`, is the name of the reason
 // and no copy: then what is done with it follows. `head`: a `{` would start a body.
-pub fun is_why(a: Tok, b: Tok, next: Tok, head: bool): bool => a == Tok.Id && b == Tok.Pipe && jmp next {
+pub fn is_why(a: Tok, b: Tok, next: Tok, head: bool): bool => a == Tok.Id && b == Tok.Pipe && jmp next {
     .Id | .Int | .Num | .Str | .StrBeg | .Tru | .Fls | .Nul | .Minus | .Bang | .Tilde | .Dot | .At => tru,
     .Label | .LParen | .LBrack | .Ret | .Panic | .Out | .Skp | .If | .Jmp | .Mem | .Fun | .Try | .Wat | .Asy => tru,
     .LBrace => !head,
@@ -128,18 +128,18 @@ pub fun is_why(a: Tok, b: Tok, next: Tok, head: bool): bool => a == Tok.Id && b 
 };
 // Whether `t`, where a member of a type begins, is the `op` of an operator and not a
 // field or a method that is called that. `a` and `b` are the next two tokens.
-pub fun is_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Colon | .LParen => fls, .LBrack => b == Tok.RBrack, _ => tru };
+pub fn is_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Colon | .LParen => fls, .LBrack => b == Tok.RBrack, _ => tru };
 // Whether the `op` with these two tokens behind it stands outside of its type, as in
 // `op V.+(o: V): V`: nowhere else do two names follow each other. The library has some
 // for all types of a kind, as in `op stu.cmp(o: slf): int`.
-pub fun is_far_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Id => tru, .Stu | .Enm | .Itf => b == Tok.Dot, _ => fls };
+pub fn is_far_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Id => tru, .Stu | .Enm | .Itf => b == Tok.Dot, _ => fls };
 // How many tokens the sign behind an `op` has, as in `[]=`, or 0 when it is none.
-pub fun sign_len(a: Tok, b: Tok, c: Tok): int => jmp a {
+pub fn sign_len(a: Tok, b: Tok, c: Tok): int => jmp a {
     .Plus | .Minus | .Star | .Slash | .Percent | .EqEq => 1,
     .LBrack => b != Tok.RBrack ? 0 : c == Tok.Eq ? 3 : 2,
     _ => 0,
 };
-pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
+pub fn fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
     note(src, at, what, fls, near);
     told += 1;
     o5_fail(src.report(at, "error", what));
@@ -147,15 +147,15 @@ pub fun fail(src: Source, at: int, what: str, near: ?Spot = nul): ! {
 
 pub con Brace = "a value for the text begins here; as a character the brace is `\\\{`";
 
-fun keywords(): {str: Tok} {
+fn keywords(): {str: Tok} {
     let m: {str: Tok};
-    lop |i| int(Tok.Let)..=int(Tok.Asm) { m[str(Tok(i))] = Tok(i); }
+    lop |i| int(Tok.Let)..=int(Tok.Asm) { m["{Tok(i)}"] = Tok(i); }
     // Two words for the same.
     m["fn"] = Tok.Fun;
     ret m;
 }
 sta kw = keywords();
-pub fun is_keyword(s: str): bool => kw.has(s);
+pub fn is_keyword(s: str): bool => kw.has(s);
 // What fingers write that know another language, and what it is called here.
 con Abroad = {
     "true": "tru", "True": "tru", "false": "fls", "False": "fls", "null": "nul", "nil": "nul", "None": "nul", "undefined": "nul",
@@ -167,19 +167,19 @@ con Abroad = {
     "string": "str", "String": "str", "float": "num", "double": "num", "char": "int", "boolean": "bool",
     "usize": "int", "isize": "int", "byte": "u8",
 };
-pub fun here(word: str): ?str => Abroad.get(word);
+pub fn here(word: str): ?str => Abroad.get(word);
 
-pub fun is_digit(c: int): bool => c >= '0' && c <= '9';
-pub fun is_word(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
+pub fn is_digit(c: int): bool => c >= '0' && c <= '9';
+pub fn is_word(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= '0' && c <= '9' || c >= 128;
 
-fun hex_value(c: int): int {
+fn hex_value(c: int): int {
     if is_digit(c) { ret c - '0'; }
     if c >= 'a' && c <= 'f' { ret c - 'a' + 10; }
     if c >= 'A' && c <= 'F' { ret c - 'A' + 10; }
     ret 99;
 }
 
-pub fun push_utf8(to: []u8, c: int) {
+pub fn push_utf8(to: []u8, c: int) {
     if c < 0x80 { to.push(c); }
     lf c < 0x800 { to.push(0xC0 | c >> 6); to.push(0x80 | c & 63); }
     lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
@@ -196,23 +196,23 @@ stu Lexer {
     // For every open `{`: whether it belongs to a string.
     braces: []bool,
 
-    peek(n: int): int => slf.at + n < slf.text.len ? slf.text[slf.at + n] : 0;
+    fn peek(n: int): int => $at + n < $text.len ? $text[$at + n] : 0,
 
     // Whether the last token ends right here and may be a value.
-    behind_value(): bool {
-        if slf.toks.len == 0 || slf.toks.last().end != slf.at { ret fls; }
+    fn behind_value(): bool {
+        if $toks.len == 0 || $toks.last().end != $at { ret fls; }
         // `pair?.0`
-        let n = slf.toks.len;
-        if n > 1 && slf.toks[n - 1].k == Tok.Quest && slf.toks[n - 2].end == slf.toks[n - 1].pos { ret tru; }
-        ret jmp slf.toks.last().k { .Id | .Label | .RParen | .RBrack | .Bang => tru, _ => fls };
+        let n = $toks.len;
+        if n > 1 && $toks[n - 1].k == Tok.Quest && $toks[n - 2].end == $toks[n - 1].pos { ret tru; }
+        ret jmp $toks.last().k { .Id | .Label | .RParen | .RBrack | .Bang => tru, _ => fls };
     }
-    add(k: Tok, pos: int) { slf.toks.push(Token { k: k, pos: pos, end: slf.at }); }
+    fn add(k: Tok, pos: int) { $toks.push(Token { k: k, pos: pos, end: $at }); }
 
     // One character after a backslash, already skipped.
-    escape(to: []u8) {
-        let c = slf.peek(0);
-        let at = slf.at - 1;
-        slf.at += 1;
+    fn escape(to: []u8) {
+        let c = $peek(0);
+        let at = $at - 1;
+        $at += 1;
         jmp c {
             'n' => to.push('\n'),
             'r' => to.push('\r'),
@@ -220,115 +220,115 @@ stu Lexer {
             '0' => to.push(0),
             '\\' | '"' | '\'' | '{' | '}' => to.push(c),
             'x' => {
-                let (a, b) = (hex_value(slf.peek(0)), hex_value(slf.peek(1)));
-                if a > 15 || b > 15 { fail(slf.src, at, "\\x needs two hexadecimal digits"); }
-                slf.at += 2;
+                let (a, b) = (hex_value($peek(0)), hex_value($peek(1)));
+                if a > 15 || b > 15 { fail($src, at, "\\x needs two hexadecimal digits"); }
+                $at += 2;
                 to.push(a * 16 + b);
             }
             'u' => {
                 let v = 0;
-                if slf.peek(0) != '{' || hex_value(slf.peek(1)) > 15 { fail(slf.src, at, "write \\u\{1F600\}"); }
-                slf.at += 1;
-                lop slf.peek(0) != '}' {
-                    let d = hex_value(slf.peek(0));
-                    if d > 15 { fail(slf.src, at, "write \\u\{1F600\}"); }
+                if $peek(0) != '{' || hex_value($peek(1)) > 15 { fail($src, at, "write \\u\{1F600}"); }
+                $at += 1;
+                lop $peek(0) != '}' {
+                    let d = hex_value($peek(0));
+                    if d > 15 { fail($src, at, "write \\u\{1F600}"); }
                     v = v * 16 + d;
-                    slf.at += 1;
-                    if v > 0x10FFFF { fail(slf.src, at, "not a Unicode character"); }
+                    $at += 1;
+                    if v > 0x10FFFF { fail($src, at, "not a Unicode character"); }
                 }
                 // Half of a pair of UTF-16 is none either.
-                if v >= 0xD800 && v <= 0xDFFF { fail(slf.src, at, "not a Unicode character"); }
-                slf.at += 1;
+                if v >= 0xD800 && v <= 0xDFFF { fail($src, at, "not a Unicode character"); }
+                $at += 1;
                 push_utf8(to, v);
             }
-            _ => fail(slf.src, at, "unknown escape"),
+            _ => fail($src, at, "unknown escape"),
         }
     }
 
     // Text up to the closing quote or the next `{`. `first`: right after the
     // opening quote.
-    string(pos: int, first: bool) {
+    fn string(pos: int, first: bool) {
         let to: []u8;
         lop tru {
-            if slf.at >= slf.text.len { fail(slf.src, pos, "this string is never closed", slf.brace()); }
-            let c = slf.text[slf.at];
-            slf.at += 1;
+            if $at >= $text.len { fail($src, pos, "this string is never closed", $brace()); }
+            let c = $text[$at];
+            $at += 1;
             if c == '"' {
-                slf.add(first ? Tok.Str : Tok.StrEnd, pos);
-                slf.toks[slf.toks.len - 1].s = str(to);
+                $add(first ? Tok.Str : Tok.StrEnd, pos);
+                $toks[$toks.len - 1].s = to.str();
                 ret;
             }
-            if c == '\\' { slf.escape(to); skp; }
-            if c == '{' && slf.peek(0) != '{' {
-                slf.add(first ? Tok.StrBeg : Tok.StrMid, pos);
-                slf.toks[slf.toks.len - 1].s = str(to);
-                slf.braces.push(tru);
+            if c == '\\' { $escape(to); skp; }
+            if c == '{' && $peek(0) != '{' {
+                $add(first ? Tok.StrBeg : Tok.StrMid, pos);
+                $toks[$toks.len - 1].s = to.str();
+                $braces.push(tru);
                 ret;
             }
-            if c == '{' || c == '}' && slf.peek(0) == '}' { slf.at += 1; }
+            if c == '{' || c == '}' && $peek(0) == '}' { $at += 1; }
             to.push(c);
         }
     }
 
-    number() {
-        slf.number_at = slf.at;
-        slf.digits();
-        slf.number_at = -1;
+    fn number() {
+        $number_at = $at;
+        $digits();
+        $number_at = -1;
     }
-    digits() {
-        let pos = slf.at;
-        let base = slf.peek(0) != '0' ? 10 : jmp slf.peek(1) | 32 { 'x' => 16, 'b' => 2, 'o' => 8, _ => 10 };
+    fn digits() {
+        let pos = $at;
+        let base = $peek(0) != '0' ? 10 : jmp $peek(1) | 32 { 'x' => 16, 'b' => 2, 'o' => 8, _ => 10 };
         if base != 10 {
-            slf.at += 2;
+            $at += 2;
             let v = 0;
             let n = 0;
             let bits = base == 16 ? 4 : base == 8 ? 3 : 1;
-            lop slf.peek(0) == '_' || hex_value(slf.peek(0)) < base {
-                if slf.peek(0) != '_' {
-                    if v >> 64 - bits != 0 { fail(slf.src, pos, "this integer does not fit in 64 bits"); }
-                    v = v << bits | hex_value(slf.peek(0));
+            lop $peek(0) == '_' || hex_value($peek(0)) < base {
+                if $peek(0) != '_' {
+                    if v >> 64 - bits != 0 { fail($src, pos, "this integer does not fit in 64 bits"); }
+                    v = v << bits | hex_value($peek(0));
                     n += 1;
                 }
-                slf.at += 1;
+                $at += 1;
             }
-            if n == 0 { fail(slf.src, pos, "digits are missing"); }
-            if is_digit(slf.peek(0)) { fail(slf.src, slf.at, "`0{base == 2 ? "b" : "o"}` is for digits below {base}"); }
-            let of = slf.suffix();
-            if of.starts("f") { fail(slf.src, slf.at - 3, "`{of}` works only behind decimal digits"); }
-            slf.add(Tok.Int, pos);
-            slf.toks[slf.toks.len - 1].i = v;
-            slf.toks[slf.toks.len - 1].of = of == "" && v < 0 ? "0x" : of;
+            if n == 0 { fail($src, pos, "digits are missing"); }
+            if is_digit($peek(0)) { fail($src, $at, "`0{base == 2 ? "b" : "o"}` is for digits below {base}"); }
+            let of = $suffix();
+            if of.starts("f") { fail($src, $at - 3, "`{of}` works only behind decimal digits"); }
+            $add(Tok.Int, pos);
+            $toks[$toks.len - 1].i = v;
+            $toks[$toks.len - 1].of = of == "" && v < 0 ? "0x" : of;
             ret;
         }
         let digits: []u8;
         let real = fls;
         lop tru {
-            let c = slf.peek(0);
-            if c == '_' { slf.at += 1; skp; }
-            if c == '.' && !real && is_digit(slf.peek(1)) { real = tru; }
-            lf c == '.' && !real && slf.peek(1) != '.' && !is_word(slf.peek(1)) && (slf.toks.len == 0 || slf.toks.last().k != Tok.Dot) {
+            let c = $peek(0);
+            if c == '_' { $at += 1; skp; }
+            if c == '.' && !real && is_digit($peek(1)) { real = tru; }
+            lf c == '.' && !real && $peek(1) != '.' && !is_word($peek(1)) && ($toks.len == 0 || $toks.last().k != Tok.Dot) {
                 // `1.` with nothing behind it that the dot could be for.
                 real = tru;
-                slf.at += 1;
+                $at += 1;
                 out;
             }
-            lf (c | 32) == 'e' && (is_digit(slf.peek(1)) || (slf.peek(1) == '-' || slf.peek(1) == '+') && is_digit(slf.peek(2))) {
+            lf (c | 32) == 'e' && (is_digit($peek(1)) || ($peek(1) == '-' || $peek(1) == '+') && is_digit($peek(2))) {
                 real = tru;
                 digits.push(c);
-                slf.at += 1;
-                c = slf.peek(0);
+                $at += 1;
+                c = $peek(0);
             }
             lf !is_digit(c) { out; }
             digits.push(c);
-            slf.at += 1;
+            $at += 1;
         }
         // The `04x` of "{n:04x}".
-        if (slf.peek(0) == 'x' || slf.peek(0) == 'b') && slf.peek(1) == '}' && slf.braces.len > 0 && slf.braces.last() { slf.at += 1; }
-        let of = slf.suffix();
-        if real && of != "" && !of.starts("f") { fail(slf.src, pos, "a number with a fraction cannot be {of == "int" ? "an" : "a"} `{of}`"); }
-        let text = str(digits);
-        slf.add(real || of.starts("f") ? Tok.Num : Tok.Int, pos);
-        let t = slf.toks[slf.toks.len - 1];
+        if ($peek(0) == 'x' || $peek(0) == 'b') && $peek(1) == '}' && $braces.len > 0 && $braces.last() { $at += 1; }
+        let of = $suffix();
+        if real && of != "" && !of.starts("f") { fail($src, pos, "a number with a fraction cannot be {of == "int" ? "an" : "a"} `{of}`"); }
+        let text = digits.str();
+        $add(real || of.starts("f") ? Tok.Num : Tok.Int, pos);
+        let t = $toks[$toks.len - 1];
         t.f = text.num() ?? 0.0;
         t.of = of;
         if t.k == Tok.Int {
@@ -337,7 +337,7 @@ stu Lexer {
                 lop at < digits.len && digits[at] == '0' { at += 1; }
                 let large = text[at..];
                 let most = "18446744073709551615";
-                if large.len > most.len || large.len == most.len && large > most { fail(slf.src, pos, "this integer does not fit in 64 bits"); }
+                if large.len > most.len || large.len == most.len && large > most { fail($src, pos, "this integer does not fit in 64 bits"); }
                 if of == "" { t.of = "10"; }
                 let v = 0;
                 lop |c| large { v = v *% 10 +% (c - '0'); }
@@ -346,25 +346,25 @@ stu Lexer {
         }
     }
     // The type at the end of a number, as in `10u8` and `1.5f32`.
-    suffix(): str {
-        if !is_word(slf.peek(0)) { ret ""; }
-        let from = slf.at;
-        lop is_word(slf.peek(0)) { slf.at += 1; }
-        let of = slf.text[from..slf.at];
+    fn suffix(): str {
+        if !is_word($peek(0)) { ret ""; }
+        let from = $at;
+        lop is_word($peek(0)) { $at += 1; }
+        let of = $text[from..$at];
         ret jmp of {
             "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" => of,
             "int" | "isize" | "usize" => "int",
-            "i128" | "u128" => fail(slf.src, from, "there is no `{of}`; the largest are `i64` and `u64`, and `Big` in `std.big` has no limit"),
-            _ => fail(slf.src, from, "`{of}` is no type that a number could end in, as in `10u8` or `1.5f32`"),
+            "i128" | "u128" => fail($src, from, "there is no `{of}`; the largest are `i64` and `u64`, and `Big` in `std.big` has no limit"),
+            _ => fail($src, from, "`{of}` is no type that a number could end in, as in `10u8` or `1.5f32`"),
         };
     }
 
     // The longest operator at the cursor.
-    operator(): Tok {
-        let c = slf.peek(0);
-        let d = slf.peek(1);
-        let three = slf.peek(2) == '=';
-        slf.at += 1;
+    fn operator(): Tok {
+        let c = $peek(0);
+        let d = $peek(1);
+        let three = $peek(2) == '=';
+        $at += 1;
         // Most operators have a form with `=` behind it.
         let eq = d == '=';
         jmp c {
@@ -376,142 +376,142 @@ stu Lexer {
             ';' => { ret Tok.Semi; }
             ':' => { ret Tok.Colon; }
             '@' => { ret Tok.At; }
-            '+' => { if d == '%' { slf.at += 1; ret Tok.PlusW; } ret slf.with_eq(eq, Tok.PlusEq, Tok.Plus); }
-            '-' => { if d == '%' { slf.at += 1; ret Tok.MinusW; } ret slf.with_eq(eq, Tok.MinusEq, Tok.Minus); }
-            '*' => { if d == '%' { slf.at += 1; ret Tok.StarW; } ret slf.with_eq(eq, Tok.StarEq, Tok.Star); }
-            '/' => { ret slf.with_eq(eq, Tok.SlashEq, Tok.Slash); }
-            '%' => { ret slf.with_eq(eq, Tok.PercentEq, Tok.Percent); }
-            '^' => { ret slf.with_eq(eq, Tok.CaretEq, Tok.Caret); }
-            '!' => { if eq { slf.at += 1; ret slf.with_eq(three, Tok.Other, Tok.BangEq); } ret Tok.Bang; }
+            '+' => { if d == '%' { $at += 1; ret Tok.PlusW; } ret $with_eq(eq, Tok.PlusEq, Tok.Plus); }
+            '-' => { if d == '%' { $at += 1; ret Tok.MinusW; } ret $with_eq(eq, Tok.MinusEq, Tok.Minus); }
+            '*' => { if d == '%' { $at += 1; ret Tok.StarW; } ret $with_eq(eq, Tok.StarEq, Tok.Star); }
+            '/' => { ret $with_eq(eq, Tok.SlashEq, Tok.Slash); }
+            '%' => { ret $with_eq(eq, Tok.PercentEq, Tok.Percent); }
+            '^' => { ret $with_eq(eq, Tok.CaretEq, Tok.Caret); }
+            '!' => { if eq { $at += 1; ret $with_eq(three, Tok.Other, Tok.BangEq); } ret Tok.Bang; }
             '~' => {
                 if d != '/' { ret Tok.Tilde; }
-                slf.at += 1;
-                ret slf.with_eq(three, Tok.IDivEq, Tok.IDiv);
+                $at += 1;
+                ret $with_eq(three, Tok.IDivEq, Tok.IDiv);
             }
-            '&' => { if d == '&' { slf.at += 1; ret Tok.AndAnd; } ret slf.with_eq(eq, Tok.AmpEq, Tok.Amp); }
-            '|' => { if d == '|' { slf.at += 1; ret Tok.OrOr; } ret slf.with_eq(eq, Tok.PipeEq, Tok.Pipe); }
-            '?' => { if d == '?' { slf.at += 1; ret Tok.QQ; } ret Tok.Quest; }
+            '&' => { if d == '&' { $at += 1; ret Tok.AndAnd; } ret $with_eq(eq, Tok.AmpEq, Tok.Amp); }
+            '|' => { if d == '|' { $at += 1; ret Tok.OrOr; } ret $with_eq(eq, Tok.PipeEq, Tok.Pipe); }
+            '?' => { if d == '?' { $at += 1; ret Tok.QQ; } ret Tok.Quest; }
             '=' => {
-                if d == '>' { slf.at += 1; ret Tok.Arrow; }
-                if eq { slf.at += 1; ret slf.with_eq(three, Tok.Same, Tok.EqEq); }
+                if d == '>' { $at += 1; ret Tok.Arrow; }
+                if eq { $at += 1; ret $with_eq(three, Tok.Same, Tok.EqEq); }
                 ret Tok.Eq;
             }
-            '<' => { if d == '<' { slf.at += 1; ret slf.with_eq(three, Tok.ShlEq, Tok.Shl); } ret slf.with_eq(eq, Tok.Le, Tok.Lt); }
-            '>' => { if d == '>' { slf.at += 1; ret slf.with_eq(three, Tok.ShrEq, Tok.Shr); } ret slf.with_eq(eq, Tok.Ge, Tok.Gt); }
-            '.' => { if d == '.' { slf.at += 1; ret slf.with_eq(three, Tok.DotDotEq, Tok.DotDot); } ret Tok.Dot; }
+            '<' => { if d == '<' { $at += 1; ret $with_eq(three, Tok.ShlEq, Tok.Shl); } ret $with_eq(eq, Tok.Le, Tok.Lt); }
+            '>' => { if d == '>' { $at += 1; ret $with_eq(three, Tok.ShrEq, Tok.Shr); } ret $with_eq(eq, Tok.Ge, Tok.Gt); }
+            '.' => { if d == '.' { $at += 1; ret $with_eq(three, Tok.DotDotEq, Tok.DotDot); } ret Tok.Dot; }
             _ => {}
         }
-        fail(slf.src, slf.at - 1, "unexpected character", slf.brace());
+        fail($src, $at - 1, "unexpected character", $brace());
     }
     // The first `{` in a text that is still open, which may be the real mistake:
     // from there on the lexer takes text for code and code for text.
-    brace(): ?Spot {
+    fn brace(): ?Spot {
         let open: []int;
-        lop |t| slf.toks { if t.k == Tok.StrBeg { open.push(t.end - 1); } lf t.k == Tok.StrEnd { open.pop(); } }
-        ret open.len == 0 ? nul : Spot { slf.src, open[0], Brace };
+        lop |t| $toks { if t.k == Tok.StrBeg { open.push(t.end - 1); } lf t.k == Tok.StrEnd { open.pop(); } }
+        ret open.len == 0 ? nul : Spot { $src, open[0], Brace };
     }
 
-    with_eq(eq: bool, yes: Tok, no: Tok): Tok {
-        if eq { slf.at += 1; ret yes; }
+    fn with_eq(eq: bool, yes: Tok, no: Tok): Tok {
+        if eq { $at += 1; ret yes; }
         ret no;
     }
 
-    run() {
+    fn run() {
         lop tru {
-            let pos = slf.at;
-            let c = slf.peek(0);
-            if pos >= slf.text.len { slf.add(Tok.Eof, pos); ret; }
-            if c == ' ' || c == '\n' || c == '\t' || c == '\r' { slf.at += 1; skp; }
-            if c == '/' && slf.peek(1) == '/' {
-                lop slf.at < slf.text.len && slf.text[slf.at] != '\n' { slf.at += 1; }
+            let pos = $at;
+            let c = $peek(0);
+            if pos >= $text.len { $add(Tok.Eof, pos); ret; }
+            if c == ' ' || c == '\n' || c == '\t' || c == '\r' { $at += 1; skp; }
+            if c == '/' && $peek(1) == '/' {
+                lop $at < $text.len && $text[$at] != '\n' { $at += 1; }
                 skp;
             }
-            if c == '/' && slf.peek(1) == '*' {
-                slf.at += 2;
-                lop !(slf.peek(0) == '*' && slf.peek(1) == '/') {
-                    if slf.at >= slf.text.len { fail(slf.src, pos, "this comment is never closed"); }
-                    slf.at += 1;
+            if c == '/' && $peek(1) == '*' {
+                $at += 2;
+                lop !($peek(0) == '*' && $peek(1) == '/') {
+                    if $at >= $text.len { fail($src, pos, "this comment is never closed"); }
+                    $at += 1;
                 }
-                slf.at += 2;
+                $at += 2;
                 skp;
             }
-            if c == '.' && is_digit(slf.peek(1)) && slf.behind_value() {
+            if c == '.' && is_digit($peek(1)) && $behind_value() {
                 // `pair.0` is a part of a tuple.
-                slf.at += 1;
-                slf.add(Tok.Dot, pos);
-                let from = slf.at;
-                lop is_digit(slf.peek(0)) { slf.at += 1; }
-                slf.add(Tok.Id, from);
-                slf.toks[slf.toks.len - 1].s = slf.text[from..slf.at];
+                $at += 1;
+                $add(Tok.Dot, pos);
+                let from = $at;
+                lop is_digit($peek(0)) { $at += 1; }
+                $add(Tok.Id, from);
+                $toks[$toks.len - 1].s = $text[from..$at];
                 skp;
             }
-            if is_digit(c) || c == '.' && is_digit(slf.peek(1)) { slf.number(); skp; }
-            if is_word(c) || c == '$' && is_word(slf.peek(1)) {
-                slf.at += 1;
-                lop is_word(slf.peek(0)) { slf.at += 1; }
-                let word = slf.text[pos..slf.at];
+            if is_digit(c) || c == '.' && is_digit($peek(1)) { $number(); skp; }
+            if is_word(c) || c == '$' && is_word($peek(1)) {
+                $at += 1;
+                lop is_word($peek(0)) { $at += 1; }
+                let word = $text[pos..$at];
                 let k = kw.get(word) ?? (c == '$' ? Tok.Label : Tok.Id);
-                slf.add(k, pos);
-                slf.toks[slf.toks.len - 1].s = word;
+                $add(k, pos);
+                $toks[$toks.len - 1].s = word;
                 skp;
             }
-            if c == '"' { slf.at += 1; slf.string(pos, tru); skp; }
+            if c == '"' { $at += 1; $string(pos, tru); skp; }
             if c == '`' {
                 // As it stands there, for patterns and the like.
-                let end = slf.at + 1;
-                lop end < slf.text.len && slf.text[end] != '`' { end += 1; }
-                if end >= slf.text.len { fail(slf.src, pos, "this string is never closed"); }
-                slf.at = end + 1;
-                slf.add(Tok.Str, pos);
-                slf.toks[slf.toks.len - 1].s = slf.text[pos + 1..end];
+                let end = $at + 1;
+                lop end < $text.len && $text[end] != '`' { end += 1; }
+                if end >= $text.len { fail($src, pos, "this string is never closed"); }
+                $at = end + 1;
+                $add(Tok.Str, pos);
+                $toks[$toks.len - 1].s = $text[pos + 1..end];
                 skp;
             }
             if c == '\'' {
-                slf.char(pos);
+                $char(pos);
                 skp;
             }
-            if c == '{' { slf.at += 1; slf.braces.push(fls); slf.add(Tok.LBrace, pos); skp; }
+            if c == '{' { $at += 1; $braces.push(fls); $add(Tok.LBrace, pos); skp; }
             if c == '}' {
-                slf.at += 1;
-                if slf.braces.len > 0 && slf.braces.pop() { slf.string(pos, fls); skp; }
-                slf.add(Tok.RBrace, pos);
+                $at += 1;
+                if $braces.len > 0 && $braces.pop() { $string(pos, fls); skp; }
+                $add(Tok.RBrace, pos);
                 skp;
             }
-            let k = slf.operator();
-            slf.add(k, pos);
+            let k = $operator();
+            $add(k, pos);
         }
     }
 
     // 'a' is the number of that character.
-    char(pos: int) {
-        slf.at += 1;
+    fn char(pos: int) {
+        $at += 1;
         let to: []u8;
-        if slf.peek(0) == '\\' { slf.at += 1; slf.escape(to); }
-        el { lop slf.at < slf.text.len && slf.peek(0) != '\'' && to.len < 5 { to.push(slf.peek(0)); slf.at += 1; } }
-        if slf.peek(0) != '\'' || to.len == 0 { fail(slf.src, pos, "a character needs exactly one character between quotes"); }
-        slf.at += 1;
+        if $peek(0) == '\\' { $at += 1; $escape(to); }
+        el { lop $at < $text.len && $peek(0) != '\'' && to.len < 5 { to.push($peek(0)); $at += 1; } }
+        if $peek(0) != '\'' || to.len == 0 { fail($src, pos, "a character needs exactly one character between quotes"); }
+        $at += 1;
         let v = to[0];
         if v >= 0xC0 && to.len > 1 {
             v = v & (v >= 0xF0 ? 7 : v >= 0xE0 ? 15 : 31);
             lop |i| 1..to.len { v = v << 6 | to[i] & 63; }
-        } lf to.len > 1 { fail(slf.src, pos, "a character needs exactly one character between quotes"); }
-        slf.add(Tok.Int, pos);
-        slf.toks[slf.toks.len - 1].i = v;
-        slf.toks[slf.toks.len - 1].f = num(v);
+        } lf to.len > 1 { fail($src, pos, "a character needs exactly one character between quotes"); }
+        $add(Tok.Int, pos);
+        $toks[$toks.len - 1].i = v;
+        $toks[$toks.len - 1].f = num(v);
     }
 }
 
-pub fun scan(src: Source): []Token {
+pub fn scan(src: Source): []Token {
     let lx = Lexer { src: src, text: src.text };
     lx.run();
     ret lx.toks;
 }
-ext fun try_scan(f: fun(Lexer, ?str, ?str), l: Lexer, x: ?str, y: ?str): bool;
-fun do_scan(l: Lexer, x: ?str, y: ?str) { l.run(); }
+ext fn try_scan(f: fn(Lexer, ?str, ?str), l: Lexer, x: ?str, y: ?str): bool;
+fn do_scan(l: Lexer, x: ?str, y: ?str) { l.run(); }
 // For editors: goes on after a bad number or character. A mistake in a string
 // leaves the rest open: the end of the file is there then, before the end of the
 // text.
-pub fun some(src: Source): []Token {
+pub fn some(src: Source): []Token {
     let lx = Lexer { src: src, text: src.text };
     lop !try_scan(do_scan, lx, nul, nul) {
         let what = diags.last().what;

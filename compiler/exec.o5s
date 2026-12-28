@@ -11,22 +11,22 @@ ext "sql.c";
 ext "conn.c";
 ext "snd.c";
 ext "jit.c";
-ext fun j_abi(): int;
-ext fun j_known(name: str): int;
-ext fun j_open(size: int, heap: int, globals: int): int;
-ext fun j_tasks(h: int, globals: int);
-ext fun j_tests(h: int);
-ext fun j_finish(h: int, well: bool): int;
-ext fun j_add(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, files: []str, lines: []int, unwind: int, first: int): bool;
-ext fun j_run(h: int, at: int): bool;
-ext fun j_message(h: int): str;
-ext fun j_trace(h: int): []int;
-ext fun j_args(h: int, from: int);
-ext fun j_heap(h: int): int;
-ext fun j_byte(h: int, at: int): int;
+ext fn j_abi(): int;
+ext fn j_known(name: str): int;
+ext fn j_open(size: int, heap: int, globals: int): int;
+ext fn j_tasks(h: int, globals: int);
+ext fn j_tests(h: int);
+ext fn j_finish(h: int, well: bool): int;
+ext fn j_add(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, files: []str, lines: []int, unwind: int, first: int): bool;
+ext fn j_run(h: int, at: int): bool;
+ext fn j_message(h: int): str;
+ext fn j_trace(h: int): []int;
+ext fn j_args(h: int, from: int);
+ext fn j_heap(h: int): int;
+ext fn j_byte(h: int, at: int): int;
 
 // Whether code for this machine can be made right here.
-pub fun jits(p: Hir.Program): bool {
+pub fn jits(p: Hir.Program): bool {
     if j_abi() == 0 || p.cs.len > 0 { ret fls; }
     lop |f| p.fns {
         if f.cabi != "" || f.asm_ != nul { ret fls; }
@@ -35,10 +35,10 @@ pub fun jits(p: Hir.Program): bool {
     ret tru;
 }
 // Whether a function of the runtime reaches files, the console or the process.
-pub fun outside(n: str): bool => j_known(n) == 2;
+pub fn outside(n: str): bool => j_known(n) == 2;
 // The first function that nothing here provides, for a better message than the
 // one of a C compiler.
-pub fun missing(p: Hir.Program): ?Hir.Fn {
+pub fn missing(p: Hir.Program): ?Hir.Fn {
     if p.cs.len > 0 { ret nul; }
     // Those of `std.sys` come with `--bare`, see bare.o5s.
     let bare = ["o5_syscall", "o5_address"];
@@ -47,20 +47,20 @@ pub fun missing(p: Hir.Program): ?Hir.Fn {
 }
 // The program as code in memory, or nul when the system does not let us.
 // `lines`: with `im.lines`.
-pub fun make(p: Hir.Program, lines: bool = fls): ?Loaded {
+pub fn make(p: Hir.Program, lines: bool = fls): ?Loaded {
     Opt.run(p);
     let im = Jit.emit(p, Jit.Opts { win: j_abi() == 2, tasks: p.tasks, lines: lines });
     let h = j_open(im.code.len + im.data.len, 0, im.slots.len);
     ret h != 0 && add(h, im, p) ? Loaded { h, im, p } : nul;
 }
-pub fun add(h: int, im: Jit.Image, p: Hir.Program): bool {
+pub fn add(h: int, im: Jit.Image, p: Hir.Program): bool {
     let files: []str;
     lop |s| p.srcs { files.push(s.path); }
     if im.slots.len > 0 || p.tasks { j_tasks(h, im.slots.len); }
     ret j_add(h, im.code, im.data, im.names, im.relocs, im.types, files, Hir.lines(p), im.unwind, im.init);
 }
 pub stu Loaded { h: int, im: Jit.Image, p: Hir.Program }
-pub fun steps(l: Loaded): []Diag.Step {
+pub fn steps(l: Loaded): []Diag.Step {
     let list: []Diag.Step;
     lop |pc| j_trace(l.h) {
         // The function that starts last before `pc`.
@@ -90,24 +90,24 @@ pub fun steps(l: Loaded): []Diag.Step {
     }
     ret list;
 }
-pub fun crashed(l: Loaded) { Diag.crash(l.p.srcs, j_message(l.h), steps(l)); }
+pub fn crashed(l: Loaded) { Diag.crash(l.p.srcs, j_message(l.h), steps(l)); }
 
 // Makes it ready for the first test.
-pub fun begin(l: Loaded): bool {
+pub fn begin(l: Loaded): bool {
     if !go(l, l.im.init) { ret fls; }
     if l.p.tasks { j_tests(l.h); }
     ret tru;
 }
 // Runs a part of it: `im.init`, `im.main` or one of the tests.
-pub fun go(l: Loaded, at: int): bool => j_run(l.h, at);
+pub fn go(l: Loaded, at: int): bool => j_run(l.h, at);
 // After a program or a test: waits for the tasks it has started, or stops them
 // if it failed. 0 is fine, 1 means that a task failed and has said so, and 2
 // that `crashed` can tell why one failed.
-pub fun finish(l: Loaded, well: bool): int => l.p.tasks ? j_finish(l.h, well) : 0;
-pub fun can(): bool => j_abi() != 0;
-pub fun windows(): bool => j_abi() == 2;
-pub fun args(l: Loaded, from: int) { j_args(l.h, from); }
-pub fun heap(l: Loaded): int => j_heap(l.h);
-pub fun byte(l: Loaded, at: int): int => j_byte(l.h, at);
+pub fn finish(l: Loaded, well: bool): int => l.p.tasks ? j_finish(l.h, well) : 0;
+pub fn can(): bool => j_abi() != 0;
+pub fn windows(): bool => j_abi() == 2;
+pub fn args(l: Loaded, from: int) { j_args(l.h, from); }
+pub fn heap(l: Loaded): int => j_heap(l.h);
+pub fn byte(l: Loaded, at: int): int => j_byte(l.h, at);
 // For the REPL: with room for as many globals as anyone will type.
-pub fun open(size: int): int => j_open(size, 0, 1 << 17);
+pub fn open(size: int): int => j_open(size, 0, 1 << 17);

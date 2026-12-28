@@ -21,7 +21,7 @@ con Io = @("std.io");
 let text = "the cat and the dog and the bird";
 let list = text.words().tally().pairs();
 // Equal counts keep the order in which the words came.
-list.sort_on(fun((_, n)) => -n);
+list.sort_on(fn((_, n)) => -n);
 lop |(word, n)| list.take(3) { Io.out("{n:3} {word}"); }
 ```
 
@@ -34,7 +34,7 @@ lop |(word, n)| list.take(3) { Io.out("{n:3} {word}"); }
 For a real file, replace the first `let` with
 
 ```text
-let path = Io.args().get(0) ?? panic("name a file");
+let path = Io.args().get(0) ?? panic "name a file";
 let text = Io.read(path)!;
 ```
 
@@ -48,9 +48,9 @@ con Io = @("std.io");
 con Fs = @("std.fs");
 con Tsk = @("std.tsk");
 
-fun count(path: str): {str: int} {
+fn count(path: str): {str: int} {
     let text = Fs.read(path)!;
-    ret text.lower().words().map(fun(w) => w.trim_of(".,!?")).tally();
+    ret text.lower().words().map(fn(w) => w.trim_of(".,!?")).tally();
 }
 
 // Some files to read, in a directory that is gone at the end.
@@ -63,7 +63,7 @@ lop |one| Tsk.map(Fs.glob("{dir}/*.txt"), count) {
     lop |word, n| one { total.add(word, n); }
 }
 let list = total.pairs();
-list.sort_by(fun(a, b) => a.1 > b.1 || a.1 == b.1 && a.0 < b.0);
+list.sort_by(fn(a, b) => a.1 > b.1 || a.1 == b.1 && a.0 < b.0);
 lop |(word, n)| list.take(4) { Io.out("{n:6} {word}"); }
 ```
 
@@ -88,16 +88,16 @@ con Web = @("std.web");
 stu Score { name: str, points: int }
 sta scores = Tsk.cell([Score { "Ada", 70 }]);
 
-fun answer(r: Web.Request): Web.Reply {
+fn answer(r: Web.Request): Web.Reply {
     if r.path() != "/scores" { ret Web.fail(404); }
     // The best three.
     if r.method == "GET" { ret Web.json(scores.get().take(3)); }
     let form = r.form();
     let name = form.get("name") ?? ret Web.fail(400);
     let points = (form.get("points") ?? "").int() ?? ret Web.fail(400);
-    scores.with(fun(list) {
+    scores.with(fn(list) {
         list.push(Score { name, points });
-        list.sort_on(fun(s) => -s.points);
+        list.sort_on(fn(s) => -s.points);
     });
     ret Web.text("thanks", 201);
 }
@@ -109,7 +109,7 @@ let running = asy server.run(answer);
 let at = "http://localhost:{server.port}/scores";
 let posts = [];
 lop |i| 20 { posts.push(asy Web.post(at, "name=user{i}&points={i * 4}")); }
-Io.out((wat posts).count(fun(r) => r!.status == 201));
+Io.out((wat posts).count(fn(r) => r!.status == 201));
 Io.out(Web.post(at, "name=Bob")!.status);
 Io.out(Web.get(at)!.body);
 running.stop();
@@ -140,7 +140,7 @@ con Tim = @("std.tim");
 
 stu Flags { year: int = 2026, month: int = 12, sunday: bool }
 let f = Arg.read(Flags {}, "Shows a month.", { "sunday": "weeks begin on Sunday" });
-if f.month < 1 || f.month > 12 { panic("there is no month {f.month}"); }
+if f.month < 1 || f.month > 12 { panic "there is no month {f.month}"; }
 
 let first = Tim.date(f.year, f.month, 1);
 Io.out(first.text("%B %Y"));
@@ -186,7 +186,7 @@ con Width = 48;
 con Height = 13;
 con Most = 60;
 
-fun escape(cx: num, cy: num): int {
+fn escape(cx: num, cy: num): int {
     let x = 0.0;
     let y = 0.0;
     lop |i| Most {
@@ -204,7 +204,7 @@ lop |row| Height {
         let n = escape(col / (Width - 1) * 3 - 2.1, row / (Height - 1) * 2.4 - 1.2);
         line.push(jmp n { 0..4 => '.', 4..8 => '-', 8..Most => '+', _ => '#' });
     }
-    Io.out(str(line));
+    Io.out(line.str());
 }
 ```
 
@@ -237,44 +237,44 @@ stu Parser {
     at: int,
 
     // The next byte, without spaces, or 0 at the end.
-    peek(): int {
-        lop slf.at < slf.text.len && slf.text[slf.at] == ' ' { slf.at += 1; }
-        ret slf.at < slf.text.len ? slf.text[slf.at] : 0;
+    fn peek(): int {
+        lop $at < $text.len && $text[$at] == ' ' { $at += 1; }
+        ret $at < $text.len ? $text[$at] : 0;
     }
-    eat(c: int): bool {
-        if slf.peek() != c { ret fls; }
-        slf.at += 1;
+    fn eat(c: int): bool {
+        if $peek() != c { ret fls; }
+        $at += 1;
         ret tru;
     }
-    sum(): ?num {
-        let v = slf.product() ?? ret nul;
+    fn sum(): ?num {
+        let v = $product() ?? ret nul;
         lop {
-            if slf.eat('+') { v += slf.product() ?? ret nul; }
-            lf slf.eat('-') { v -= slf.product() ?? ret nul; }
+            if $eat('+') { v += $product() ?? ret nul; }
+            lf $eat('-') { v -= $product() ?? ret nul; }
             el { ret v; }
         }
     }
-    product(): ?num {
-        let v = slf.value() ?? ret nul;
+    fn product(): ?num {
+        let v = $value() ?? ret nul;
         lop {
-            if slf.eat('*') { v *= slf.value() ?? ret nul; }
-            lf slf.eat('/') { v /= slf.value() ?? ret nul; }
+            if $eat('*') { v *= $value() ?? ret nul; }
+            lf $eat('/') { v /= $value() ?? ret nul; }
             el { ret v; }
         }
     }
-    value(): ?num {
-        if slf.eat('-') { ret -(slf.value() ?? ret nul); }
-        if slf.eat('(') {
-            let v = slf.sum() ?? ret nul;
-            ret slf.eat(')') ? v : nul;
+    fn value(): ?num {
+        if $eat('-') { ret -($value() ?? ret nul); }
+        if $eat('(') {
+            let v = $sum() ?? ret nul;
+            ret $eat(')') ? v : nul;
         }
-        slf.peek();
-        let from = slf.at;
-        lop slf.at < slf.text.len && (slf.text[slf.at] == '.' || slf.text[slf.at] >= '0' && slf.text[slf.at] <= '9') { slf.at += 1; }
-        ret slf.text[from..slf.at].num();
+        $peek();
+        let from = $at;
+        lop $at < $text.len && ($text[$at] == '.' || $text[$at] >= '0' && $text[$at] <= '9') { $at += 1; }
+        ret $text[from..$at].num();
     }
 }
-fun calc(text: str): ?num {
+fn calc(text: str): ?num {
     let p = Parser { text };
     let v = p.sum() ?? ret nul;
     ret p.peek() == 0 ? v : nul;
@@ -302,22 +302,22 @@ stu Tree {
     root: ?Node,
     size: int,
 
-    set(key: str, val: int) {
-        let at = slf.root ?? { slf.root = Node { key, val }; slf.size = 1; ret; };
+    fn set(key: str, val: int) {
+        let at = $root ?? { $root = Node { key, val }; $size = 1; ret; };
         lop {
             if key == at.key { at.val = val; ret; }
             let next = key < at.key ? at.l : at.r;
             if |n| next { at = n; skp; }
             let made = Node { key, val };
             if key < at.key { at.l = made; } el { at.r = made; }
-            slf.size += 1;
+            $size += 1;
             ret;
         }
     }
     // Calls `f` for each entry, in the order of the keys.
-    each(f) { walk(slf.root, f); }
+    fn each(f) { walk($root, f); }
 }
-fun walk(n: ?Node, f) {
+fn walk(n: ?Node, f) {
     if |x| n {
         walk(x.l, f);
         f(x.key, x.val);
@@ -327,7 +327,7 @@ fun walk(n: ?Node, f) {
 
 let t = Tree { };
 lop |w, i| "mercury venus earth mars venus".split(" ") { t.set(w, i); }
-t.each(fun(key, val) { Io.out("{key:<8}{val}"); });
+t.each(fn(key, val) { Io.out("{key:<8}{val}"); });
 Io.out("{t.size} entries");
 ```
 
@@ -348,7 +348,7 @@ con Io = @("std.io");
 con W = 8;
 con H = 6;
 
-fun next(old: []bool, new: []bool) {
+fn next(old: []bool, new: []bool) {
     lop |i| W * H {
         let near = 0;
         lop |dy| -1..=1 {
@@ -364,10 +364,10 @@ fun next(old: []bool, new: []bool) {
 
 // A glider, which moves one step down and right every 4 generations.
 let start = ".#......" + "..#....." + "###....." + "........".times(3);
-let board = start.bytes().map(fun(c) => c == '#');
+let board = start.bytes().map(fn(c) => c == '#');
 let spare = board[..];
 lop 8 { next(board, spare); (board, spare) = (spare, board); }
-lop |row| board.chunks(W) { Io.out(row.map(fun(on) => on ? "#" : ".").join("")); }
+lop |row| board.chunks(W) { Io.out(row.map(fn(on) => on ? "#" : ".").join("")); }
 ```
 
 ```text
@@ -390,15 +390,15 @@ ext Misses: int;
 ext Bpm: num;
 sta shown = 0.0;
 
-fun accuracy(): num => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
+fn accuracy(): num => Hits + Misses == 0 ? 100 : Hits / (Hits + Misses) * 100;
 
-pub fun Grade(): str => jmp accuracy() {
+pub fn Grade(): str => jmp accuracy() {
     100 => "SS",
     95..100 => "S",
     90..95 => "A",
     _ => "B",
 };
-pub fun Status(): str {
+pub fn Status(): str {
     // A quarter of the way to the new value in each frame.
     shown += (Bpm - shown) * 0.25;
     ret "{accuracy():.2}%  {Grade()}  {shown:.0} bpm";

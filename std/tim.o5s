@@ -3,9 +3,9 @@
 // `Date` is what a calendar and a clock show for it somewhere.
 con Io = @("std.io");
 con Chr = @("std.chr");
-ext fun sys_now(): int;
-ext fun sys_zone(at: int): int;
-ext fun sys_sleep(seconds: num);
+ext fn sys_now(): int;
+ext fn sys_zone(at: int): int;
+ext fn sys_sleep(seconds: num);
 
 // In seconds.
 pub con minute = 60;
@@ -13,13 +13,13 @@ pub con hour = 3600;
 pub con day = 86400;
 
 // The moment now.
-pub fun now(): num => sys_now() / 1000000000;
+pub fn now(): num => sys_now() / 1000000000;
 // The same as a whole number of nanoseconds.
-pub fun nanos(): int => sys_now();
+pub fn nanos(): int => sys_now();
 // Seconds since some fixed point. Unlike `now` it never jumps: for measuring.
 pub con clock = Io.clock;
 // Holds up only the task that calls it.
-pub fun sleep(seconds: num) { sys_sleep(seconds); }
+pub fn sleep(seconds: num) { sys_sleep(seconds); }
 
 // Tells how long something takes: `let w = Tim.watch(); ... w.lap()`.
 pub stu Watch {
@@ -27,15 +27,15 @@ pub stu Watch {
     from: num,
     last: num,
     // Seconds since the start, and since the last `lap`.
-    time(): num => Io.clock() - slf.from,
-    lap(): num {
+    fn time(): num => Io.clock() - $from,
+    fn lap(): num {
         let t = Io.clock();
-        let d = t - slf.last;
-        slf.last = t;
+        let d = t - $last;
+        $last = t;
         ret d;
     }
 }
-pub fun watch(): Watch { let t = Io.clock(); ret Watch { t, t }; }
+pub fn watch(): Watch { let t = Io.clock(); ret Watch { t, t }; }
 
 // ---- Dates ----
 
@@ -58,21 +58,21 @@ pub stu Date {
 
     // The moment it stands for, as a `num` of seconds. Numbers may be out of
     // range: month 13 is January, day 0 the last one of the month before.
-    time(): num => slf.seconds() + slf.nano / 1000000000,
+    fn time(): num => $seconds() + $nano / 1000000000,
     // The same without the part of a second.
-    seconds(): int => day_number(slf.year, slf.month, slf.day) * 86400 + slf.hour * 3600 + slf.minute * 60 + slf.second - slf.zone,
+    fn seconds(): int => day_number($year, $month, $day) * 86400 + $hour * 3600 + $minute * 60 + $second - $zone,
     // 1 for Monday to 7 for Sunday.
-    weekday(): int => (day_number(slf.year, slf.month, slf.day) + 3).mod(7) + 1,
+    fn weekday(): int => (day_number($year, $month, $day) + 3).mod(7) + 1,
     // 1 for the first of January.
-    yearday(): int => day_number(slf.year, slf.month, slf.day) - day_number(slf.year, 1, 1) + 1,
+    fn yearday(): int => day_number($year, $month, $day) - day_number($year, 1, 1) + 1,
     // The week of the year as ISO 8601 counts: week 1 has the first Thursday.
-    week(): int {
-        let thursday = day_number(slf.year, slf.month, slf.day) - slf.weekday() + 4;
+    fn week(): int {
+        let thursday = day_number($year, $month, $day) - $weekday() + 4;
         let y = from_days(thursday).year;
         ret (thursday - day_number(y, 1, 1)) ~/ 7 + 1;
     }
     // Another date with the same clock, `n` days later, or earlier below 0.
-    add_days(n: int): Date {
+    fn add_days(n: int): Date {
         let d = |slf|;
         let to = from_days(day_number(d.year, d.month, d.day) + n);
         d.year = to.year;
@@ -82,7 +82,7 @@ pub stu Date {
     }
     // The same with months. A day that the month does not have becomes its last
     // one.
-    add_months(n: int): Date {
+    fn add_months(n: int): Date {
         let d = |slf|;
         let m = d.year * 12 + d.month - 1 + n;
         d.year = (m - m.mod(12)) ~/ 12;
@@ -91,78 +91,78 @@ pub stu Date {
         ret d;
     }
     // As ISO 8601 writes it: "2026-12-25T09:30:00Z".
-    show(): str {
-        let s = "{slf.year:04}-{slf.month:02}-{slf.day:02}T{slf.hour:02}:{slf.minute:02}:{slf.second:02}";
-        if slf.nano > 0 { s += ".{slf.nano ~/ 1000000:03}"; }
-        ret s + zone_text(slf.zone);
+    op show(): str {
+        let s = "{$year:04}-{$month:02}-{$day:02}T{$hour:02}:{$minute:02}:{$second:02}";
+        if $nano > 0 { s += ".{$nano ~/ 1000000:03}"; }
+        ret s + zone_text($zone);
     }
     // As `format` says, with the signs of C: `d.text("%Y-%m-%d %H:%M")`.
     // %Y %m %d %H %M %S, %e and %k without zeros, %y the last two digits, %f
     // milliseconds, %j the day of the year, %V the week, %I %p the clock with
     // 12 hours, %a %A the weekday, %b %B the month, %u its number, %z the
     // zone, %s seconds since 1970, %F the date, %T the time, %% a percent sign.
-    text(format: str): str {
+    fn text(format: str): str {
         let to: []u8;
         let i = 0;
         lop i < format.len {
             if format[i] != '%' || i + 1 == format.len { to.push(format[i]); i += 1; skp; }
-            to.append(slf.part(format[i + 1]));
+            to.append($part(format[i + 1]));
             i += 2;
         }
-        ret str(to);
+        ret to.str();
     }
     // What one of these signs stands for.
-    part(c: int): str => jmp c {
-        'Y' => "{slf.year:04}",
-        'm' => "{slf.month:02}",
-        'd' => "{slf.day:02}",
-        'H' => "{slf.hour:02}",
-        'M' => "{slf.minute:02}",
-        'S' => "{slf.second:02}",
-        'e' => str(slf.day),
-        'k' => str(slf.hour),
-        'y' => "{slf.year.mod(100):02}",
-        'f' => "{slf.nano ~/ 1000000:03}",
-        'j' => "{slf.yearday():03}",
-        'V' => "{slf.week():02}",
-        'I' => "{(slf.hour + 11) % 12 + 1:02}",
-        'p' => slf.hour < 12 ? "AM" : "PM",
-        'a' => Days[slf.weekday() - 1][..3],
-        'A' => Days[slf.weekday() - 1],
-        'b' => Months[slf.month - 1][..3],
-        'B' => Months[slf.month - 1],
-        'u' => str(slf.weekday()),
-        'z' => slf.zone == 0 ? "+0000" : zone_text(slf.zone).replace(":", ""),
-        's' => str(slf.seconds()),
-        'F' => slf.text("%Y-%m-%d"),
-        'T' => slf.text("%H:%M:%S"),
+    fn part(c: int): str => jmp c {
+        'Y' => "{$year:04}",
+        'm' => "{$month:02}",
+        'd' => "{$day:02}",
+        'H' => "{$hour:02}",
+        'M' => "{$minute:02}",
+        'S' => "{$second:02}",
+        'e' => "{$day}",
+        'k' => "{$hour}",
+        'y' => "{$year.mod(100):02}",
+        'f' => "{$nano ~/ 1000000:03}",
+        'j' => "{$yearday():03}",
+        'V' => "{$week():02}",
+        'I' => "{($hour + 11) % 12 + 1:02}",
+        'p' => $hour < 12 ? "AM" : "PM",
+        'a' => Days[$weekday() - 1][..3],
+        'A' => Days[$weekday() - 1],
+        'b' => Months[$month - 1][..3],
+        'B' => Months[$month - 1],
+        'u' => "{$weekday()}",
+        'z' => $zone == 0 ? "+0000" : zone_text($zone).replace(":", ""),
+        's' => "{$seconds()}",
+        'F' => $text("%Y-%m-%d"),
+        'T' => $text("%H:%M:%S"),
         '%' => "%",
-        _ => panic("dates have no `%{Chr.text(c)}`"),
+        _ => panic "dates have no `%{Chr.text(c)}`",
     }
 }
-fun zone_text(zone: int): str {
+fn zone_text(zone: int): str {
     if zone == 0 { ret "Z"; }
     let m = zone.abs() ~/ 60;
     ret "{zone < 0 ? "-" : "+"}{m ~/ 60:02}:{m % 60:02}";
 }
 
-pub fun is_leap(year: int): bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+pub fn is_leap(year: int): bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
 // How many days a month has.
-pub fun days_in(year: int, month: int): int => jmp month {
+pub fn days_in(year: int, month: int): int => jmp month {
     2 => is_leap(year) ? 29 : 28,
     4 | 6 | 9 | 11 => 30,
     _ => 31,
 };
 // Days since the first of January 1970. Counted in years that start in March,
 // so that the odd day comes last.
-fun day_number(year: int, month: int, day: int): int {
+fn day_number(year: int, month: int, day: int): int {
     let m = year * 12 + month - 3;
     let y = (m - m.mod(12)) ~/ 12;
     let age = (y - y.mod(400)) ~/ 400;
     let in_age = y.mod(400);
     ret age * 146097 + in_age * 365 + in_age ~/ 4 - in_age ~/ 100 + (m.mod(12) * 153 + 2) ~/ 5 + day - 719469;
 }
-fun from_days(n: int): Date {
+fn from_days(n: int): Date {
     let z = n + 719468;
     let age = (z - z.mod(146097)) ~/ 146097;
     let d = z.mod(146097);
@@ -174,9 +174,9 @@ fun from_days(n: int): Date {
 
 // What a clock shows at a moment: in UTC, here, or so many seconds ahead of
 // UTC.
-pub fun utc(time: num): Date => at_zone(time, 0);
-pub fun local(time: num): Date => at_zone(time, sys_zone(whole(time)));
-pub fun at_zone(time: num, zone: int): Date {
+pub fn utc(time: num): Date => at_zone(time, 0);
+pub fn local(time: num): Date => at_zone(time, sys_zone(whole(time)));
+pub fn at_zone(time: num, zone: int): Date {
     let s = whole(time);
     // A `num` has no room for more digits than a microsecond needs.
     let micro = int((time - s) * 1000000 + 0.5);
@@ -191,15 +191,15 @@ pub fun at_zone(time: num, zone: int): Date {
     d.zone = zone;
     ret d;
 }
-fun whole(time: num): int { let n = int(time); ret n > time ? n - 1 : n; }
+fn whole(time: num): int { let n = int(time); ret n > time ? n - 1 : n; }
 // The date and the time now, here.
-pub fun today(): Date => local(now());
+pub fn today(): Date => local(now());
 // The start of a day in UTC.
-pub fun date(year: int, month: int, day: int): Date => from_days(day_number(year, month, day));
+pub fn date(year: int, month: int, day: int): Date => from_days(day_number(year, month, day));
 
 // Reads "2026-12-25", "2026-12-25 09:30", "2026-12-25T09:30:00.5+09:00" and the
 // like. Without a zone it is UTC. nul when it is no date.
-pub fun parse(text: str): ?Date {
+pub fn parse(text: str): ?Date {
     let r = Digits { text: text.trim() };
     let d = Date { year: r.take(4) ?? ret nul };
     if !r.eat("-") { ret nul; }
@@ -239,23 +239,23 @@ pub fun parse(text: str): ?Date {
 stu Digits {
     text: str,
     at: int,
-    done(): bool => slf.at == slf.text.len,
-    eat(s: str): bool {
-        if !slf.text[slf.at..].starts(s) { ret fls; }
-        slf.at += s.len;
+    fn done(): bool => $at == $text.len,
+    fn eat(s: str): bool {
+        if !$text[$at..].starts(s) { ret fls; }
+        $at += s.len;
         ret tru;
     }
-    take(n: int): ?int {
-        if slf.at + n > slf.text.len { ret nul; }
-        let s = slf.text[slf.at..slf.at + n];
+    fn take(n: int): ?int {
+        if $at + n > $text.len { ret nul; }
+        let s = $text[$at..$at + n];
         if s.has("+") || s.has("-") { ret nul; }
-        slf.at += n;
+        $at += n;
         ret s.int();
     }
 }
 
 // A number of seconds for people: "350ms", "2.5s", "4m 10s", "3h 5m", "2d 4h".
-pub fun span(seconds: num): str {
+pub fn span(seconds: num): str {
     let s = seconds.abs();
     if seconds < 0 { ret "-" + span(s); }
     if s < 0.000001 { ret "{s * 1000000000:.0}ns"; }
@@ -267,8 +267,8 @@ pub fun span(seconds: num): str {
     if n < 86400 { ret two(n ~/ 3600, "h", n ~/ 60 % 60, "m"); }
     ret two(n ~/ 86400, "d", n ~/ 3600 % 24, "h");
 }
-fun short(x: num): str {
+fn short(x: num): str {
     let s = x < 10 ? "{x:.2}" : x < 100 ? "{x:.1}" : "{x:.0}";
     ret s.has(".") ? s.trim_of("0").strip_end(".") : s;
 }
-fun two(a: int, x: str, b: int, y: str): str => b == 0 ? "{a}{x}" : "{a}{x} {b}{y}";
+fn two(a: int, x: str, b: int, y: str): str => b == 0 ? "{a}{x}" : "{a}{x} {b}{y}";

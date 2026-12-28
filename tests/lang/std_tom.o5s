@@ -6,15 +6,15 @@ con Rng = @("std.rng");
 con Tsk = @("std.tsk");
 
 // What a text says, in one line, or why it cannot be read.
-fun says(text: str): str => if |t| Tom.parse(text) { "{t}" } el |why| { why };
+fn says(text: str): str => if |t| Tom.parse(text) { "{t}" } el |why| { why };
 
 tst "values" {
-    asr says("") == "\{\}" && says("\u{FEFF}# only a comment") == "\{\}";
-    asr says("a = [0, +7, -9_000, 0xFf_f, 0o17, 0b101, -9223372036854775808]") == "\{ a = [0, 7, -9000, 4095, 15, 5, -9223372036854775808] \}";
-    asr says("a = [1.5, -0.25e2, 1e3, 1_0.0_1, inf, -inf, nan, 1e+100]") == "\{ a = [1.5, -25.0, 1000.0, 10.01, inf, -inf, nan, 1e+100] \}";
-    asr says("a = true\r\nb=false # so\n") == "\{ a = true, b = false \}";
-    asr says("a = [ # one\n 1, [2,\n\n 3], # two\n]") == "\{ a = [1, [2, 3]] \}";
-    asr says("a = \{ b = 1, c.d = 'x', \"한 글\" = \{\} \}") == "\{ a = \{ b = 1, c = \{ d = \"x\" \}, \"한 글\" = \{\} \} \}";
+    asr says("") == "\{}" && says("\u{FEFF}# only a comment") == "\{}";
+    asr says("a = [0, +7, -9_000, 0xFf_f, 0o17, 0b101, -9223372036854775808]") == "\{ a = [0, 7, -9000, 4095, 15, 5, -9223372036854775808] }";
+    asr says("a = [1.5, -0.25e2, 1e3, 1_0.0_1, inf, -inf, nan, 1e+100]") == "\{ a = [1.5, -25.0, 1000.0, 10.01, inf, -inf, nan, 1e+100] }";
+    asr says("a = true\r\nb=false # so\n") == "\{ a = true, b = false }";
+    asr says("a = [ # one\n 1, [2,\n\n 3], # two\n]") == "\{ a = [1, [2, 3]] }";
+    asr says("a = \{ b = 1, c.d = 'x', \"한 글\" = \{} }") == "\{ a = \{ b = 1, c = \{ d = \"x\" }, \"한 글\" = \{} } }";
 }
 tst "texts" {
     let t = Tom.parse(`
@@ -33,11 +33,11 @@ e = ""
     asr t.get("c")!.str() == "one\n  two three \"\"quoted\"\"" && t.get("d")!.str() == `it''s \n`;
     asr t.get("e")!.str() == "" && t.get("")!.str() == "";
     // A file with the line ends of Windows says the same.
-    asr Tom.parse("a = \"\"\"\r\nx\r\ny \\\r\n  z\"\"\"\r\nb = '''\r\n1\r\n'''")!.same(Tom.parse("a = \"x\\ny z\"\nb = \"1\\n\"")!);
+    asr (Tom.parse("a = \"\"\"\r\nx\r\ny \\\r\n  z\"\"\"\r\nb = '''\r\n1\r\n'''")! == Tom.parse("a = \"x\\ny z\"\nb = \"1\\n\"")!);
 }
 tst "dates and times" {
     let t = Tom.parse("a = 1979-05-27T00:32:00.999999999-07:00\nb = 1979-05-27 07:32:00z\nc = 1979-05-27t07:32:00.5\nd = 2024-02-29 # leap\ne = 07:32:00.000001")!;
-    asr says("a = 1979-05-27") == "\{ a = 1979-05-27 \}";
+    asr says("a = 1979-05-27") == "\{ a = 1979-05-27 }";
     let a = t.get("a")!.when()!;
     asr a.kind == .Full && a.date.zone == -25200 && a.date.nano == 999999999 && a.date.seconds() == 296638320 && "{a}" == "1979-05-27T00:32:00.999999999-07:00";
     asr "{t.get("b")!} {t.get("c")!} {t.get("d")!} {t.get("e")!}" == "1979-05-27T07:32:00Z 1979-05-27T07:32:00.5 2024-02-29 07:32:00.000001";
@@ -83,7 +83,7 @@ tst "mistakes and where they are" {
         ("a = 1979-02-30", "line 1, column 5: there is no such day"),
         ("a = 07:32", "line 1, column 5: there is no such time; it needs hours, minutes and seconds"),
         ("a = 1979-05-27T07:32:00+9", "line 1, column 24: a zone is written as `+09:00`"),
-        ("a = \{ b = 1,\n c = 2 \}", "line 1, column 13: expected a name"),
+        ("a = \{ b = 1,\n c = 2 }", "line 1, column 13: expected a name"),
         ("a = \"\x01\"", "line 1, column 6: a control character has to be written as `\\u0001`"),
         ("a = '\xff'", "line 1, column 6: this is no UTF-8"),
         ("[a]\n[a]", "line 2, column 2: the table `a` is there already"),
@@ -91,15 +91,15 @@ tst "mistakes and where they are" {
     ];
     lop |(text, why)| cases { asr says(text) == why; }
     // Everything that would change what is complete already.
-    lop |s| ["a.b = 1\n[a]", "a = \{\}\n[a.b]", "a = \{\}\na.b = 1", "a = []\n[[a]]", "[a]\n[[a]]", "[[a]]\n[a]", "[a.b]\nx = 1\n[a]\nb.y = 2", "a = 1\na.b = 2", "a = [\{b = 1\}]\n[a.c]", "[[a.b]]\n[a]\nb.y = 2"] {
+    lop |s| ["a.b = 1\n[a]", "a = \{}\n[a.b]", "a = \{}\na.b = 1", "a = []\n[[a]]", "[a]\n[[a]]", "[[a]]\n[a]", "[a.b]\nx = 1\n[a]\nb.y = 2", "a = 1\na.b = 2", "a = [\{b = 1}]\n[a.c]", "[[a.b]]\n[a]\nb.y = 2"] {
         asr says(s).has("already"), s;
     }
-    lop |s| ["a = 01", "a = 1__0", "a = _1", "a = 1_", "a = .5", "a = 5.", "a = 1e", "a = +0x1", "a = 0x", "a = True", "a =", "= 1", "a", "a.= 1", "a = [1,,2]", "a = \{b = 1,\}", "a = '''x", "a = 1\rb = 2", "a = 1 # \x7f", "a = 2024-1-01", "a = 25:00:00", "a = {"\"".times(9)}", "\"\"\"a\"\"\" = 1", "[ ]", "[a] b = 1"] { asr !Tom.parse(s).ok(), s; }
+    lop |s| ["a = 01", "a = 1__0", "a = _1", "a = 1_", "a = .5", "a = 5.", "a = 1e", "a = +0x1", "a = 0x", "a = True", "a =", "= 1", "a", "a.= 1", "a = [1,,2]", "a = \{b = 1,}", "a = '''x", "a = 1\rb = 2", "a = 1 # \x7f", "a = 2024-1-01", "a = 25:00:00", "a = {"\"".times(9)}", "\"\"\"a\"\"\" = 1", "[ ]", "[a] b = 1"] { asr !Tom.parse(s).ok(), s; }
 }
 tst "a place that is too deep is a mistake too" {
     lop |s| ["a = {"[".times(100000)}", "a = {"\{a = ".times(100000)}", "a = {"[".times(1100)}{"]".times(1100)}", "{"a.".times(5000)}a = 1", "[{"a.".times(5000)}a]"] { asr says(s).ends("this is nested too deeply"); }
     let deep = Tom.parse("a = {"[".times(900)}{"]".times(900)}\n[{"b.".times(900)}b]\nx = 1")!;
-    asr Tom.parse(Tom.text(deep))!.same(deep) && Tom.parse("a = {deep}")!.get("a")!.same(deep);
+    asr (Tom.parse(Tom.text(deep))! == deep) && (Tom.parse("a = {deep}")!.get("a")! == deep);
 }
 
 enm Level { Low, High }
@@ -156,7 +156,7 @@ tst "what does not fit a type" {
         ("[[hosts]]\n[[hosts]]\ntags = [1]", "`hosts[1].tags[0]`: expected a text, but found 1"),
         ("level = \"Mid\"", "`level`: expected one of \"Low\", \"High\", but found \"Mid\""),
         ("size = [1]", "`size`: expected 2 values, but found 1"),
-        ("hosts = \{\}", "`hosts`: expected a list, but found a table"),
+        ("hosts = \{}", "`hosts`: expected a list, but found a table"),
         ("born = 07:00:00", "`born`: expected a date, but found 07:00:00"),
         ("most = []", "`most`: expected a whole number, but found a list"),
         ("title =", "line 1, column 8: the text ends too early"),
@@ -166,12 +166,13 @@ tst "what does not fit a type" {
         asr c.why() == why;
     }
 }
-stu Point { x: num, y: num }
-fun Point.to_toml(): Tom.Toml => .Str("{slf.x};{slf.y}");
-fun Point.get_toml(r: Tom.Reader, t: Tom.Toml): Point {
-    if |(a, b)| (t.str() ?? "").split_once(";") { ret Point { a.num() ?? 0, b.num() ?? 0 }; }
-    r.fail("two numbers", t);
-    ret Point { };
+stu Point { x: num, y: num,
+    fn to_toml(): Tom.Toml => .Str("{$x};{$y}"),
+    fn get_toml(r: Tom.Reader, t: Tom.Toml): Point {
+        if |(a, b)| (t.str() ?? "").split_once(";") { ret Point { a.num() ?? 0, b.num() ?? 0 }; }
+        r.fail("two numbers", t);
+        ret Point { };
+    }
 }
 tst "a type with a form of its own" {
     let s = Tom.text({ "p": [Point { 1, 2.5 }] });
@@ -182,15 +183,15 @@ tst "a type with a form of its own" {
     asr m.why() == "`p[0]`: expected two numbers, but found true";
 }
 tst "how it is written" {
-    let t = Tom.parse("z = \{ b = 1, l = [\{ x = 1 \}, \{\}] \}\na = 1\ne = \{\}\nmix = [1, \{ a.b = 2 \}]\nq.w.e = 1")!;
-    asr Tom.text(t) == "a = 1\nmix = [1, \{ a = \{ b = 2 \} \}]\n\n[z]\nb = 1\n\n[[z.l]]\nx = 1\n\n[[z.l]]\n\n[e]\n\n[q.w]\ne = 1\n";
+    let t = Tom.parse("z = \{ b = 1, l = [\{ x = 1 }, \{}] }\na = 1\ne = \{}\nmix = [1, \{ a.b = 2 }]\nq.w.e = 1")!;
+    asr Tom.text(t) == "a = 1\nmix = [1, \{ a = \{ b = 2 } }]\n\n[z]\nb = 1\n\n[[z.l]]\nx = 1\n\n[[z.l]]\n\n[e]\n\n[q.w]\ne = 1\n";
     asr Tom.text({ "a.b": "\x00\x1f\x7f\r\n\"\\" }) == `"a.b" = "\u0000\u001f\u007f\r\n\"\\"` + "\n";
     // What is no text could not be read again.
     asr Tom.text({ "a": "x\xffy" }) == "a = \"x\u{FFFD}y\"\n" && Tom.text([1, 2]) == "[1, 2]";
 }
 tst "damaged text is refused, and never more than that" {
-    let good = "# x\ntitle = \"T\\u00e9 한글\"\nn = [1, 2.5e3, [\"a\", 'b']]\nd = 1979-05-27T07:32:00.5+09:00\n[a.b]\nc.d = \{ e = 1, f = \"\"\"x\ny\"\"\" \}\n[[l]]\nk = 07:32:00\r\n[[l]]\n";
-    let bits = ["\"", "'''", "[", "]", "\{", "\}", "=", ".", ",", "\n", "\r", "\\", "#", "\x00", "\xff", "é", "1", "e", "-", ":", "[a]\n", "a = 1\n"];
+    let good = "# x\ntitle = \"T\\u00e9 한글\"\nn = [1, 2.5e3, [\"a\", 'b']]\nd = 1979-05-27T07:32:00.5+09:00\n[a.b]\nc.d = \{ e = 1, f = \"\"\"x\ny\"\"\" }\n[[l]]\nk = 07:32:00\r\n[[l]]\n";
+    let bits = ["\"", "'''", "[", "]", "\{", "}", "=", ".", ",", "\n", "\r", "\\", "#", "\x00", "\xff", "é", "1", "e", "-", ":", "[a]\n", "a = 1\n"];
     Rng.seed(11);
     let read = 0;
     lop 4000 {
@@ -202,7 +203,7 @@ tst "damaged text is refused, and never more than that" {
             }
             if |t| Tom.parse(s) {
                 read += 1;
-                asr Tom.parse(Tom.text(t))!.same(t), s;
+                asr (Tom.parse(Tom.text(t))! == t), s;
             } el |why| { asr why.starts("line "), s; }
         }
     }
@@ -211,7 +212,7 @@ tst "damaged text is refused, and never more than that" {
 tst "long texts leave little behind" {
     let to: []u8;
     lop |i| 20000 { to.append("[[item]]\nid = {i}\nname = \"n\\t{i}\"\n"); }
-    let s = str(to);
+    let s = to.str();
     let before = Io.mem();
     let m: {str: []{str: Tom.Toml}} = Tom.read(s)!;
     asr m["item"].len == 20000 && m["item"][19999]["name"].str() == "n\t19999";
@@ -220,6 +221,6 @@ tst "long texts leave little behind" {
     asr Tom.parse(s + "?").why().starts("line 60001, column 1") && Io.mem() - before < s.len * 2;
 }
 tst "each task has a reason of its own" {
-    let all = Tsk.map(["a = 1\n?", "a = 1", "a = "], fun(s) => if |_| Tom.parse(s) { "fine" } el |why| { why });
+    let all = Tsk.map(["a = 1\n?", "a = 1", "a = "], fn(s) => if |_| Tom.parse(s) { "fine" } el |why| { why });
     asr all.join("|") == "line 2, column 1: expected a name|fine|line 1, column 5: the text ends too early";
 }

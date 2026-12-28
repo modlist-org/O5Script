@@ -18,7 +18,7 @@ con Processes = "needs other programs, which `--bare` cannot start";
 con Sqlite = "needs the SQLite library, and `--bare` links none";
 con Threads = "needs threads, which `--bare` does not have";
 con Library = "needs a C library here, which `--bare` leaves out";
-fun needs(os: str): []Need {
+fn needs(os: str): []Need {
     if os == "" { ret [Need { "o5_syscall", "is only in programs that `o5s build --bare` makes; `@bare` tells whether this is one" }]; }
     let all = [
         Need { "net_", Network }, Need { "con_", Network },
@@ -48,60 +48,60 @@ stu Look {
     fns: []Fn,
     bad: []Bad,
 
-    std(pos: int): bool => slf.p.srcs[Hir.file_of(pos)].path.starts("std."),
-    own(f: Fn): bool => !f.ext_ && !slf.std(f.pos),
+    fn std(pos: int): bool => $p.srcs[Hir.file_of(pos)].path.starts("std."),
+    fn own(f: Fn): bool => !f.ext_ && !$std(f.pos),
     // What is wrong with a function that is not O5Script, or nothing.
-    alien(f: Fn): str => slf.os == "" ? "" : f.asm_ != nul ? (slf.os == "wasi" ? "is for a processor, and WebAssembly is none: a page can have such a function with `ext \"env\" fun`" : "")
-        : f.cabi == "" || Target.lends(slf.os, f.cabi) ? "" : "comes from the C library `{f.cabi}`, and `--bare` links none",
+    fn alien(f: Fn): str => $os == "" ? "" : f.asm_ != nul ? ($os == "wasi" ? "is for a processor, and WebAssembly is none: a page can have such a function with `ext \"env\" fn`" : "")
+        : f.cabi == "" || Target.lends($os, f.cabi) ? "" : "comes from the C library `{f.cabi}`, and `--bare` links none",
     // Which of `list` a function is, or -1.
-    need(f: Fn): int {
+    fn need(f: Fn): int {
         if !f.ext_ || f.cabi != "" || f.asm_ != nul { ret -1; }
-        lop |x, i| slf.list { if f.n.starts(x.start) { ret x.why == "" ? -1 : i; } }
+        lop |x, i| $list { if f.n.starts(x.start) { ret x.why == "" ? -1 : i; } }
         ret -1;
     }
     // Everything that `h` gets to. `std`: but not by way of functions of the program
     // itself, which are looked at on their own.
-    reach(h: HE, std: bool) {
-        jmp h.k { .Call(f) => { slf.reach_fn(f, std); } .FunRef(f) => { slf.reach_fn(f, std); } _ => {} }
-        lop |k| Hir.kids(h) { slf.reach(k, std); }
+    fn reach(h: HE, std: bool) {
+        jmp h.k { .Call(f) => { $reach_fn(f, std); } .FunRef(f) => { $reach_fn(f, std); } _ => {} }
+        lop |k| Hir.kids(h) { $reach(k, std); }
     }
-    reach_fn(f: Fn, std: bool) {
-        if slf.seen.has(f.id) || std && slf.own(f) { ret; }
-        slf.seen[f.id] = tru;
-        slf.fns.push(f);
-        if |b| f.body { slf.reach(b, std); }
+    fn reach_fn(f: Fn, std: bool) {
+        if $seen.has(f.id) || std && $own(f) { ret; }
+        $seen[f.id] = tru;
+        $fns.push(f);
+        if |b| f.body { $reach(b, std); }
     }
     // Why there cannot be `f`, or nothing. The first in `list` says most about it.
-    lacks(f: Fn, std: bool): str {
-        slf.seen = {};
-        slf.fns = [];
-        slf.reach_fn(f, std);
-        let first = slf.list.len;
-        lop |g| slf.fns { let n = slf.need(g); if n >= 0 { first = first.min(n); } }
-        ret first < slf.list.len ? slf.list[first].why : "";
+    fn lacks(f: Fn, std: bool): str {
+        $seen = {};
+        $fns = [];
+        $reach_fn(f, std);
+        let first = $list.len;
+        lop |g| $fns { let n = $need(g); if n >= 0 { first = first.min(n); } }
+        ret first < $list.len ? $list[first].why : "";
     }
     // Notes the calls in code of the program that do not work. What a struct of the library
     // begins with is written there: then `at` is what was made of one, and its place.
-    find(h: HE, at: HE) {
-        let place = slf.std(h.pos) ? at : h;
-        jmp h.k { .Call(f) => { slf.call(f, h, place); } .FunRef(f) => { slf.call(f, h, place); } _ => {} }
-        lop |k| Hir.kids(h) { slf.find(k, place); }
+    fn find(h: HE, at: HE) {
+        let place = $std(h.pos) ? at : h;
+        jmp h.k { .Call(f) => { $call(f, h, place); } .FunRef(f) => { $call(f, h, place); } _ => {} }
+        lop |k| Hir.kids(h) { $find(k, place); }
     }
-    call(f: Fn, h: HE, at: HE) {
+    fn call(f: Fn, h: HE, at: HE) {
         // Each task gives something at its end, but it had to start.
-        if slf.own(f) || f.n == "tsk_give" { ret; }
-        let why = f.cabi != "" || f.asm_ != nul ? slf.alien(f) : slf.lacks(f, tru);
+        if $own(f) || f.n == "tsk_give" { ret; }
+        let why = f.cabi != "" || f.asm_ != nul ? $alien(f) : $lacks(f, tru);
         if why == "" { ret; }
-        let bad = h == at ? slf.named(f, h.pos) : Bad { at.pos, at.ty.name, "", tru };
+        let bad = h === at ? $named(f, h.pos) : Bad { at.pos, at.ty.name, "", tru };
         bad.why = why;
         // Once is enough for each.
-        if !slf.bad.any(fun(b) => b.name == bad.name && b.why == why) { slf.bad.push(bad); }
+        if !$bad.any(fn(b) => b.name == bad.name && b.why == why) { $bad.push(bad); }
     }
     // What a function that is called at `pos` is called there.
-    named(f: Fn, pos: int): Bad {
-        let text = slf.p.srcs[Hir.file_of(pos)].text;
+    fn named(f: Fn, pos: int): Bad {
+        let text = $p.srcs[Hir.file_of(pos)].text;
         let from = pos & 0xFFFFFFFF;
-        let back = fun(at: int): int { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
+        let back = fn(at: int): int { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
         if f.n == "tsk_go" { lop from > 0 && !text[from..].starts("asy") { from -= 1; } }
         // `Tsk.chan[int](1)`
         lf from < text.len && text[from] == '[' { from = back(from); if from > 0 && text[from - 1] == '.' { from -= 1; } }
@@ -122,7 +122,7 @@ stu Look {
 // Ends with a message for each function that the program uses and that there is not on `os`
 // without a C library: "linux", "windows" or "wasi". An empty `os` stands for programs that
 // have one. What nobody calls does not matter, and is gone after this.
-pub fun refuse(p: Hir.Program, os: str) {
+pub fn refuse(p: Hir.Program, os: str) {
     let l = Look { p: p, list: needs(os), os: os };
     let begin = [p.main.body ?? ret];
     begin.append(p.init);
@@ -133,13 +133,13 @@ pub fun refuse(p: Hir.Program, os: str) {
             if !Target.open(f) { Ui.note("a page cannot call `{f.n}`: it takes or gives something that only O5Script has"); }
             lf Target.Taken.has(f.n) { mistake(p, f.pos, "every WebAssembly program has something called `{f.n}` already; give this another name"); }
         }
-        if Lex.diags.any(fun(d) => !d.warn) { stop(); }
+        if Lex.diags.any(fn(d) => !d.warn) { stop(); }
         p.exports = p.exports.keep(Target.open);
         lop |f| p.exports { begin.push(f.body ?? skp); }
     }
     lop |h| begin { l.reach(h, fls); }
-    p.fns = p.fns.keep(fun(f) => l.seen.has(f.id) || p.tests.any(fun(t) => t.f == f) || os == "wasi" && p.exports.has(f));
-    let none = p.fns.keep(fun(f) => l.need(f) >= 0 || l.alien(f) != "");
+    p.fns = p.fns.keep(fn(f) => l.seen.has(f.id) || p.tests.any(fn(t) => t.f === f) || os == "wasi" && p.exports.has(f));
+    let none = p.fns.keep(fn(f) => l.need(f) >= 0 || l.alien(f) != "");
     if none.len == 0 {
         // Only something that is gone can have had tasks.
         if os != "" { p.tasks = fls; }
@@ -149,28 +149,28 @@ pub fun refuse(p: Hir.Program, os: str) {
     lop |h| begin { if !l.std(h.pos) { l.find(h, h); } }
     // Only something that the library does on its own.
     if l.bad.len == 0 { let f = none[0]; l.bad.push(Bad { f.pos, f.n, l.list[l.need(f)].why, tru }); }
-    let list = l.bad.keep(fun(b) => b.first || !l.bad.any(fun(x) => x.first && x.why == b.why));
-    list.sort_on(fun(b) => b.pos);
+    let list = l.bad.keep(fn(b) => b.first || !l.bad.any(fn(x) => x.first && x.why == b.why));
+    list.sort_on(fn(b) => b.pos);
     lop |b| list { mistake(p, b.pos, "`{b.name}` {b.why}"); }
     stop();
 }
-fun mistake(p: Hir.Program, pos: int, text: str) { Lex.note(p.srcs[Hir.file_of(pos)], pos & 0xFFFFFFFF, text, fls); }
-fun stop() {
-    let shown = Lex.diags.keep(fun(d) => !d.warn);
+fn mistake(p: Hir.Program, pos: int, text: str) { Lex.note(p.srcs[Hir.file_of(pos)], pos & 0xFFFFFFFF, text, fls); }
+fn stop() {
+    let shown = Lex.diags.keep(fn(d) => !d.warn);
     Diag.show(shown, fls);
     Diag.summary(shown);
     Io.exit(1);
 }
 
 // The same for one test, which can be left out: why it cannot run, or nothing.
-pub fun lacks(p: Hir.Program, os: str, f: Fn): str => Look { p: p, list: needs(os), os: os }.lacks(f, fls);
+pub fn lacks(p: Hir.Program, os: str, f: Fn): str => Look { p: p, list: needs(os), os: os }.lacks(f, fls);
 
 // What a test gives at its end, so that `Io.exit(0)` is not taken for that.
 pub con Fine = 217;
 
 // What a program does, as far as that can be told before it runs.
-pub fun ways(p: Hir.Program): Ways {
-    let w = Ways { values: p.fns.keep(fun(f) => f.ref && f.body != nul) };
+pub fn ways(p: Hir.Program): Ways {
+    let w = Ways { values: p.fns.keep(fn(f) => f.ref && f.body != nul) };
     lop |h| p.init { w.writes += w.of(h); }
     w.writes += w.of(p.main.body);
     lop |t| p.tests { w.writes += w.of(t.f.body); }
@@ -179,11 +179,11 @@ pub fun ways(p: Hir.Program): Ways {
 }
 pub con Many = 1000;
 // Whether these are statements that all run, and then the program is over.
-fun ends(h: HE): bool {
+fn ends(h: HE): bool {
     let last = jmp h.k { .Seq(sts, val) => val ?? (sts.len > 0 ? sts.last() : ret fls), _ => ret fls };
-    ret jmp last.k { .Call(f) => f.ret_ == Hir.Never, .Trap => tru, _ => fls } && !Hir.kids(h).any(leaves);
+    ret jmp last.k { .Call(f) => f.ret_ === Hir.Never, .Trap => tru, _ => fls } && !Hir.kids(h).any(leaves);
 }
-fun leaves(h: HE): bool => jmp h.k { .Out | .Skp | .Ret => tru, _ => Hir.kids(h).any(leaves) };
+fn leaves(h: HE): bool => jmp h.k { .Out | .Skp | .Ret => tru, _ => Hir.kids(h).any(leaves) };
 pub stu Ways {
     // How often it writes something at most, and `Many` for any number.
     writes: int,
@@ -195,32 +195,32 @@ pub stu Ways {
     // called itself meanwhile.
     fns: {int: int},
 
-    of(h: ?HE): int {
+    fn of(h: ?HE): int {
         let e = h ?? ret 0;
         let sum = 0;
-        lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += slf.of(k); }
-        if sum > 0 && ends(e) { slf.last = slf.last.max(sum); ret 0; }
+        lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += $of(k); }
+        if sum > 0 && ends(e) { $last = $last.max(sum); ret 0; }
         sum += jmp e.k {
-            .Call(f) => slf.fun_(f),
-            .CallRef => slf.values.any(fun(f) => slf.fun_(f) > 0) ? Many : 0,
-            .If(_, a, b) => slf.of(a).max(slf.of(b)),
-            .Switch(_, arms, other) => arms.map(fun(a) => slf.of(a.body)).fold(slf.of(other), fun(a, b) => a.max(b)),
+            .Call(f) => $fun_(f),
+            .CallRef => $values.any(fn(f) => $fun_(f) > 0) ? Many : 0,
+            .If(_, a, b) => $of(a).max($of(b)),
+            .Switch(_, arms, other) => arms.map(fn(a) => $of(a.body)).fold($of(other), fn(a, b) => a.max(b)),
             .Loop => sum * Many,
             _ => 0,
         };
         ret sum.min(Many);
     }
-    fun_(f: Fn): int {
+    fn fun_(f: Fn): int {
         if f.ext_ { ret f.n == "o5_write" ? 1 : 0; }
-        if |n| slf.fns.get(f.id) {
+        if |n| $fns.get(f.id) {
             if n >= 0 { ret n; }
-            slf.fns[f.id] = -2;
+            $fns[f.id] = -2;
             ret 0;
         }
-        slf.fns[f.id] = -1;
-        let n = slf.of(f.body);
-        if slf.fns[f.id] == -2 { n = (n * Many).min(Many); }
-        slf.fns[f.id] = n;
+        $fns[f.id] = -1;
+        let n = $of(f.body);
+        if $fns[f.id] == -2 { n = (n * Many).min(Many); }
+        $fns[f.id] = n;
         ret n;
     }
 }
@@ -234,14 +234,14 @@ pub stu Sounds {
     stay: bool,
 }
 // `opens`: somebody else may call what the program exports.
-pub fun sounds(p: Hir.Program, opens: bool): Sounds {
+pub fn sounds(p: Hir.Program, opens: bool): Sounds {
     let s = Search { };
     lop |f| p.fns { s.look(f.body ?? skp); }
     lop |t| p.tests { s.look(t.f.body ?? skp); }
     lop |h| p.init { s.look(h); }
     s.look(p.main.body!);
     if opens { lop |f| p.exports { lop |v| f.ps { s.gets[v.id] = []; } } }
-    let to = Sounds { 0, s.tunes.all(fun(h) => s.texts(h) != nul) };
+    let to = Sounds { 0, s.tunes.all(fn(h) => s.texts(h) != nul) };
     lop |h| s.waves {
         // The second letter is another one in each of the names, and anything else is a sine.
         lop |x| s.texts(h) ?? ["sq", "tr", "sa", "no", "si"] {
@@ -256,35 +256,35 @@ stu Search {
     // All that a variable or a parameter ever gets, by its id.
     gets: {int: []HE},
 
-    look(h: HE) {
+    fn look(h: HE) {
         jmp h.k {
-            .Let(v, e) | .Set(v, e) => { slf.gets.get_or_set(v.id, []).push(e); }
+            .Let(v, e) | .Set(v, e) => { $gets.get_or_set(v.id, []).push(e); }
             .Call(f, args) => {
-                if f.ext_ && f.n == "snd_tone" { slf.waves.push(args[4]); }
-                if f.ext_ && f.n == "snd_play" { slf.tunes.push(args[0]); slf.waves.push(args[3]); }
+                if f.ext_ && f.n == "snd_tone" { $waves.push(args[4]); }
+                if f.ext_ && f.n == "snd_play" { $tunes.push(args[0]); $waves.push(args[3]); }
                 // One that is also a value gets what nobody can tell.
-                lop |a, i| args { if !f.ref && i < f.ps.len { slf.gets.get_or_set(f.ps[i].id, []).push(a); } }
+                lop |a, i| args { if !f.ref && i < f.ps.len { $gets.get_or_set(f.ps[i].id, []).push(a); } }
             }
             _ => {}
         }
-        lop |k| Hir.kids(h) { slf.look(k); }
+        lop |k| Hir.kids(h) { $look(k); }
     }
     // All texts that `h` can be, or nul if it can also be one that is not in the program.
-    texts(h: HE): ?[]str {
+    fn texts(h: HE): ?[]str {
         let to: []str;
-        ret slf.find(h, to, {}) ? to : nul;
+        ret $find(h, to, {}) ? to : nul;
     }
-    find(h: HE, to: []str, seen: {int: bool}): bool => jmp h.k {
+    fn find(h: HE, to: []str, seen: {int: bool}): bool => jmp h.k {
         .Str(s) => { to.push(s); tru }
         .Var(v) => {
             if seen.has(v.id) { ret tru; }
             seen[v.id] = tru;
-            let all = slf.gets.get(v.id) ?? [];
-            all.len > 0 && all.all(fun(e) => slf.find(e, to, seen))
+            let all = $gets.get(v.id) ?? [];
+            all.len > 0 && all.all(fn(e) => $find(e, to, seen))
         }
-        .If(_, a, b) => b != nul && slf.find(a, to, seen) && slf.find(b!, to, seen),
-        .Seq(_, val) => val != nul && slf.find(val!, to, seen),
-        .Switch(_, arms, other) => (other == nul || slf.find(other!, to, seen)) && arms.all(fun(a) => slf.find(a.body, to, seen)),
-        _ => h.ty == Hir.Never,
-    };
+        .If(_, a, b) => b != nul && $find(a, to, seen) && $find(b!, to, seen),
+        .Seq(_, val) => val != nul && $find(val!, to, seen),
+        .Switch(_, arms, other) => (other == nul || $find(other!, to, seen)) && arms.all(fn(a) => $find(a.body, to, seen)),
+        _ => h.ty === Hir.Never,
+    },
 }

@@ -11,7 +11,7 @@ stu User { id: int, name: str, age: ?int, score: num, ok: bool, raw: []u8, kind:
 stu Pair { a: ?int, b: str }
 
 // A database with a table, or nul, which skips the test.
-fun fresh(path: str = ":memory:"): ?Sql.Db {
+fn fresh(path: str = ":memory:"): ?Sql.Db {
     let db = Sql.open(path) ?? |why| {
         asr why.has("there is no SQLite"), why;
         Io.err("    skipped: {why}");
@@ -20,9 +20,9 @@ fun fresh(path: str = ":memory:"): ?Sql.Db {
     db.run("PRAGMA synchronous = OFF; CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE, age INTEGER, score REAL, ok INTEGER, raw BLOB, kind TEXT)")!;
     ret db;
 }
-fun count(db: Sql.Db): int => db.one("SELECT count(*) FROM users") ?? -1;
+fn count(db: Sql.Db): int => db.one("SELECT count(*) FROM users") ?? -1;
 // Whether something fails for this reason.
-fun fails[T](x: !T, why: str): bool => x.why().has(why);
+fn fails[T](x: !T, why: str): bool => x.why().has(why);
 
 tst "values go in and come out" {
     let db = fresh() ?? ret;
@@ -37,7 +37,7 @@ tst "values go in and come out" {
     let t: [](int, str) = db.all("SELECT id, name FROM users WHERE age IS NULL AND id < ?2 AND ok = ?1", (fls, 9))!;
     asr t.same([(2, "한글")]);
     let m: []{str: Sql.Value} = db.all("SELECT id, age, score, name, raw FROM users ORDER BY id")!;
-    asr "{m[0]}" == "\{id: 1, age: 36, score: 1.5, name: Ada'; DROP TABLE users; --, raw: [97, 0, 98]\}" && "{m[1]["age"]}" == "nul";
+    asr "{m[0]}" == "\{id: 1, age: 36, score: 1.5, name: Ada'; DROP TABLE users; --, raw: [97, 0, 98]}" && "{m[1]["age"]}" == "nul";
     asr db.run("INSERT INTO users (name, raw, kind) VALUES (?, ?, ?)", (m[0]["score"], m[0]["raw"], m[1]["age"])).ok();
     let back: (str, []u8, ?Kind) = db.one("SELECT name, raw, kind FROM users WHERE id = ?", Sql.last_id())!;
     asr back.0 == "1.5" && back.1.len == 3 && back.2 == nul;
@@ -128,23 +128,23 @@ tst "SQL is a constant" {
 tst "transactions" {
     let db = fresh() ?? ret;
     con Add = "INSERT INTO users (name) VALUES (?)";
-    db.atomic(fun() { try db.run(Add, "a"); try db.run(Add, "b"); })!;
+    db.atomic(fn() { try db.run(Add, "a"); try db.run(Add, "b"); })!;
     asr count(db) == 2;
-    asr db.atomic(fun() { try db.run(Add, "c"); try db.run(Add, "a"); }).why().has("UNIQUE") && count(db) == 2;
-    asr db.atomic(fun(): !() { try db.run(Add, "c"); ret bad("no"); }).why() == "no" && count(db) == 2;
-    let id = db.atomic(fun() { try db.run(Add, "c"); ret Sql.last_id(); })!;
+    asr db.atomic(fn() { try db.run(Add, "c"); try db.run(Add, "a"); }).why().has("UNIQUE") && count(db) == 2;
+    asr db.atomic(fn(): !() { try db.run(Add, "c"); ret !"no"; }).why() == "no" && count(db) == 2;
+    let id = db.atomic(fn() { try db.run(Add, "c"); ret Sql.last_id(); })!;
     asr id == 3 && count(db) == 3;
     // One inside of another goes back alone.
-    db.atomic(fun() {
+    db.atomic(fn() {
         try db.run(Add, "d");
-        asr !db.atomic(fun(): !() { try db.run(Add, "e"); ret bad("no"); }).ok();
-        try db.atomic(fun() => db.run(Add, "f"));
+        asr !db.atomic(fn(): !() { try db.run(Add, "e"); ret !"no"; }).ok();
+        try db.atomic(fn() => db.run(Add, "f"));
     })!;
     let names: []str = db.all("SELECT name FROM users WHERE id > 3 ORDER BY name")!;
     asr names.same(["d", "f"]);
-    asr !db.atomic(fun(): !() { try db.atomic(fun() => db.run(Add, "g")); ret bad("no"); }).ok() && count(db) == 5;
+    asr !db.atomic(fn(): !() { try db.atomic(fn() => db.run(Add, "g")); ret !"no"; }).ok() && count(db) == 5;
     // What follows after SQLite gave up does not count alone.
-    let r = db.atomic(fun() {
+    let r = db.atomic(fn() {
         asr !db.run("INSERT OR ROLLBACK INTO users (name) VALUES ('a')").ok();
         asr db.run(Add, "h").why().has("the transaction was over");
     });
@@ -152,14 +152,14 @@ tst "transactions" {
     // By hand works too.
     db.run("BEGIN")!;
     db.run(Add, "i")!;
-    db.atomic(fun() => db.run(Add, "j"))!;
+    db.atomic(fn() => db.run(Add, "j"))!;
     db.run("ROLLBACK")!;
     asr count(db) == 5;
-    asr db.atomic(fun() { try db.run(Add, "k"); try db.close(); }).why() == "this database is closed";
+    asr db.atomic(fn() { try db.run(Add, "k"); try db.close(); }).why() == "this database is closed";
 }
 tst "row by row, and closing" {
     let db = fresh() ?? ret;
-    db.atomic(fun() { lop |i| 1000 { try db.run("INSERT INTO users (id, name) VALUES (?, ?)", (i, "{i}")); } })!;
+    db.atomic(fn() { lop |i| 1000 { try db.run("INSERT INTO users (id, name) VALUES (?, ?)", (i, "{i}")); } })!;
     let sum = 0;
     let rows: Sql.Rows[(int, str)] = db.each("SELECT id, name FROM users WHERE id >= ?", 10);
     lop |(id, name)| rows {
@@ -180,7 +180,7 @@ tst "row by row, and closing" {
     asr other.next() == nul && other.bad == "" && left.next() == 1;
     asr db.close().ok() && db.close().ok() && left.next() == nul && left.bad == "this database is closed";
     left.close();
-    asr db.run("SELECT 1").why() == "this database is closed" && count(db) == -1 && !db.atomic(fun(): !() { }).ok();
+    asr db.run("SELECT 1").why() == "this database is closed" && count(db) == -1 && !db.atomic(fn(): !() { }).ok();
     // The next one may be in the same place, but the old one stays closed.
     let next = Sql.memory()!;
     asr next.run("SELECT 1").ok() && !db.run("SELECT 1").ok() && next.close().ok() && !(Sql.Db {}).run("SELECT 1").ok();
@@ -191,7 +191,7 @@ tst "files" {
     let db = fresh("{dir}/한.db") ?? ret;
     asr db.run("INSERT INTO users (name) VALUES ('a')").ok() && db.close().ok() && Fs.exists("{dir}/한.db");
     let r = Sql.open("{dir}/한.db", read_only: tru)!;
-    asr count(r) == 1 && r.atomic(fun(): !int => count(r))! == 1 && r.run("DELETE FROM users").why() == "attempt to write a readonly database" && r.close().ok();
+    asr count(r) == 1 && r.atomic(fn(): !int => count(r))! == 1 && r.run("DELETE FROM users").why() == "attempt to write a readonly database" && r.close().ok();
     asr Sql.open("{dir}/none.db", read_only: tru).why() == "`{dir}/none.db`: unable to open database file" && !Fs.exists("{dir}/none.db");
     Fs.write("{dir}/text", "This is no database, but a text that is long enough.".times(20))!;
     asr Sql.open("{dir}/text").why() == "`{dir}/text`: file is not a database" && !Sql.open(dir).ok();
@@ -201,12 +201,12 @@ tst "tasks with one connection" {
     let work = [];
     lop |w| 40 { work.push(asy {
         lop |i| 10 {
-            let r = db.atomic(fun() {
+            let r = db.atomic(fn() {
                 try db.run("INSERT INTO users (name, age) VALUES (?, ?)", ("{w}.{i}", w));
                 Tsk.yield();
                 let age: int = try db.one("SELECT age FROM users WHERE id = ?", Sql.last_id());
                 asr age == w;
-                if i % 2 != 0 { ret bad("odd"); }
+                if i % 2 != 0 { ret !"odd"; }
             });
             asr r.why() == (i % 2 == 0 ? "" : "odd");
         }
@@ -215,16 +215,16 @@ tst "tasks with one connection" {
     asr count(db) == 200;
     // One that begins again and again lets others in.
     let on = Tsk.cell(tru);
-    let greedy = asy { lop on.get() { db.atomic(fun(): !() { Tim.sleep(0.001); })!; } };
+    let greedy = asy { lop on.get() { db.atomic(fn(): !() { Tim.sleep(0.001); })!; } };
     let from = Tim.clock();
     lop 5 { db.run("UPDATE users SET ok = 1")!; Tim.sleep(0.001); }
     on.set(fls);
     wat greedy;
     asr Tim.clock() - from < 0.5;
     // One that fails or is stopped in the middle takes back what it did.
-    let bad = asy { db.atomic(fun() { try db.run("DELETE FROM users"); panic("no"); })!; };
+    let bad = asy { db.atomic(fn() { try db.run("DELETE FROM users"); panic "no"; })!; };
     asr !bad.ok() && count(db) == 200;
-    let slow = asy { db.atomic(fun() { try db.run("DELETE FROM users"); Tim.sleep(60); })!; };
+    let slow = asy { db.atomic(fn() { try db.run("DELETE FROM users"); Tim.sleep(60); })!; };
     Tim.sleep(0.02);
     slow.stop();
     asr count(db) == 200;
@@ -241,7 +241,7 @@ tst "locks" {
     lop |w| 8 { work.push(asy {
         let my = Sql.open(path, seconds: 60)!;
         my.run("PRAGMA synchronous = OFF")!;
-        lop 5 { my.atomic(fun() => my.run("INSERT INTO users (age) VALUES (?)", count(my)))!; }
+        lop 5 { my.atomic(fn() => my.run("INSERT INTO users (age) VALUES (?)", count(my)))!; }
     }); }
     wat work;
     let ages: []int = db.all("SELECT age FROM users ORDER BY id")!;
@@ -258,11 +258,11 @@ tst "locks" {
     let from = Tim.clock();
     wat asy { lop 10 { Tim.sleep(0.005); } };
     asr Tim.clock() - from < 0.8;
-    asr (wat waiting).all(fun(x) => x);
+    asr (wat waiting).all(fn(x) => x);
     // The same between tasks with one connection.
     let c = Sql.open(path, seconds: 0.05)!;
     db.run("COMMIT")!;
-    let long = asy c.atomic(fun(): !() { Tim.sleep(0.3); });
+    let long = asy c.atomic(fn(): !() { Tim.sleep(0.3); });
     Tim.sleep(0.1);
     asr c.run("DELETE FROM users").why() == "this database was in transactions of other tasks for more than 0.05 seconds";
     (wat long)!;

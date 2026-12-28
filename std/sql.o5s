@@ -9,57 +9,61 @@
 // another. So the SQL has to be a constant of the program, and one like
 // "... WHERE name = '{name}'" ends it.
 con Io = @("std.io");
-ext fun sql_open(path: str, read_only: bool, seconds: num): int;
-ext fun sql_close(h: int): bool;
-ext fun sql_begin(h: int): bool;
-ext fun sql_end(h: int, keep: bool): bool;
-ext fun sql_use(h: int, sql: str, rows: bool, trust: bool): int;
-ext fun sql_slot(h: int, id: int, name: str, i: int): int;
-ext fun sql_put_nul(h: int, id: int, i: int);
-ext fun sql_put_int(h: int, id: int, i: int, v: int);
-ext fun sql_put_num(h: int, id: int, i: int, v: num);
-ext fun sql_put_text(h: int, id: int, i: int, v: str);
-ext fun sql_put_bytes(h: int, id: int, i: int, v: []u8);
-ext fun sql_run(h: int, id: int): int;
-ext fun sql_leave(h: int, old: int): int;
-ext fun sql_step(h: int, id: int): int;
-ext fun sql_rest(h: int, id: int): bool;
-ext fun sql_give_up(h: int, id: int);
-ext fun sql_width(h: int, id: int): int;
-ext fun sql_name(h: int, id: int, i: int): str;
-ext fun sql_col(h: int, id: int, name: str, i: int): int;
-ext fun sql_need(h: int, id: int, n: int);
-ext fun sql_wrong(h: int, id: int, i: int, want: str);
-ext fun sql_kind(h: int, id: int, i: int): int;
-ext fun sql_int(h: int, id: int, i: int): int;
-ext fun sql_num(h: int, id: int, i: int): num;
-ext fun sql_text(h: int, id: int, i: int): str;
-ext fun sql_bytes(h: int, id: int, i: int): []u8;
+ext fn sql_open(path: str, read_only: bool, seconds: num): int;
+ext fn sql_close(h: int): bool;
+ext fn sql_begin(h: int): bool;
+ext fn sql_end(h: int, keep: bool): bool;
+ext fn sql_use(h: int, sql: str, rows: bool, trust: bool): int;
+ext fn sql_slot(h: int, id: int, name: str, i: int): int;
+ext fn sql_put_nul(h: int, id: int, i: int);
+ext fn sql_put_int(h: int, id: int, i: int, v: int);
+ext fn sql_put_num(h: int, id: int, i: int, v: num);
+ext fn sql_put_text(h: int, id: int, i: int, v: str);
+ext fn sql_put_bytes(h: int, id: int, i: int, v: []u8);
+ext fn sql_run(h: int, id: int): int;
+ext fn sql_leave(h: int, old: int): int;
+ext fn sql_step(h: int, id: int): int;
+ext fn sql_rest(h: int, id: int): bool;
+ext fn sql_give_up(h: int, id: int);
+ext fn sql_width(h: int, id: int): int;
+ext fn sql_name(h: int, id: int, i: int): str;
+ext fn sql_col(h: int, id: int, name: str, i: int): int;
+ext fn sql_need(h: int, id: int, n: int);
+ext fn sql_wrong(h: int, id: int, i: int, want: str);
+ext fn sql_kind(h: int, id: int, i: int): int;
+ext fn sql_int(h: int, id: int, i: int): int;
+ext fn sql_num(h: int, id: int, i: int): num;
+ext fn sql_text(h: int, id: int, i: int): str;
+ext fn sql_bytes(h: int, id: int, i: int): []u8;
 
-ext fun o5_why(): str;
+ext fn o5_why(): str;
 
 // Opens a file, and makes it if there is none, unless it is `read_only`. A
 // statement waits up to so many seconds when others have locked the database.
-pub fun open(path: str, read_only: bool = fls, seconds: num = 5.0): !Db {
+pub fn open(path: str, read_only: bool = fls, seconds: num = 5.0): !Db {
     let h = sql_open(path, read_only, seconds);
-    ret h == 0 ? bad("`{path}`: {o5_why()}") : Db { h };
+    ret h == 0 ? !"`{path}`: {o5_why()}" : Db { h };
 }
 // A database without a file, which is gone when it is closed.
-pub fun memory(): !Db => open(":memory:");
+pub fn memory(): !Db => open(":memory:");
 
 // What the last `run` of this task did: how many rows it changed, and the number
 // of the last row that an INSERT added.
-pub fun changes(): int => changed;
-pub fun last_id(): int => added;
+pub fn changes(): int => changed;
+pub fn last_id(): int => added;
 asy sta changed = 0;
 asy sta added = 0;
 
 // SQL that the program has put together, as for a table whose name it only
 // learns while it runs. Nothing from outside may get into it.
-pub fun trust(text: str): Trusted => Trusted { text };
-pub stu Trusted { text: str }
+pub fn trust(text: str): Trusted => Trusted { text };
+pub stu Trusted { text: str,
+    fn sql_ready(h: int, rows: bool): int => sql_use(h, $text, rows, tru),
+}
 
-stu Nothing {}
+stu Nothing {
+    fn sql_fill(h: int, id: int) {}
+}
 
 // The SQL is a text, or what `trust` gives. The values are one value, a tuple
 // for several `?`, or a struct, whose fields also go to `:name`.
@@ -68,59 +72,58 @@ pub stu Db {
 
     // Runs a statement for what it does. Without values there can be several,
     // with a `;` after each.
-    run(sql, values = Nothing {}): !() {
-        let id = ready(slf.h, sql, values, fls);
-        if id == 0 { ret bad(o5_why()); }
-        let n = sql_run(slf.h, id);
-        added = sql_leave(slf.h, added);
-        if n < 0 { ret bad(o5_why()); }
+    fn run(sql, values = Nothing {}): !() {
+        let id = ready($h, sql, values, fls);
+        if id == 0 { ret !"{o5_why()}"; }
+        let n = sql_run($h, id);
+        added = sql_leave($h, added);
+        if n < 0 { ret !"{o5_why()}"; }
         changed = n;
     }
     // All rows of a query. What a row is follows from the type that is wanted: a
     // struct gets the columns with the names of its fields, a tuple all columns in
     // their order, a map each by its name, and any other type the only column.
-    all[T](sql, values = Nothing {}): ![]T {
-        let rows: Rows[T] = slf.each(sql, values);
+    fn all[T](sql, values = Nothing {}): ![]T {
+        let rows: Rows[T] = $each(sql, values);
         let to: []T;
         lop rows.step() {
             let x: T = row(rows);
             if rows.fits() { to.push(x); }
         }
-        ret rows.bad == "" ? to : bad(rows.bad);
+        ret rows.bad == "" ? to : !"{rows.bad}";
     }
     // The first row. Fails when there is none, too.
-    one[T](sql, values = Nothing {}): !T {
-        let rows: Rows[T] = slf.each(sql, values);
-        if !rows.step() { ret bad(rows.bad == "" ? "there is no such row" : rows.bad); }
+    fn one[T](sql, values = Nothing {}): !T {
+        let rows: Rows[T] = $each(sql, values);
+        if !rows.step() { ret !"{rows.bad == "" ? "there is no such row" : rows.bad}"; }
         let x: T = row(rows);
-        if !rows.fits() { ret bad(rows.bad); }
+        if !rows.fits() { ret !"{rows.bad}"; }
         rows.close();
         ret x;
     }
     // One row after the other, for `lop |x| rows { }`.
-    each[T](sql, values = Nothing {}): Rows[T] {
-        let rows = Rows[T] { slf.h, ready(slf.h, sql, values, tru) };
+    fn each[T](sql, values = Nothing {}): Rows[T] {
+        let rows = Rows[T] { $h, ready($h, sql, values, tru) };
         if rows.id == 0 || !sql_rest(rows.h, rows.id) { rows.fail(); }
         ret rows;
     }
     // Everything that `f` does with the database counts, or, when `f` fails, nothing of
     // it. The same when the task ends. Gives what `f` does.
-    atomic[T](f: fun(): !T): !T {
-        if !sql_begin(slf.h) { ret bad(o5_why()); }
+    fn atomic[T](f: fn(): !T): !T {
+        if !sql_begin($h) { ret !"{o5_why()}"; }
         let x = f();
-        if !sql_end(slf.h, x.ok()) && x.ok() { ret bad(o5_why()); }
+        if !sql_end($h, x.ok()) && x.ok() { ret !"{o5_why()}"; }
         ret x;
     }
     // Rows that are still being read end here. Closing it again does nothing.
-    close(): !() { if !sql_close(slf.h) { ret bad(o5_why()); } }
+    fn close(): !() { if !sql_close($h) { ret !"{o5_why()}"; } }
 }
 
-fun str.sql_ready(h: int, rows: bool): int => sql_use(h, slf, rows, fls);
-fun Trusted.sql_ready(h: int, rows: bool): int => sql_use(h, slf.text, rows, tru);
+fn str.sql_ready(h: int, rows: bool): int => sql_use(h, slf, rows, fls);
 // The number of the statement with its values in it, or 0.
-fun ready(h: int, sql, values, rows: bool): int {
+fn ready(h: int, sql, values, rows: bool): int {
     let id = sql.sql_ready(h, rows);
-    if id < 0 { panic("this SQL was put together while the program runs, so a value could change what it does: write `?` for each value and give them behind the SQL, or say `Sql.trust(...)`"); }
+    if id < 0 { panic "this SQL was put together while the program runs, so a value could change what it does: write `?` for each value and give them behind the SQL, or say `Sql.trust(...)`"; }
     if id > 0 { values.sql_fill(h, id); }
     ret id;
 }
@@ -135,57 +138,57 @@ pub stu Rows[T] {
     cols: []int,
     names: []str,
 
-    next(): ?T {
-        if !slf.step() { ret nul; }
+    op next(): ?T {
+        if !$step() { ret nul; }
         let x: ?T = row(slf);
-        if !slf.fits() { ret nul; }
+        if !$fits() { ret nul; }
         if x == nul {
-            slf.close();
-            slf.bad = "a row that is NULL would end the loop; `all` takes it, or a struct with an optional field";
+            $close();
+            $bad = "a row that is NULL would end the loop; `all` takes it, or a struct with an optional field";
         }
         ret x;
     }
     // Goes to the next row, if there is one.
-    step(): bool {
-        if slf.id == 0 { ret fls; }
-        let more = sql_step(slf.h, slf.id);
-        if more < 0 { slf.fail(); }
-        if more == 0 { slf.id = 0; }
+    fn step(): bool {
+        if $id == 0 { ret fls; }
+        let more = sql_step($h, $id);
+        if more < 0 { $fail(); }
+        if more == 0 { $id = 0; }
         ret more == 1;
     }
     // After reading a row: whether every value had the right type.
-    fits(): bool {
-        if sql_rest(slf.h, slf.id) { ret tru; }
-        slf.fail();
+    fn fits(): bool {
+        if sql_rest($h, $id) { ret tru; }
+        $fail();
         ret fls;
     }
     // For whoever does not read them all: until then the database cannot be
     // changed by other programs. The end of the task does it too.
-    close() {
-        if slf.id != 0 { sql_give_up(slf.h, slf.id); }
-        slf.id = 0;
+    fn close() {
+        if $id != 0 { sql_give_up($h, $id); }
+        $id = 0;
     }
-    fail() { slf.id = 0; slf.bad = o5_why(); }
+    fn fail() { $id = 0; $bad = o5_why(); }
 }
 
 // ---- Values ----
 
 // What is in a database, when it is not clear before.
 pub enm Value { Null, Int(v: int), Num(v: num), Str(v: str), Bytes(v: []u8) }
-fun Value.show(): str => jmp slf { .Null => "nul", .Int(v) => "{v}", .Num(v) => "{v}", .Str(v) => v, .Bytes(v) => "{v}" };
+op Value.show(): str => jmp slf { .Null => "nul", .Int(v) => "{v}", .Num(v) => "{v}", .Str(v) => v, .Bytes(v) => "{v}" };
 
 // `sql_put` gives a value to a statement, `sql_fill` all that it gets.
-fun int.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, slf); }
+fn int.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, slf); }
 // SQLite has no room for the largest of these. They come back as they were, but
 // count as below 0 there.
-fun u64.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int.wrap(slf)); }
-fun num.sql_put(h: int, id: int, i: int) { sql_put_num(h, id, i, slf); }
-fun bool.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int(slf)); }
-fun str.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, slf); }
-fun list.sql_put(h: int, id: int, i: int) { sql_put_bytes(h, id, i, slf); }
-fun enm.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, "{slf}"); }
-fun opt.sql_put(h: int, id: int, i: int) { if |x| slf { x.sql_put(h, id, i); } el { sql_put_nul(h, id, i); } }
-fun Value.sql_put(h: int, id: int, i: int) {
+fn u64.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int.wrap(slf)); }
+fn num.sql_put(h: int, id: int, i: int) { sql_put_num(h, id, i, slf); }
+fn bool.sql_put(h: int, id: int, i: int) { sql_put_int(h, id, i, int(slf)); }
+fn str.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, slf); }
+fn list.sql_put(h: int, id: int, i: int) { sql_put_bytes(h, id, i, slf); }
+fn enm.sql_put(h: int, id: int, i: int) { sql_put_text(h, id, i, "{slf}"); }
+fn opt.sql_put(h: int, id: int, i: int) { if |x| slf { x.sql_put(h, id, i); } el { sql_put_nul(h, id, i); } }
+fn Value.sql_put(h: int, id: int, i: int) {
     jmp slf {
         .Null => sql_put_nul(h, id, i),
         .Int(v) => sql_put_int(h, id, i, v),
@@ -194,37 +197,36 @@ fun Value.sql_put(h: int, id: int, i: int) {
         .Bytes(v) => sql_put_bytes(h, id, i, v),
     }
 }
-fun Nothing.sql_fill(h: int, id: int) {}
-fun int.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun num.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun bool.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun str.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun list.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun enm.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun opt.sql_fill(h: int, id: int) { slf.sql_put(h, id, 1); }
-fun stu.sql_fill(h: int, id: int) {
+fn int.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn num.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn bool.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn str.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn list.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn enm.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn opt.sql_fill(h: int, id: int) { $sql_put(h, id, 1); }
+fn stu.sql_fill(h: int, id: int) {
     let i = 0;
     lop |name, x| slf { i += 1; x.sql_put(h, id, sql_slot(h, id, name, i)); }
 }
 
 // `sql_cell` reads a column, `sql_row` a row. What does not fit is noted, and
 // `sql_rest` tells about it.
-fun cell[T](h: int, id: int, i: int): T => T.sql_cell(h, id, i);
-fun int.sql_cell(h: int, id: int, i: int): slf => whole(h, id, i);
-fun whole[T](h: int, id: int, i: int): T => T.fit(sql_int(h, id, i)) ?? {
+fn cell[T](h: int, id: int, i: int): T => T.sql_cell(h, id, i);
+fn int.sql_cell(h: int, id: int, i: int): slf => whole(h, id, i);
+fn whole[T](h: int, id: int, i: int): T => T.fit(sql_int(h, id, i)) ?? {
     sql_wrong(h, id, i, "a whole number from {T.min} to {T.max}");
     ret 0;
 };
-fun u64.sql_cell(h: int, id: int, i: int): u64 => u64.wrap(sql_int(h, id, i));
-fun num.sql_cell(h: int, id: int, i: int): num => sql_num(h, id, i);
-fun str.sql_cell(h: int, id: int, i: int): str => sql_text(h, id, i);
-fun list.sql_cell(h: int, id: int, i: int): slf => sql_bytes(h, id, i);
-fun bool.sql_cell(h: int, id: int, i: int): bool {
+fn u64.sql_cell(h: int, id: int, i: int): u64 => u64.wrap(sql_int(h, id, i));
+fn num.sql_cell(h: int, id: int, i: int): num => sql_num(h, id, i);
+fn str.sql_cell(h: int, id: int, i: int): str => sql_text(h, id, i);
+fn list.sql_cell(h: int, id: int, i: int): slf => sql_bytes(h, id, i);
+fn bool.sql_cell(h: int, id: int, i: int): bool {
     if sql_kind(h, id, i) == 1 { jmp sql_int(h, id, i) { 0 => { ret fls; } 1 => { ret tru; } _ => {} } }
     sql_wrong(h, id, i, "0 or 1");
     ret fls;
 }
-fun enm.sql_cell(h: int, id: int, i: int): slf {
+fn enm.sql_cell(h: int, id: int, i: int): slf {
     let all: []slf = options();
     if sql_kind(h, id, i) == 3 {
         let s = sql_text(h, id, i);
@@ -233,13 +235,13 @@ fun enm.sql_cell(h: int, id: int, i: int): slf {
     sql_wrong(h, id, i, "one of {all.join(", ")}");
     ret all[0];
 }
-fun options[T](): []T => T.all();
-fun opt.sql_cell(h: int, id: int, i: int): slf {
+fn options[T](): []T => T.all();
+fn opt.sql_cell(h: int, id: int, i: int): slf {
     if sql_kind(h, id, i) == 5 { ret nul; }
     ret some(h, id, i);
 }
-fun some[T](h: int, id: int, i: int): ?T { let x: T = cell(h, id, i); ret x; }
-fun Value.sql_cell(h: int, id: int, i: int): Value => jmp sql_kind(h, id, i) {
+fn some[T](h: int, id: int, i: int): ?T { let x: T = cell(h, id, i); ret x; }
+fn Value.sql_cell(h: int, id: int, i: int): Value => jmp sql_kind(h, id, i) {
     1 => .Int(sql_int(h, id, i)),
     2 => .Num(sql_num(h, id, i)),
     3 => .Str(sql_text(h, id, i)),
@@ -247,16 +249,16 @@ fun Value.sql_cell(h: int, id: int, i: int): Value => jmp sql_kind(h, id, i) {
     _ => .Null,
 };
 
-fun row[T](r: Rows[T]): T => T.sql_row(r);
-fun only[T](r): T { sql_need(r.h, r.id, 1); ret cell(r.h, r.id, 0); }
-fun int.sql_row(r): slf => only(r);
-fun num.sql_row(r): slf => only(r);
-fun bool.sql_row(r): bool => only(r);
-fun str.sql_row(r): str => only(r);
-fun list.sql_row(r): slf => only(r);
-fun enm.sql_row(r): slf => only(r);
-fun opt.sql_row(r): slf => only(r);
-fun stu.sql_row(r): slf {
+fn row[T](r: Rows[T]): T => T.sql_row(r);
+fn only[T](r): T { sql_need(r.h, r.id, 1); ret cell(r.h, r.id, 0); }
+fn int.sql_row(r): slf => only(r);
+fn num.sql_row(r): slf => only(r);
+fn bool.sql_row(r): bool => only(r);
+fn str.sql_row(r): str => only(r);
+fn list.sql_row(r): slf => only(r);
+fn enm.sql_row(r): slf => only(r);
+fn opt.sql_row(r): slf => only(r);
+fn stu.sql_row(r): slf {
     let to: slf;
     if r.cols.len == 0 {
         lop |name, _| to { r.cols.push(sql_col(r.h, r.id, name, r.cols.len)); }
@@ -266,7 +268,7 @@ fun stu.sql_row(r): slf {
     lop |_, x| to { x = cell(r.h, r.id, r.cols[i]); i += 1; }
     ret to;
 }
-fun map.sql_row(r): slf {
+fn map.sql_row(r): slf {
     let to: slf;
     if r.names.len == 0 {
         lop |i| sql_width(r.h, r.id) {

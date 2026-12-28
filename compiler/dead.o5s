@@ -13,7 +13,7 @@ con Fn = Hir.Fn;
 con Looks = ["o5_clock", "win_asks", "win_mouse", "win_state"];
 
 // `opens`: others may call what `p` exports.
-pub fun run(p: Hir.Program, opens: bool) {
+pub fn run(p: Hir.Program, opens: bool) {
     let d = Dead { };
     let sets = p.init[..];
     lop |f| p.fns { if |b| f.body { sets.push(b); } }
@@ -25,18 +25,18 @@ pub fun run(p: Hir.Program, opens: bool) {
         if d.read.len == n { out; }
     }
     lop |h| sets { d.close(h); }
-    p.init = p.init.keep(fun(h) => d.keeps(h));
-    p.globals = p.globals.keep(fun(v) => d.read.has(var_(v)) || p.init.any(fun(h) => jmp h.k { .Set(x) => x.id == v.id, _ => fls }));
+    p.init = p.init.keep(fn(h) => d.keeps(h));
+    p.globals = p.globals.keep(fn(v) => d.read.has(var_(v)) || p.init.any(fn(h) => jmp h.k { .Set(x) => x.id == v.id, _ => fls }));
     lop |h| p.init { d.clear(h, fls); }
     lop |f| p.fns { if |b| f.body { d.clear(b, fls); } }
     d.clear(p.main.body!, fls);
     used(p, opens);
 }
-fun var_(v: Hir.Var): str => "v{v.id}";
-fun field(t: Hir.Type, f: int): str => "{t.id}.{f}";
+fn var_(v: Hir.Var): str => "v{v.id}";
+fn field(t: Hir.Type, f: int): str => "{t.id}.{f}";
 // The struct of `t`, if nothing but the code of the program knows what is in it. Others may be
 // passed as values, and those that hold functions have their code in front.
-fun own(t: Hir.Type): ?Hir.StuT => jmp t.k { .Stu(s) => s.mut && s.lit == nul && !s.opt && !s.res && s.n != "fun" ? s : nul, _ => nul };
+fn own(t: Hir.Type): ?Hir.StuT => jmp t.k { .Stu(s) => s.mut && s.lit == nul && !s.opt && !s.res && s.n != "fn" ? s : nul, _ => nul };
 
 stu Dead {
     // The fields and the variables that somebody looks at.
@@ -45,114 +45,114 @@ stu Dead {
     clean: {int: bool},
 
     // Whether `h` by itself, without what is below, does something that must not be missing.
-    does(h: HE): bool => jmp h.k {
-        .Let(v, e) => slf.read.has(var_(v)),
-        .Set(v, e) => slf.read.has(var_(v)),
-        .SetField(o, f, e) => own(o.ty) == nul || slf.read.has(field(o.ty, f)),
-        .Call(f, args) => f.ext_ ? !Looks.has(f.n) : !slf.clean_(f),
+    fn does(h: HE): bool => jmp h.k {
+        .Let(v, e) => $read.has(var_(v)),
+        .Set(v, e) => $read.has(var_(v)),
+        .SetField(o, f, e) => own(o.ty) == nul || $read.has(field(o.ty, f)),
+        .Call(f, args) => f.ext_ ? !Looks.has(f.n) : !$clean_(f),
         .SetIndex | .CallRef | .Loop | .Out | .Skp | .Ret | .Mem | .Trap => tru,
         .Op(op) => Hir.changes(op) || Hir.may_fail(h),
         _ => Hir.may_fail(h),
-    };
-    keeps(h: HE): bool => slf.does(h) || Hir.kids(h).any(fun(k) => slf.keeps(k)),
-    clean_(f: Fn): bool {
-        ret slf.clean.get(f.id) ?? {
-            slf.clean[f.id] = fls;
-            let is = f.body != nul && slf.quiet(f.body!);
-            slf.clean[f.id] = is;
+    },
+    fn keeps(h: HE): bool => $does(h) || Hir.kids(h).any(fn(k) => $keeps(k)),
+    fn clean_(f: Fn): bool {
+        ret $clean.get(f.id) ?? {
+            $clean[f.id] = fls;
+            let is = f.body != nul && $quiet(f.body!);
+            $clean[f.id] = is;
             is
         };
     }
-    quiet(h: HE): bool {
+    fn quiet(h: HE): bool {
         let is = jmp h.k {
             .Set(v) => v.k == Hir.VarKind.Local,
-            .Call(f) => f.ext_ ? Looks.has(f.n) : slf.clean_(f),
+            .Call(f) => f.ext_ ? Looks.has(f.n) : $clean_(f),
             .SetField | .SetIndex | .CallRef | .Loop | .Out | .Skp | .Mem | .Trap => fls,
             .Op(op) => !Hir.changes(op) && !Hir.may_fail(h),
             _ => !Hir.may_fail(h),
         };
-        ret is && Hir.kids(h).all(fun(k) => slf.quiet(k));
+        ret is && Hir.kids(h).all(fn(k) => $quiet(k));
     }
     // What `h` is good for when nobody wants its value: for each part that stays whether its
     // value is wanted, or nul if all of it stays as it is.
-    rest(h: HE): ?[]HE => jmp h.k {
-        .Let(v, e) => slf.does(h) ? nul : [e],
-        .Set(v, e) => slf.does(h) ? nul : [e],
-        .SetField(o, f, e) => slf.does(h) ? nul : [o, e],
+    fn rest(h: HE): ?[]HE => jmp h.k {
+        .Let(v, e) => $does(h) ? nul : [e],
+        .Set(v, e) => $does(h) ? nul : [e],
+        .SetField(o, f, e) => $does(h) ? nul : [o, e],
         // Only what comes first runs in any case.
         .And | .Or | .If | .Switch | .Loop | .Mem | .Seq => nul,
-        _ => slf.does(h) ? nul : Hir.kids(h),
-    };
+        _ => $does(h) ? nul : Hir.kids(h),
+    },
     // Notes what is looked at in `h`, whose value somebody wants or not.
-    mark(h: HE, wanted: bool) {
-        if !wanted && !slf.keeps(h) { ret; }
+    fn mark(h: HE, wanted: bool) {
+        if !wanted && !$keeps(h) { ret; }
         jmp h.k {
             .Seq(sts, val) => {
-                lop |s| sts { slf.mark(s, fls); }
-                if |v| val { slf.mark(v, wanted); }
+                lop |s| sts { $mark(s, fls); }
+                if |v| val { $mark(v, wanted); }
                 ret;
             }
             .If(c, a, b) => {
-                slf.mark(c, tru);
-                slf.mark(a, wanted);
-                if |x| b { slf.mark(x, wanted); }
+                $mark(c, tru);
+                $mark(a, wanted);
+                if |x| b { $mark(x, wanted); }
                 ret;
             }
             .Loop(id, c, body, step) => {
-                if |x| c { slf.mark(x, tru); }
-                slf.mark(body, fls);
-                if |x| step { slf.mark(x, fls); }
+                if |x| c { $mark(x, tru); }
+                $mark(body, fls);
+                if |x| step { $mark(x, fls); }
                 ret;
             }
             .New(vals) => {
                 if wanted && own(h.ty) != nul {
                     lop |v, i| vals {
                         // It is not worth the trouble to take such a value out.
-                        if slf.keeps(v) { slf.read[field(h.ty, i)] = tru; }
-                        if slf.read.has(field(h.ty, i)) { slf.mark(v, tru); }
+                        if $keeps(v) { $read[field(h.ty, i)] = tru; }
+                        if $read.has(field(h.ty, i)) { $mark(v, tru); }
                     }
                     ret;
                 }
             }
             _ => {}
         }
-        if !wanted || is_set(h) { if |list| slf.rest(h) { lop |k| list { slf.mark(k, fls); } ret; } }
+        if !wanted || is_set(h) { if |list| $rest(h) { lop |k| list { $mark(k, fls); } ret; } }
         jmp h.k {
-            .Var(v) => { slf.read[var_(v)] = tru; }
-            .Field(o, f) => { slf.read[field(o.ty, f)] = tru; }
+            .Var(v) => { $read[var_(v)] = tru; }
+            .Field(o, f) => { $read[field(o.ty, f)] = tru; }
             _ => {}
         }
-        lop |k| Hir.kids(h) { slf.mark(k, tru); }
+        lop |k| Hir.kids(h) { $mark(k, tru); }
     }
     // Takes out of `h` what nobody wants, in the same way.
-    clear(h: HE, wanted: bool) {
-        if !wanted && h.ty != Hir.Never && !slf.keeps(h) { h.k = HK.Seq([], nul); h.ty = Hir.Void; ret; }
+    fn clear(h: HE, wanted: bool) {
+        if !wanted && h.ty !== Hir.Never && !$keeps(h) { h.k = HK.Seq([], nul); h.ty = Hir.Void; ret; }
         jmp h.k {
             .Seq(sts, val) => {
-                lop |s| sts { slf.clear(s, fls); }
-                if |v| val { slf.clear(v, wanted); }
-                h.k = HK.Seq(sts.keep(fun(s) => !nothing(s)), val);
+                lop |s| sts { $clear(s, fls); }
+                if |v| val { $clear(v, wanted); }
+                h.k = HK.Seq(sts.keep(fn(s) => !nothing(s)), val);
                 ret;
             }
             .If(c, a, b) => {
-                slf.clear(c, tru);
-                slf.clear(a, wanted);
-                if |x| b { slf.clear(x, wanted); }
+                $clear(c, tru);
+                $clear(a, wanted);
+                if |x| b { $clear(x, wanted); }
                 ret;
             }
             .Loop(id, c, body, step) => {
-                if |x| c { slf.clear(x, tru); }
-                slf.clear(body, fls);
-                if |x| step { slf.clear(x, fls); }
+                if |x| c { $clear(x, tru); }
+                $clear(body, fls);
+                if |x| step { $clear(x, fls); }
                 ret;
             }
             // What it keeps at its end.
-            .Mem(body, roots) => { h.k = HK.Mem(body, roots.keep(fun(v) => slf.read.has(var_(v)))); }
+            .Mem(body, roots) => { h.k = HK.Mem(body, roots.keep(fn(v) => $read.has(var_(v)))); }
             .New(vals) => {
                 if wanted && own(h.ty) != nul {
                     let fs = own(h.ty)!.fields;
                     lop |v, i| vals {
-                        if !fs[i].gone { slf.clear(v, tru); skp; }
+                        if !fs[i].gone { $clear(v, tru); skp; }
                         // Two nodes may have the same below them, so none is taken for good here.
                         vals[i] = Hir.blank(v.ty, v.pos);
                     }
@@ -162,31 +162,31 @@ stu Dead {
             _ => {}
         }
         if !wanted || is_set(h) {
-            if |list| slf.rest(h) {
-                let to = list.keep(fun(k) => slf.keeps(k));
-                lop |k| to { slf.clear(k, fls); }
+            if |list| $rest(h) {
+                let to = list.keep(fn(k) => $keeps(k));
+                lop |k| to { $clear(k, fls); }
                 h.k = HK.Seq(to, nul);
-                if h.ty != Hir.Never { h.ty = Hir.Void; }
+                if h.ty !== Hir.Never { h.ty = Hir.Void; }
                 ret;
             }
         }
-        lop |k| Hir.kids(h) { slf.clear(k, tru); }
+        lop |k| Hir.kids(h) { $clear(k, tru); }
     }
     // All structs that are made somewhere.
-    close(h: HE) {
-        jmp h.k { .New => { if |s| own(h.ty) { lop |f, i| s.fields { f.gone = !slf.read.has(field(h.ty, i)); } } } _ => {} }
-        lop |k| Hir.kids(h) { slf.close(k); }
+    fn close(h: HE) {
+        jmp h.k { .New => { if |s| own(h.ty) { lop |f, i| s.fields { f.gone = !$read.has(field(h.ty, i)); } } } _ => {} }
+        lop |k| Hir.kids(h) { $close(k); }
     }
 }
-fun is_set(h: HE): bool => jmp h.k { .Let | .Set | .SetField => tru, _ => fls };
-fun nothing(h: HE): bool => jmp h.k { .Seq(sts, val) => sts.len == 0 && val == nul, _ => fls };
+fn is_set(h: HE): bool => jmp h.k { .Let | .Set | .SetField => tru, _ => fls };
+fn nothing(h: HE): bool => jmp h.k { .Seq(sts, val) => sts.len == 0 && val == nul, _ => fls };
 
 // Leaves only the functions that something still can get to.
-fun used(p: Hir.Program, opens: bool) {
+fn used(p: Hir.Program, opens: bool) {
     let seen: {int: bool};
     let left = [p.main.body!];
     left.append(p.init);
-    let add = fun(f: Fn) { if !seen.has(f.id) { seen[f.id] = tru; if |b| f.body { left.push(b); } } };
+    let add = fn(f: Fn) { if !seen.has(f.id) { seen[f.id] = tru; if |b| f.body { left.push(b); } } };
     lop |t| p.tests { add(t.f); }
     if opens { lop |f| p.exports { add(f); } }
     lop left.len > 0 {
@@ -194,5 +194,5 @@ fun used(p: Hir.Program, opens: bool) {
         jmp h.k { .Call(f) => add(f), .FunRef(f) => add(f), _ => {} }
         left.append(Hir.kids(h));
     }
-    p.fns = p.fns.keep(fun(f) => seen.has(f.id));
+    p.fns = p.fns.keep(fn(f) => seen.has(f.id));
 }

@@ -21,7 +21,7 @@ con Decl = Ast.Decl;
 
 // Binary operators from loose to tight. Unlike C, `&`, `|` and `??` bind
 // tighter than comparisons: `x & 1 == 0` tests the bit.
-fun level(k: Tok): int => jmp k {
+fn level(k: Tok): int => jmp k {
     .OrOr => 1,
     .AndAnd => 2,
     .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge => 3,
@@ -36,7 +36,7 @@ fun level(k: Tok): int => jmp k {
 };
 
 // `+=` is `+` and a store.
-pub fun compound(k: Tok): Tok => jmp k {
+pub fn compound(k: Tok): Tok => jmp k {
     .PlusEq => Tok.Plus, .MinusEq => Tok.Minus, .StarEq => Tok.Star, .SlashEq => Tok.Slash,
     .PercentEq => Tok.Percent, .IDivEq => Tok.IDiv, .AmpEq => Tok.Amp, .PipeEq => Tok.Pipe,
     .CaretEq => Tok.Caret, .ShlEq => Tok.Shl, .ShrEq => Tok.Shr,
@@ -44,29 +44,29 @@ pub fun compound(k: Tok): Tok => jmp k {
 };
 
 // `a?.b = r` only happens when there is an `a`, and so does `r`.
-fun assigns(op: Tok, l: Ex, r: Ex, pos: int): St {
+fn assigns(op: Tok, l: Ex, r: Ex, pos: int): St {
     jmp l.k {
         .If(c, cap, a, b) => { if cap == There { ret St { pos, StK.Expr(Ex { l.pos, ExK.If(c, cap, Block { pos: a.pos, end: a.end, sts: [assigns(op, a.tail!, r, pos)] }, nul, fls) }) }; } }
         _ => {}
     }
     ret St { pos, StK.Assign(op, l, r) };
 }
-fun name_pat(p: Param): Pat => Pat { p.pos, p.n == "_" ? PatK.Any : PatK.Name(p.n) };
+fn name_pat(p: Param): Pat => Pat { p.pos, p.n == "_" ? PatK.Any : PatK.Name(p.n) };
 // Makes the parts of those that are taken apart, before anything else in `b`.
-fun spread(ps: []Param, b: Block) {
+fn spread(ps: []Param, b: Block) {
     let sts: []St;
     lop |p| ps { spread_into(p, sts); }
     if sts.len == 0 { ret; }
     sts.append(b.sts);
     b.sts = sts;
 }
-fun spread_into(p: Param, to: []St) {
+fn spread_into(p: Param, to: []St) {
     if p.parts.len == 0 { ret; }
     to.push(St { p.pos, StK.Lets(p.parts, p.con_, Ex { p.pos, ExK.Name(p.n) }) });
     lop |x| p.parts { x.con_ = p.con_; spread_into(x, to); }
 }
-fun spread_all(d: FunD) {
-    if !d.ps.any(fun(p) => p.parts.len > 0) { ret; }
+fn spread_all(d: FunD) {
+    if !d.ps.any(fn(p) => p.parts.len > 0) { ret; }
     if |e| d.arrow {
         d.arrow = nul;
         d.gives = tru;
@@ -101,560 +101,560 @@ stu Parser {
     // How high the tree for the current expression is so far.
     height: int,
 
-    adv() {
-        slf.at += 1;
-        slf.t = slf.toks[slf.at];
+    fn adv() {
+        $at += 1;
+        $t = $toks[$at];
     }
-    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
-    is(k: Tok): bool => slf.t.k == k;
-    eat(k: Tok): bool {
-        if slf.t.k != k { ret fls; }
-        slf.adv();
+    fn ahead(n: int): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn is(k: Tok): bool => $t.k == k,
+    fn eat(k: Tok): bool {
+        if $t.k != k { ret fls; }
+        $adv();
         ret tru;
     }
-    fail(at: int, what: str, near: ?Lex.Spot = nul): ! { Lex.fail(slf.src, at, what, near); }
-    at_first(pos: int): Lex.Spot => Lex.Spot { slf.src, pos, "this is the first one" };
-    need(k: Tok) {
-        if slf.t.k == k { slf.adv(); ret; }
+    fn fail(at: int, what: str, near: ?Lex.Spot = nul): ! { Lex.fail($src, at, what, near); }
+    fn at_first(pos: int): Lex.Spot => Lex.Spot { $src, pos, "this is the first one" },
+    fn need(k: Tok) {
+        if $t.k == k { $adv(); ret; }
         // A forgotten `;` belongs to the end of the line before.
-        let at = k == Tok.Semi && slf.at > 0 ? slf.toks[slf.at - 1].end : slf.t.pos;
-        slf.fail(at, "expected `{k}` but found {slf.found()}{slf.abroad()}");
+        let at = k == Tok.Semi && $at > 0 ? $toks[$at - 1].end : $t.pos;
+        $fail(at, "expected `{k}` but found {$found()}{$abroad()}");
     }
     // A word of another language right here, or in front of it.
-    abroad(): str {
-        lop |t| [slf.t, slf.toks[(slf.at - 1).max(0)]] {
+    fn abroad(): str {
+        lop |t| [$t, $toks[($at - 1).max(0)]] {
             if t.k == Tok.Id { if |x| Lex.here(t.s) { ret "; `{t.s}` is `{x}` here"; } }
         }
         ret "";
     }
     // `=> x = 1` looks like it could be.
-    no_assign() {
-        if slf.is(Tok.Eq) || compound(slf.t.k) != Tok.Eof { slf.fail(slf.t.pos, "an assignment is a statement, so it needs braces here: `=> \{ x = 1; \}`"); }
+    fn no_assign() {
+        if $is(Tok.Eq) || compound($t.k) != Tok.Eof { $fail($t.pos, "an assignment is a statement, so it needs braces here: `=> \{ x = 1; }`"); }
     }
-    found(): str => jmp slf.t.k {
-        .Eof | .StrEnd => str(slf.t.k),
-        .Id | .Int | .Num | .Label | .Fun => "`{slf.src.text[slf.t.pos..slf.t.end]}`",
+    fn found(): str => jmp $t.k {
+        .Eof | .StrEnd => "{$t.k}",
+        .Id | .Int | .Num | .Label | .Fun => "`{$src.text[$t.pos..$t.end]}`",
         .Str | .StrBeg | .StrMid => "a string",
-        _ => "`{slf.t.k}`",
-    };
-    name(): str {
-        if slf.t.k != Tok.Id { slf.fail(slf.t.pos, "expected a name but found {slf.found()}"); }
-        let s = slf.t.s;
-        slf.adv();
+        _ => "`{$t.k}`",
+    },
+    fn name(): str {
+        if $t.k != Tok.Id { $fail($t.pos, "expected a name but found {$found()}"); }
+        let s = $t.s;
+        $adv();
         ret s;
     }
     // After a dot, keywords are names too: `Io.out(x)`.
-    member(): str {
-        if slf.t.s == "" || slf.t.k == Tok.Str || slf.t.k == Tok.Label {
-            let sign = slf.at > 0 && slf.toks[slf.at - 1].k == Tok.Fun && slf.signs() > 0;
-            slf.fail(slf.t.pos, "expected a name but found {slf.found()}{sign ? "; what an operator does begins with `op`" : ""}");
+    fn member(): str {
+        if $t.s == "" || $t.k == Tok.Str || $t.k == Tok.Label {
+            let sign = $at > 0 && $toks[$at - 1].k == Tok.Fun && $signs() > 0;
+            $fail($t.pos, "expected a name but found {$found()}{sign ? "; what an operator does begins with `op`" : ""}");
         }
-        let s = slf.t.s;
-        slf.adv();
+        let s = $t.s;
+        $adv();
         ret s;
     }
-    deeper() {
-        slf.depth += 1;
-        if slf.depth > 200 { slf.fail(slf.t.pos, "this is nested too deeply"); }
+    fn deeper() {
+        $depth += 1;
+        if $depth > 200 { $fail($t.pos, "this is nested too deeply"); }
     }
     // Something goes around the expression so far, as in `a + b + c`. All that
     // walks through the tree needs a stack for its height.
-    higher() {
-        slf.height += 1;
-        if slf.height > 10000 { slf.fail(slf.t.pos, "this expression is far too long; split it up"); }
+    fn higher() {
+        $height += 1;
+        if $height > 10000 { $fail($t.pos, "this expression is far too long; split it up"); }
     }
 
     // ---- Types ----
 
-    type(): TyEx {
-        let pos = slf.t.pos;
-        slf.deeper();
-        let k = slf.type_kind();
-        slf.depth -= 1;
+    fn type(): TyEx {
+        let pos = $t.pos;
+        $deeper();
+        let k = $type_kind();
+        $depth -= 1;
         ret TyEx { pos, k };
     }
-    type_kind(): TyK {
-        if slf.eat(Tok.Quest) { ret TyK.Opt(slf.type()); }
-        if slf.is(Tok.Bang) {
+    fn type_kind(): TyK {
+        if $eat(Tok.Quest) { ret TyK.Opt($type()); }
+        if $is(Tok.Bang) {
             // `!int`, and not the `! {` of a function that never comes back.
-            let more = slf.toks[slf.at + 1].pos == slf.t.end && Lex.is_res(slf.ahead(1));
-            slf.adv();
+            let more = $toks[$at + 1].pos == $t.end && Lex.is_res($ahead(1));
+            $adv();
             if !more { ret TyK.Never; }
-            if slf.is(Tok.LParen) && slf.ahead(1) == Tok.RParen { slf.adv(); slf.adv(); ret TyK.Res(nul); }
-            ret TyK.Res(slf.type());
+            if $is(Tok.LParen) && $ahead(1) == Tok.RParen { $adv(); $adv(); ret TyK.Res(nul); }
+            ret TyK.Res($type());
         }
-        if slf.eat(Tok.LBrack) {
-            if slf.eat(Tok.RBrack) { ret TyK.List(slf.type()); }
-            let n = slf.expr();
-            slf.need(Tok.RBrack);
-            ret TyK.Array(n, slf.type());
+        if $eat(Tok.LBrack) {
+            if $eat(Tok.RBrack) { ret TyK.List($type()); }
+            let n = $expr();
+            $need(Tok.RBrack);
+            ret TyK.Array(n, $type());
         }
-        if slf.eat(Tok.LBrace) {
-            let k = slf.type();
-            slf.need(Tok.Colon);
-            let v = slf.type();
-            slf.need(Tok.RBrace);
+        if $eat(Tok.LBrace) {
+            let k = $type();
+            $need(Tok.Colon);
+            let v = $type();
+            $need(Tok.RBrace);
             ret TyK.Map(k, v);
         }
-        if slf.eat(Tok.Fun) {
+        if $eat(Tok.Fun) {
             let ps: []TyEx;
-            slf.need(Tok.LParen);
-            lop !slf.is(Tok.RParen) { ps.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
-            slf.need(Tok.RParen);
-            ret TyK.Fun(ps, slf.eat(Tok.Colon) ? slf.type() : nul);
+            $need(Tok.LParen);
+            lop !$is(Tok.RParen) { ps.push($type()); if !$eat(Tok.Comma) { out; } }
+            $need(Tok.RParen);
+            ret TyK.Fun(ps, $eat(Tok.Colon) ? $type() : nul);
         }
-        if slf.eat(Tok.LParen) {
+        if $eat(Tok.LParen) {
             let list: []TyEx;
-            lop !slf.is(Tok.RParen) { list.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
-            slf.need(Tok.RParen);
-            if list.len == 0 { slf.fail(slf.t.pos, "expected a type"); }
+            lop !$is(Tok.RParen) { list.push($type()); if !$eat(Tok.Comma) { out; } }
+            $need(Tok.RParen);
+            if list.len == 0 { $fail($t.pos, "expected a type"); }
             ret list.len == 1 ? list[0].k : TyK.Tuple(list);
         }
         let module = "";
-        let n = slf.name();
-        slf.names.push(n);
+        let n = $name();
+        $names.push(n);
         if n == "slf" { ret TyK.Slf; }
-        if slf.eat(Tok.Dot) { module = n; n = slf.name(); }
+        if $eat(Tok.Dot) { module = n; n = $name(); }
         let args: []TyEx;
-        if slf.eat(Tok.LBrack) {
-            lop !slf.is(Tok.RBrack) { args.push(slf.type()); if !slf.eat(Tok.Comma) { out; } }
-            slf.need(Tok.RBrack);
+        if $eat(Tok.LBrack) {
+            lop !$is(Tok.RBrack) { args.push($type()); if !$eat(Tok.Comma) { out; } }
+            $need(Tok.RBrack);
         }
         ret TyK.Name(module, n, args);
     }
     // The `[K, V]` behind the name of something generic.
-    type_names(): []str {
+    fn type_names(): []str {
         let list: []str;
-        if !slf.eat(Tok.LBrack) { ret list; }
+        if !$eat(Tok.LBrack) { ret list; }
         lop {
-            let pos = slf.t.pos;
-            let n = slf.type_name();
-            if list.has(n) { slf.fail(pos, "`{n}` is there twice"); }
+            let pos = $t.pos;
+            let n = $type_name();
+            if list.has(n) { $fail(pos, "`{n}` is there twice"); }
             list.push(n);
-            if !slf.eat(Tok.Comma) { out; }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrack);
+        $need(Tok.RBrack);
         ret list;
     }
 
     // ---- Expressions ----
 
-    ex(pos: int, k: ExK): Ex => Ex { pos: pos, k: k };
+    fn ex(pos: int, k: ExK): Ex => Ex { pos: pos, k: k },
 
-    expr(): Ex {
-        slf.deeper();
-        let saved = slf.height;
-        slf.height = 0;
-        let e = slf.ternary();
-        slf.height = slf.height.max(saved);
-        slf.depth -= 1;
+    fn expr(): Ex {
+        $deeper();
+        let saved = $height;
+        $height = 0;
+        let e = $ternary();
+        $height = $height.max(saved);
+        $depth -= 1;
         ret e;
     }
     // An expression where `{` cannot be meant as part of it.
-    head(): Ex {
-        let saved = slf.no_new;
-        slf.no_new = tru;
-        let e = slf.expr();
-        slf.no_new = saved;
+    fn head(): Ex {
+        let saved = $no_new;
+        $no_new = tru;
+        let e = $expr();
+        $no_new = saved;
         ret e;
     }
     // Inside brackets both restrictions are off.
-    inner(): Ex {
-        let saved = slf.no_new;
-        let copy = slf.in_copy;
-        slf.no_new = fls;
-        slf.in_copy = fls;
-        let e = slf.expr();
-        slf.no_new = saved;
-        slf.in_copy = copy;
+    fn inner(): Ex {
+        let saved = $no_new;
+        let copy = $in_copy;
+        $no_new = fls;
+        $in_copy = fls;
+        let e = $expr();
+        $no_new = saved;
+        $in_copy = copy;
         ret e;
     }
-    as_block(e: Ex): Block => Block { pos: e.pos, end: e.pos, tail: e };
+    fn as_block(e: Ex): Block => Block { pos: e.pos, end: e.pos, tail: e },
 
-    ternary(): Ex {
-        let c = slf.binary(1);
-        if !slf.is(Tok.Quest) { ret c; }
-        slf.adv();
-        let a = slf.expr();
-        slf.need(Tok.Colon);
-        let b = slf.expr();
-        ret slf.ex(c.pos, ExK.If(c, "", slf.as_block(a), b, tru));
+    fn ternary(): Ex {
+        let c = $binary(1);
+        if !$is(Tok.Quest) { ret c; }
+        $adv();
+        let a = $expr();
+        $need(Tok.Colon);
+        let b = $expr();
+        ret $ex(c.pos, ExK.If(c, "", $as_block(a), b, tru));
     }
-    binary(min: int): Ex {
-        let l = slf.unary();
+    fn binary(min: int): Ex {
+        let l = $unary();
         lop tru {
-            let op = slf.t.k;
+            let op = $t.k;
             let lv = level(op);
-            if lv < min || lv == 0 || op == Tok.Pipe && slf.in_copy { ret l; }
-            slf.higher();
-            let pos = slf.t.pos;
-            slf.adv();
-            let why = op == Tok.QQ && slf.is(Tok.Pipe) && Lex.is_why(slf.ahead(1), slf.ahead(2), slf.ahead(3), slf.no_new) ? slf.caught(1) : [];
+            if lv < min || lv == 0 || op == Tok.Pipe && $in_copy { ret l; }
+            $higher();
+            let pos = $t.pos;
+            $adv();
+            let why = op == Tok.QQ && $is(Tok.Pipe) && Lex.is_why($ahead(1), $ahead(2), $ahead(3), $no_new) ? $caught(1) : [];
             // `a ?? b ?? c` tries them in order.
-            let r = slf.binary(op == Tok.QQ ? lv : lv + 1);
-            if why.len > 0 { l = slf.ex(pos, ExK.Else(l, why[0], r)); skp; }
-            if op == Tok.Plus && jmp l.k { .Bad => tru, _ => fls } { slf.fail(pos, "`!` takes only the text behind it, so all of it has to be in there: `!\"\{a\}\{b\}\"`"); }
-            if lv == 3 && level(slf.t.k) == 3 { slf.fail(slf.t.pos, "comparisons do not chain; join them with `&&`"); }
-            l = slf.ex(pos, ExK.Bin(op, l, r));
+            let r = $binary(op == Tok.QQ ? lv : lv + 1);
+            if why.len > 0 { l = $ex(pos, ExK.Else(l, why[0], r)); skp; }
+            if op == Tok.Plus && jmp l.k { .Bad => tru, _ => fls } { $fail(pos, "`!` takes only the text behind it, so all of it has to be in there: `!\"\{a}\{b}\"`"); }
+            if lv == 3 && level($t.k) == 3 { $fail($t.pos, "comparisons do not chain; join them with `&&`"); }
+            l = $ex(pos, ExK.Bin(op, l, r));
         }
         ret l;
     }
-    unary(): Ex {
-        let pos = slf.t.pos;
-        let op = slf.t.k;
+    fn unary(): Ex {
+        let pos = $t.pos;
+        let op = $t.k;
         jmp op {
             .Minus | .Bang | .Tilde => {
-                if op == Tok.Bang && slf.toks[slf.at + 1].pos == slf.t.end && (slf.ahead(1) == Tok.Str || slf.ahead(1) == Tok.StrBeg) {
-                    slf.adv();
-                    let e = slf.primary();
+                if op == Tok.Bang && $toks[$at + 1].pos == $t.end && ($ahead(1) == Tok.Str || $ahead(1) == Tok.StrBeg) {
+                    $adv();
+                    let e = $primary();
                     // `!"aeiou".has(c)` asks the text for something.
-                    ret slf.is(Tok.Dot) ? slf.ex(pos, ExK.Un(op, slf.postfix(e))) : slf.ex(pos, ExK.Bad(e));
+                    ret $is(Tok.Dot) ? $ex(pos, ExK.Un(op, $postfix(e))) : $ex(pos, ExK.Bad(e));
                 }
-                slf.deeper();
-                slf.adv();
-                let e = slf.unary();
-                slf.depth -= 1;
+                $deeper();
+                $adv();
+                let e = $unary();
+                $depth -= 1;
                 if op == Tok.Minus {
                     jmp e.k {
-                        .Int(v) => { ret slf.ex(pos, ExK.Int(0 -% v)); }
-                        .Num(v) => { ret slf.ex(pos, ExK.Num(-v)); }
-                        .Sized(v, f, of, neg) => { ret slf.ex(pos, ExK.Sized(v, -f, of, !neg)); }
+                        .Int(v) => { ret $ex(pos, ExK.Int(0 -% v)); }
+                        .Num(v) => { ret $ex(pos, ExK.Num(-v)); }
+                        .Sized(v, f, of, neg) => { ret $ex(pos, ExK.Sized(v, -f, of, !neg)); }
                         _ => {}
                     }
                 }
-                ret slf.ex(pos, ExK.Un(op, e));
+                ret $ex(pos, ExK.Un(op, e));
             }
             .Pipe => {
-                slf.adv();
-                let saved = slf.in_copy;
-                slf.in_copy = tru;
-                let e = slf.expr();
-                slf.in_copy = saved;
-                slf.need(Tok.Pipe);
-                ret slf.postfix(slf.ex(pos, ExK.Copy(e)));
+                $adv();
+                let saved = $in_copy;
+                $in_copy = tru;
+                let e = $expr();
+                $in_copy = saved;
+                $need(Tok.Pipe);
+                ret $postfix($ex(pos, ExK.Copy(e)));
             }
             .Wat => {
-                slf.deeper();
-                slf.adv();
-                let e = slf.unary();
-                slf.depth -= 1;
-                ret slf.ex(pos, ExK.Wat(e));
+                $deeper();
+                $adv();
+                let e = $unary();
+                $depth -= 1;
+                ret $ex(pos, ExK.Wat(e));
             }
             .Try => {
-                slf.deeper();
-                slf.adv();
-                slf.gives = tru;
-                let e = slf.unary();
-                slf.depth -= 1;
-                ret slf.ex(pos, ExK.Try(e));
+                $deeper();
+                $adv();
+                $gives = tru;
+                let e = $unary();
+                $depth -= 1;
+                ret $ex(pos, ExK.Try(e));
             }
             .Asy => {
-                slf.adv();
+                $adv();
                 // `asy { ... }` is a function without a name, called right away.
-                if slf.is(Tok.LBrace) { ret slf.ex(pos, ExK.Asy(slf.ex(pos, ExK.Call(slf.lambda(pos, FunD { pos: pos, n: "fun", m: slf.m }), [])))); }
-                ret slf.ex(pos, ExK.Asy(slf.unary()));
+                if $is(Tok.LBrace) { ret $ex(pos, ExK.Asy($ex(pos, ExK.Call($lambda(pos, FunD { pos: pos, n: "fn", m: $m }), [])))); }
+                ret $ex(pos, ExK.Asy($unary()));
             }
-            _ => { ret slf.postfix(slf.primary()); }
+            _ => { ret $postfix($primary()); }
         }
     }
     // The body of a function without a name; `d.names` has those of its head.
-    lambda(pos: int, d: FunD): Ex {
-        let saved = slf.gives;
-        let names = slf.names;
-        slf.gives = fls;
-        slf.names = [];
-        if slf.eat(Tok.Arrow) { d.arrow = slf.expr(); slf.no_assign(); } el { d.body = slf.block(); }
+    fn lambda(pos: int, d: FunD): Ex {
+        let saved = $gives;
+        let names = $names;
+        $gives = fls;
+        $names = [];
+        if $eat(Tok.Arrow) { d.arrow = $expr(); $no_assign(); } el { d.body = $block(); }
         spread_all(d);
-        d.gives = slf.gives;
-        d.names.append(slf.names);
-        names.append(slf.names);
-        slf.gives = saved;
-        slf.names = names;
-        ret slf.ex(pos, ExK.Fun(d));
+        d.gives = $gives;
+        d.names.append($names);
+        names.append($names);
+        $gives = saved;
+        $names = names;
+        ret $ex(pos, ExK.Fun(d));
     }
-    args(): []Ex {
+    fn args(): []Ex {
         let list: []Ex;
-        slf.need(Tok.LParen);
-        lop !slf.is(Tok.RParen) {
-            if slf.is(Tok.Id) && slf.ahead(1) == Tok.Colon {
-                let pos = slf.t.pos;
-                let n = slf.name();
-                slf.adv();
-                list.push(slf.ex(pos, ExK.Named(n, slf.inner())));
-            } el { list.push(slf.inner()); }
-            if !slf.eat(Tok.Comma) { out; }
+        $need(Tok.LParen);
+        lop !$is(Tok.RParen) {
+            if $is(Tok.Id) && $ahead(1) == Tok.Colon {
+                let pos = $t.pos;
+                let n = $name();
+                $adv();
+                list.push($ex(pos, ExK.Named(n, $inner())));
+            } el { list.push($inner()); }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RParen);
+        $need(Tok.RParen);
         ret list;
     }
-    postfix(start: Ex): Ex {
+    fn postfix(start: Ex): Ex {
         let e = start;
         lop tru {
-            let pos = slf.t.pos;
-            jmp slf.t.k {
-                .Dot => { slf.adv(); e = slf.ex(pos, ExK.Dot(e, slf.member())); }
-                .LParen => { e = slf.ex(e.pos, ExK.Call(e, slf.args())); }
-                .Bang => { slf.adv(); e = slf.ex(pos, ExK.Unwrap(e)); }
+            let pos = $t.pos;
+            jmp $t.k {
+                .Dot => { $adv(); e = $ex(pos, ExK.Dot(e, $member())); }
+                .LParen => { e = $ex(e.pos, ExK.Call(e, $args())); }
+                .Bang => { $adv(); e = $ex(pos, ExK.Unwrap(e)); }
                 .Quest => {
                     // `x?.name`, and not `c ? .Red : .Blue`.
-                    let close = slf.at > 0 && slf.toks[slf.at - 1].end == pos && slf.ahead(1) == Tok.Dot && slf.toks[slf.at + 1].pos == slf.t.end;
+                    let close = $at > 0 && $toks[$at - 1].end == pos && $ahead(1) == Tok.Dot && $toks[$at + 1].pos == $t.end;
                     if !close { ret e; }
-                    slf.adv();
-                    slf.deeper();
+                    $adv();
+                    $deeper();
                     // All that comes after it only happens when there is something.
-                    let rest = slf.postfix(slf.ex(pos, ExK.Name(There)));
-                    slf.depth -= 1;
-                    ret slf.ex(pos, ExK.If(e, There, slf.as_block(rest), slf.ex(pos, ExK.Nul), tru));
+                    let rest = $postfix($ex(pos, ExK.Name(There)));
+                    $depth -= 1;
+                    ret $ex(pos, ExK.If(e, There, $as_block(rest), $ex(pos, ExK.Nul), tru));
                 }
                 .LBrack => {
-                    slf.adv();
+                    $adv();
                     let a: ?Ex;
-                    if !slf.is(Tok.DotDot) { a = slf.inner(); }
-                    if slf.is(Tok.Comma) {
+                    if !$is(Tok.DotDot) { a = $inner(); }
+                    if $is(Tok.Comma) {
                         // `Pair[int, str] { }`
                         let more = [a!];
-                        lop slf.eat(Tok.Comma) { more.push(slf.inner()); }
-                        a = slf.ex(a!.pos, ExK.List(more));
+                        lop $eat(Tok.Comma) { more.push($inner()); }
+                        a = $ex(a!.pos, ExK.List(more));
                     }
-                    if slf.eat(Tok.DotDot) {
+                    if $eat(Tok.DotDot) {
                         let b: ?Ex;
-                        if !slf.is(Tok.RBrack) { b = slf.inner(); }
-                        e = slf.ex(pos, ExK.Slice(e, a, b));
-                    } el { e = slf.ex(pos, ExK.Index(e, a!)); }
-                    slf.need(Tok.RBrack);
+                        if !$is(Tok.RBrack) { b = $inner(); }
+                        e = $ex(pos, ExK.Slice(e, a, b));
+                    } el { e = $ex(pos, ExK.Index(e, a!)); }
+                    $need(Tok.RBrack);
                 }
                 .LBrace => {
-                    if slf.no_new || !slf.names_type(e) { ret e; }
-                    e = slf.new_(e);
+                    if $no_new || !$names_type(e) { ret e; }
+                    e = $new_(e);
                 }
                 _ => { ret e; }
             }
-            slf.higher();
+            $higher();
         }
         ret e;
     }
-    names_type(e: Ex): bool => jmp e.k {
+    fn names_type(e: Ex): bool => jmp e.k {
         .Name(n) => n[0] >= 'A' && n[0] <= 'Z',
-        .Dot(m, n) => n[0] >= 'A' && n[0] <= 'Z' && slf.names_type(m),
-        .Index(x, i) => slf.names_type(x),
+        .Dot(m, n) => n[0] >= 'A' && n[0] <= 'Z' && $names_type(m),
+        .Index(x, i) => $names_type(x),
         _ => fls,
-    };
+    },
     // `Name { x: 1, y: 2 }` or `Name { 1, 2 }`.
-    new_(t: Ex): Ex {
+    fn new_(t: Ex): Ex {
         let names: []str;
         let vals: []Ex;
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            if slf.eat(Tok.DotDot) {
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            if $eat(Tok.DotDot) {
                 // What is not given comes from another one.
-                if vals.len > 0 { slf.fail(slf.toks[slf.at - 1].pos, "`..` comes first, before the fields that are different"); }
+                if vals.len > 0 { $fail($toks[$at - 1].pos, "`..` comes first, before the fields that are different"); }
                 names.push("..");
-                vals.push(slf.inner());
-                if !slf.eat(Tok.Comma) { out; }
+                vals.push($inner());
+                if !$eat(Tok.Comma) { out; }
                 skp;
             }
             // A field can have any word as its name.
-            if slf.t.s != "" && !slf.is(Tok.Str) && slf.ahead(1) == Tok.Colon { names.push(slf.member()); slf.adv(); } el { names.push(""); }
-            vals.push(slf.inner());
-            if !slf.eat(Tok.Comma) { out; }
+            if $t.s != "" && !$is(Tok.Str) && $ahead(1) == Tok.Colon { names.push($member()); $adv(); } el { names.push(""); }
+            vals.push($inner());
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrace);
-        ret slf.ex(t.pos, ExK.New(t, names, vals));
+        $need(Tok.RBrace);
+        ret $ex(t.pos, ExK.New(t, names, vals));
     }
 
-    primary(): Ex {
-        let t = slf.t;
+    fn primary(): Ex {
+        let t = $t;
         let pos = t.pos;
         jmp t.k {
-            .Int => { slf.adv(); ret slf.ex(pos, t.of == "" ? ExK.Int(t.i) : ExK.Sized(t.i, t.f, t.of, fls)); }
-            .Num => { slf.adv(); ret slf.ex(pos, t.of == "" ? ExK.Num(t.f) : ExK.Sized(t.i, t.f, t.of, fls)); }
-            .Str => { slf.adv(); ret slf.ex(pos, ExK.Str(t.s)); }
-            .Tru => { slf.adv(); ret slf.ex(pos, ExK.Bool(tru)); }
-            .Fls => { slf.adv(); ret slf.ex(pos, ExK.Bool(fls)); }
-            .Nul => { slf.adv(); ret slf.ex(pos, ExK.Nul); }
-            .StrBeg => { ret slf.template(); }
+            .Int => { $adv(); ret $ex(pos, t.of == "" ? ExK.Int(t.i) : ExK.Sized(t.i, t.f, t.of, fls)); }
+            .Num => { $adv(); ret $ex(pos, t.of == "" ? ExK.Num(t.f) : ExK.Sized(t.i, t.f, t.of, fls)); }
+            .Str => { $adv(); ret $ex(pos, ExK.Str(t.s)); }
+            .Tru => { $adv(); ret $ex(pos, ExK.Bool(tru)); }
+            .Fls => { $adv(); ret $ex(pos, ExK.Bool(fls)); }
+            .Nul => { $adv(); ret $ex(pos, ExK.Nul); }
+            .StrBeg => { ret $template(); }
             .Id => {
-                slf.adv();
-                if t.s == "slf" { slf.slf_ = tru; }
-                slf.names.push(t.s);
-                ret slf.ex(pos, ExK.Name(t.s));
+                $adv();
+                if t.s == "slf" { $slf_ = tru; }
+                $names.push(t.s);
+                ret $ex(pos, ExK.Name(t.s));
             }
-            .Dot => { slf.adv(); ret slf.ex(pos, ExK.Variant(slf.member())); }
+            .Dot => { $adv(); ret $ex(pos, ExK.Variant($member())); }
             .Label => {
                 // `$name` is `slf.name`.
-                slf.adv();
-                slf.slf_ = tru;
-                slf.names.push("slf");
-                ret slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name("slf")), t.s[1..]));
+                $adv();
+                $slf_ = tru;
+                $names.push("slf");
+                ret $ex(pos, ExK.Dot($ex(pos, ExK.Name("slf")), t.s[1..]));
             }
             .LParen => {
-                slf.adv();
-                let e = slf.inner();
+                $adv();
+                let e = $inner();
                 let items = [e];
-                lop slf.eat(Tok.Comma) && !slf.is(Tok.RParen) { items.push(slf.inner()); }
-                slf.need(Tok.RParen);
-                ret items.len == 1 ? e : slf.ex(pos, ExK.Tuple(items));
+                lop $eat(Tok.Comma) && !$is(Tok.RParen) { items.push($inner()); }
+                $need(Tok.RParen);
+                ret items.len == 1 ? e : $ex(pos, ExK.Tuple(items));
             }
-            .LBrack => { ret slf.list(); }
+            .LBrack => { ret $list(); }
             .LBrace => {
-                if slf.starts_map() { ret slf.map(); }
-                ret slf.ex(pos, ExK.Do(slf.block()));
+                if $starts_map() { ret $map(); }
+                ret $ex(pos, ExK.Do($block()));
             }
-            .If => { ret slf.if_(); }
-            .Jmp => { ret slf.jmp_(); }
-            .Mem => { slf.adv(); ret slf.ex(pos, ExK.Mem(slf.block())); }
+            .If => { ret $if_(); }
+            .Jmp => { ret $jmp_(); }
+            .Mem => { $adv(); ret $ex(pos, ExK.Mem($block())); }
             .Fun => {
-                slf.adv();
-                if slf.is(Tok.Id) { slf.fail(slf.t.pos, "a function inside of another one has no name: `let {slf.t.s} = fun(...) \{ \};`; one that calls itself belongs at the top of the file"); }
-                let before = slf.names.len;
-                let d = slf.fun_head(pos, "", "fun", fls, fls);
-                d.names = slf.names[before..];
-                ret slf.lambda(pos, d);
+                $adv();
+                if $is(Tok.Id) { $fail($t.pos, "a function inside of another one has no name: `let {$t.s} = fn(...) \{ };`; one that calls itself belongs at the top of the file"); }
+                let before = $names.len;
+                let d = $fun_head(pos, "", "fn", fls, fls);
+                d.names = $names[before..];
+                ret $lambda(pos, d);
             }
-            .At => { ret slf.import(); }
-            .Quest => { ret slf.ex(pos, ExK.Type(slf.type())); }
+            .At => { ret $import(); }
+            .Quest => { ret $ex(pos, ExK.Type($type())); }
             .Ret => {
-                slf.adv();
-                if slf.ends_value() { ret slf.ex(pos, ExK.Ret(nul)); }
-                slf.gives = tru;
-                ret slf.ex(pos, ExK.Ret(slf.expr()));
+                $adv();
+                if $ends_value() { ret $ex(pos, ExK.Ret(nul)); }
+                $gives = tru;
+                ret $ex(pos, ExK.Ret($expr()));
             }
             .Panic => {
-                slf.adv();
-                if slf.ends_value() { slf.fail(pos, "`panic` needs a reason: `panic \"why\";`"); }
+                $adv();
+                if $ends_value() { $fail(pos, "`panic` needs a reason: `panic \"why\";`"); }
                 // As a call it ends with its parentheses: `x ?? panic("none") == 1` compares `x`.
-                let call = slf.is(Tok.LParen) && slf.t.pos == t.end;
-                ret slf.ex(pos, ExK.Panic(call ? slf.binary(5) : slf.expr()));
+                let call = $is(Tok.LParen) && $t.pos == t.end;
+                ret $ex(pos, ExK.Panic(call ? $binary(5) : $expr()));
             }
-            .Out => { slf.adv(); ret slf.ex(pos, ExK.Out(slf.label())); }
-            .Skp => { slf.adv(); ret slf.ex(pos, ExK.Skp(slf.label())); }
+            .Out => { $adv(); ret $ex(pos, ExK.Out($label())); }
+            .Skp => { $adv(); ret $ex(pos, ExK.Skp($label())); }
             _ => {
-                let twice = fun(k: Tok, a: int, b: int) => a >= 0 && slf.toks[a].k == k && slf.toks[b].k == k && slf.toks[a].end == slf.toks[b].pos;
-                if twice(Tok.Plus, slf.at - 1, slf.at) || twice(Tok.Plus, slf.at, slf.at + 1) || twice(Tok.Minus, slf.at - 2, slf.at - 1) { slf.fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
-                slf.fail(pos, "expected an expression but found {slf.found()}");
+                let twice = fn(k: Tok, a: int, b: int) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
+                if twice(Tok.Plus, $at - 1, $at) || twice(Tok.Plus, $at, $at + 1) || twice(Tok.Minus, $at - 2, $at - 1) { $fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
+                $fail(pos, "expected an expression but found {$found()}");
             }
         }
     }
-    ends_value(): bool => jmp slf.t.k {
+    fn ends_value(): bool => jmp $t.k {
         .Semi | .RBrace | .RParen | .RBrack | .Comma | .Colon | .Eof => tru,
         _ => fls,
-    };
-    label(): str {
-        if !slf.is(Tok.Label) { ret ""; }
-        let s = slf.t.s;
-        slf.adv();
+    },
+    fn label(): str {
+        if !$is(Tok.Label) { ret ""; }
+        let s = $t.s;
+        $adv();
         ret s;
     }
-    import(): Ex {
-        let pos = slf.t.pos;
-        slf.adv();
-        let embed = slf.is(Tok.Id);
-        let packed = embed && slf.t.s == "gz";
-        if embed && !packed && slf.t.s != "str" {
-            let what = slf.name();
+    fn import(): Ex {
+        let pos = $t.pos;
+        $adv();
+        let embed = $is(Tok.Id);
+        let packed = embed && $t.s == "gz";
+        if embed && !packed && $t.s != "str" {
+            let what = $name();
             if what == "type" {
-                slf.need(Tok.LParen);
-                let x = slf.inner();
-                slf.need(Tok.RParen);
-                ret slf.ex(pos, ExK.TypeOf(x));
+                $need(Tok.LParen);
+                let x = $inner();
+                $need(Tok.RParen);
+                ret $ex(pos, ExK.TypeOf(x));
             }
-            if !["os", "cpu", "chip", "bare"].has(what) { slf.fail(pos, "there is `@(\"module\")`, `@str(\"file\")`, `@gz(\"file\")`, `@type(x)`, `@os`, `@cpu`, `@chip` and `@bare`"); }
-            ret slf.ex(pos, ExK.Made(what));
+            if !["os", "cpu", "chip", "bare"].has(what) { $fail(pos, "there is `@(\"module\")`, `@str(\"file\")`, `@gz(\"file\")`, `@type(x)`, `@os`, `@cpu`, `@chip` and `@bare`"); }
+            ret $ex(pos, ExK.Made(what));
         }
-        if embed { slf.adv(); }
-        slf.need(Tok.LParen);
-        if !slf.is(Tok.Str) { slf.fail(slf.t.pos, "expected a path in quotes"); }
-        let path = slf.t.s;
-        slf.adv();
-        slf.need(Tok.RParen);
-        ret slf.ex(pos, embed ? ExK.Embed(path, packed) : ExK.Import(path));
+        if embed { $adv(); }
+        $need(Tok.LParen);
+        if !$is(Tok.Str) { $fail($t.pos, "expected a path in quotes"); }
+        let path = $t.s;
+        $adv();
+        $need(Tok.RParen);
+        ret $ex(pos, embed ? ExK.Embed(path, packed) : ExK.Import(path));
     }
-    template(): Ex {
-        let pos = slf.t.pos;
+    fn template(): Ex {
+        let pos = $t.pos;
         let parts: []Ast.Part;
         lop tru {
-            if slf.t.s != "" { parts.push(Ast.Part { slf.ex(slf.t.pos, ExK.Str(slf.t.s)), "" }); }
-            let last = slf.is(Tok.StrEnd);
-            slf.adv();
-            if last { ret slf.ex(pos, ExK.Fmt(parts)); }
-            let e = slf.inner();
+            if $t.s != "" { parts.push(Ast.Part { $ex($t.pos, ExK.Str($t.s)), "" }); }
+            let last = $is(Tok.StrEnd);
+            $adv();
+            if last { ret $ex(pos, ExK.Fmt(parts)); }
+            let e = $inner();
             // `"{" + x + "}"` is one text with a value in it.
-            let odd = jmp e.k { .Str(s) => !slf.is(Tok.Colon), _ => fls };
+            let odd = jmp e.k { .Str(s) => !$is(Tok.Colon), _ => fls };
             let spec = "";
-            if slf.is(Tok.Colon) {
-                let from = slf.t.end;
-                lop !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) && !slf.is(Tok.Eof) { slf.adv(); }
-                spec = slf.src.text[from..slf.t.pos];
+            if $is(Tok.Colon) {
+                let from = $t.end;
+                lop !$is(Tok.StrMid) && !$is(Tok.StrEnd) && !$is(Tok.Eof) { $adv(); }
+                spec = $src.text[from..$t.pos];
             }
             parts.push(Ast.Part { e, spec });
-            if !slf.is(Tok.StrMid) && !slf.is(Tok.StrEnd) { slf.fail(slf.t.pos, "expected `\}` but found {slf.found()}", odd ? Lex.Spot { slf.src, e.pos - 1, Lex.Brace } : nul); }
+            if !$is(Tok.StrMid) && !$is(Tok.StrEnd) { $fail($t.pos, "expected `}` but found {$found()}", odd ? Lex.Spot { $src, e.pos - 1, Lex.Brace } : nul); }
         }
-        ret slf.ex(pos, ExK.Nul);
+        ret $ex(pos, ExK.Nul);
     }
     // `[1, 2]` is a list, `[2]int{ 1, 2 }` a fixed array.
-    list(): Ex {
-        let pos = slf.t.pos;
-        if slf.typed_array() {
-            let t = slf.type();
+    fn list(): Ex {
+        let pos = $t.pos;
+        if $typed_array() {
+            let t = $type();
             let items: []Ex;
-            slf.need(Tok.LBrace);
-            lop !slf.is(Tok.RBrace) { items.push(slf.inner()); if !slf.eat(Tok.Comma) { out; } }
-            slf.need(Tok.RBrace);
-            ret slf.ex(pos, ExK.Array(t, items));
+            $need(Tok.LBrace);
+            lop !$is(Tok.RBrace) { items.push($inner()); if !$eat(Tok.Comma) { out; } }
+            $need(Tok.RBrace);
+            ret $ex(pos, ExK.Array(t, items));
         }
         // Nothing but a type goes on after `[]` like this.
-        if slf.ahead(1) == Tok.RBrack && (slf.ahead(2) == Tok.Id || slf.ahead(2) == Tok.LBrack || slf.ahead(2) == Tok.Quest) { ret slf.ex(pos, ExK.Type(slf.type())); }
-        slf.adv();
+        if $ahead(1) == Tok.RBrack && ($ahead(2) == Tok.Id || $ahead(2) == Tok.LBrack || $ahead(2) == Tok.Quest) { ret $ex(pos, ExK.Type($type())); }
+        $adv();
         let items: []Ex;
-        lop !slf.is(Tok.RBrack) {
-            let from = slf.t.pos;
-            if slf.eat(Tok.DotDot) { items.push(slf.ex(from, ExK.Spread(slf.inner()))); if !slf.eat(Tok.Comma) { out; } skp; }
-            items.push(slf.inner());
-            if items.len == 1 && (slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq)) {
+        lop !$is(Tok.RBrack) {
+            let from = $t.pos;
+            if $eat(Tok.DotDot) { items.push($ex(from, ExK.Spread($inner()))); if !$eat(Tok.Comma) { out; } skp; }
+            items.push($inner());
+            if items.len == 1 && ($is(Tok.DotDot) || $is(Tok.DotDotEq)) {
                 let l = Ast.LopD { a: items[0], v: Fill_x };
-                slf.range(l, fun() => slf.inner());
-                slf.need(Tok.RBrack);
-                let push = slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name(Fill)), "push"));
+                $range(l, fn() => $inner());
+                $need(Tok.RBrack);
+                let push = $ex(pos, ExK.Dot($ex(pos, ExK.Name(Fill)), "push"));
                 l.body = Block { pos: pos, end: pos };
-                l.body.sts.push(St { pos, StK.Expr(slf.ex(pos, ExK.Call(push, [slf.ex(pos, ExK.Name(Fill_x))]))) });
-                ret slf.ex(pos, ExK.Span(l));
+                l.body.sts.push(St { pos, StK.Expr($ex(pos, ExK.Call(push, [$ex(pos, ExK.Name(Fill_x))]))) });
+                ret $ex(pos, ExK.Span(l));
             }
-            if !slf.eat(Tok.Comma) { out; }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrack);
-        ret slf.ex(pos, ExK.List(items));
+        $need(Tok.RBrack);
+        ret $ex(pos, ExK.List(items));
     }
     // What follows the start of a range: `..b` or `..=b by k`.
-    range(l: Ast.LopD, part: fun(): Ex) {
-        l.k = slf.is(Tok.DotDot) ? LopK.Range : LopK.RangeIncl;
-        slf.adv();
-        let open = slf.is(Tok.LBrace);
-        if slf.is(Tok.RBrack) { slf.fail(slf.t.pos, "a range needs its end"); }
+    fn range(l: Ast.LopD, part: fn(): Ex) {
+        l.k = $is(Tok.DotDot) ? LopK.Range : LopK.RangeIncl;
+        $adv();
+        let open = $is(Tok.LBrace);
+        if $is(Tok.RBrack) { $fail($t.pos, "a range needs its end"); }
         l.b = part();
         // The body of the loop was taken for it.
-        if open && !slf.is(Tok.LBrace) { slf.fail(l.b!.pos, "a range needs its end; without one, count up in a `lop \{ \}`"); }
-        if slf.is(Tok.Id) && slf.t.s == "by" { slf.adv(); l.by = part(); }
+        if open && !$is(Tok.LBrace) { $fail(l.b!.pos, "a range needs its end; without one, count up in a `lop \{ }`"); }
+        if $is(Tok.Id) && $t.s == "by" { $adv(); l.by = part(); }
     }
     // Looks for a type and `{` after the matching bracket.
-    typed_array(): bool => !slf.no_new && slf.ahead(slf.after_type(0)) == Tok.LBrace;
+    fn typed_array(): bool => !$no_new && $ahead($after_type(0)) == Tok.LBrace,
     // How far ahead a type that begins at `n` would end.
-    after_type(n: int): int => jmp slf.ahead(n) {
-        .Quest => slf.after_type(n + 1),
-        .LBrack => slf.after_type(slf.after_pair(n)),
-        .LBrace | .LParen => slf.after_pair(n),
+    fn after_type(n: int): int => jmp $ahead(n) {
+        .Quest => $after_type(n + 1),
+        .LBrack => $after_type($after_pair(n)),
+        .LBrace | .LParen => $after_pair(n),
         .Id => {
-            n += slf.ahead(n + 1) == Tok.Dot ? 3 : 1;
-            slf.ahead(n) == Tok.LBrack ? slf.after_pair(n) : n
+            n += $ahead(n + 1) == Tok.Dot ? 3 : 1;
+            $ahead(n) == Tok.LBrack ? $after_pair(n) : n
         }
         _ => n,
-    };
+    },
     // How far ahead the bracket at `n` is closed.
-    after_pair(n: int): int {
-        let from = slf.ahead(n);
+    fn after_pair(n: int): int {
+        let from = $ahead(n);
         let to = from == Tok.LParen ? Tok.RParen : from == Tok.LBrace ? Tok.RBrace : Tok.RBrack;
         let open = 0;
         lop {
-            let k = slf.ahead(n);
+            let k = $ahead(n);
             n += 1;
             if k == from { open += 1; }
             if k == to { open -= 1; if open == 0 { ret n; } }
@@ -662,96 +662,96 @@ stu Parser {
         }
     }
     // Looks for `{ key:`, where the key is a literal or a dotted name.
-    starts_map(): bool {
-        let k = slf.ahead(1);
-        if k == Tok.Minus { ret slf.ahead(2) == Tok.Int && slf.ahead(3) == Tok.Colon; }
-        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret slf.ahead(2) == Tok.Colon; }
+    fn starts_map(): bool {
+        let k = $ahead(1);
+        if k == Tok.Minus { ret $ahead(2) == Tok.Int && $ahead(3) == Tok.Colon; }
+        if k == Tok.Str || k == Tok.Int || k == Tok.Tru || k == Tok.Fls { ret $ahead(2) == Tok.Colon; }
         // `{ $a: lop { } }` is a block.
-        if k == Tok.Label && slf.ahead(2) == Tok.Colon { ret slf.ahead(3) != Tok.Lop; }
+        if k == Tok.Label && $ahead(2) == Tok.Colon { ret $ahead(3) != Tok.Lop; }
         let n = k == Tok.Label ? 2 : 1;
-        lop slf.ahead(n) == Tok.Id || slf.ahead(n) == Tok.Dot { n += 1; }
-        ret n > 1 && slf.ahead(n) == Tok.Colon;
+        lop $ahead(n) == Tok.Id || $ahead(n) == Tok.Dot { n += 1; }
+        ret n > 1 && $ahead(n) == Tok.Colon;
     }
-    map(): Ex {
-        let pos = slf.t.pos;
+    fn map(): Ex {
+        let pos = $t.pos;
         let keys: []Ex;
         let vals: []Ex;
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            keys.push(slf.inner());
-            slf.need(Tok.Colon);
-            vals.push(slf.inner());
-            if !slf.eat(Tok.Comma) { out; }
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            keys.push($inner());
+            $need(Tok.Colon);
+            vals.push($inner());
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrace);
-        ret slf.ex(pos, ExK.Map(keys, vals));
+        $need(Tok.RBrace);
+        ret $ex(pos, ExK.Map(keys, vals));
     }
 
     // A name, or several in parentheses for the parts of a value.
-    new_name(): Param {
-        let p = Param { pos: slf.t.pos };
-        if !slf.eat(Tok.LParen) { p.n = slf.name(); ret p; }
-        lop !slf.is(Tok.RParen) { p.parts.push(slf.new_name()); if !slf.eat(Tok.Comma) { out; } }
-        slf.need(Tok.RParen);
-        if p.parts.len == 0 { slf.fail(p.pos, "there is no name in here"); }
-        p.n = "({p.parts.map(fun(x) => x.n).join(", ")})";
+    fn new_name(): Param {
+        let p = Param { pos: $t.pos };
+        if !$eat(Tok.LParen) { p.n = $name(); ret p; }
+        lop !$is(Tok.RParen) { p.parts.push($new_name()); if !$eat(Tok.Comma) { out; } }
+        $need(Tok.RParen);
+        if p.parts.len == 0 { $fail(p.pos, "there is no name in here"); }
+        p.n = "({p.parts.map(fn(x) => x.n).join(", ")})";
         ret p;
     }
     // `|a, b|` in front of what the names stand for.
-    caught(most: int): []Param {
+    fn caught(most: int): []Param {
         let list: []Param;
-        if !slf.is(Tok.Pipe) { ret list; }
-        slf.adv();
-        lop { list.push(slf.new_name()); if list.len == most || !slf.eat(Tok.Comma) { out; } }
-        slf.need(Tok.Pipe);
+        if !$is(Tok.Pipe) { ret list; }
+        $adv();
+        lop { list.push($new_name()); if list.len == most || !$eat(Tok.Comma) { out; } }
+        $need(Tok.Pipe);
         ret list;
     }
-    if_(): Ex {
-        let pos = slf.t.pos;
-        slf.adv();
-        if slf.is(Tok.Pipe) && slf.pattern_ahead() {
+    fn if_(): Ex {
+        let pos = $t.pos;
+        $adv();
+        if $is(Tok.Pipe) && $pattern_ahead() {
             // `if |.Circle(r)| shape { }` is a `jmp` with that arm and one for the rest.
-            slf.adv();
-            let p = slf.pattern();
-            slf.need(Tok.Pipe);
-            let e = slf.head();
-            let a = Ast.Arm { p.pos, [p], slf.ex(slf.t.pos, ExK.Do(slf.block())) };
-            if slf.why() { slf.fail(slf.toks[slf.at + 1].pos, "`el |why|` goes with `if |x|`; a `jmp` tells more apart than two cases"); }
-            ret slf.ex(pos, ExK.Jmp(e, [a, Ast.Arm { pos, [Pat { pos, PatK.Any }], slf.else_() ?? slf.ex(pos, ExK.Do(Block { pos: pos, end: pos })) }]));
+            $adv();
+            let p = $pattern();
+            $need(Tok.Pipe);
+            let e = $head();
+            let a = Ast.Arm { p.pos, [p], $ex($t.pos, ExK.Do($block())) };
+            if $why() { $fail($toks[$at + 1].pos, "`el |why|` goes with `if |x|`; a `jmp` tells more apart than two cases"); }
+            ret $ex(pos, ExK.Jmp(e, [a, Ast.Arm { pos, [Pat { pos, PatK.Any }], $else_() ?? $ex(pos, ExK.Do(Block { pos: pos, end: pos })) }]));
         }
-        let cap = slf.caught(1);
-        let c = slf.head();
-        let a = slf.block();
+        let cap = $caught(1);
+        let c = $head();
+        let a = $block();
         spread(cap, a);
-        if slf.why() {
+        if $why() {
             // `if |x| r { } el |why| { }` is a `jmp` over both variants of a `!T`.
-            slf.adv();
-            if cap.len == 0 { slf.fail(slf.t.pos, "`el |why|` goes with `if |x|`, for a `!T`"); }
-            let at = slf.t.pos + 1;
-            let why = slf.caught(1);
-            let b = slf.block();
+            $adv();
+            if cap.len == 0 { $fail($t.pos, "`el |why|` goes with `if |x|`, for a `!T`"); }
+            let at = $t.pos + 1;
+            let why = $caught(1);
+            let b = $block();
             spread(why, b);
-            ret slf.ex(pos, ExK.Jmp(c, [
-                Ast.Arm { pos, [Pat { pos, PatK.Variant("!", "Ok", [name_pat(cap[0])]) }], slf.ex(a.pos, ExK.Do(a)) },
-                Ast.Arm { at, [Pat { at, PatK.Variant("!", "Bad", [name_pat(why[0])]) }], slf.ex(b.pos, ExK.Do(b)) },
+            ret $ex(pos, ExK.Jmp(c, [
+                Ast.Arm { pos, [Pat { pos, PatK.Variant("!", "Ok", [name_pat(cap[0])]) }], $ex(a.pos, ExK.Do(a)) },
+                Ast.Arm { at, [Pat { at, PatK.Variant("!", "Bad", [name_pat(why[0])]) }], $ex(b.pos, ExK.Do(b)) },
             ]));
         }
-        ret slf.ex(pos, ExK.If(c, cap.len > 0 ? cap[0].n : "", a, slf.else_(), fls));
+        ret $ex(pos, ExK.If(c, cap.len > 0 ? cap[0].n : "", a, $else_(), fls));
     }
-    else_(): ?Ex {
-        if slf.is(Tok.Lf) { slf.higher(); ret slf.if_(); }
-        if !slf.eat(Tok.El) { ret nul; }
-        if slf.is(Tok.If) { slf.fail(slf.t.pos, "else-if is one word: `lf`"); }
-        ret slf.ex(slf.t.pos, ExK.Do(slf.block()));
+    fn else_(): ?Ex {
+        if $is(Tok.Lf) { $higher(); ret $if_(); }
+        if !$eat(Tok.El) { ret nul; }
+        if $is(Tok.If) { $fail($t.pos, "else-if is one word: `lf`"); }
+        ret $ex($t.pos, ExK.Do($block()));
     }
-    why(): bool => slf.is(Tok.El) && slf.ahead(1) == Tok.Pipe;
+    fn why(): bool => $is(Tok.El) && $ahead(1) == Tok.Pipe,
     // Whether there is more than names between these bars.
-    pattern_ahead(): bool {
+    fn pattern_ahead(): bool {
         let n = 0;
         let open = 0;
         lop {
             n += 1;
-            jmp slf.ahead(n) {
+            jmp $ahead(n) {
                 .Id | .Comma => {}
                 .LParen => { open += 1; }
                 .RParen => { open -= 1; }
@@ -760,101 +760,101 @@ stu Parser {
             }
         }
     }
-    jmp_(): Ex {
-        let pos = slf.t.pos;
-        slf.adv();
-        let e = slf.head();
+    fn jmp_(): Ex {
+        let pos = $t.pos;
+        $adv();
+        let e = $head();
         let arms: []Ast.Arm;
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            let at = slf.t.pos;
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            let at = $t.pos;
             let pats: []Pat;
-            lop tru { pats.push(slf.pattern()); if !slf.eat(Tok.Pipe) { out; } }
-            let when = slf.eat(Tok.If) ? slf.inner() : nul;
-            slf.need(Tok.Arrow);
+            lop tru { pats.push($pattern()); if !$eat(Tok.Pipe) { out; } }
+            let when = $eat(Tok.If) ? $inner() : nul;
+            $need(Tok.Arrow);
             // A block ends the arm: the `.` after it starts the next pattern.
-            let is_block = slf.is(Tok.LBrace);
-            let body = is_block ? slf.primary() : slf.inner();
-            slf.no_assign();
+            let is_block = $is(Tok.LBrace);
+            let body = is_block ? $primary() : $inner();
+            $no_assign();
             arms.push(Ast.Arm { at, pats, body, when });
-            if !slf.eat(Tok.Comma) && !is_block { out; }
+            if !$eat(Tok.Comma) && !is_block { out; }
         }
-        slf.need(Tok.RBrace);
-        ret slf.ex(pos, ExK.Jmp(e, arms));
+        $need(Tok.RBrace);
+        ret $ex(pos, ExK.Jmp(e, arms));
     }
-    pattern(): Pat {
-        let pos = slf.t.pos;
-        if slf.is(Tok.Id) && slf.t.s == "_" { slf.adv(); ret Pat { pos, PatK.Any }; }
-        if slf.eat(Tok.Nul) { ret Pat { pos, PatK.Nul }; }
-        if slf.eat(Tok.Pipe) {
-            let n = slf.name();
-            slf.need(Tok.Pipe);
+    fn pattern(): Pat {
+        let pos = $t.pos;
+        if $is(Tok.Id) && $t.s == "_" { $adv(); ret Pat { pos, PatK.Any }; }
+        if $eat(Tok.Nul) { ret Pat { pos, PatK.Nul }; }
+        if $eat(Tok.Pipe) {
+            let n = $name();
+            $need(Tok.Pipe);
             ret Pat { pos, PatK.Some(n) };
         }
         // A constant has a capital letter, or something goes on behind its name.
-        if slf.is(Tok.Id) && !(slf.t.s[0] >= 'A' && slf.t.s[0] <= 'Z') {
-            let end = jmp slf.ahead(1) { .Arrow | .Comma | .RParen | .RBrack | .Pipe | .If => tru, _ => fls };
-            if end { ret Pat { pos, PatK.Name(slf.name()) }; }
+        if $is(Tok.Id) && !($t.s[0] >= 'A' && $t.s[0] <= 'Z') {
+            let end = jmp $ahead(1) { .Arrow | .Comma | .RParen | .RBrack | .Pipe | .If => tru, _ => fls };
+            if end { ret Pat { pos, PatK.Name($name()) }; }
         }
-        if slf.is(Tok.LBrack) { ret Pat { pos, slf.list_pattern() }; }
-        if slf.is(Tok.LParen) && slf.has_comma() {
-            slf.adv();
-            let ps = slf.sub_patterns(Tok.RParen);
-            slf.need(Tok.RParen);
+        if $is(Tok.LBrack) { ret Pat { pos, $list_pattern() }; }
+        if $is(Tok.LParen) && $has_comma() {
+            $adv();
+            let ps = $sub_patterns(Tok.RParen);
+            $need(Tok.RParen);
             ret Pat { pos, PatK.Tuple(ps) };
         }
-        if slf.is(Tok.Dot) || slf.is(Tok.Id) && slf.ahead(1) == Tok.Dot {
-            let ty = slf.is(Tok.Id) ? slf.name() : "";
-            slf.adv();
-            let n = slf.member();
+        if $is(Tok.Dot) || $is(Tok.Id) && $ahead(1) == Tok.Dot {
+            let ty = $is(Tok.Id) ? $name() : "";
+            $adv();
+            let n = $member();
             let ps: []Pat;
-            if slf.eat(Tok.LParen) { ps = slf.sub_patterns(Tok.RParen); slf.need(Tok.RParen); }
+            if $eat(Tok.LParen) { ps = $sub_patterns(Tok.RParen); $need(Tok.RParen); }
             ret Pat { pos, PatK.Variant(ty, n, ps) };
         }
-        let a = slf.pattern_value();
-        if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) {
-            let incl = slf.is(Tok.DotDotEq);
-            slf.adv();
-            ret Pat { pos, PatK.Range(a, slf.pattern_value(), incl) };
+        let a = $pattern_value();
+        if $is(Tok.DotDot) || $is(Tok.DotDotEq) {
+            let incl = $is(Tok.DotDotEq);
+            $adv();
+            ret Pat { pos, PatK.Range(a, $pattern_value(), incl) };
         }
         ret Pat { pos, PatK.One(a) };
     }
     // Patterns with commas between; `1 | 2` is one of them.
-    sub_patterns(close: Tok): []Pat {
+    fn sub_patterns(close: Tok): []Pat {
         let list: []Pat;
-        lop !slf.is(close) { list.push(slf.sub_pattern()); if !slf.eat(Tok.Comma) { out; } }
+        lop !$is(close) { list.push($sub_pattern()); if !$eat(Tok.Comma) { out; } }
         ret list;
     }
-    sub_pattern(): Pat {
-        slf.deeper();
-        let list = [slf.pattern()];
-        lop slf.eat(Tok.Pipe) { list.push(slf.pattern()); }
-        slf.depth -= 1;
+    fn sub_pattern(): Pat {
+        $deeper();
+        let list = [$pattern()];
+        lop $eat(Tok.Pipe) { list.push($pattern()); }
+        $depth -= 1;
         ret list.len == 1 ? list[0] : Pat { list[0].pos, PatK.Or(list) };
     }
-    list_pattern(): PatK {
+    fn list_pattern(): PatK {
         let ps: []Pat;
         let from = -1;
         let rest = "";
-        slf.need(Tok.LBrack);
-        lop !slf.is(Tok.RBrack) {
-            if slf.is(Tok.DotDot) {
-                if from >= 0 { slf.fail(slf.t.pos, "`..` can only be there once"); }
-                slf.adv();
+        $need(Tok.LBrack);
+        lop !$is(Tok.RBrack) {
+            if $is(Tok.DotDot) {
+                if from >= 0 { $fail($t.pos, "`..` can only be there once"); }
+                $adv();
                 from = ps.len;
-                if slf.is(Tok.Id) { rest = slf.name(); }
-            } el { ps.push(slf.sub_pattern()); }
-            if !slf.eat(Tok.Comma) { out; }
+                if $is(Tok.Id) { rest = $name(); }
+            } el { ps.push($sub_pattern()); }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrack);
+        $need(Tok.RBrack);
         ret PatK.List(ps, from < 0 ? -1 : ps.len - from, rest);
     }
     // Whether these parentheses are around several things.
-    has_comma(): bool {
+    fn has_comma(): bool {
         let open = 0;
         let n = 0;
         lop {
-            jmp slf.ahead(n) {
+            jmp $ahead(n) {
                 .LParen | .LBrack | .LBrace => { open += 1; }
                 .RParen | .RBrack | .RBrace => { open -= 1; if open == 0 { ret fls; } }
                 .Comma => { if open == 1 { ret tru; } }
@@ -865,210 +865,210 @@ stu Parser {
         }
     }
     // No `|` here: it separates patterns.
-    pattern_value(): Ex => slf.binary(6);
+    fn pattern_value(): Ex => $binary(6),
 
     // ---- Statements ----
 
-    block(): Block {
-        slf.deeper();
-        let saved = slf.no_new;
-        let copy = slf.in_copy;
-        slf.no_new = fls;
-        slf.in_copy = fls;
-        let b = Block { pos: slf.t.pos };
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) { slf.stmt(b); }
-        b.end = slf.t.pos;
-        slf.need(Tok.RBrace);
-        slf.no_new = saved;
-        slf.in_copy = copy;
-        slf.depth -= 1;
+    fn block(): Block {
+        $deeper();
+        let saved = $no_new;
+        let copy = $in_copy;
+        $no_new = fls;
+        $in_copy = fls;
+        let b = Block { pos: $t.pos };
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) { $stmt(b); }
+        b.end = $t.pos;
+        $need(Tok.RBrace);
+        $no_new = saved;
+        $in_copy = copy;
+        $depth -= 1;
         ret b;
     }
     // Adds one statement to `b`, or sets its value.
-    stmt(b: Block) {
-        let pos = slf.t.pos;
+    fn stmt(b: Block) {
+        let pos = $t.pos;
         if b.tail != nul {
             // `if c { 1 } el { 2 }` was not the end after all.
             b.sts.push(St { b.tail!.pos, StK.Expr(b.tail!) });
             b.tail = nul;
         }
-        jmp slf.t.k {
-            .Semi => { slf.adv(); ret; }
+        jmp $t.k {
+            .Semi => { $adv(); ret; }
             .Let | .Con => {
-                let con_ = slf.is(Tok.Con);
-                slf.adv();
-                if slf.is(Tok.LParen) {
-                    let list = slf.new_name().parts;
-                    slf.need(Tok.Eq);
-                    b.sts.push(St { pos, StK.Lets(list, con_, slf.expr()) });
+                let con_ = $is(Tok.Con);
+                $adv();
+                if $is(Tok.LParen) {
+                    let list = $new_name().parts;
+                    $need(Tok.Eq);
+                    b.sts.push(St { pos, StK.Lets(list, con_, $expr()) });
                     lop |x| list { x.con_ = con_; spread_into(x, b.sts); }
-                    slf.need(Tok.Semi);
+                    $need(Tok.Semi);
                     ret;
                 }
-                let n = slf.name();
-                let ty = slf.eat(Tok.Colon) ? slf.type() : nul;
-                let init = slf.eat(Tok.Eq) ? slf.expr() : nul;
-                if con_ && init == nul { slf.fail(slf.t.pos, "a `con` needs a value"); }
-                slf.need(Tok.Semi);
+                let n = $name();
+                let ty = $eat(Tok.Colon) ? $type() : nul;
+                let init = $eat(Tok.Eq) ? $expr() : nul;
+                if con_ && init == nul { $fail($t.pos, "a `con` needs a value"); }
+                $need(Tok.Semi);
                 b.sts.push(St { pos, StK.Let(n, con_, ty, init) });
                 ret;
             }
-            .Sta => { b.sts.push(St { pos, StK.Sta(slf.global(fls)) }); ret; }
-            .Asy => { if slf.ahead(1) == Tok.Sta { b.sts.push(St { pos, StK.Sta(slf.global(fls)) }); ret; } }
+            .Sta => { b.sts.push(St { pos, StK.Sta($global(fls)) }); ret; }
+            .Asy => { if $ahead(1) == Tok.Sta { b.sts.push(St { pos, StK.Sta($global(fls)) }); ret; } }
             .Fin => {
-                slf.adv();
-                let block = slf.is(Tok.LBrace);
-                b.sts.push(St { pos, StK.Fin(slf.statement()) });
-                if !block { slf.need(Tok.Semi); }
+                $adv();
+                let block = $is(Tok.LBrace);
+                b.sts.push(St { pos, StK.Fin($statement()) });
+                if !block { $need(Tok.Semi); }
                 ret;
             }
             .Asr => {
-                slf.adv();
-                let from = slf.t.pos;
-                let e = slf.expr();
-                let text = slf.src.text[from..slf.toks[slf.at - 1].end];
-                let msg = slf.eat(Tok.Comma) ? slf.expr() : nul;
-                slf.need(Tok.Semi);
+                $adv();
+                let from = $t.pos;
+                let e = $expr();
+                let text = $src.text[from..$toks[$at - 1].end];
+                let msg = $eat(Tok.Comma) ? $expr() : nul;
+                $need(Tok.Semi);
                 b.sts.push(St { pos, StK.Asr(e, msg, text) });
                 ret;
             }
-            .Lop => { b.sts.push(St { pos, slf.lop_() }); ret; }
-            .Label => { if slf.ahead(1) == Tok.Colon { b.sts.push(St { pos, slf.lop_() }); ret; } }
+            .Lop => { b.sts.push(St { pos, $lop_() }); ret; }
+            .Label => { if $ahead(1) == Tok.Colon { b.sts.push(St { pos, $lop_() }); ret; } }
             _ => {}
         }
-        let blocky = slf.is(Tok.If) || slf.is(Tok.Jmp) || slf.is(Tok.LBrace) || slf.is(Tok.Mem);
+        let blocky = $is(Tok.If) || $is(Tok.Jmp) || $is(Tok.LBrace) || $is(Tok.Mem);
         // A statement ends at its brace: `if c { } (x).f();` is two of them.
-        let e = blocky ? slf.primary() : slf.expr();
-        let op = slf.t.k;
+        let e = blocky ? $primary() : $expr();
+        let op = $t.k;
         if op == Tok.Eq || compound(op) != Tok.Eof {
-            slf.adv();
-            let r = slf.expr();
-            slf.need(Tok.Semi);
+            $adv();
+            let r = $expr();
+            $need(Tok.Semi);
             b.sts.push(assigns(op, e, r, pos));
             ret;
         }
-        if slf.eat(Tok.Semi) { b.sts.push(St { pos, StK.Expr(e) }); ret; }
-        if !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) && !blocky { slf.need(Tok.Semi); }
+        if $eat(Tok.Semi) { b.sts.push(St { pos, StK.Expr(e) }); ret; }
+        if !$is(Tok.RBrace) && !$is(Tok.Eof) && !blocky { $need(Tok.Semi); }
         b.tail = e;
     }
     // One statement as an expression, for `fin`.
-    statement(): Ex {
-        let pos = slf.t.pos;
-        if slf.is(Tok.LBrace) { ret slf.primary(); }
-        let whole = jmp slf.t.k { .Let | .Con | .Sta | .Lop | .Asr | .Fin => tru, .Label => slf.ahead(1) == Tok.Colon, _ => fls };
-        if whole { slf.fail(pos, "this needs braces around it: `fin \{ ... \}`"); }
-        let e = slf.expr();
-        let op = slf.t.k;
+    fn statement(): Ex {
+        let pos = $t.pos;
+        if $is(Tok.LBrace) { ret $primary(); }
+        let whole = jmp $t.k { .Let | .Con | .Sta | .Lop | .Asr | .Fin => tru, .Label => $ahead(1) == Tok.Colon, _ => fls };
+        if whole { $fail(pos, "this needs braces around it: `fin \{ ... }`"); }
+        let e = $expr();
+        let op = $t.k;
         if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
-        slf.adv();
+        $adv();
         let b = Block { pos: pos, end: pos };
-        b.sts.push(assigns(op, e, slf.expr(), pos));
-        ret slf.ex(pos, ExK.Do(b));
+        b.sts.push(assigns(op, e, $expr(), pos));
+        ret $ex(pos, ExK.Do(b));
     }
-    lop_(): StK {
-        let label = slf.label();
-        if label != "" { slf.need(Tok.Colon); }
-        slf.need(Tok.Lop);
-        let vs = slf.caught(2);
-        if vs.len > 0 && slf.is(Tok.LBrace) { slf.fail(slf.t.pos, "expected what to loop over; a map needs parentheses here"); }
+    fn lop_(): StK {
+        let label = $label();
+        if label != "" { $need(Tok.Colon); }
+        $need(Tok.Lop);
+        let vs = $caught(2);
+        if vs.len > 0 && $is(Tok.LBrace) { $fail($t.pos, "expected what to loop over; a map needs parentheses here"); }
         let l = Ast.LopD { label: label, v: vs.len > 0 ? vs[0].n : "", v2: vs.len > 1 ? vs[1].n : "" };
-        if !slf.is(Tok.LBrace) {
-            l.a = slf.head();
-            if slf.is(Tok.DotDot) || slf.is(Tok.DotDotEq) { slf.range(l, fun() => slf.head()); }
+        if !$is(Tok.LBrace) {
+            l.a = $head();
+            if $is(Tok.DotDot) || $is(Tok.DotDotEq) { $range(l, fn() => $head()); }
         }
-        l.body = slf.block();
+        l.body = $block();
         spread(vs, l.body);
         ret StK.Lop(l);
     }
 
     // ---- Declarations ----
 
-    params(types_only: bool): []Param {
+    fn params(types_only: bool): []Param {
         let ps: []Param;
-        slf.need(Tok.LParen);
-        lop !slf.is(Tok.RParen) {
-            let pos = slf.t.pos;
-            let con_ = slf.eat(Tok.Con);
-            let what = types_only ? Param { n: slf.name() } : slf.new_name();
+        $need(Tok.LParen);
+        lop !$is(Tok.RParen) {
+            let pos = $t.pos;
+            let con_ = $eat(Tok.Con);
+            let what = types_only ? Param { n: $name() } : $new_name();
             let n = what.n;
-            let ty = slf.eat(Tok.Colon) ? slf.type() : nul;
-            if types_only && ty == nul { slf.fail(pos, "`{n}` needs a type"); }
-            let init = slf.eat(Tok.Eq) ? slf.expr() : nul;
-            if init == nul && ps.len > 0 && ps.last().init != nul { slf.fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
+            let ty = $eat(Tok.Colon) ? $type() : nul;
+            if types_only && ty == nul { $fail(pos, "`{n}` needs a type"); }
+            let init = $eat(Tok.Eq) ? $expr() : nul;
+            if init == nul && ps.len > 0 && ps.last().init != nul { $fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
             ps.push(Param { pos, n, con_, ty, init, what.parts });
-            if !slf.eat(Tok.Comma) { out; }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RParen);
+        $need(Tok.RParen);
         ret ps;
     }
-    fun_head(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
-        let d = FunD { pos: pos, n: n, recv: recv, m: slf.m, pub_: pub_, ext_: ext_, ps: slf.params(ext_) };
-        if slf.eat(Tok.Colon) { d.ret_ = slf.type(); }
+    fn fun_head(pos: int, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+        let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: pub_, ext_: ext_, ps: $params(ext_) };
+        if $eat(Tok.Colon) { d.ret_ = $type(); }
         ret d;
     }
     // From the parameter list on.
     // `virt` is that of FunD, for one that may be without a body.
-    fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls): FunD {
-        let saved = slf.slf_;
-        slf.slf_ = fls;
-        slf.gives = fls;
+    fn fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls): FunD {
+        let saved = $slf_;
+        $slf_ = fls;
+        $gives = fls;
         // The same types by other names.
         if recv == "i64" { recv = "int"; }
         if recv == "f64" { recv = "num"; }
-        slf.names = [];
-        let types = slf.type_names();
-        let d = slf.fun_head(pos, recv, n, pub_, ext_);
+        $names = [];
+        let types = $type_names();
+        let d = $fun_head(pos, recv, n, pub_, ext_);
         d.types = types;
         d.op = op;
-        if op { slf.takes(d); }
+        if op { $takes(d); }
         // The functions behind std.tsk take values of any type as they are.
-        if ext_ && types.len > 0 && !slf.src.path.starts("std") { slf.fail(pos, "C code knows nothing of type names"); }
-        if ext_ { slf.need(Tok.Semi); }
-        lf slf.eat(Tok.Arrow) {
-            d.arrow = slf.expr();
-            if recv == "" || !slf.is(Tok.RBrace) { if !slf.eat(Tok.Comma) { slf.need(Tok.Semi); } }
-        } lf slf.is(Tok.LBrace) { d.body = slf.block(); }
-        lf virt > 0 && (slf.is(Tok.Comma) || slf.is(Tok.RBrace)) {
-            lop |p| d.ps { if p.ty == nul { slf.fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
-            if types.len > 0 { slf.fail(pos, "a method without a body cannot have type names"); }
+        if ext_ && types.len > 0 && !$src.path.starts("std") { $fail(pos, "C code knows nothing of type names"); }
+        if ext_ { $need(Tok.Semi); }
+        lf $eat(Tok.Arrow) {
+            d.arrow = $expr();
+            if recv == "" || !$is(Tok.RBrace) { if !$eat(Tok.Comma) { $need(Tok.Semi); } }
+        } lf $is(Tok.LBrace) { d.body = $block(); }
+        lf virt > 0 && ($is(Tok.Comma) || $is(Tok.RBrace)) {
+            lop |p| d.ps { if p.ty == nul { $fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
+            if types.len > 0 { $fail(pos, "a method without a body cannot have type names"); }
             d.virt = virt;
-            slf.slf_ = tru;
+            $slf_ = tru;
         }
-        el { slf.fail(slf.t.pos, "expected a body, `\{ \}` or `=> value;`, but found {slf.found()}"); }
+        el { $fail($t.pos, "expected a body, `\{ }` or `=> value;`, but found {$found()}"); }
         spread_all(d);
         // What an operator does, it does with a value.
-        d.slf_ = slf.slf_ || op;
-        d.gives = slf.gives;
-        slf.slf_ = saved;
-        slf.has_fun(d);
+        d.slf_ = $slf_ || op;
+        d.gives = $gives;
+        $slf_ = saved;
+        $has_fun(d);
         ret d;
     }
-    has_fun(d: FunD) {
-        slf.m.funs.push(d);
+    fn has_fun(d: FunD) {
+        $m.funs.push(d);
         if d.recv == "" { ret; }
         let key = "{d.recv}.{Ast.key(d)}";
-        if |old| slf.m.methods.get(key) { slf.fail(d.pos, Ast.sign(d) ? "`{d.recv}` already has an `{d.n}`" : "`{key}` is already declared", slf.at_first(old.pos)); }
-        slf.m.methods[key] = d;
+        if |old| $m.methods.get(key) { $fail(d.pos, Ast.sign(d) ? "`{d.recv}` already has an `{d.n}`" : "`{key}` is already declared", $at_first(old.pos)); }
+        $m.methods[key] = d;
     }
 
     // Whether an operator begins here.
-    op_ahead(): bool => Lex.is_op(slf.t, slf.ahead(1), slf.ahead(2));
+    fn op_ahead(): bool => Lex.is_op($t, $ahead(1), $ahead(2)),
     // How many tokens its sign has.
-    signs(): int => Lex.sign_len(slf.t.k, slf.ahead(1), slf.ahead(2));
+    fn signs(): int => Lex.sign_len($t.k, $ahead(1), $ahead(2)),
     // The operator behind `op`, as `n` of FunD has it.
-    op_name(): str {
-        let t = slf.t;
-        let n = slf.signs();
+    fn op_name(): str {
+        let t = $t;
+        let n = $signs();
         if n > 0 {
             let sign = "op ";
-            lop n { sign += str(slf.t.k); slf.adv(); }
+            lop n { sign += "{$t.k}"; $adv(); }
             ret sign;
         }
-        if t.k == Tok.Id && Ast.Named.has(t.s) { slf.adv(); ret t.s; }
+        if t.k == Tok.Id && Ast.Named.has(t.s) { $adv(); ret t.s; }
         let sign = jmp t.s { "add" => "+", "sub" | "neg" => "-", "mul" => "*", "div" => "/", "rem" => "%", "same" => "==", "at" => "[]", "set" => "[]=", _ => "" };
-        if sign != "" { slf.fail(t.pos, "an operator is written as it is used: `op {sign}`"); }
-        slf.fail(t.pos, "expected an operator but found {slf.found()}; {jmp t.k {
+        if sign != "" { $fail(t.pos, "an operator is written as it is used: `op {sign}`"); }
+        $fail(t.pos, "expected an operator but found {$found()}; {jmp t.k {
             .BangEq => "`!=` uses `op ==`",
             .Same | .Other => "`===` and `!==` mean the same for every type",
             .Lt | .Le | .Gt | .Ge => "`<` and the like use `op cmp`",
@@ -1076,240 +1076,240 @@ stu Parser {
         }}");
     }
     // Whether an operator gets what the language gives it.
-    takes(d: FunD) {
+    fn takes(d: FunD) {
         let n = d.ps.len;
         let what = "`{Ast.title(d)}`";
-        if d.types.len > 0 { slf.fail(d.pos, "an operator cannot have type names"); }
+        if d.types.len > 0 { $fail(d.pos, "an operator cannot have type names"); }
         jmp d.n {
-            "op -" => { if n > 1 { slf.fail(d.pos, "{what} takes what is on the right side, or nothing for `-x`"); } }
-            "op []" => { if n == 0 { slf.fail(d.pos, "{what} takes what stands in the brackets: `op [](i: int)`"); } }
-            "op []=" => { if n < 2 { slf.fail(d.pos, "{what} takes what stands in the brackets, and the new value: `op []=(i: int, v: str)`"); } }
-            "show" | "next" | "wait" => { if d.ps.any(fun(p) => p.init == nul) { slf.fail(d.pos, "{what} takes nothing, since the language calls it"); } }
-            _ => { if n != 1 { slf.fail(d.pos, "{what} takes one value, the right side: `{Ast.title(d)}(o: {d.recv})`"); } }
+            "op -" => { if n > 1 { $fail(d.pos, "{what} takes what is on the right side, or nothing for `-x`"); } }
+            "op []" => { if n == 0 { $fail(d.pos, "{what} takes what stands in the brackets: `op [](i: int)`"); } }
+            "op []=" => { if n < 2 { $fail(d.pos, "{what} takes what stands in the brackets, and the new value: `op []=(i: int, v: str)`"); } }
+            "show" | "next" | "wait" => { if d.ps.any(fn(p) => p.init == nul) { $fail(d.pos, "{what} takes nothing, since the language calls it"); } }
+            _ => { if n != 1 { $fail(d.pos, "{what} takes one value, the right side: `{Ast.title(d)}(o: {d.recv})`"); } }
         }
     }
     // `op +(o: V): V => ...`, from the sign on. `inside`: it stands in its type.
-    op_(pos: int, recv: str, inside: bool, virt: int = 0): FunD {
-        let n = slf.op_name();
-        if n != "op ==" || slf.is(Tok.LParen) { ret slf.fun_rest(pos, recv, n, tru, fls, virt, tru); }
+    fn op_(pos: int, recv: str, inside: bool, virt: int = 0): FunD {
+        let n = $op_name();
+        if n != "op ==" || $is(Tok.LParen) { ret $fun_rest(pos, recv, n, tru, fls, virt, tru); }
         // Without a body it compares all fields.
-        if virt > 0 { slf.fail(pos, "an `itf` says what it asks for: `op ==(o: slf): bool`"); }
-        if !inside { slf.need(Tok.Semi); } lf !slf.eat(Tok.Semi) && !slf.is(Tok.RBrace) && !slf.is(Tok.Comma) { slf.need(Tok.Comma); }
-        let ask = slf.ex(pos, ExK.Call(slf.ex(pos, ExK.Dot(slf.ex(pos, ExK.Name("slf")), Ast.Fields)), [slf.ex(pos, ExK.Name("o"))]));
-        let d = FunD { pos: pos, n: n, recv: recv, m: slf.m, pub_: tru, op: tru, slf_: tru, ps: [Param { pos: pos, n: "o", ty: TyEx { pos, TyK.Slf } }], ret_: TyEx { pos, TyK.Name("", "bool", []) }, arrow: ask };
-        slf.has_fun(d);
+        if virt > 0 { $fail(pos, "an `itf` says what it asks for: `op ==(o: slf): bool`"); }
+        if !inside { $need(Tok.Semi); } lf !$eat(Tok.Semi) && !$is(Tok.RBrace) && !$is(Tok.Comma) { $need(Tok.Comma); }
+        let ask = $ex(pos, ExK.Call($ex(pos, ExK.Dot($ex(pos, ExK.Name("slf")), Ast.Fields)), [$ex(pos, ExK.Name("o"))]));
+        let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: tru, op: tru, slf_: tru, ps: [Param { pos: pos, n: "o", ty: TyEx { pos, TyK.Slf } }], ret_: TyEx { pos, TyK.Name("", "bool", []) }, arrow: ask };
+        $has_fun(d);
         ret d;
     }
-    // `asm fun name(x: int): int => "mov rax, x; ret";`. The text is one
+    // `asm fn name(x: int): int => "mov rax, x; ret";`. The text is one
     // string of assembly, assembled by the C compiler with the program.
-    asm_fun(pos: int, n: str, pub_: bool): FunD {
-        let d = FunD { pos: pos, n: n, m: slf.m, pub_: pub_, ext_: tru };
-        let types = slf.type_names();
-        if types.len > 0 { slf.fail(pos, "an `asm fun` cannot have type names"); }
-        d.ps = slf.params(tru);
-        if slf.eat(Tok.Colon) { d.ret_ = slf.type(); }
-        if !slf.eat(Tok.Arrow) { slf.fail(slf.t.pos, "an `asm fun` gives its assembly as a string after `=>`"); }
-        if slf.t.k != Tok.Str { slf.fail(slf.t.pos, "an `asm fun` body is one string of assembly"); }
-        d.asm_ = slf.t.s;
-        slf.adv();
-        slf.need(Tok.Semi);
-        slf.m.funs.push(d);
+    fn asm_fun(pos: int, n: str, pub_: bool): FunD {
+        let d = FunD { pos: pos, n: n, m: $m, pub_: pub_, ext_: tru };
+        let types = $type_names();
+        if types.len > 0 { $fail(pos, "an `asm fn` cannot have type names"); }
+        d.ps = $params(tru);
+        if $eat(Tok.Colon) { d.ret_ = $type(); }
+        if !$eat(Tok.Arrow) { $fail($t.pos, "an `asm fn` gives its assembly as a string after `=>`"); }
+        if $t.k != Tok.Str { $fail($t.pos, "an `asm fn` body is one string of assembly"); }
+        d.asm_ = $t.s;
+        $adv();
+        $need(Tok.Semi);
+        $m.funs.push(d);
         ret d;
     }
-    stu_(pub_: bool): Ast.StuD {
-        slf.adv();
-        let d = Ast.StuD { pos: slf.t.pos, n: slf.type_name(), types: slf.type_names(), pub_: pub_, m: slf.m };
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            let pos = slf.t.pos;
-            if slf.op_ahead() {
-                slf.adv();
-                d.funs.push(slf.op_(slf.t.pos, d.n, tru));
-                slf.eat(Tok.Comma);
+    fn stu_(pub_: bool): Ast.StuD {
+        $adv();
+        let d = Ast.StuD { pos: $t.pos, n: $type_name(), types: $type_names(), pub_: pub_, m: $m };
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            let pos = $t.pos;
+            if $op_ahead() {
+                $adv();
+                d.funs.push($op_($t.pos, d.n, tru));
+                $eat(Tok.Comma);
                 skp;
             }
-            if slf.ahead(1) != Tok.Colon && slf.eat(Tok.Fun) || slf.ahead(1) == Tok.LParen || slf.ahead(1) == Tok.LBrack {
-                pos = slf.t.pos;
-                let n = slf.member();
-                d.funs.push(slf.fun_rest(pos, d.n, n, tru, fls));
-                slf.eat(Tok.Comma);
+            if $ahead(1) != Tok.Colon && $eat(Tok.Fun) || $ahead(1) == Tok.LParen || $ahead(1) == Tok.LBrack {
+                pos = $t.pos;
+                let n = $member();
+                d.funs.push($fun_rest(pos, d.n, n, tru, fls));
+                $eat(Tok.Comma);
                 skp;
             }
-            let n = slf.member();
-            slf.need(Tok.Colon);
-            let ty = slf.type();
-            d.fields.push(Ast.FieldD { pos, n, ty, slf.eat(Tok.Eq) ? slf.expr() : nul });
-            if !slf.eat(Tok.Comma) && !slf.is(Tok.RBrace) { slf.need(Tok.Comma); }
+            let n = $member();
+            $need(Tok.Colon);
+            let ty = $type();
+            d.fields.push(Ast.FieldD { pos, n, ty, $eat(Tok.Eq) ? $expr() : nul });
+            if !$eat(Tok.Comma) && !$is(Tok.RBrace) { $need(Tok.Comma); }
         }
-        slf.need(Tok.RBrace);
+        $need(Tok.RBrace);
         ret d;
     }
-    // `itf Shape { area(): num, twice(): num => slf.area() * 2 }`.
-    itf_(pub_: bool): Ast.ItfD {
-        slf.adv();
-        let d = Ast.ItfD { pos: slf.t.pos, n: slf.type_name(), pub_: pub_, m: slf.m };
-        if slf.is(Tok.LBrack) { slf.fail(slf.t.pos, "an `itf` cannot have type names"); }
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            let op = slf.op_ahead();
-            if op { slf.adv(); } lf slf.ahead(1) != Tok.LParen { slf.eat(Tok.Fun); }
-            let pos = slf.t.pos;
-            let n = op ? "" : slf.member();
-            if slf.is(Tok.Colon) && !op { slf.fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
-            let f = op ? slf.op_(pos, d.n, tru, d.funs.len + 1) : slf.fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
+    // `itf Shape { fn area(): num, fn twice(): num => $area() * 2 }`.
+    fn itf_(pub_: bool): Ast.ItfD {
+        $adv();
+        let d = Ast.ItfD { pos: $t.pos, n: $type_name(), pub_: pub_, m: $m };
+        if $is(Tok.LBrack) { $fail($t.pos, "an `itf` cannot have type names"); }
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            let op = $op_ahead();
+            if op { $adv(); } lf $ahead(1) != Tok.LParen { $eat(Tok.Fun); }
+            let pos = $t.pos;
+            let n = op ? "" : $member();
+            if $is(Tok.Colon) && !op { $fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
+            let f = op ? $op_(pos, d.n, tru, d.funs.len + 1) : $fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
             if f.virt > 0 { d.funs.push(f); }
-            if !slf.eat(Tok.Comma) && f.virt > 0 { out; }
+            if !$eat(Tok.Comma) && f.virt > 0 { out; }
         }
-        slf.need(Tok.RBrace);
-        if d.funs.len == 0 { slf.fail(d.pos, "`{d.n}` asks for nothing; it needs a method without a body"); }
-        if d.funs.len > 60 { slf.fail(d.pos, "an `itf` has at most 60 methods without a body"); }
+        $need(Tok.RBrace);
+        if d.funs.len == 0 { $fail(d.pos, "`{d.n}` asks for nothing; it needs a method without a body"); }
+        if d.funs.len > 60 { $fail(d.pos, "an `itf` has at most 60 methods without a body"); }
         ret d;
     }
     // `Name {` builds a struct only because types start with a capital.
-    type_name(): str {
-        let pos = slf.t.pos;
-        let n = slf.name();
-        if n[0] < 'A' || n[0] > 'Z' { slf.fail(pos, "type names start with a capital letter"); }
+    fn type_name(): str {
+        let pos = $t.pos;
+        let n = $name();
+        if n[0] < 'A' || n[0] > 'Z' { $fail(pos, "type names start with a capital letter"); }
         ret n;
     }
-    enm_(pub_: bool): Ast.EnmD {
-        slf.adv();
-        let d = Ast.EnmD { pos: slf.t.pos, n: slf.type_name(), types: slf.type_names(), pub_: pub_, m: slf.m };
-        slf.need(Tok.LBrace);
-        lop !slf.is(Tok.RBrace) {
-            let v = Ast.VariantD { pos: slf.t.pos, n: slf.member() };
-            if slf.is(Tok.LParen) { v.fields = slf.params(tru); }
-            lf slf.eat(Tok.Eq) {
-                if slf.is(Tok.Str) { v.text = slf.t.s; slf.adv(); }
+    fn enm_(pub_: bool): Ast.EnmD {
+        $adv();
+        let d = Ast.EnmD { pos: $t.pos, n: $type_name(), types: $type_names(), pub_: pub_, m: $m };
+        $need(Tok.LBrace);
+        lop !$is(Tok.RBrace) {
+            let v = Ast.VariantD { pos: $t.pos, n: $member() };
+            if $is(Tok.LParen) { v.fields = $params(tru); }
+            lf $eat(Tok.Eq) {
+                if $is(Tok.Str) { v.text = $t.s; $adv(); }
                 el {
-                    let neg = slf.eat(Tok.Minus);
-                    if !slf.is(Tok.Int) { slf.fail(slf.t.pos, "an enum value is an integer or a string"); }
-                    v.val = neg ? -slf.t.i : slf.t.i;
-                    slf.adv();
+                    let neg = $eat(Tok.Minus);
+                    if !$is(Tok.Int) { $fail($t.pos, "an enum value is an integer or a string"); }
+                    v.val = neg ? -$t.i : $t.i;
+                    $adv();
                 }
             }
             d.vars.push(v);
-            if v.n == "op" && (slf.signs() > 0 || slf.is(Tok.Id)) { slf.fail(v.pos, "an operator of an enum stands outside of it: `op {d.n}.{slf.is(Tok.EqEq) && slf.ahead(1) != Tok.LParen ? "==;" : "{slf.is(Tok.Id) ? slf.t.s : slf.is(Tok.LBrack) ? "[]" : str(slf.t.k)}(...)"}`"); }
-            if slf.is(Tok.Colon) || slf.is(Tok.Arrow) || slf.is(Tok.LBrace) { slf.fail(v.pos, "a method of an enum stands outside of it: `fun {d.n}.{v.n}(...)`"); }
-            if !slf.eat(Tok.Comma) { out; }
+            if v.n == "op" && ($signs() > 0 || $is(Tok.Id)) { $fail(v.pos, "an operator of an enum stands outside of it: `op {d.n}.{$is(Tok.EqEq) && $ahead(1) != Tok.LParen ? "==;" : "{$is(Tok.Id) ? $t.s : $is(Tok.LBrack) ? "[]" : "{$t.k}"}(...)"}`"); }
+            if $is(Tok.Colon) || $is(Tok.Arrow) || $is(Tok.LBrace) { $fail(v.pos, "a method of an enum stands outside of it: `fn {d.n}.{v.n}(...)`"); }
+            if !$eat(Tok.Comma) { out; }
         }
-        slf.need(Tok.RBrace);
+        $need(Tok.RBrace);
         ret d;
     }
     // `sta`, `con` or `ext` at the top of a file, or `sta` in a function.
-    global(pub_: bool): Ast.VarD {
-        let own = slf.eat(Tok.Asy);
-        let con_ = slf.is(Tok.Con);
-        let ext_ = slf.is(Tok.Ext);
-        slf.adv();
-        let d = Ast.VarD { pos: slf.t.pos, n: slf.name(), con_: con_ || ext_, ext_: ext_, own: own, pub_: pub_, m: slf.m };
-        if slf.eat(Tok.Colon) { d.ty = slf.type(); }
-        if !ext_ && slf.eat(Tok.Eq) { d.init = slf.expr(); }
-        if con_ && d.init == nul { slf.fail(slf.t.pos, "a `con` needs a value"); }
-        if d.ty == nul && d.init == nul { slf.fail(d.pos, "`{d.n}` needs a type or a value"); }
-        slf.need(Tok.Semi);
+    fn global(pub_: bool): Ast.VarD {
+        let own = $eat(Tok.Asy);
+        let con_ = $is(Tok.Con);
+        let ext_ = $is(Tok.Ext);
+        $adv();
+        let d = Ast.VarD { pos: $t.pos, n: $name(), con_: con_ || ext_, ext_: ext_, own: own, pub_: pub_, m: $m };
+        if $eat(Tok.Colon) { d.ty = $type(); }
+        if !ext_ && $eat(Tok.Eq) { d.init = $expr(); }
+        if con_ && d.init == nul { $fail($t.pos, "a `con` needs a value"); }
+        if d.ty == nul && d.init == nul { $fail(d.pos, "`{d.n}` needs a type or a value"); }
+        $need(Tok.Semi);
         ret d;
     }
-    declare(pos: int, n: str, d: Decl) {
-        if slf.m.decls.has(n) { slf.fail(pos, "`{n}` is already declared in this file", slf.at_first(jmp slf.m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Itf(x) => x.pos, .Var(x) => x.pos })); }
-        slf.m.decls[n] = d;
+    fn declare(pos: int, n: str, d: Decl) {
+        if $m.decls.has(n) { $fail(pos, "`{n}` is already declared in this file", $at_first(jmp $m.decls[n] { .Fun(x) => x.pos, .Stu(x) => x.pos, .Enm(x) => x.pos, .Itf(x) => x.pos, .Var(x) => x.pos })); }
+        $m.decls[n] = d;
     }
 
     // After a mistake, goes on at the next line that starts with something new.
-    file() {
+    fn file() {
         let failed = fls;
-        lop !slf.is(Tok.Eof) {
-            let start = slf.at;
+        lop !$is(Tok.Eof) {
+            let start = $at;
             if try_item(do_item, slf, nul, nul) { skp; }
             failed = tru;
-            slf.depth = 0;
-            slf.no_new = fls;
-            slf.in_copy = fls;
-            if slf.at == start && !slf.is(Tok.Eof) { slf.adv(); }
-            lop !slf.is(Tok.Eof) && !slf.fresh() { slf.adv(); }
+            $depth = 0;
+            $no_new = fls;
+            $in_copy = fls;
+            if $at == start && !$is(Tok.Eof) { $adv(); }
+            lop !$is(Tok.Eof) && !$fresh() { $adv(); }
         }
         if failed && !lax { o5_fail(""); }
     }
-    fresh(): bool {
-        if slf.t.pos > 0 && slf.src.text[slf.t.pos - 1] != '\n' { ret fls; }
-        ret jmp slf.t.k { .RBrace | .RParen | .RBrack | .El | .Lf => fls, _ => tru };
+    fn fresh(): bool {
+        if $t.pos > 0 && $src.text[$t.pos - 1] != '\n' { ret fls; }
+        ret jmp $t.k { .RBrace | .RParen | .RBrack | .El | .Lf => fls, _ => tru };
     }
-    item() {
-        let m = slf.m;
+    fn item() {
+        let m = $m;
         {
-            let start = slf.t.pos;
-            let pub_ = slf.eat(Tok.Pub);
-            jmp slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta ? Tok.Sta : slf.t.k {
+            let start = $t.pos;
+            let pub_ = $eat(Tok.Pub);
+            jmp $is(Tok.Asy) && $ahead(1) == Tok.Sta ? Tok.Sta : $t.k {
                 .Fun => {
-                    slf.adv();
-                    let pos = slf.t.pos;
-                    let n = slf.member();
-                    if slf.eat(Tok.Dot) { slf.fun_rest(pos, n, slf.member(), tru, fls); }
-                    el { slf.declare(pos, n, Decl.Fun(slf.fun_rest(pos, "", n, pub_, fls))); }
+                    $adv();
+                    let pos = $t.pos;
+                    let n = $member();
+                    if $eat(Tok.Dot) { $fun_rest(pos, n, $member(), tru, fls); }
+                    el { $declare(pos, n, Decl.Fun($fun_rest(pos, "", n, pub_, fls))); }
                 }
                 .Ext => {
-                    if slf.ahead(1) == Tok.Str && slf.ahead(2) == Tok.Fun {
-                        let lib = slf.toks[slf.at + 1].s;
-                        slf.adv();
-                        slf.adv();
-                        slf.adv();
-                        let pos = slf.t.pos;
-                        let n = slf.name();
-                        let d = slf.fun_rest(pos, "", n, pub_, tru);
+                    if $ahead(1) == Tok.Str && $ahead(2) == Tok.Fun {
+                        let lib = $toks[$at + 1].s;
+                        $adv();
+                        $adv();
+                        $adv();
+                        let pos = $t.pos;
+                        let n = $name();
+                        let d = $fun_rest(pos, "", n, pub_, tru);
                         d.cabi = lib;
-                        slf.declare(pos, n, Decl.Fun(d));
-                    } lf slf.ahead(1) == Tok.Str {
-                        slf.adv();
-                        m.cs.push(slf.ex(slf.t.pos, ExK.Embed(slf.t.s, fls)));
-                        slf.adv();
-                        slf.need(Tok.Semi);
-                    } lf slf.ahead(1) == Tok.Fun {
-                        slf.adv();
-                        slf.adv();
-                        let pos = slf.t.pos;
-                        let n = slf.name();
-                        slf.declare(pos, n, Decl.Fun(slf.fun_rest(pos, "", n, pub_, tru)));
+                        $declare(pos, n, Decl.Fun(d));
+                    } lf $ahead(1) == Tok.Str {
+                        $adv();
+                        m.cs.push($ex($t.pos, ExK.Embed($t.s, fls)));
+                        $adv();
+                        $need(Tok.Semi);
+                    } lf $ahead(1) == Tok.Fun {
+                        $adv();
+                        $adv();
+                        let pos = $t.pos;
+                        let n = $name();
+                        $declare(pos, n, Decl.Fun($fun_rest(pos, "", n, pub_, tru)));
                     } el {
-                        let d = slf.global(pub_);
+                        let d = $global(pub_);
                         m.vars.push(d);
-                        slf.declare(d.pos, d.n, Decl.Var(d));
+                        $declare(d.pos, d.n, Decl.Var(d));
                     }
                 }
                 .Asm => {
-                    slf.adv();
-                    if !slf.eat(Tok.Fun) { slf.fail(slf.t.pos, "`asm` is followed by `fun`: `asm fun name(...): T => \"...\";`"); }
-                    let pos = slf.t.pos;
-                    let n = slf.name();
-                    slf.declare(pos, n, Decl.Fun(slf.asm_fun(pos, n, pub_)));
+                    $adv();
+                    if !$eat(Tok.Fun) { $fail($t.pos, "`asm` is followed by `fn`: `asm fn name(...): T => \"...\";`"); }
+                    let pos = $t.pos;
+                    let n = $name();
+                    $declare(pos, n, Decl.Fun($asm_fun(pos, n, pub_)));
                 }
-                .Stu => { let d = slf.stu_(pub_); slf.declare(d.pos, d.n, Decl.Stu(d)); }
-                .Enm => { let d = slf.enm_(pub_); slf.declare(d.pos, d.n, Decl.Enm(d)); }
-                .Itf => { let d = slf.itf_(pub_); slf.declare(d.pos, d.n, Decl.Itf(d)); }
+                .Stu => { let d = $stu_(pub_); $declare(d.pos, d.n, Decl.Stu(d)); }
+                .Enm => { let d = $enm_(pub_); $declare(d.pos, d.n, Decl.Enm(d)); }
+                .Itf => { let d = $itf_(pub_); $declare(d.pos, d.n, Decl.Itf(d)); }
                 .Sta | .Con => {
-                    if !pub_ && slf.ahead(1) == Tok.LParen { slf.stmt(m.main); ret; }
-                    let d = slf.global(pub_);
+                    if !pub_ && $ahead(1) == Tok.LParen { $stmt(m.main); ret; }
+                    let d = $global(pub_);
                     m.vars.push(d);
-                    slf.declare(d.pos, d.n, Decl.Var(d));
+                    $declare(d.pos, d.n, Decl.Var(d));
                 }
                 .Tst => {
-                    slf.adv();
-                    let n = slf.t.s;
-                    slf.need(Tok.Str);
-                    m.tests.push(Ast.TestD { start, n, slf.block() });
+                    $adv();
+                    let n = $t.s;
+                    $need(Tok.Str);
+                    m.tests.push(Ast.TestD { start, n, $block() });
                 }
                 _ => {
                     // `op V.+(o: V): V => ...`: nowhere else do two names follow each other.
-                    if Lex.is_far_op(slf.t, slf.ahead(1), slf.ahead(2)) {
-                        slf.adv();
-                        let pos = slf.t.pos;
-                        let n = slf.member();
-                        if !slf.eat(Tok.Dot) { slf.fail(pos, "outside of a type an operator says whose it is: `op Name.{n}(...)`"); }
-                        slf.op_(pos, n, fls);
+                    if Lex.is_far_op($t, $ahead(1), $ahead(2)) {
+                        $adv();
+                        let pos = $t.pos;
+                        let n = $member();
+                        if !$eat(Tok.Dot) { $fail(pos, "outside of a type an operator says whose it is: `op Name.{n}(...)`"); }
+                        $op_(pos, n, fls);
                         ret;
                     }
-                    if pub_ { slf.fail(slf.t.pos, "`pub` goes before a declaration"); }
-                    if slf.is(Tok.RBrace) { slf.fail(start, "this `\}` closes nothing"); }
-                    slf.stmt(m.main);
+                    if pub_ { $fail($t.pos, "`pub` goes before a declaration"); }
+                    if $is(Tok.RBrace) { $fail(start, "this `}` closes nothing"); }
+                    $stmt(m.main);
                 }
             }
         }
@@ -1317,13 +1317,13 @@ stu Parser {
 }
 
 ext "try.c";
-ext fun try_item(f: fun(Parser, ?str, ?str), p: Parser, x: ?str, y: ?str): bool;
-ext fun o5_fail(msg: str): !;
-fun do_item(p: Parser, x: ?str, y: ?str) { p.item(); }
+ext fn try_item(f: fn(Parser, ?str, ?str), p: Parser, x: ?str, y: ?str): bool;
+ext fn o5_fail(msg: str): !;
+fn do_item(p: Parser, x: ?str, y: ?str) { p.item(); }
 
 // For the language server: what can be read counts, also after a mistake.
 pub sta lax: bool;
-pub fun parse(src: Source): Module {
+pub fn parse(src: Source): Module {
     let toks = lax ? Lex.some(src) : Lex.scan(src);
     let m = Module { id: src.id, src: src, main: Block { pos: 0, end: src.text.len } };
     let p = Parser { src: src, toks: toks, t: toks[0], m: m };

@@ -3,13 +3,13 @@
 con Most = 9223372036854775807;
 con Least = -Most - 1;
 
-fun up_to(n: int): int { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
-fun down_to(n: int): int { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
-fun half(a: int, b: int): int => a + (b - a) ~/ 2;
-fun fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
-fun last(n: int): int { let x = n; lop x >= 10 { x = x ~/ 10; } ret x; }
-fun signs(a: int, b: int): str => "{a ~/ b} {a % b} {a & b} {a | b} {a ^ b} {~a}";
-fun cut(v: int): (u8, i8, u16, i16, u32, i32) => (u8.wrap(v), i8.wrap(v), u16.wrap(v), i16.wrap(v), u32.wrap(v), i32.wrap(v));
+fn up_to(n: int): int { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
+fn down_to(n: int): int { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
+fn half(a: int, b: int): int => a + (b - a) ~/ 2;
+fn fact(n: int): int => n <= 1 ? 1 : n * fact(n - 1);
+fn last(n: int): int { let x = n; lop x >= 10 { x = x ~/ 10; } ret x; }
+fn signs(a: int, b: int): str => "{a ~/ b} {a % b} {a & b} {a | b} {a ^ b} {~a}";
+fn cut(v: int): (u8, i8, u16, i16, u32, i32) => (u8.wrap(v), i8.wrap(v), u16.wrap(v), i16.wrap(v), u32.wrap(v), i32.wrap(v));
 
 tst "loops at the ends" {
     asr up_to(5) == 5 && down_to(5) == 5;
@@ -41,7 +41,7 @@ tst "wrapping" {
 }
 
 // A `u64` from 1 << 63 on.
-fun large(a: u64, b: u64): str => "{a < b} {a ~/ b} {a % b} {a >> 1} {a > 5} {num(a) > 1e18}";
+fn large(a: u64, b: u64): str => "{a < b} {a ~/ b} {a % b} {a >> 1} {a > 5} {num(a) > 1e18}";
 tst "u64" {
     let top = u64.max;
     asr large(top, 3) == "fls 6148914691236517205 0 9223372036854775807 tru tru";
@@ -57,13 +57,14 @@ tst "u64" {
 }
 
 // Fields and globals that other functions change.
-stu Box { n: int, small: int, more: ?Box }
-fun Box.grow(by: int) { slf.n += by; slf.small = slf.small % 10; }
+stu Box { n: int, small: int, more: ?Box,
+    fn grow(by: int) { $n += by; $small = $small % 10; }
+}
 sta total = 0;
 sta calls = 0;
-fun note(v: int) { total += v; calls += 1; }
+fn note(v: int) { total += v; calls += 1; }
 enm Shape { Dot, Line(from: int, to: int), Far(at: int) }
-fun Shape.size(): int => jmp slf { .Dot => 0, .Line(a, b) => b - a, .Far(x) => x };
+fn Shape.size(): int => jmp slf { .Dot => 0, .Line(a, b) => b - a, .Far(x) => x };
 tst "what several places write" {
     let b = Box { 1, 25, nul };
     let same = b;
@@ -75,24 +76,24 @@ tst "what several places write" {
     note(-1);
     note(Least + 2);
     asr total == 0 && calls == 3;
-    asr [Shape.Dot, Shape.Line(-5, 1 << 33), Shape.Far(-1)].map(fun(s) => s.size()).same([0, (1 << 33) + 5, -1]);
+    asr [Shape.Dot, Shape.Line(-5, 1 << 33), Shape.Far(-1)].map(fn(s) => s.size()).same([0, (1 << 33) + 5, -1]);
 }
 
 // A function that is a value gets anything.
-fun twice(f: fun(int): int, v: int): int => f(f(v));
-fun plus(v: int): int => v + 1;
+fn twice(f: fn(int): int, v: int): int => f(f(v));
+fn plus(v: int): int => v + 1;
 tst "through a value" {
     asr plus(1) == 2;
-    asr twice(plus, Most - 2) == Most && twice(fun(x) => x * 3, 1 << 40) == 9 << 40;
+    asr twice(plus, Most - 2) == Most && twice(fn(x) => x * 3, 1 << 40) == 9 << 40;
     let by = 1 << 35;
-    asr [1, 2].map(fun(x) => x * by).same([1 << 35, 1 << 36]);
+    asr [1, 2].map(fn(x) => x * by).same([1 << 35, 1 << 36]);
 }
 
-fun pick(k: int, v: int): int {
+fn pick(k: int, v: int): int {
     let r = jmp k { 0 => v, 1 | 2 => -v, 3..=9 => v * 2, _ => k };
     ret k < 0 ? r + 1 : r;
 }
-fun until(list: []int, x: int): int {
+fn until(list: []int, x: int): int {
     let i = 0;
     let at = -1;
     lop {
@@ -160,16 +161,17 @@ tst "what a map gives" {
     if |x| small.get(1) { asr x + 100 == 300; } el { asr fls; }
 }
 // An index that was compared with a length is not checked again, until something changes.
-stu Reader { s: str, at: int, list: []int }
-fun Reader.skip() { lop slf.at < slf.s.len && slf.s[slf.at] == ' ' { slf.at += 1; } }
-fun Reader.cut() { slf.list.pop(); }
-fun ends(list: []int, n: int): int {
+stu Reader { s: str, at: int, list: []int,
+    fn skip() { lop $at < $s.len && $s[$at] == ' ' { $at += 1; } }
+    fn cut() { $list.pop(); }
+}
+fn ends(list: []int, n: int): int {
     let m = list;
     let sum = 0;
     lop |i| list.len { if i == n { m.pop(); m.pop(); } if i >= list.len { out; } sum += list[i]; }
     ret sum;
 }
-fun pairs(s: str): int { let n = 0; lop |i| s.len - 1 { if s[i] == s[i + 1] { n += 1; } } ret n; }
+fn pairs(s: str): int { let n = 0; lop |i| s.len - 1 { if s[i] == s[i + 1] { n += 1; } } ret n; }
 tst "after a comparison with a length" {
     let r = Reader { "   a", 0, [1, 2, 3] };
     r.skip();

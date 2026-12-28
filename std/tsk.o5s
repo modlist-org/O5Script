@@ -9,25 +9,25 @@
 // gives and what goes through a channel are copies. Waiting for the time, for
 // files of the network or for another task costs nothing, so there may be many
 // thousands of them.
-ext fun tsk_wait(h: int, s: num): int;
-ext fun tsk_take[T](h: int): []T;
-ext fun tsk_why(h: int): str;
-ext fun tsk_stop(h: int);
-ext fun tsk_any(h: []int, s: num): int;
-ext fun tsk_yield();
-ext fun tsk_chan(room: int): int;
-ext fun tsk_put[T](h: int, x: ?T, s: num): int;
-ext fun tsk_get[T](h: int, s: num): ?T;
-ext fun tsk_close(h: int);
-ext fun tsk_size(h: int): int;
-ext fun tsk_count(n: int): int;
-ext fun tsk_add(h: int, n: int, set: int): int;
-ext fun tsk_cell[T](x: []T): int;
-ext fun tsk_cell_get[T](h: int): []T;
+ext fn tsk_wait(h: int, s: num): int;
+ext fn tsk_take[T](h: int): []T;
+ext fn tsk_why(h: int): str;
+ext fn tsk_stop(h: int);
+ext fn tsk_any(h: []int, s: num): int;
+ext fn tsk_yield();
+ext fn tsk_chan(room: int): int;
+ext fn tsk_put[T](h: int, x: ?T, s: num): int;
+ext fn tsk_get[T](h: int, s: num): ?T;
+ext fn tsk_close(h: int);
+ext fn tsk_size(h: int): int;
+ext fn tsk_count(n: int): int;
+ext fn tsk_add(h: int, n: int, set: int): int;
+ext fn tsk_cell[T](x: []T): int;
+ext fn tsk_cell_get[T](h: int): []T;
 // `nul` leaves what was there.
-ext fun tsk_cell_put[T](h: int, x: ?[]T);
-ext fun tsk_share[T](x: []T): []T;
-ext fun tsk_threads(): int;
+ext fn tsk_cell_put[T](h: int, x: ?[]T);
+ext fn tsk_share[T](x: []T): []T;
+ext fn tsk_threads(): int;
 
 // What `asy` gives. A task belongs to the one that started it: that one waits
 // for all it has started before it ends, and stops them when it fails.
@@ -36,25 +36,25 @@ pub stu Task[T] {
     got: []T,
 
     // What the task gives, once it is over. Fails when the task failed.
-    wait(): T {
-        if slf.got.len == 0 {
-            tsk_wait(slf.id, -1.0);
-            slf.got = tsk_take[T](slf.id);
+    op wait(): T {
+        if $got.len == 0 {
+            tsk_wait($id, -1.0);
+            $got = tsk_take[T]($id);
         }
-        ret slf.got[0];
+        ret $got[0];
     }
     // The same, but `nul` if that takes longer than so many seconds.
-    within(seconds: num): ?T {
-        if slf.got.len == 0 && tsk_wait(slf.id, seconds.max(0.0)) == 0 { ret nul; }
-        ret slf.wait();
+    fn within(seconds: num): ?T {
+        if $got.len == 0 && tsk_wait($id, seconds.max(0.0)) == 0 { ret nul; }
+        ret $wait();
     }
     // Waits for the end, and tells whether all went well. `why` is the reason
     // if not.
-    ok(): bool => slf.got.len > 0 || tsk_wait(slf.id, -1.0) == 1,
-    why(): str => slf.got.len > 0 ? "" : tsk_why(slf.id),
-    over(): bool => slf.got.len > 0 || tsk_wait(slf.id, 0.0) != 0,
+    fn ok(): bool => $got.len > 0 || tsk_wait($id, -1.0) == 1,
+    fn why(): str => $got.len > 0 ? "" : tsk_why($id),
+    fn over(): bool => $got.len > 0 || tsk_wait($id, 0.0) != 0,
     // Asks it to end. It does so the next time it waits for something.
-    stop() { tsk_stop(slf.id); }
+    fn stop() { tsk_stop($id); }
 }
 
 // A line that values go through from task to task, each to one of those that
@@ -64,78 +64,78 @@ pub stu Chan[T] {
     id: int = tsk_chan(1),
 
     // Waits for room. If the channel is closed this ends the task.
-    send(x: T) { tsk_put(slf.id, x, -1.0); }
+    fn send(x: T) { tsk_put($id, x, -1.0); }
     // Whether there was room at once.
-    offer(x: T): bool => tsk_put(slf.id, x, 0.0) == 1,
+    fn offer(x: T): bool => tsk_put($id, x, 0.0) == 1,
     // The next value, or `nul` when the channel is closed and empty:
     // `lop |x| jobs { ... }` takes all there are.
-    next(): ?T => tsk_get[T](slf.id, -1.0),
+    op next(): ?T => tsk_get[T]($id, -1.0),
     // The same, but waits no longer than so many seconds.
-    within(seconds: num): ?T => tsk_get[T](slf.id, seconds.max(0.0)),
+    fn within(seconds: num): ?T => tsk_get[T]($id, seconds.max(0.0)),
     // Nothing more will come. What is still in it can be taken.
-    close() { tsk_close(slf.id); }
-    closed(): bool => tsk_size(slf.id) < 0,
+    fn close() { tsk_close($id); }
+    fn closed(): bool => tsk_size($id) < 0,
     // How many values wait in it.
-    len(): int => tsk_size(slf.id).max(0),
+    fn len(): int => tsk_size($id).max(0),
 }
-pub fun chan[T](room: int): Chan[T] => Chan[T] { id: tsk_chan(room) };
+pub fn chan[T](room: int): Chan[T] => Chan[T] { id: tsk_chan(room) };
 
 // A number that all tasks can change.
 pub stu Count {
     id: int = tsk_count(0),
 
-    get(): int => tsk_add(slf.id, 0, 0),
+    fn get(): int => tsk_add($id, 0, 0),
     // Gives the new number.
-    add(n: int): int => tsk_add(slf.id, n, 0),
+    fn add(n: int): int => tsk_add($id, n, 0),
     // Gives the old one.
-    set(n: int): int => tsk_add(slf.id, n, 1),
+    fn set(n: int): int => tsk_add($id, n, 1),
 }
 
 // Any other value that tasks take turns with: `let users = Tsk.cell(list);`.
 pub stu Cell[T] {
     id: int,
 
-    get(): T {
-        let x = tsk_cell_get[T](slf.id);
-        tsk_cell_put[T](slf.id, nul);
+    fn get(): T {
+        let x = tsk_cell_get[T]($id);
+        tsk_cell_put[T]($id, nul);
         ret x[0];
     }
-    set(x: T) {
-        tsk_cell_get[T](slf.id);
-        tsk_cell_put(slf.id, [x]);
+    fn set(x: T) {
+        tsk_cell_get[T]($id);
+        tsk_cell_put($id, [x]);
     }
     // Puts what `f` makes of the value in its place. No other task gets to it
     // in between.
-    update(f): T {
-        let x = tsk_cell_get[T](slf.id);
+    fn update(f): T {
+        let x = tsk_cell_get[T]($id);
         x[0] = f(x[0]);
-        tsk_cell_put(slf.id, x);
+        tsk_cell_put($id, x);
         ret x[0];
     }
-    // `f` changes the value itself, as in `users.with(fun(u) { u.push(name); })`.
-    with(f) {
-        let x = tsk_cell_get[T](slf.id);
+    // `f` changes the value itself, as in `users.with(fn(u) { u.push(name); })`.
+    fn with(f) {
+        let x = tsk_cell_get[T]($id);
         f(x[0]);
-        tsk_cell_put(slf.id, x);
+        tsk_cell_put($id, x);
     }
 }
-pub fun cell[T](x: T): Cell[T] => Cell[T] { id: tsk_cell([x]) };
+pub fn cell[T](x: T): Cell[T] => Cell[T] { id: tsk_cell([x]) };
 
 // The place of the first in the list that has something: a task that is over,
 // or a channel with a value or closed. `nul` after so many seconds, if there is
 // a limit.
-pub fun any(list, seconds: ?num = nul): ?int {
-    let i = tsk_any(list.map(fun(x) => x.id), seconds == nul ? -1.0 : seconds!.max(0.0));
+pub fn any(list, seconds: ?num = nul): ?int {
+    let i = tsk_any(list.map(fn(x) => x.id), seconds == nul ? -1.0 : seconds!.max(0.0));
     ret i < 0 ? nul : i;
 }
 // What the first task to end gives. Stops the others.
-pub fun first(tasks) {
-    let i = tsk_any(tasks.map(fun(t) => t.id), -1.0);
+pub fn first(tasks) {
+    let i = tsk_any(tasks.map(fn(t) => t.id), -1.0);
     lop |t, k| tasks { if k != i { t.stop(); } }
     ret tasks[i].wait();
 }
 // `list.map(f)`, with the work spread over all processors.
-pub fun map(list, f) {
+pub fn map(list, f) {
     // A program without tasks does it all by itself.
     if @bare { ret list.map(f); }
     el {
@@ -152,8 +152,8 @@ pub fun map(list, f) {
 }
 // A copy that all tasks can read without another copy. It can never change and
 // stays until the program ends, so this is for a few large values.
-pub fun share[T](x: T): T => tsk_share([x])[0];
+pub fn share[T](x: T): T => tsk_share([x])[0];
 // Lets others go first, in long work.
-pub fun yield() { tsk_yield(); }
+pub fn yield() { tsk_yield(); }
 // How many tasks can compute at the same time.
-pub fun threads(): int => @bare ? 1 : tsk_threads();
+pub fn threads(): int => @bare ? 1 : tsk_threads();

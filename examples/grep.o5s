@@ -1,6 +1,6 @@
 // Searches files and whole directories for a pattern, on all processors.
 //
-//   o5s grep.o5s "fun \w+" std         every function in std/
+//   o5s grep.o5s "fn \w+" std          every function in std/
 //   o5s grep.o5s -i -e .md todo .      only in files that end with .md
 //   ls | o5s grep.o5s txt              in what another program prints
 //
@@ -27,35 +27,35 @@ stu Flags {
 stu Found { path: str, lines: []str, hits: int, bad: str }
 
 // The files below `path`, without what is hidden.
-fun collect(path: str, endings: []str, to: []str) {
+fn collect(path: str, endings: []str, to: []str) {
     lop |name| Fs.list(path) ?? [] {
         if name.starts(".") { skp; }
         let p = path == "." ? name : Pth.join(path, name);
         // Links are left out, since they may lead back up.
         jmp (Fs.link_info(p) ?? skp).kind {
             .Dir => collect(p, endings, to),
-            .File => { if endings.len == 0 || endings.any(fun(e) => name.ends(e)) { to.push(p); } }
+            .File => { if endings.len == 0 || endings.any(fn(e) => name.ends(e)) { to.push(p); } }
             _ => {}
         }
     }
 }
-fun search(text: str, r: Rex.Regex, color: bool): []str {
+fn search(text: str, r: Rex.Regex, color: bool): []str {
     let to: []str;
     lop |line, i| text.lines() {
         if !r.has(line) { skp; }
         let number = "{i + 1}:";
-        to.push(color ? "{Ter.green(number)}{r.replace_by(line, fun(m) => Ter.style("1;31", m.text()))}" : number + line);
+        to.push(color ? "{Ter.green(number)}{r.replace_by(line, fn(m) => Ter.style("1;31", m.text()))}" : number + line);
     }
     ret to;
 }
-fun look(path: str, r: Rex.Regex, color: bool): Found {
+fn look(path: str, r: Rex.Regex, color: bool): Found {
     let text = Fs.read(path) ?? |why| ret Found { path, bad: why };
     // A zero byte near the start is what no text has.
     if text[..text.len.min(8000)].has("\0") { ret Found { path }; }
     let lines = search(text, r, color);
     ret Found { path, lines, lines.len };
 }
-fun fail(why: str): ! {
+fn fail(why: str): ! {
     Io.err("{Ter.style("1;31", "error:")} {why}");
     Io.exit(2);
 }
@@ -90,7 +90,7 @@ lop |p| places.len == 0 ? ["."] : places {
 let from = Io.clock();
 let hits = 0;
 let files = 0;
-lop |x| Tsk.map(paths, fun(p) => look(p, r, color)) {
+lop |x| Tsk.map(paths, fn(p) => look(p, r, color)) {
     if x.bad != "" { Io.err(x.bad); bad = tru; }
     if x.hits == 0 { skp; }
     hits += x.hits;
@@ -124,5 +124,5 @@ tst "files below a directory, without hidden ones" {
     lop |n| ["x.txt", "a/y.txt", "a/z.md", "a/.b/no.txt", ".no.txt"] { Fs.write("{dir}/{n}", "hi")!; }
     let to: []str;
     collect(dir, [".txt"], to);
-    asr to.map(fun(p) => p[dir.len + 1..]).same(["a/y.txt", "x.txt"]);
+    asr to.map(fn(p) => p[dir.len + 1..]).same(["a/y.txt", "x.txt"]);
 }

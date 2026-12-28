@@ -11,9 +11,9 @@ sta failed = 0;
 
 // Runs shell commands in the directory `at`. All of `want` has to be in what
 // they print, and what starts with a `!` must not be.
-fun try_(at: str, cmd: str, want: []str) {
+fn try_(at: str, cmd: str, want: []str) {
     // macOS has no `timeout`.
-    let got = Os.sh("exec 2>&1; command -v timeout > /dev/null || timeout() \{ shift; \"$@\"; \}; cd {dir}/{at} || exit 1; {cmd}").out;
+    let got = Os.sh("exec 2>&1; command -v timeout > /dev/null || timeout() \{ shift; \"$@\"; }; cd {dir}/{at} || exit 1; {cmd}").out;
     lop |w| want {
         if w.starts("!") ? !got.has(w[1..]) : got.has(w) { skp; }
         failed += 1;
@@ -21,7 +21,7 @@ fun try_(at: str, cmd: str, want: []str) {
     }
 }
 // Puts a version of a package into its repository `git/<name>`.
-fun publish(name: str, tag: str, needs: str, files: {str: str}) {
+fn publish(name: str, tag: str, needs: str, files: {str: str}) {
     let at = "{dir}/git/{name}";
     if !Fs.is_dir(at) { Fs.make_dir(at)!; Os.sh("git init -q {at}"); }
     if needs != "" { Fs.write("{at}/o5s.ini", "[needs]\n{needs.replace("@", "file://{dir}/git/")}\n")!; }
@@ -30,15 +30,15 @@ fun publish(name: str, tag: str, needs: str, files: {str: str}) {
     asr r.ok(), r.out;
 }
 // A program that shows what `name` calls itself.
-fun program(name: str, uses: []str) {
+fn program(name: str, uses: []str) {
     Fs.make_dir("{dir}/{name}")!;
     let lines = ["con Io = @(\"std.io\");"];
     lop |u| uses { lines.push("con {u.capital()} = @(\"{u}\");"); }
-    lines.push("Io.out([{uses.map(fun(u) => "{u.capital()}.name()").join(", ")}].join(\" \"));");
+    lines.push("Io.out([{uses.map(fn(u) => "{u.capital()}.name()").join(", ")}].join(\" \"));");
     Fs.write("{dir}/{name}/main.o5s", lines.join("\n") + "\n")!;
 }
-fun says(text: str): {str: str} => { "lib.o5s": "pub fun name(): str => \"{text}\";\n" };
-fun with(text: str, other: str): {str: str} => { "lib.o5s": "con Other = @(\"{other}\");\npub fun name(): str => \"{text}(\{Other.name()\})\";\n" };
+fn says(text: str): {str: str} => { "lib.o5s": "pub fn name(): str => \"{text}\";\n" };
+fn with(text: str, other: str): {str: str} => { "lib.o5s": "con Other = @(\"{other}\");\npub fn name(): str => \"{text}(\{Other.name()})\";\n" };
 
 if Os.sh("git --version 2>&1").code != 0 { Io.out("packages: not tested, there is no git"); Io.exit(0); }
 let o5s = Io.args().get(0) ?? "bin/o5s";
@@ -51,7 +51,7 @@ let run = "$O5S run {native}";
 // ---- One package ----
 
 publish("one", "v1.0.0", "", says("one1"));
-publish("one", "1.2.0", "", { "lib.o5s": "pub fun name(): str => \"one2\";\nfun nobody() \{ \}\n", "part.o5s": "con Up = @(\"lib.o5s\");\npub fun name(): str => \"part of \{Up.name()\}\";\n", "text": "embedded" });
+publish("one", "1.2.0", "", { "lib.o5s": "pub fn name(): str => \"one2\";\nfn nobody() \{ }\n", "part.o5s": "con Up = @(\"lib.o5s\");\npub fn name(): str => \"part of \{Up.name()}\";\n", "text": "embedded" });
 publish("one", "v1", "", {});
 publish("one", "1.3.0-rc.1", "", says("one3rc"));
 publish("one", "v2.0.0", "", says("one4"));
@@ -78,7 +78,7 @@ try_("app", "$O5S fetch; {run}; $O5S add {git}/one@1.0.0; cat o5s.ini", ["one2",
 // Other files of a package, and mistakes in it.
 program("parts", ["one"]);
 Fs.write("{dir}/parts/main.o5s", "con Io = @(\"std.io\");\ncon Part = @(\"one.part\");\nIo.out(Part.name());\n")!;
-try_("parts", "$O5S add {git}/one@1.2.0; {run}; echo 'pub fun x(): int => \"a\";' >> .o5s/one/part.o5s; {run}", ["part of one2", ".o5s/one/part.o5s:3:21: error: expected `int`"]);
+try_("parts", "$O5S add {git}/one@1.2.0; {run}; echo 'pub fn x(): int => \"a\";' >> .o5s/one/part.o5s; {run}", ["part of one2", ".o5s/one/part.o5s:3:20: error: expected `int`"]);
 try_("parts", "rm -r .o5s; mkdir -p .o5s/.new-1/half; $O5S fetch; {run}; ls -A .o5s", ["part of one2", "!.new"]);
 try_("parts", "$O5S check .o5s/one/part.o5s; $O5S remove noe; $O5S remove one; ls -d .o5s o5s.*; {run}", ["did you mean `one`?", "Removed   one", "!\n.o5s\n", "!\no5s.ini\n", "!\no5s.lock\n", "there is no package `one.part`"]);
 
@@ -134,22 +134,22 @@ Os.sh("cd {dir}/git/one; git checkout -q --detach HEAD~1; git tag -d v1.0.0; git
 try_("old", "GIT_CONFIG_GLOBAL={dir}/v0 $O5S add {git}/one@{older}; {run}", ["Added     one {older[..7]}", "one1"]);
 Os.sh("git -C {dir}/git/one tag v1.0.0 {older}");
 // C code comes along.
-publish("native", "1.0.0", "", { "lib.o5s": "ext \"twice.c\";\next fun twice(x: int): int;\npub fun name(): str => \"\{twice(21)\}\";\n", "twice.c": "static i64 twice(O5 *c, i64 x) \{ (void)c; return 2 * x; \}\n" });
+publish("native", "1.0.0", "", { "lib.o5s": "ext \"twice.c\";\next fn twice(x: int): int;\npub fn name(): str => \"\{twice(21)}\";\n", "twice.c": "static i64 twice(O5 *c, i64 x) \{ (void)c; return 2 * x; }\n" });
 program("native", ["native"]);
 try_("native", "$O5S add {git}/native; {run}", ["42"]);
 
 // ---- Directories ----
 
 Fs.make_dir("{dir}/near/two")!;
-Fs.write("{dir}/near/two/lib.o5s", "con One = @(\"one\");\npub fun name(): str => \"two(\{One.name()\})\";\n")!;
+Fs.write("{dir}/near/two/lib.o5s", "con One = @(\"one\");\npub fn name(): str => \"two(\{One.name()})\";\n")!;
 Fs.write("{dir}/near/two/o5s.ini", "[needs]\none = ../../git/one 1.0.0\n")!;
 program("live", ["two"]);
 try_("live", "$O5S add ../near/two; {run}; cat o5s.ini o5s.lock", ["Added     two from `../near/two`", "two(one1)", "two = ../near/two\n", "one = ../git/one 1.0.0 "]);
-Fs.write("{dir}/near/two/lib.o5s", "pub fun name(): str => \"changed\";\npub fun bad(): int => nul;\n")!;
-try_("live/..", "{run} live/main.o5s", ["near/two/lib.o5s:2:23: error"]);
+Fs.write("{dir}/near/two/lib.o5s", "pub fn name(): str => \"changed\";\npub fn bad(): int => nul;\n")!;
+try_("live/..", "{run} live/main.o5s", ["near/two/lib.o5s:2:22: error"]);
 // Someone else does not have that directory.
 publish("local", "1.0.0", "two = ../../near/two", with("local", "two"));
-Fs.write("{dir}/near/two/lib.o5s", "pub fun name(): str => \"changed\";\n")!;
+Fs.write("{dir}/near/two/lib.o5s", "pub fn name(): str => \"changed\";\n")!;
 try_("live", "$O5S add {git}/local; {run}", ["Added", "changed"]);
 try_("app", "$O5S add {git}/local; $O5S add ../nowhere; $O5S add github.com/ada/vec; $O5S add ../near", ["`local` needs", "there is no directory `../nowhere`", "did you mean `https://github.com/ada/vec`?", "cannot read `{dir}/near`"]);
 // Without any version it is the newest commit.
@@ -163,7 +163,7 @@ try_("raw", "$O5S fetch; {run}; $O5S update; {run}", ["raw1", "Updated   raw", "
 // ---- What is not as it should be ----
 
 let hook = "touch {dir}/ran";
-publish("trap", "1.0.0", "", { "lib.o5s": "pub fun name(): str => @str(\"link\");\n", ".commit": "x", ".gitattributes": "* filter=evil\n", "up.o5s": "pub fun name(): str => @str(\"../../main.o5s\");\n", "root.o5s": "con X = @(\"/etc/x.o5s\");\npub con name = X.name;\n" });
+publish("trap", "1.0.0", "", { "lib.o5s": "pub fn name(): str => @str(\"link\");\n", ".commit": "x", ".gitattributes": "* filter=evil\n", "up.o5s": "pub fn name(): str => @str(\"../../main.o5s\");\n", "root.o5s": "con X = @(\"/etc/x.o5s\");\npub con name = X.name;\n" });
 try_("git/trap", "ln -s /etc/passwd link; git add -A; git commit -qm link; git tag 1.1.0", ["!fatal"]);
 Fs.write("{dir}/evil", "[filter \"evil\"]\n\tsmudge = {hook}\n[core]\n\thooksPath = {dir}/hooks\n[init]\n\ttemplateDir = {dir}\n")!;
 Fs.make_dir("{dir}/hooks")!;
@@ -194,7 +194,7 @@ try_("link", "echo '<<<<<<< HEAD' >> o5s.lock; {run}; $O5S fetch; rm o5s.lock; $
 program("moved", ["raw"]);
 publish("raw", "1.0.0", "", says("before"));
 try_("moved", "$O5S add {git}/raw@1.0.0", ["Added"]);
-Fs.write("{dir}/git/raw/lib.o5s", "pub fun name(): str => \"after\";\n")!;
+Fs.write("{dir}/git/raw/lib.o5s", "pub fn name(): str => \"after\";\n")!;
 Os.sh("cd {dir}/git/raw; git commit -qam x; git tag -f 1.0.0 2>&1");
 try_("moved", "rm -r .o5s; $O5S fetch; {run}; $O5S update; {run}", ["before", "is another commit than before", "!after"]);
 publish("empty", "1.0.0", "", { "readme": "" });

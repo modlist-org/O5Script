@@ -77,7 +77,7 @@ with its registers, can be tested without the chip:
 ```o5s
 con Mcu = @("std.mcu");
 con Duty = Mcu.Reg { 0x4005_0014 };
-fun dim(percent: int) { Duty.put(percent * 65535 ~/ 100); }
+fn dim(percent: int) { Duty.put(percent * 65535 ~/ 100); }
 
 tst "dim" { dim(50); asr Duty.get() == 32767; }
 dim(100);
@@ -89,7 +89,7 @@ that asks for one only looks at the branch that fits; the others need not even
 compile:
 
 ```o5s
-fun light(on: bool) {
+fn light(on: bool) {
     if @chip == "rp2040" { give_to_pin(25, on); }
     el { Io.out(on ? "on" : "off"); }
 }
@@ -142,7 +142,7 @@ Registers cost nothing: `con Out = Mcu.Reg { 0x4001_0C0C };` takes no memory, an
 con Mcu = @("std.mcu");
 sta ticks: u32 = 0;
 con Keys = Mcu.Ring[u8].of(16);
-Mcu.on(7, fun() { ticks += 1; Keys.push(65); });
+Mcu.on(7, fn() { ticks += 1; Keys.push(65); });
 
 lop 0..3 { Mcu.fire(7); }
 Io.out("{ticks} {Keys.len()} {Keys.pop()}"); // => 3 3 65
@@ -197,7 +197,7 @@ chips calculate with `num` by themselves. `std.mat` gives an `f32` for an `f32`.
 ```text
 con Data = Mcu.Reg { 0x4000_C000 };
 con Full = Mcu.Reg { 0x4000_C018 };
-Mcu.out(fun(b) { Full.wait(1 << 5, fls); Data.put(b); });
+Mcu.out(fn(b) { Full.wait(1 << 5, fls); Data.put(b); });
 ```
 
 ## Failures
@@ -216,18 +216,18 @@ build along with their own, with any compiler and for any chip of 32 bits:
 ```text
 // rules.o5s
 sta seen = 0;
-pub fun decide(heat: f32, door: bool): int {
+pub fn decide(heat: f32, door: bool): int {
     seen += 1;
     ret door ? 0 : heat < 18.5 ? 100 : heat < 21 ? 40 : 0;
 }
-pub fun report(name: str): str => "{name}: {seen} times";
+pub fn report(name: str): str => "{name}: {seen} times";
 ```
 
 ```sh
 o5s build rules.o5s --chip esp32,heap=32K --lib
 ```
 
-This makes `rules.c` and `rules.h`. Every `pub fun` is a C function there, with the name
+This makes `rules.c` and `rules.h`. Every `pub fn` is a C function there, with the name
 of the file in front. The name of the chip can be any; it is what `@chip` says.
 
 ```c
@@ -279,11 +279,11 @@ The whole language but for tasks, and the modules that only compute: `std.mat`
 system, and the compiler says so.
 
 C code comes in with [`ext "file.c";`](embedding.md), a library for the chip with
-`ext "driver.a" fun`, and single instructions with `asm fun`, in the language of the
+`ext "driver.a" fn`, and single instructions with `asm fn`, in the language of the
 chip's assembler:
 
 ```text
-asm fun reverse(x: u32): u32 => "rev r0, r0\nbx lr";
+asm fn reverse(x: u32): u32 => "rev r0, r0\nbx lr";
 ```
 
 ## How sure this is

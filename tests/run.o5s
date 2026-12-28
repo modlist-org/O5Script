@@ -11,7 +11,7 @@ con Jsn = @("std.jsn");
 // only when it runs.
 stu Case { want: str, runs: bool, body: []str }
 
-fun cases(path: str): []Case {
+fn cases(path: str): []Case {
     let to: []Case;
     lop |line| Fs.lines(path)! {
         let runs = line.starts("!!! ");
@@ -22,12 +22,12 @@ fun cases(path: str): []Case {
 // `o5s repl`: a mistake changes nothing, and what earlier lines declared has a
 // settled type.
 con Lines = `sta total = 0;
-fun add(x: num) { total += x; }
+fn add(x: num) { total += x; }
 let (a, b) = (1, "x"); nope;
 let (a, b) = (2, "y");
 (a, b) = (a + 1, b + "z");
 (a, b)
-fun add(x: int = { let k = 2; k * 2 }) { fin total += 1; total += x; }
+fn add(x: int = { let k = 2; k * 2 }) { fin total += 1; total += x; }
 add(); add(x: 1); total
 stu V { x: int, op +(o: V): V => V { $x + o.x }, op ==, op show(): str => "<{$x}>",
     fn twice() => $x * 2, op [](i: int) => $x + i
@@ -59,32 +59,32 @@ tru  bool
 3  int
 "O5"  str
 `;
-fun lines(o5s: str, dir: str): str {
+fn lines(o5s: str, dir: str): str {
     Io.write("{dir}/lines", Lines)!;
     let got = Os.sh(for_shell("{o5s} repl < {dir}/lines 2> {dir}/lines.err"));
     let said = Io.read("{dir}/lines.err")!;
-    let miss = ["note: `total` has the type `int`\n    sta total = 0;", "`$x` is `slf.x`, and `slf` only exists in methods", "runtime error: no 0", "runtime error: over"].keep(fun(w) => !said.has(w));
+    let miss = ["note: `total` has the type `int`\n    sta total = 0;", "`$x` is `slf.x`, and `slf` only exists in methods", "runtime error: no 0", "runtime error: over"].keep(fn(w) => !said.has(w));
     ret got.out == Shown && miss.len == 0 ? "" : "FAIL `o5s repl` gives\n{got.out}{miss}";
 }
 // Programs of a size that nobody writes, but a program may.
-fun huge(): []Case {
+fn huge(): []Case {
     let open: []str;
-    lop |i| 1100 { open.push("fun f{i}(x) => f{i + 1}(x);"); }
-    open.push("fun f1100(x) => x; f0(1);");
+    lop |i| 1100 { open.push("fn f{i}(x) => f{i + 1}(x);"); }
+    open.push("fn f1100(x) => x; f0(1);");
     let known: []str;
-    lop |i| 3000 { known.push("fun f{i}(): int => f{i + 1}() + 1;"); }
-    known.push("fun f3000(): int => 0; panic(f0());");
+    lop |i| 3000 { known.push("fn f{i}(): int => f{i + 1}() + 1;"); }
+    known.push("fn f3000(): int => 0; panic f0();");
     ret [
         Case { "error: a thousand functions wait here for what `f1000` returns", fls, open },
         Case { "runtime error: 3000", tru, known },
         Case { "error: this expression is far too long; split it up", fls, ["let x = 1; x" + " + x".times(10001) + ";"] },
         Case { "error: this `jmp` has far too many arms", fls, ["jmp \"\" \{ " + "\"a\" => 1, ".times(10001) + "_ => 2 };"] },
         Case { "error: this is nested too deeply", fls, ["let x: " + "[]".times(300) + "int;"] },
-        Case { "runtime error: 100001", tru, ["let l = [1" + ", 1".times(100000) + "]; panic(l.len);"] },
+        Case { "runtime error: 100001", tru, ["let l = [1" + ", 1".times(100000) + "]; panic l.len;"] },
     ];
 }
 // What is wrong with it, or "".
-fun judge(o5s: str, file: str, c: Case): str {
+fn judge(o5s: str, file: str, c: Case): str {
     let body = c.body.join("\n") + "\n";
     Io.write(file, body)!;
     let got = Os.sh(for_shell("{o5s} {c.runs ? "run" : "check"} {file} 2>&1")).out;
@@ -93,11 +93,11 @@ fun judge(o5s: str, file: str, c: Case): str {
 
 // `o5s fmt` with a file that nobody took care of.
 con Messy = `con Io=@("std.io");
-fun  f( a:int,b : int=2 ):int=>a+b*-1;   // stays here
+fn  f( a:int,b : int=2 ):int=>a+b*-1;   // stays here
 /* a block
    comment */
 stu P{x:num,y:num,
-  len():num{ret (slf.x*slf.x+slf.y*slf.y);}
+  fn len():num{ret ($x*$x+$y*$y);}
 }
 
 
@@ -114,20 +114,20 @@ if |q|l[0]{x = q|1;}
 let by=3; let z=by-1;
 let m:{str:[]int}={"a":[1,2],"b":[]};
 let s = Io.args()
-   .map(fun(a)=>a.len)
-        .keep(fun(n) => n>1);
+   .map(fn(a)=>a.len)
+        .keep(fn(n) => n>1);
 let one=[tru][0]
 ?1
 :2;
 let r=port("x")??|why|-why.len;
 port("x")??|why|{Io.out(why);};
-let c=q??|s|??-1;
+let c=q??(|s|)??-1;
 stu   V{x:num,op:int,l:[]int,
 op+(o:V):V=>V{$x+o.x},op  -():V=>V{-$x},
-op /( n:num )=>V{$x/n};op  [  ](i:int):int=>$l[i-1],
+op /( n:num )=>V{$x/n},op  [  ](i:int):int=>$l[i-1],
 op[]=(i:int,v:int){$l[ i ]=v;$x+=1;$x-=1;}
 op==,op   cmp(o:V):int=>$op-o.op, // next
-fn   len():num=>$x*-$x,neg()=>!$l.has(1)
+fn   len():num=>$x*-$x,fn neg()=>!$l.has(1)
 }
 stu W{a:int,op  ==}
 itf   I{op*(n:num):slf,op-():slf,fn len():num}
@@ -135,15 +135,15 @@ op   V . *(n:num):V{ret slf;}
 op V.% (n:num):V=>slf;
 op  E.==;op E.[]=(i:int,v:int){}
 fn V.up(){$a:lop|i|$op..$l.len{out $a;}ret $op?$x:$l;}
-fn half(n:int):!int=>n<0?!"below":a===b||a!==b?panic  "no":panic("no");
+fn half(n:int):!int=>n<0?!"below":a===b||a!==b?panic  "no":panic "no";
 let op=1;let d=[op,op+1,op-1,-op];let e=op==op;
 `;
 con Neat = `con Io = @("std.io");
-fun f(a: int, b: int = 2): int => a + b * -1;   // stays here
+fn f(a: int, b: int = 2): int => a + b * -1;   // stays here
 /* a block
    comment */
 stu P { x: num, y: num,
-    len(): num { ret (slf.x * slf.x + slf.y * slf.y); }
+    fn len(): num { ret ($x * $x + $y * $y); }
 }
 
 let p = P { 1, 2 };
@@ -159,20 +159,20 @@ if |q| l[0] { x = q | 1; }
 let by = 3; let z = by - 1;
 let m: {str: []int} = {"a": [1, 2], "b": []};
 let s = Io.args()
-    .map(fun(a) => a.len)
-    .keep(fun(n) => n > 1);
+    .map(fn(a) => a.len)
+    .keep(fn(n) => n > 1);
 let one = [tru][0]
     ? 1
     : 2;
 let r = port("x") ?? |why| -why.len;
 port("x") ?? |why| { Io.out(why); };
-let c = q ?? |s| ?? -1;
+let c = q ?? (|s|) ?? -1;
 stu V { x: num, op: int, l: []int,
     op +(o: V): V => V { $x + o.x }, op -(): V => V { -$x },
-    op /(n: num) => V { $x / n }; op [](i: int): int => $l[i - 1],
+    op /(n: num) => V { $x / n }, op [](i: int): int => $l[i - 1],
     op []=(i: int, v: int) { $l[i] = v; $x += 1; $x -= 1; }
     op ==, op cmp(o: V): int => $op - o.op, // next
-    fn len(): num => $x * -$x, neg() => !$l.has(1)
+    fn len(): num => $x * -$x, fn neg() => !$l.has(1)
 }
 stu W { a: int, op == }
 itf I { op *(n: num): slf, op -(): slf, fn len(): num }
@@ -180,10 +180,10 @@ op V.*(n: num): V { ret slf; }
 op V.%(n: num): V => slf;
 op E.==; op E.[]=(i: int, v: int) {}
 fn V.up() { $a: lop |i| $op..$l.len { out $a; } ret $op ? $x : $l; }
-fn half(n: int): !int => n < 0 ? !"below" : a === b || a !== b ? panic "no" : panic("no");
+fn half(n: int): !int => n < 0 ? !"below" : a === b || a !== b ? panic "no" : panic "no";
 let op = 1; let d = [op, op + 1, op - 1, -op]; let e = op == op;
 `;
-fun formats(o5s: str, dir: str): str {
+fn formats(o5s: str, dir: str): str {
     Io.write("{dir}/messy.o5s", Messy)!;
     let got = Os.sh(for_shell("{o5s} fmt - < {dir}/messy.o5s 2>&1")).out;
     if got != Neat { ret "FAIL `o5s fmt` gives\n{Txt.diff(Neat, got).join("\n")}"; }
@@ -196,23 +196,23 @@ fun formats(o5s: str, dir: str): str {
 }
 
 // The examples are what people read first, so not even a warning is fine there.
-fun examples(o5s: str): str {
+fn examples(o5s: str): str {
     let got = Os.sh(for_shell("{o5s} check examples 2>&1"));
     ret got.ok() && got.out == "" ? "" : "FAIL `o5s check examples` says\n{got.out}";
 }
 
 // How a mistake looks on a terminal, and for an editor.
 con Wrong = `con Io = @("std.io");
-fun area(w: num, h: num): num => w * h;
+fn area(w: num, h: num): num => w * h;
 Io.out(area("two", 3));
 `;
 con Frame = `
   error expected num, but this is str
      ╭─ shapes.o5s:3:13
    1 │ con Io = @("std.io");
-   2 │ fun area(w: num, h: num): num => w * h;
-     │          ┯
-     │          ╰─ w of area has the type num
+   2 │ fn area(w: num, h: num): num => w * h;
+     │         ┯
+     │         ╰─ w of area has the type num
    3 │ Io.out(area("two", 3));
      │             ━━┯━━
      │               ╰─ s.num() reads a number from text
@@ -221,7 +221,7 @@ con Frame = `
   ✗ 1 error
 
 `;
-con Crash = `fun half(n: int): int {
+con Crash = `fn half(n: int): int {
     asr n % 2 == 0;
     ret n ~/ 2;
 }
@@ -241,18 +241,18 @@ con Calls = `
 `;
 // The compiler for any directory and shell: that of Windows would take `bin/o5s`
 // for the program `bin` with a switch.
-fun whole(o5s: str): str {
+fn whole(o5s: str): str {
     let path = Fs.is_file(o5s) ? o5s : o5s + ".exe";
     ret Fs.is_file(path) ? Fs.full(path)! : o5s;
 }
 // A line for `sh`, turned into one for the shell of this system.
-fun for_shell(cmd: str): str {
+fn for_shell(cmd: str): str {
     if Os.name() != "windows" { ret cmd; }
     ret cmd.replace("/", `\`).replace("; ", " & ").replace("cd ", "cd /d ").replace("mkdir -p", "mkdir").replace("cat ", "type ");
 }
 // Without a JIT a program goes through the C compiler, and a failure is one line.
 sta jit = fls;
-fun frames(o5s: str, dir: str): str {
+fn frames(o5s: str, dir: str): str {
     Io.write("{dir}/shapes.o5s", Wrong)!;
     Io.write("{dir}/crash.o5s", Crash)!;
     let bad = "";
@@ -273,13 +273,13 @@ fun frames(o5s: str, dir: str): str {
 }
 
 // A program with a directory of its own needs no file names, also from below.
-fun project(o5s: str, dir: str): str {
+fn project(o5s: str, dir: str): str {
     let sub = "{dir}/game/deep/er";
     Fs.make_dir("{dir}/other")!;
     Fs.make_dir("{dir}/args")!;
     Io.write("{dir}/other/.gitignore", "*.log\n")!;
     Io.write("{dir}/args/main.o5s", "con Io = @(\"std.io\"); Io.out(Io.args());")!;
-    Io.write("{dir}/args/one.o5s", "pub fun one(): str => \"from beside\";")!;
+    Io.write("{dir}/args/one.o5s", "pub fn one(): str => \"from beside\";")!;
     Io.write("{dir}/args/use.o5s", "con Io = @(\"std.io\"); con One = @(\"one.o5s\"); Io.out(One.one());")!;
     let bad = "";
     let cmds = [
@@ -322,30 +322,30 @@ con Marked = `
 `;
 // What once went wrong: a command in a directory of its own, and what it has to
 // say.
-fun mishaps(o5s: str, dir: str): str {
+fn mishaps(o5s: str, dir: str): str {
     let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
     let bin = Os.quote(exe);
     let home = "{dir}/mishaps";
     Fs.make_dir("{home}/tmp")!;
     let files = {
-        "twice.c": "static i64 twice(O5 *c, i64 x) \{ return x * TWO; \}\n",
+        "twice.c": "static i64 twice(O5 *c, i64 x) \{ return x * TWO; }\n",
         "two.h": "#define TWO 2\n",
-        "twice.o5s": "con Io = @(\"std.io\");\next \"twice.c\";\next fun twice(x: int): int;\nIo.out(twice(21));\n",
+        "twice.o5s": "con Io = @(\"std.io\");\next \"twice.c\";\next fn twice(x: int): int;\nIo.out(twice(21));\n",
         "wide.o5s": Wide,
         "none.o5s": "",
-        "silent.o5s": "panic(\"\");\n",
+        "silent.o5s": "panic \"\";\n",
         "lines.o5s": "con A = @(\"a\\nb\");\n",
-        "leaves.o5s": "con Io = @(\"std.io\");\ntst \"a\\nb\\\\\" \{ asr 1 == 1; \}\ntst \"leaves\" \{ Io.exit(0); \}\n",
-        "loop.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); con Os = @(\"std.os\"); con Part = @(\"part.o5s\");\nIo.out(\"\{Part.word()\} \{Os.pid()\}\");\nlop \{ Tim.sleep(0.01); \}\n",
+        "leaves.o5s": "con Io = @(\"std.io\");\ntst \"a\\nb\\\\\" \{ asr 1 == 1; }\ntst \"leaves\" \{ Io.exit(0); }\n",
+        "loop.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); con Os = @(\"std.os\"); con Part = @(\"part.o5s\");\nIo.out(\"\{Part.word()} \{Os.pid()}\");\nlop \{ Tim.sleep(0.01); }\n",
         "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _t = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
-        "tested.o5s": "fun helper(): int => 1;\nfun other(): int => 1;\ntst \"x\" \{ asr helper() == 1; \}\n",
-        "part.o5s": "pub fun word(): str => \"one\";\n",
-        "values.o5s": "fun f(a: str, b: str) \{ asr a == b; \}\nf(\"x (y\", \"z\");\n",
+        "tested.o5s": "fn helper(): int => 1;\nfn other(): int => 1;\ntst \"x\" \{ asr helper() == 1; }\n",
+        "part.o5s": "pub fn word(): str => \"one\";\n",
+        "values.o5s": "fn f(a: str, b: str) \{ asr a == b; }\nf(\"x (y\", \"z\");\n",
     };
     files["twice.c"] = "#include \"two.h\"\n" + files["twice.c"];
     lop |name, text| files { Io.write("{home}/{name}", text)!; }
     // Waits for a word in the output.
-    let til = fun(word: str): str => "for i in $(seq 500); do grep -q {word} out && break; sleep 0.02; done";
+    let til = fn(word: str): str => "for i in $(seq 500); do grep -q {word} out && break; sleep 0.02; done";
     let cmds = [
         // A C file of the program that is called like it.
         ("o5s build twice.o5s; ./twice; cat twice.c; o5s build twice.o5s --emit c; o5s build twice.o5s -o ./twice.o5s; o5s twice.o5s", "42\n{files["twice.c"]}"),
@@ -375,17 +375,17 @@ fun mishaps(o5s: str, dir: str): str {
         ("mkdir t3; TMPDIR=$PWD/t3 {bin} build twice.o5s --cc false; ls -A t3; echo done", "shows what it got\ndone\n"),
         ("mkdir t1; TMPDIR=$PWD/t1 {bin} run --native loop.o5s > out 2>&1 & p=$!; {til("one")}; kill $p; wait; sleep 0.1; kill -0 $(cut -c5- out) 2> /dev/null && echo alive; ls -A t1; echo done", "done\n"),
         ("mkdir t2 w; cp loop.o5s part.o5s w; cd w; TMPDIR=$PWD/../t2 {bin} run -w --native loop.o5s > out 2>&1 & p=$!; {til("one")}; sed s/one/two/ ../part.o5s > part.o5s; {til("two")}; kill $p; wait; ls -A ../t2; grep -v ◆ out | cut -d' ' -f1", "one\n\ntwo\n"),
-        ("command -v bash > /dev/null || \{ echo init; exit; \}; o5s completions bash > c.sh; bash -c '. ./c.sh; COMP_WORDS=(o5s ini); COMP_CWORD=1; _o5s; echo $COMPREPLY'", "init\n"),
+        ("command -v bash > /dev/null || \{ echo init; exit; }; o5s completions bash > c.sh; bash -c '. ./c.sh; COMP_WORDS=(o5s ini); COMP_CWORD=1; _o5s; echo $COMPREPLY'", "init\n"),
     ];
-    let found = wat cmds.map(fun((cmd, want)) => asy {
-        let got = Ter.plain(Os.sh("(cd {home}; export TMPDIR=$PWD/tmp; o5s() \{ {bin} \"$@\"; \}; {cmd}) 2>&1").out);
+    let found = wat cmds.map(fn((cmd, want)) => asy {
+        let got = Ter.plain(Os.sh("(cd {home}; export TMPDIR=$PWD/tmp; o5s() \{ {bin} \"$@\"; }; {cmd}) 2>&1").out);
         got.has(want) && !got.has("alive") ? "" : "FAIL {cmd}\n     expected: {want}\n     got: {got}"
     });
-    ret found.keep(fun(s) => s != "").join("\n");
+    ret found.keep(fn(s) => s != "").join("\n");
 }
 // A program gets its input as it is: some systems change line ends, or stop at
 // what was once the sign for the end.
-fun input(o5s: str, dir: str): str {
+fn input(o5s: str, dir: str): str {
     let all = "a\r\nb\u{1a}c\n";
     Io.write("{dir}/input.o5s", "con Io = @(\"std.io\"); Io.put(Io.all());")!;
     Io.write("{dir}/input.txt", all)!;
@@ -393,14 +393,14 @@ fun input(o5s: str, dir: str): str {
     ret got == all ? "" : "FAIL input arrives as {got.bytes()}";
 }
 // Functions with more variables than a page of the stack holds.
-fun large(o5s: str, dir: str): str {
+fn large(o5s: str, dir: str): str {
     let vars = "";
     let sums = "";
     lop |i| 1000 {
         vars += "let v{i} = d + {i};\n";
         sums += "sum += v{i};\n";
     }
-    Io.write("{dir}/large.o5s", "fun big(d: int): int \{\n{vars}let sum = d == 0 ? 0 : big(d - 1);\n{sums}ret sum;\n}\ncon Io = @(\"std.io\");\nIo.out(big(1) + wat asy big(1));\n")!;
+    Io.write("{dir}/large.o5s", "fn big(d: int): int \{\n{vars}let sum = d == 0 ? 0 : big(d - 1);\n{sums}ret sum;\n}\ncon Io = @(\"std.io\");\nIo.out(big(1) + wat asy big(1));\n")!;
     let got = Os.sh(for_shell("{o5s} run {dir}/large.o5s 2>&1")).out;
     ret got == "2000000\n" ? "" : "FAIL large functions give {got}";
 }
@@ -412,12 +412,12 @@ con Unit = @("lib/unit.o5s");
 // ---- Flat ones ----
 
 // The area of a rectangle; a square needs one side only.
-pub fun area(w: num, h: num = 1): num => w * h * factor();
-fun factor(): num => 1; // nothing that others can see
+pub fn area(w: num, h: num = 1): num => w * h * factor();
+fn factor(): num => 1; // nothing that others can see
 pub stu Box {
     w: num, // in metres
     // Whether anything fits in.
-    is_empty(): bool => slf.w == 0,
+    fn is_empty(): bool => $w == 0,
 }
 pub con Feet = Unit.Feet;
 let hidden = area(1);
@@ -429,7 +429,7 @@ con Page = `
 
   ── Flat ones
 
-  fun area(w: num, h: num = 1): num
+  fn area(w: num, h: num = 1): num
       The area of a rectangle; a square needs one side only.
 
   stu Box
@@ -453,7 +453,7 @@ gives 0.
 ### area
 
 ```o5s
-fun area(w: num, h: num = 1): num
+fn area(w: num, h: num = 1): num
 ```
 
 The area of a rectangle; a square needs one side only.
@@ -467,7 +467,7 @@ stu Box \{
 
     // Whether anything fits in.
     is_empty(): bool,
-\}
+}
 ```
 
 ### Feet
@@ -492,11 +492,11 @@ pub stu Vec {
 
     // How long.
     fn len(): num => $x,
-    more(): num => $x + 1,
+    fn more(): num => $x + 1,
 
     // Names like any other.
     opacity: num, op: num,
-    open(): num => $op,
+    fn open(): num => $op,
 }
 pub itf Sum { op -(): slf, op show(): str, fn total(): int }
 pub enm Shape { Dot, Circle(r: num) }
@@ -546,14 +546,14 @@ con Pointed = `
 
 `;
 // `o5s doc` in a directory with a program, and in one without.
-fun pages(o5s: str, dir: str): str {
+fn pages(o5s: str, dir: str): str {
     let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
     let here = "{dir}/doc";
     Fs.make_dir("{here}/lib")!;
     Io.write("{here}/main.o5s", `con Shapes = @("shapes.o5s"); con Io = @("std.io"); Io.out(Shapes.area(2));`)!;
     Io.write("{here}/shapes.o5s", Shapes)!;
     Io.write("{here}/lib/unit.o5s", "// How long a foot is.\npub con Feet = 0.3048;\n")!;
-    Io.write("{here}/bad.o5s", "pub fun f(: int;")!;
+    Io.write("{here}/bad.o5s", "pub fn f(: int;")!;
     Fs.make_dir("{here}/new")!;
     Io.write("{here}/new/main.o5s", Points)!;
     let bad = "";
@@ -565,35 +565,35 @@ fun pages(o5s: str, dir: str): str {
     // What has to be there, and the exit code.
     let cmds = [
         ("cd {here}/lib; {exe} doc", ["This program", "../shapes.o5s ", " Areas of simple shapes, in metres\n", "../lib/unit.o5s ", " Files and directories\n"], 0),
-        ("cd /; {exe} doc std.fs", ["◆ std.fs  con Fs = @(\"std.fs\");", "── ", "fun read(path: str): !str\n      A whole file"], 0),
-        ("cd /; {exe} doc std.fs.read", ["◆ std.fs", "fun read(path: str): !str"], 0),
+        ("cd /; {exe} doc std.fs", ["◆ std.fs  con Fs = @(\"std.fs\");", "── ", "fn read(path: str): !str\n      A whole file"], 0),
+        ("cd /; {exe} doc std.fs.read", ["◆ std.fs", "fn read(path: str): !str"], 0),
         ("cd /; {exe} doc std.sql.Db", ["run(sql, values = Nothing \{}): !()", "all[T](sql, values = Nothing \{}): ![]T"], 0),
-        ("cd /; {exe} doc split", ["fun str.split(by: str): []str", "fun Regex.split("], 0),
-        ("cd /; {exe} doc str.split list.map list.push", ["fun str.split(", "fun list.map(f)", "fun list.push(x)"], 0),
-        ("cd {here}; {exe} doc area Box.w", ["fun area(w: num, h: num = 1): num", "Box.w: num\n      in metres"], 0),
-        ("cd {here}/new; {exe} doc Vec.+ Vec.len Vec.[]", ["op Vec.+(o: Vec): Vec\n  op Vec.==\n      Both", "fn Vec.len(): num\n  fun Vec.more(): num", "op Vec.[](i: int): num\n      One"], 0),
+        ("cd /; {exe} doc split", ["fn str.split(by: str): []str", "fn Regex.split("], 0),
+        ("cd /; {exe} doc str.split list.map list.push", ["fn str.split(", "fn list.map(f)", "fn list.push(x)"], 0),
+        ("cd {here}; {exe} doc area Box.w", ["fn area(w: num, h: num = 1): num", "Box.w: num\n      in metres"], 0),
+        ("cd {here}/new; {exe} doc Vec.+ Vec.len Vec.[]", ["op Vec.+(o: Vec): Vec\n  op Vec.==\n      Both", "fn Vec.len(): num\n  fn Vec.more(): num", "op Vec.[](i: int): num\n      One"], 0),
         ("cd {here}/new; {exe} doc 'Shape.*' Shape.== Sum.show half", ["op Shape.*(by: num): Shape\n      A bigger one.", "op Shape.==\n", "op Sum.show(): str", "fn half(n: num): !num"], 0),
-        ("cd {here}/new; {exe} doc Vec.open", ["  Vec.opacity: num\n  Vec.op: num\n  fun Vec.open(): num\n"], 0),
+        ("cd {here}/new; {exe} doc Vec.open", ["  Vec.opacity: num\n  Vec.op: num\n  fn Vec.open(): num\n"], 0),
         ("cd {here}/new; {exe} doc --md main.o5s", ["op Shape.*(by: num): Shape", "    // Both at once.\n    op +(o: Vec): Vec,\n    op ==,\n"], 0),
         ("cd /; {exe} doc stu.cmp", ["◆ std.core", "op stu.cmp(other: slf): int\n      How `<`"], 0),
         ("cd /; {exe} doc fn op panic", ["◆ fn  keyword", "◆ op  keyword", "◆ panic  keyword"], 0),
         ("cd /; {exe} doc splti", ["nothing here is called `splti`; did you mean `split`?"], 2),
         ("cd /; {exe} doc Feet", ["nothing here is called `Feet`"], 2),
-        ("cd {here}; {exe} doc bad.o5s", ["bad.o5s:1:11: error"], 1),
+        ("cd {here}; {exe} doc bad.o5s", ["bad.o5s:1:10: error"], 1),
         ("cd /; {exe} doc --md std.core", ["# std.core", "### str.split_once", "## Conversions"], 0),
         ("cd /; {exe} doc --md", ["needs one file or module"], 2),
     ];
     lop |c| cmds {
         let (cmd, want, code) = c;
         let r = Os.sh("({cmd}) 2>&1");
-        let miss = want.keep(fun(w) => !r.out.has(w));
+        let miss = want.keep(fn(w) => !r.out.has(w));
         if miss.len > 0 || r.code != code { bad += "FAIL {cmd}\n     expected: {code} {miss}\n     got: {r.code} {r.out}\n"; }
     }
     // Every keyword of the language has a page.
     let spec = Io.read("SPEC.md")!;
     let words = spec.split_once("- Keywords: `")!.1.split("`")[0].words();
     let got = Os.sh("{exe} doc {words.join(" ")}").out;
-    let miss = words.keep(fun(w) => !got.has("◆ {w}  keyword"));
+    let miss = words.keep(fn(w) => !got.has("◆ {w}  keyword"));
     if words.len < 20 || miss.len > 0 { bad += "FAIL `o5s doc` does not know {miss}"; }
     ret bad.trim();
 }
@@ -601,14 +601,14 @@ fun pages(o5s: str, dir: str): str {
 // Where the time goes: one function has four times the work of the other. The
 // samples have to arrive however the program ends.
 con Busy = `con Io = @("std.io");
-fun turn(n: int): int {
+fn turn(n: int): int {
     let x = 1;
     lop |i| n { x = x *% 31 +% i; }
     ret x;
 }
-fun most(): int { let s = 0; lop |_| 8 { s += turn(1000000) & 1; } ret s; }
-fun less(): int { let s = 0; lop |_| 2 { s += turn(1000000) & 1; } ret s; }
-fun down(n: int): int => n == 0 ? most() + less() : down(n - 1) + 0;
+fn most(): int { let s = 0; lop |_| 8 { s += turn(1000000) & 1; } ret s; }
+fn less(): int { let s = 0; lop |_| 2 { s += turn(1000000) & 1; } ret s; }
+fn down(n: int): int => n == 0 ? most() + less() : down(n - 1) + 0;
 let how = Io.args()[0];
 let s = 0;
 if how == "tasks" { s = (wat [asy down(9), asy down(5)]).sum(); }
@@ -618,7 +618,7 @@ if how == "exit" { Io.exit(7); }
 if how == "crash" { Io.out([1][s + 5]); }
 if how == "ever" { lop { turn(1000); } }
 `;
-fun profiles(o5s: str, dir: str): str {
+fn profiles(o5s: str, dir: str): str {
     let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
     let bad = "";
     if Os.name() != "linux" { ret ""; }
@@ -645,14 +645,14 @@ fun profiles(o5s: str, dir: str): str {
 
 // Lines that ran and that did not, also in a file that is only imported, in
 // arms and in a generic function that nobody calls.
-con Parts = `pub fun name(n: int): str {
+con Parts = `pub fn name(n: int): str {
     ret jmp n {
         0 => "none",
         1 => "one",
         _ => "many",
     };
 }
-pub fun kind(s: str): int {
+pub fn kind(s: str): int {
     jmp s {
         "a" => { ret 1; }
         "b" => { ret 2; }
@@ -660,21 +660,21 @@ pub fun kind(s: str): int {
     }
     ret 0;
 }
-pub fun twice[T](x: T): []T {
+pub fn twice[T](x: T): []T {
     let list = [x];
     list.push(x);
     ret list;
 }
 `;
 con Uses = `con Parts = @("parts.o5s");
-fun sign(n: int): int {
+fn sign(n: int): int {
     if n < 0 {
         ret -1;
     } lf n > 0 {
         ret 1;
     }
     ret [0, 1, 2]
-        .keep(fun(x) => x > 5)
+        .keep(fn(x) => x > 5)
         .len;
 }
 tst "some" {
@@ -685,7 +685,7 @@ tst "some" {
     }
 }
 `;
-fun covers(o5s: str, dir: str): str {
+fn covers(o5s: str, dir: str): str {
     let exe = o5s.has("/") ? Fs.full(o5s)! : o5s;
     Io.write("{dir}/parts.o5s", Parts)!;
     Io.write("{dir}/uses.o5s", Uses)!;
@@ -726,13 +726,13 @@ Io.err("aside");
 Io.out(list[list.len + int(r.next())]);
 `;
 // C ABI functions, assembly functions and `--bare` builds. Linux x86-64 only.
-fun native_abi(o5s: str, dir: str): str {
+fn native_abi(o5s: str, dir: str): str {
     let bad = "";
     // A function from libc and one from libm, with a text made by a C
     // function and one passed to it.
     Io.write("{dir}/abi.o5s", `con Io = @("std.io");
-ext "c" fun strlen(s: str): int;
-ext "m" fun cos(x: num): num;
+ext "c" fn strlen(s: str): int;
+ext "m" fn cos(x: num): num;
 let n = strlen("hello");
 let c = cos(0.0);
 Io.out("{n} {c}");
@@ -740,7 +740,7 @@ Io.out("{n} {c}");
     let got = Os.sh("{o5s} run {dir}/abi.o5s 2>&1");
     if got.code != 0 || got.out.trim() != "5 1" { bad += "FAIL C ABI gave {got.out.trim()}\n"; }
     // A system call written as an assembly function, with `--bare`.
-    Io.write("{dir}/sys.o5s", `asm fun sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
+    Io.write("{dir}/sys.o5s", `asm fn sys_write(fd: int, buf: str, n: int): int => "mov rax, 1\nsyscall\nret";
 con Io = @("std.io");
 let s = "syscall ok\n";
 let n = sys_write(1, s, s.len);
@@ -752,7 +752,7 @@ Io.out("{n}");
     if ran.code != 0 || ran.out != "syscall ok\n11\n" { bad += "FAIL asm syscall gave {ran.out} ({made.out.trim()})\n"; }
     // The core language and `std.io` without the C library.
     Io.write("{dir}/bare.o5s", `con Io = @("std.io");
-fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
 let xs = [1, 2, 3];
 xs.push(4);
 let m = {"a": 1, "b": 2};
@@ -790,7 +790,7 @@ Io.out(Io.args());
 }
 // Failures of a `--bare` program say what they say elsewhere, and a number that does not
 // fit does not bring along the code that shows numbers.
-fun bare_fails(o5s: str, dir: str): str {
+fn bare_fails(o5s: str, dir: str): str {
     Io.write("{dir}/fits.o5s", `con Io = @("std.io");
 let xs = [1e300, -1.0 / 0, 0.0, 1e20, -3.0];
 if xs[2] == 0 { xs[2] = xs[2] / xs[2]; }
@@ -812,24 +812,24 @@ u64(xs[n]);
 }
 // `--save`, `--hot` and `--small` change how fast and large a program is, and nothing else. A
 // compiler that does not take some of the flags gets on without them.
-fun tuned(o5s: str, dir: str): str {
+fn tuned(o5s: str, dir: str): str {
     Fs.make_dir("{dir}/tuned")!;
     let at = "cd {dir}/tuned && {o5s}";
-    Io.write("{dir}/tuned/half.c", "static int half(int x) \{ return x / 2; \}\nstatic i64 o5_half(O5 *c, i64 x) \{ int n = 0; while (x > 1) \{ x = half(x); n++; \} return n; \}\n")!;
+    Io.write("{dir}/tuned/half.c", "static int half(int x) \{ return x / 2; }\nstatic i64 o5_half(O5 *c, i64 x) \{ int n = 0; while (x > 1) \{ x = half(x); n++; } return n; }\n")!;
     Io.write("{dir}/tuned/busy.o5s", `con Io = @("std.io");
-fun step(x: int): int => (x * 1103515245 + 12345) % 2147483648;
-fun work(n: int): int { let x = 1; lop n { x = step(x); } ret x; }
-fun rest(n: int): str { let s = ""; lop |i| n { s += "{i * 0.5} "; } ret s; }
+fn step(x: int): int => (x * 1103515245 + 12345) % 2147483648;
+fn work(n: int): int { let x = 1; lop n { x = step(x); } ret x; }
+fn rest(n: int): str { let s = ""; lop |i| n { s += "{i * 0.5} "; } ret s; }
 let sum = 0;
 lop |i| Io.args().len == 0 ? 40 : 300 { sum += work(1000000) % 7; }
 Io.out("{sum} {rest(5)}");
-Io.out([3, 1, 2].map(fun(x) => x * 2));
+Io.out([3, 1, 2].map(fn(x) => x * 2));
 `)!;
     Io.write("{dir}/tuned/c.o5s", `con Io = @("std.io");
 ext "half.c";
-ext fun o5_half(x: i32): i32;
-fun deep(n: i32): i32 => o5_half(n) + 1;
-fun top(): i32 { let s = 0i32; lop |i| 100 { s += deep(i32(i)); } ret s; }
+ext fn o5_half(x: i32): i32;
+fn deep(n: i32): i32 => o5_half(n) + 1;
+fn top(): i32 { let s = 0i32; lop |i| 100 { s += deep(i32(i)); } ret s; }
 Io.out(top());
 `)!;
     Io.write("{dir}/tuned/old.txt", "# from last year\nbusy.o5s gone  # 90%\nother.o5s work\n")!;
@@ -858,13 +858,13 @@ Io.out(top());
     // flag would only be built again without it, and nobody would see that.
     Io.write("{dir}/tuned/mat.o5s", `con Io = @("std.io");
 con Mat = @("std.mat");
-fun all(x, y) => [Mat.sin(x), Mat.cos(x), Mat.tan(x), Mat.asin(x), Mat.acos(x), Mat.atan(x), Mat.atan2(x, y), Mat.fast_sin(x), Mat.fast_cos(x), Mat.fast_atan2(x, y),
+fn all(x, y) => [Mat.sin(x), Mat.cos(x), Mat.tan(x), Mat.asin(x), Mat.acos(x), Mat.atan(x), Mat.atan2(x, y), Mat.fast_sin(x), Mat.fast_cos(x), Mat.fast_atan2(x, y),
     Mat.sinh(x), Mat.cosh(x), Mat.tanh(x), Mat.sqrt(x), Mat.cbrt(x), Mat.hypot(x, y), Mat.floor(x), Mat.ceil(x), Mat.round(x), Mat.trunc(x), Mat.pow(x, y),
     Mat.log(x), Mat.log2(x), Mat.log10(x), Mat.exp(x), Mat.fract(x), Mat.round_to(x, 2), Mat.smooth(x, y, x), Mat.turn(x, y), x % y];
 let n = Io.args().len;
 // The last digits may be others than those of the C library.
-Io.out(all(0.75 + n, 1.5).map(fun(x) => "{x:.4}"));
-Io.out(all(0.75f32 + n, 1.5f32).map(fun(x) => "{x:.4}"));
+Io.out(all(0.75 + n, 1.5).map(fn(x) => "{x:.4}"));
+Io.out(all(0.75f32 + n, 1.5f32).map(fn(x) => "{x:.4}"));
 Io.out("{Mat.isqrt(n + 99)} {Mat.dev([1.0, 2.0 + n])} {Mat.quantile([1.0, 4.0 + n], 0.5)}");
 `)!;
     Io.write("{dir}/tuned/whole", "#!/bin/sh\ncase \"$*\" in *fwhole-program*) exec gcc \"$@\";; *_start*) echo \"built without the flag\" >&2; exit 1;; esac\nexec gcc \"$@\"\n")!;
@@ -879,27 +879,27 @@ Io.out("{Mat.isqrt(n + 99)} {Mat.dev([1.0, 2.0 + n])} {Mat.quantile([1.0, 4.0 + 
     ret bad.trim();
 }
 // Programs without a C library, see bare.o5s.
-fun without(o5s: str): str {
+fn without(o5s: str): str {
     let r = Os.sh("{o5s} run tests/bare.o5s {o5s} 2>&1");
     ret r.ok() ? "" : "FAIL {r.out.trim()}";
 }
 // The same for Windows, see bare_win.o5s.
-fun without_win(o5s: str): str {
+fn without_win(o5s: str): str {
     let r = Os.sh("{o5s} run tests/bare_win.o5s {o5s} 2>&1");
     ret r.ok() ? "" : "FAIL {r.out.trim()}";
 }
 // Programs that unpack themselves, see pack.o5s.
-fun packs(o5s: str): str {
+fn packs(o5s: str): str {
     let r = Os.sh("{o5s} run tests/pack.o5s {o5s} 2>&1");
     ret r.ok() ? "" : "FAIL {r.out.trim()}";
 }
 // Checks that are left out only where nothing can go wrong, see ranges.o5s.
-fun checks(o5s: str): str {
+fn checks(o5s: str): str {
     let r = Os.sh("{o5s} run tests/ranges.o5s {o5s} 3 2>&1");
     ret r.ok() ? "" : "FAIL {r.out.trim()}";
 }
 // The library for other programs, and one in C that uses it.
-fun embeds(o5s: str, dir: str): str {
+fn embeds(o5s: str, dir: str): str {
     let r = Os.sh("{o5s} build compiler/embed.o5s --lib --debug -o {dir}/libo5script.so 2>&1 && cc -Iinclude tests/embed/abi.c -o {dir}/abi -L{dir} -lo5script -lpthread 2>&1 && LD_LIBRARY_PATH={dir} {dir}/abi 2>&1");
     ret r.ok() ? "" : "FAIL the library to embed: {r.out}";
 }
@@ -924,13 +924,13 @@ if Os.name() == "linux" && Os.cpu() == "x86-64" { work.append([asy native_abi(o5
 if Os.cpu() == "x86-64" { work.push(asy without_win(o5s)); }
 lop |c, i| cases("tests/errors.txt") { work.push(asy judge(o5s, "{dir}/{i}.o5s", c)); }
 lop |c, i| huge() { work.push(asy judge(o5s, "{dir}/huge{i}.o5s", c)); }
-let bad = (wat work).keep(fun(s) => s != "");
+let bad = (wat work).keep(fn(s) => s != "");
 lop |s| bad { Io.out(s); }
 Io.out("{work.len - bad.len} of {work.len} small checks are fine");
 let failed = bad.len;
 
-let files = Fs.glob("\{tests/lang,examples\}/*.o5s");
-let runs = files.map(fun(path) => asy Os.sh(for_shell("{o5s} test {native} {path} 2>&1")));
+let files = Fs.glob("\{tests/lang,examples}/*.o5s");
+let runs = files.map(fn(path) => asy Os.sh(for_shell("{o5s} test {native} {path} 2>&1")));
 if Os.name() != "windows" { runs.push(asy Os.sh("{o5s} run {native} tests/pkg.o5s {o5s} {native} 2>&1")); }
 // How large programs are, which is the same with `--native`.
 if native == "" && Os.name() == "linux" && Os.cpu() == "x86-64" { runs.push(asy Os.sh("{o5s} run tests/sizes.o5s {o5s} 2>&1")); }

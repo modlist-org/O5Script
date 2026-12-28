@@ -11,16 +11,16 @@ sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
 sta dir = Fs.temp_dir("o5s-bare")!;
 fin Fs.remove_all(dir)!;
 sta failed = 0;
-fun bad(what: str) { Io.out("bare: {what}"); failed += 1; }
+fn bad(what: str) { Io.out("bare: {what}"); failed += 1; }
 
 // Builds a program in both ways, and also as small as it gets, where what makes texts, lists,
 // maps and `mem` is written differently. Compares what they say to the same commands.
-fun both(name: str, text: str, commands: []str) {
+fn both(name: str, text: str, commands: []str) {
     Io.write("{dir}/{name}.o5s", text)!;
     let made = Os.sh("cd {dir} && {o5s} build {name}.o5s -o a 2>&1 && {o5s} build {name}.o5s --bare -o b 2>&1 && {o5s} build {name}.o5s --bare --small -o c 2>&1");
     if !made.ok() { bad("`{name}` cannot be built: {made.out.trim()}"); ret; }
     lop |c| commands {
-        let run = fun(n: str) => Os.sh("mkdir {dir}/in && cd {dir}/in && ({c.replace("PROGRAM", "../{n}")}) 2>&1; echo \"code $?\"; for f in *; do [ -f $f ] && cat $f; done; cd ..; rm -rf in").out;
+        let run = fn(n: str) => Os.sh("mkdir {dir}/in && cd {dir}/in && ({c.replace("PROGRAM", "../{n}")}) 2>&1; echo \"code $?\"; for f in *; do [ -f $f ] && cat $f; done; cd ..; rm -rf in").out;
         let a = run("a");
         lop |(n, how)| [("b", "--bare"), ("c", "--bare --small")] {
             let b = run(n);
@@ -36,7 +36,7 @@ con Os = @("std.os");
 con Tim = @("std.tim");
 con Rng = @("std.rng");
 con Ter = @("std.ter");
-fun tell(x: !()) { Io.out(x.why()); }
+fn tell(x: !()) { Io.out(x.why()); }
 Io.out("{Os.name()} {Os.cpu()} {Os.cores()} {Os.machine()} {Os.pid() > 1} {Os.self().len} {Os.envs().len}");
 tell(Io.write("a", "one\ntwo\r\nthree"));
 tell(Io.append("a", "\nfour\n"));
@@ -175,14 +175,14 @@ jmp n {
     12 => { Io.out(1 / (n - 12)); }
     13 => { Io.out(l[n..]); }
     14 => { asr n == 1, "it is {n}"; }
-    15 => { panic("{n} is too much"); }
+    15 => { panic "{n} is too much"; }
     16 => { Io.out(Fs.read("nope")!); }
     17 => { Io.out(Kind(n)); }
     18 => { let x: ?int = n == 1 ? 1 : nul; Io.out(x!); }
     19 => { Io.out(m[""]); }
     _ => {}
 }
-`, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19".split(" ").map(fun(n) => "PROGRAM {n}"));
+`, "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19".split(" ").map(fn(n) => "PROGRAM {n}"));
 
 // The keys that are a number for the terminal.
 Io.write("{dir}/keys.o5s", `con Io = @("std.io");
@@ -191,7 +191,7 @@ let all: []str;
 lop { all.push(Ter.key(0.2) ?? out); }
 Io.out(all.join(" "));
 `)!;
-let codes = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24].map(fun(n) => "\\033[{n}~").join("");
+let codes = [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24].map(fn(n) => "\\033[{n}~").join("");
 let keys = Os.sh("cd {dir} && {o5s} build keys.o5s --bare --small -o keys > log 2>&1; printf '{codes}\\033[5;2~\\033[9~\\033[01~\\033[~\\033[;~\\033[1 ~' | ./keys").out;
 if keys != "home insert delete end page_up page_down home end f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 page_up unknown unknown unknown unknown unknown\n" { bad("keys with numbers: {keys}"); }
 
@@ -200,7 +200,7 @@ let ends = ["none", "index", "panic", "exit", "deep", "gone"];
 both("text", `con Io = @("std.io");
 con Tim = @("std.tim");
 con Ter = @("std.ter");
-fun deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
+fn deep(n: int): int => n == 0 ? 0 : 1 + deep(n - 1);
 let how = Io.args()[0];
 Ter.at_end("[the end]\n");
 Io.out("a"); Io.put("b"); Io.err("error"); Io.put("c"); Tim.sleep(0.01); Io.put("d"); Io.flush(); Io.put("e");
@@ -210,13 +210,13 @@ Io.put("x".times(70000));
 Io.put("last");
 jmp how {
     "index" => { Io.out([1, 2][how.len]); }
-    "panic" => { panic("because"); }
+    "panic" => { panic "because"; }
     "exit" => { Io.exit(7); }
     "deep" => { Io.out(deep(1000000000)); }
     "gone" => { Ter.at_end(nul); Io.put("later"); }
     _ => {}
 }
-`, ends.map(fun(e) => "printf 'line\\nmore' | PROGRAM {e}"));
+`, ends.map(fn(e) => "printf 'line\\nmore' | PROGRAM {e}"));
 both("signal", `con Io = @("std.io");
 con Os = @("std.os");
 con Tim = @("std.tim");
@@ -225,7 +225,7 @@ Ter.at_end("[the end]");
 Io.put("begin");
 Io.write("ready", "")!;
 Tim.sleep(20);
-`, ["TERM", "HUP"].map(fun(s) => "PROGRAM & p=$!; while [ ! -e ready ]; do sleep 0.01; done; sleep 0.05; kill -{s} $p; wait $p 2> /dev/null; echo $?"));
+`, ["TERM", "HUP"].map(fn(s) => "PROGRAM & p=$!; while [ ! -e ready ]; do sleep 0.01; done; sleep 0.05; kill -{s} $p; wait $p 2> /dev/null; echo $?"));
 
 // Arrays of numbers that a global holds for good lie where the program is. They still can be
 // copied, handed on, cut in parts and kept in others, and begin with what they should.
@@ -245,8 +245,8 @@ sta whole: [3]int;
 sta names = [2]str{"a", "b"};
 stu Vec { x: num, y: num }
 sta vecs: [3]Vec;
-fun swap(a: [3]int) { let t = a[0]; a[0] = a[2]; a[2] = t; }
-fun sum(a: []int): int { let s = 0; lop |x| a { s += x; } ret s; }
+fn swap(a: [3]int) { let t = a[0]; a[0] = a[2]; a[2] = t; }
+fn sum(a: []int): int { let s = 0; lop |x| a { s += x; } ret s; }
 stu Box { a: [3]int, n: int }
 zeros[99] = 7; bytes[4] = 255; halves[1] = 2.5; small[6] = -5; yes[1] = tru; floats[2] = 1.5; again[0] = 4;
 swap(some); whole = some; whole[1] = 11;
@@ -265,9 +265,9 @@ Io.out(some[k]);
 // Texts that are only written are never made: each part goes to where text waits.
 let parts = `con Io = @("std.io");
 enm K { Red, Green }
-fun k(n: int): K => n > 0 ? .Red : .Green;
-fun loud(n: int): int { Io.put("[{n}]"); ret n; }
-fun tell(s: str) { Io.out("- {s}"); }
+fn k(n: int): K => n > 0 ? .Red : .Green;
+fn loud(n: int): int { Io.put("[{n}]"); ret n; }
+fn tell(s: str) { Io.out("- {s}"); }
 let a = Io.args();
 let n = a.len - 1;
 let s = n > 0 ? "häh" : "text with more";
@@ -292,13 +292,13 @@ both("parts", parts, ["PROGRAM", "PROGRAM 1", "PROGRAM 1 2 2>/dev/null", "PROGRA
 both("few", `con Io = @("std.io");
 let n = Io.args().len;
 Io.out("{n} of {n + 1}"); Io.err("no {n}"); Io.out(n);
-if n > 1 { panic("{n} is too many"); }
+if n > 1 { panic "{n} is too many"; }
 `, ["PROGRAM", "PROGRAM 1 2", "PROGRAM >/dev/null"]);
 both("only", `con Io = @("std.io");
 lop |i| Io.args().len + 9 { Io.err("no {i}"); Io.err_put("."); Io.err_put("{i:3}"); }
 `, ["PROGRAM", "PROGRAM 2>/dev/null"]);
 {
-    let run = fun(name: str, flags: str) => Os.sh("cd {dir} && {o5s} build {name}.o5s {flags} -o it > log 2>&1; for a in '' 1 '1 2'; do ./it $a 2>&1; echo \"code $?\"; done").out;
+    let run = fn(name: str, flags: str) => Os.sh("cd {dir} && {o5s} build {name}.o5s {flags} -o it > log 2>&1; for a in '' 1 '1 2'; do ./it $a 2>&1; echo \"code $?\"; done").out;
     lop |name| ["parts", "few", "only"] {
         let want = run(name, "--bare");
         lop |f| ["--bare --small", "--bare --small --pack"] {
@@ -314,27 +314,27 @@ lop |i| Io.args().len + 9 { Io.err("no {i}"); Io.err_put("."); Io.err_put("{i:3}
 let deep = `con Io = @("std.io");
 con Ter = @("std.ter");
 sta m: [64]int;
-fun part(a: int, b: int, deep: int) {
+fn part(a: int, b: int, deep: int) {
     if deep == 0 { m[a & 63] = b; ret; }
     let mid = (a + b) >> 1;
     part(a, mid, deep - 1); part(mid, b, deep - 1);
 }
-fun up(i: u8): int => i < 40 ? up(u8(i + 2)) + i : 0;
-fun far(n: int): int => n == 0 ? 0 : 1 + far(n - 1);
-fun odd(n: int): int => n == 0 ? 0 : even(n - 1) + 1;
-fun even(n: int): int => n == 0 ? 0 : third(n - 1) - 1;
-fun third(n: int): int => n <= 0 ? 0 : odd(n - 1) + n;
-fun by(f: fun(int): int, n: int): int => n <= 0 ? 0 : f(n - 1);
-fun back(n: int): int => by(back, n) + 1;
+fn up(i: u8): int => i < 40 ? up(u8(i + 2)) + i : 0;
+fn far(n: int): int => n == 0 ? 0 : 1 + far(n - 1);
+fn odd(n: int): int => n == 0 ? 0 : even(n - 1) + 1;
+fn even(n: int): int => n == 0 ? 0 : third(n - 1) - 1;
+fn third(n: int): int => n <= 0 ? 0 : odd(n - 1) + n;
+fn by(f: fn(int): int, n: int): int => n <= 0 ? 0 : f(n - 1);
+fn back(n: int): int => by(back, n) + 1;
 let how = Io.args().get(0) ?? "";
 let n = how == "" ? 5000 : 1000000000;
 Ter.at_end("[the end]");
-part(0, 64, 5); Io.out(m.fold(0, fun(a, x) => a *% 3 +% x)); Io.put("{up(1)} {[1, 2, 3].map(fun(x) => x + n)}");
+part(0, 64, 5); Io.out(m.fold(0, fn(a, x) => a *% 3 +% x)); Io.put("{up(1)} {[1, 2, 3].map(fn(x) => x + n)}");
 Io.out(jmp how { "even" => even(n), "back" => back(n), "far" => far(n), _ => far(n) + odd(n) + back(n) });
 `;
 both("deep", deep, ["PROGRAM", "PROGRAM far", "PROGRAM even", "PROGRAM back"]);
 {
-    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build deep.o5s {flags} -o deep > log 2>&1; for a in '' far even back; do ./deep $a 2>&1; echo \"code $?\"; done").out;
+    let run = fn(flags: str) => Os.sh("cd {dir} && {o5s} build deep.o5s {flags} -o deep > log 2>&1; for a in '' far even back; do ./deep $a 2>&1; echo \"code $?\"; done").out;
     let want = run("--bare");
     lop |f| ["--bare --small", "--bare --small --pack", "--bare --small --terse"] {
         let got = run(f);
@@ -343,7 +343,7 @@ both("deep", deep, ["PROGRAM", "PROGRAM far", "PROGRAM even", "PROGRAM back"]);
     // One that is known to end needs nothing, and of three that call each other one has to look.
     let c = Os.sh("cd {dir} && {o5s} build deep.o5s --bare --emit c -o deep.c > log 2>&1; grep -c '^O5_STACK(' deep.c; grep -c '^O5_STACK_ON(' deep.c").out;
     if c != "3\n4\n" { bad("calls that can go deep: {c}"); }
-    Io.write("{dir}/few.o5s", deep.split("fun far")[0] + "part(0, 64, 5); Io.out(\"\{m[6]\} \{up(1)\}\");")!;
+    Io.write("{dir}/few.o5s", deep.split("fn far")[0] + "part(0, 64, 5); Io.out(\"\{m[6]} \{up(1)}\");")!;
     if Os.sh("cd {dir} && {o5s} build few.o5s --bare --emit c -o few.c > log 2>&1; grep -c 'O5_AGAIN$' few.c; {o5s} build few.o5s --bare --small -o few > log 2>&1; ./few").out != "0\n8 400\n" { bad("calls that never go deep are looked at"); }
 }
 // The elements of an array of structs lie side by side when nobody can tell. Each of them is
@@ -352,7 +352,7 @@ let even = `con Io = @("std.io");
 stu Thing { x: i32, y: i32, name: str, n: int = 7, f: f32, on: bool, b: u8, half: num, tail: []int }
 sta all: [6]Thing;
 sta grid: [3][4]Dot;
-stu Dot { x: i16 = -3, y: u32, move(k: int) { slf.x = i16.wrap(slf.x + k); slf.y += u32.wrap(k); }, sum(): int => slf.x + slf.y }
+stu Dot { x: i16 = -3, y: u32, fn move(k: int) { $x = i16.wrap($x + k); $y += u32.wrap(k); } fn sum(): int => $x + $y }
 stu Node { v: int, next: ?Node, back: ?Node }
 sta nodes: [5]Node;
 stu Level { name: str, rows: []str, w: int }
@@ -362,23 +362,23 @@ sta known = [3]Known{ Known { 1, "a", 1.5 }, Known { 2, "b", -0.0 }, Known { Io.
 stu Keep { what: ?Thing, list: []Thing, by: {str: Thing} }
 sta keep: Keep;
 enm Hold { None, One(t: Thing), Two(a: Thing, b: Dot) }
-fun show(t: Thing): str => "{t.x} {t.y} {t.name} {t.n} {t.f} {t.on} {t.b} {t.half} {t.tail}";
-fun pick(i: int): Thing => all[i % 6];
-fun deep(t: Thing, n: int): int { t.n += n; ret n == 0 ? t.n : deep(pick(n), n - 1) + t.n; }
-fun find(name: str): ?Thing { lop |t| all { if t.name == name { ret t; } } ret nul; }
-fun told(x: int): int { Io.put("[{x}]"); ret x; }
+fn show(t: Thing): str => "{t.x} {t.y} {t.name} {t.n} {t.f} {t.on} {t.b} {t.half} {t.tail}";
+fn pick(i: int): Thing => all[i % 6];
+fn deep(t: Thing, n: int): int { t.n += n; ret n == 0 ? t.n : deep(pick(n), n - 1) + t.n; }
+fn find(name: str): ?Thing { lop |t| all { if t.name == name { ret t; } } ret nul; }
+fn told(x: int): int { Io.put("[{x}]"); ret x; }
 
 let k = Io.args().len;
 let t = all[k]; t.x = 5; t.name = "first"; t.tail.push(3); t.on = tru; t.b = 200; t.half = 0.25; t.f = 1.1;
 Io.out("{show(all[0])} | {show(all[1])}");
-all[2] .x = 9; let same = all[2]; Io.out("{same == all[2]} {same == all[3]} {all[0] == t} {all[k] != pick(6 + k)}");
+all[2] .x = 9; let same = all[2]; Io.out("{same === all[2]} {same === all[3]} {all[0] === t} {all[k] !== pick(6 + k)}");
 keep.what = all[4]; keep.list.push(all[4]); keep.list.push(all[4]); keep.by["four"] = all[4];
 all[4].y = -44; keep.list[1].n = 100; keep.by["four"].x = 1;
-Io.out("{show(all[4])} {keep.what! == all[4]} {keep.list[0].n}");
-Io.out("{deep(all[3], 9)} {all.map(fun(t) => t.n)} {all.len}");
+Io.out("{show(all[4])} {keep.what! === all[4]} {keep.list[0].n}");
+Io.out("{deep(all[3], 9)} {all.map(fn(t) => t.n)} {all.len}");
 lop |t, i| all { t.name = "n{i}"; t.y = i32.wrap(i * i); }
-Io.out("{find("n5")!.y} {find("n9") == nul} {find("n2")! == same}");
-Io.out("{all.sum_by(fun(t) => t.y)} {all.any(fun(t) => t.y == 16)} {all.count(fun(t) => t.x > 0)} {all.first().name} {all.last().name}");
+Io.out("{find("n5")!.y} {find("n9") == nul} {find("n2")! === same}");
+Io.out("{all.sum_by(fn(t) => t.y)} {all.any(fn(t) => t.y == 16)} {all.count(fn(t) => t.x > 0)} {all.first().name} {all.last().name}");
 let h = [Hold.One(all[1]), Hold.None, Hold.Two(all[5], grid[1][2])];
 lop |x| h { jmp x { .One(t) => { t.x = 71; } .Two(a, b) => { a.x = 72; b.y = 73; } .None => {} } }
 Io.out("{all[1].x} {all[5].x} {grid[1][2].y}");
@@ -386,22 +386,22 @@ lop |i| 3 { lop |j| 4 { grid[i][j].move(i * 4 + j + k); } }
 lop |i| 3 { let s = 0; lop |j| 4 { s += grid[i][j].sum(); } Io.put("{s} "); }
 Io.out(grid[2][3].x);
 lop |i| 5 { nodes[i].v = i * 10; nodes[i].next = nodes[(i + 2) % 5]; nodes[(i + 2) % 5].back = nodes[i]; }
-let n = nodes[k]; lop 7 { n = n.next!; Io.put("{n.v} "); } Io.out("{n.next!.back! == n} {n == nodes[4]}");
-Io.out("{Levels[k].name} {Levels[k].rows} {Levels[2].rows[0]} {Levels.len} {Levels.map(fun(l) => l.w)}");
-known[2].a += 1; known[k].b += "+"; Io.out(known.map(fun(x) => "{x.a}{x.b}{x.c}"));
-let add = fun(d: int): int { all[k].n += d; same.n -= d; ret same.n; };
+let n = nodes[k]; lop 7 { n = n.next!; Io.put("{n.v} "); } Io.out("{n.next!.back! === n} {n === nodes[4]}");
+Io.out("{Levels[k].name} {Levels[k].rows} {Levels[2].rows[0]} {Levels.len} {Levels.map(fn(l) => l.w)}");
+known[2].a += 1; known[k].b += "+"; Io.out(known.map(fn(x) => "{x.a}{x.b}{x.c}"));
+let add = fn(d: int): int { all[k].n += d; same.n -= d; ret same.n; };
 Io.out("{add(5)} {add(6)} {all[k].n}");
 // An array that is no global, one in a struct, a list of them, and one that another one follows.
-fun row(n: int): [4]Dot { let r = [4]Dot{}; lop |d, i| r { d.y = u32.wrap(n + i); } ret r; }
+fn row(n: int): [4]Dot { let r = [4]Dot{}; lop |d, i| r { d.y = u32.wrap(n + i); } ret r; }
 let rows: [][4]Dot; lop |i| 5 { rows.push(row(i)); }
-let r1 = rows[1]; r1[0].y = 1000; Io.out(rows.map(fun(r) => r.sum_by(fun(d) => int(d.y))));
+let r1 = rows[1]; r1[0].y = 1000; Io.out(rows.map(fn(r) => r.sum_by(fn(d) => int(d.y))));
 stu World { dots: [4]Dot, more: [2][2]Dot, n: int }
 let w = World { row(50), n: 3 }; let v = World { dots: w.dots }; v.dots[2].y = 9; w.more[1][k].x = 8;
-Io.out("{w.dots[2].y} {w.more[1][0].x} {v.more[1][0].x} {w.dots[1] == v.dots[1]} {w.more[0][1] == v.more[0][1]}");
+Io.out("{w.dots[2].y} {w.more[1][0].x} {v.more[1][0].x} {w.dots[1] === v.dots[1]} {w.more[0][1] === v.more[0][1]}");
 stu Bit { v: int, w: int }
 sta bits: [3]Bit;
 let old = bits[1]; let whole = bits; old.v = 4; bits = [3]Bit{ Bit { told(1), told(2) }, Bit { told(3), 0 }, Bit { told(4), told(5) } };
-old.w = 8; Io.out(" {old.v} {whole[1].w} {bits[1].v} {bits[1].w} {whole[1] == old} {bits[1] == old}");
+old.w = 8; Io.out(" {old.v} {whole[1].w} {bits[1].v} {bits[1].w} {whole[1] === old} {bits[1] === old}");
 mem {
     let l: []int; lop |i| 1000 { l.push(i); }
 }
@@ -422,26 +422,26 @@ stu J { x: i32, s: str }
 stu K { x: i32, s: str }
 stu L { x: i32, s: str }
 stu M { x: i32, s: str }
-fun set(l: [3]A, i: int, a: A) { l[i] = a; }
+fn set(l: [3]A, i: int, a: A) { l[i] = a; }
 sta as: [3]A; sta bs: [3]B; sta cs: [3]C; sta ds: [3]D; sta es: [3]E; sta fs: [3]F; sta hs: [2]H;
 sta is_: [3]I; sta js: [3]J; sta ks: [3]K; sta ls: [3]L;
 let k = Io.args().len;
-let a = as[0]; set(as, 1, a); a.x = 4; as[1].x += 1; Io.out("{as[0].x} {as[1].x} {as[0] == as[1]} {as[2] == as[1]}");
+let a = as[0]; set(as, 1, a); a.x = 4; as[1].x += 1; Io.out("{as[0].x} {as[1].x} {as[0] === as[1]} {as[2] === as[1]}");
 as[0] = A { 8, "new" }; Io.out("{a.x} {as[0].x} {as[1].x}");
-bs.swap(0, 2); bs[0].x = 1; let part = bs[1..]; part[1].x = 5; part.push(bs[0]); bs[2].s = "z"; Io.out("{part.map(fun(b) => "{b.x}{b.s}")} {part[2] == bs[0]}");
-let c = |cs|; c[1].x = 3; cs[1].s = "q"; Io.out("{c[1].x}{c[1].s} {cs[1].x}{cs[1].s} {c[1] == cs[1]}");
-let d = |ds[1]|; d.x = 7; Io.out("{ds[1].x} {d == ds[1]}");
+bs.swap(0, 2); bs[0].x = 1; let part = bs[1..]; part[1].x = 5; part.push(bs[0]); bs[2].s = "z"; Io.out("{part.map(fn(b) => "{b.x}{b.s}")} {part[2] === bs[0]}");
+let c = |cs|; c[1].x = 3; cs[1].s = "q"; Io.out("{c[1].x}{c[1].s} {cs[1].x}{cs[1].s} {c[1] === cs[1]}");
+let d = |ds[1]|; d.x = 7; Io.out("{ds[1].x} {d === ds[1]}");
 stu Pair { a: D, l: []D }
-let p = Pair { ds[0], [ds[0], ds[2]] }; let q = |p|; q.a.x = 5; Io.out("{q.l[0].x} {ds[0].x} {p.a == ds[0]}");
-let e = E { 1, "e" }; es = [3]E{e, e, E {}}; es[0].x = 6; Io.out("{es[1].x} {es[0] == es[1]} {e.x}");
+let p = Pair { ds[0], [ds[0], ds[2]] }; let q = |p|; q.a.x = 5; Io.out("{q.l[0].x} {ds[0].x} {p.a === ds[0]}");
+let e = E { 1, "e" }; es = [3]E{e, e, E {}}; es[0].x = 6; Io.out("{es[1].x} {es[0] === es[1]} {e.x}");
 fs = [3]F{F { x: 3 }}; fs[1].x = 4; Io.out("{fs[0].x} {fs[1].x}"); fs.fill(fs[1], 1); fs[2].x = 9; Io.out("{fs[0].x} {fs[1].x}");
-let g = G { 2, "g" }; let gs = [3]G{g}; gs[2].x = 11; Io.out("{gs[0].x} {g.x} {gs[1] == g}");
-hs[0].x = 3; hs[1].x = 2; hs.sort_on(fun(h) => h.x); Io.out(hs.map(fun(h) => h.x)); hs.reverse(); Io.out(hs[0].x);
-let i = [3]I{}; i.copy(is_); i[0].x = 12; Io.out("{is_[0].x} {i[1] == is_[1]}");
-let j = js[..]; j[0].x = 13; js[1].x = 14; Io.out("{js[0].x} {j[1].x} {j[2] == js[2]}");
-let keep = fun(): int { ks[0].x += 1; ret ks[0].x; }; let copy = |[keep]|; Io.out("{keep()} {copy[0]()} {ks[0].x}");
-fun make(x: int): L => x > 5 ? ls[0] : L { i32.wrap(x), "made" };
-let two = [2]L{make(1), make(9)}; two[1].x = 15; Io.out("{ls[0].x} {two[0].x} {two[1] == ls[0]}");
+let g = G { 2, "g" }; let gs = [3]G{g}; gs[2].x = 11; Io.out("{gs[0].x} {g.x} {gs[1] === g}");
+hs[0].x = 3; hs[1].x = 2; hs.sort_on(fn(h) => h.x); Io.out(hs.map(fn(h) => h.x)); hs.reverse(); Io.out(hs[0].x);
+let i = [3]I{}; i.copy(is_); i[0].x = 12; Io.out("{is_[0].x} {i[1] === is_[1]}");
+let j = js[..]; j[0].x = 13; js[1].x = 14; Io.out("{js[0].x} {j[1].x} {j[2] === js[2]}");
+let keep = fn(): int { ks[0].x += 1; ret ks[0].x; }; let copy = |[keep]|; Io.out("{keep()} {copy[0]()} {ks[0].x}");
+fn make(x: int): L => x > 5 ? ls[0] : L { i32.wrap(x), "made" };
+let two = [2]L{make(1), make(9)}; two[1].x = 15; Io.out("{ls[0].x} {two[0].x} {two[1] === ls[0]}");
 let m = [2]M{M { 1, "" }, M { 2, "" }}; let old = m[0]; m[k] = m[1]; m[1].x = 16; Io.out("{m[0].x} {old.x}");
 Io.out(as[k + 3].x);
 `;
@@ -454,7 +454,7 @@ sta ps: [5]P;
 stu Q { l: []str }
 stu R { q: Q, n: int }
 sta rs: [3]R;
-fun fill(k: int) {
+fn fill(k: int) {
     lop |round| 50 {
         mem {
             let junk: []str; lop |i| 200 { junk.push("junk {i}"); }
@@ -475,7 +475,7 @@ lop |p| ps { Io.out("{p.x} {p.y}"); }
 lop |r| rs { Io.out(r.q.l); }
 let best = all[0];
 let got = mem { lop |t| all { if t.n > best.n { best = t; } } best };
-Io.out("{got == best} {got.s}");
+Io.out("{got === best} {got.s}");
 `;
 // Objects that are made once lie there as well. Some only look like it: what makes them is in
 // a loop, or in a function that is called more often, calls itself or is a value.
@@ -487,33 +487,33 @@ stu W { v: U, up: ?W }
 stu Node { v: int, next: ?Node }
 sta first = T { s: "sta" };
 sta seen: []T;
-fun one(k: int): T { let t = T { n: k, s: "one" }; ret t; }
-fun two(k: int): T => T { n: k };
-fun inner(k: int): V => V { k, k };
-fun outer(k: int): V { let v = inner(k); v.y += 1; ret v; }
-fun down(n: int): Node => Node { n, n == 0 ? nul : down(n - 1) };
-fun early(k: int): V { if k == 0 { ret V { 1, 1 }; } let v = V { 2, 2 }; v.x += k; ret v; }
-fun value(k: int): V => V { k, 5 };
-fun loops(k: int): int { let s = 0; lop |i| 3 { let v = V { i, k }; v.x += 1; seen.push(T { a: v }); s += v.x; } ret s; }
+fn one(k: int): T { let t = T { n: k, s: "one" }; ret t; }
+fn two(k: int): T => T { n: k };
+fn inner(k: int): V => V { k, k };
+fn outer(k: int): V { let v = inner(k); v.y += 1; ret v; }
+fn down(n: int): Node => Node { n, n == 0 ? nul : down(n - 1) };
+fn early(k: int): V { if k == 0 { ret V { 1, 1 }; } let v = V { 2, 2 }; v.x += k; ret v; }
+fn value(k: int): V => V { k, 5 };
+fn loops(k: int): int { let s = 0; lop |i| 3 { let v = V { i, k }; v.x += 1; seen.push(T { a: v }); s += v.x; } ret s; }
 let k = Io.args().len;
 let a = one(k); a.a.x = 100; a.b[1] = 50; a.up = a;
-let b = two(k); let c = two(k + 1); b.n += 10; b.a.x = 9; Io.out("{b.n} {c.n} {c.a.x} {b == c} {b.a == c.a}");
+let b = two(k); let c = two(k + 1); b.n += 10; b.a.x = 9; Io.out("{b.n} {c.n} {c.a.x} {b === c} {b.a === c.a}");
 let d = outer(1); let e = outer(2); Io.out("{d.x} {d.y} {e.x} {e.y}");
 let n = down(4); Io.out("{n.v} {n.next!.v} {n.next!.next!.v}");
 lop |i| 3 { let t = T { }; t.a.x += 5; t.b[2] += i; Io.out("{t.a.x} {t.b} {t.n}"); seen.push(t); }
-Io.out("{early(k).x} {loops(k)} {seen.map(fun(t) => t.a.x)}");
-let make = value; let p = make(1); let q = make(2); Io.out("{p.x} {q.x} {p == q}");
+Io.out("{early(k).x} {loops(k)} {seen.map(fn(t) => t.a.x)}");
+let make = value; let p = make(1); let q = make(2); Io.out("{p.x} {q.x} {p === q}");
 if k > 0 { let t = T { n: 1 }; seen.push(t); } el { let t = T { n: 2 }; seen.push(t); t.n += 1; }
-Io.out("{seen.last().n} {first.n} {first.s} {a.up!.up!.a.x} {a.b} {first == a}");
-let w = W { v: U { 3 } }; w.up = w; let t = |w|; t.v.x = 1; Io.out("{w.v.x} {t.up! == t}");
+Io.out("{seen.last().n} {first.n} {first.s} {a.up!.up!.a.x} {a.b} {first === a}");
+let w = W { v: U { 3 } }; w.up = w; let t = |w|; t.v.x = 1; Io.out("{w.v.x} {t.up! === t}");
 let kept = mem { let v = T { s: "in {k}" }; v.a.y = 77; v };
 mem { let junk: []str; lop |i| 500 { junk.push("junk {i}"); } a.s = junk[7]; first.up = T { s: junk[8] }; }
 lop |i| 3 { mem { let v = T { s: "loop {i}" }; first.up!.up = v; v.b[i] = 0; } }
 Io.out("{kept.s} {kept.a.y} {a.s} {first.up!.s} {first.up!.up!.s} {first.up!.up!.b}");
-let add = fun(by: int): V { a.n += by; ret V { a.n, by }; };
+let add = fn(by: int): V { a.n += by; ret V { a.n, by }; };
 let v1 = add(1); let v2 = add(2); Io.out("{v1.x} {v2.x} {a.n}");
-let (x, y) = (V { 1, 2 }, [V { 3, 4 }, V { 5, 6 }]); x.x += y[1].y; y[0].x = 0; Io.out("{x.x} {y.map(fun(v) => v.x)}");
-let fns: []fun(int): int = [fun(i: int): int => i + 1, fun(i: int): int => i + k * 2 + 2]; Io.out("{fns[k](1)} {fns[1](1)}");
+let (x, y) = (V { 1, 2 }, [V { 3, 4 }, V { 5, 6 }]); x.x += y[1].y; y[0].x = 0; Io.out("{x.x} {y.map(fn(v) => v.x)}");
+let fns: []fn(int): int = [fn(i: int): int => i + 1, fn(i: int): int => i + k * 2 + 2]; Io.out("{fns[k](1)} {fns[1](1)}");
 let z = V { 9, 9 }; z = V { z.y, 10 ~/ k }; Io.out(z.x);
 `;
 both("even", even, ["PROGRAM", "PROGRAM x"]);
@@ -550,52 +550,52 @@ lop |i| 3 { Io.out(own[i].l[1]); Io.out(items[i].l[0]); }
 // a value counts, wherever it is called.
 both("still", `// The heap is only asked for by a function that is a value.
 con Io = @("std.io");
-fun loud(n: int): int { let l: []int; lop |i| n { l.push(i); } ret l.len; }
-fun calm(n: int): int => n + 1;
+fn loud(n: int): int { let l: []int; lop |i| n { l.push(i); } ret l.len; }
+fn calm(n: int): int => n + 1;
 sta which: [2]int;
-fun pick(n: int): fun(int): int => n > 0 ? loud : calm;
+fn pick(n: int): fn(int): int => n > 0 ? loud : calm;
 which[0] = Io.args().len;
 if pick(which[0] + 1)(300) == 300 && pick(which[0])(3) == 4 { Io.out("right"); }
 `, ["PROGRAM"]);
-Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfun f(n: int): int \{ m[n] = i32.wrap(n * 3); ret m[n] + m[69999]; \}\nlet s = 0;\nlop |i| 70000 \{ s += f(i); \}\nif s == 7350104997 \{ Io.out(\"right\"); \}\n")!;
+Io.write("{dir}/none.o5s", "con Io = @(\"std.io\");\nsta m: [70000]i32;\nfn f(n: int): int \{ m[n] = i32.wrap(n * 3); ret m[n] + m[69999]; }\nlet s = 0;\nlop |i| 70000 \{ s += f(i); }\nif s == 7350104997 \{ Io.out(\"right\"); }\n")!;
 let none = Os.sh("cd {dir} && {o5s} build none.o5s --bare -o none > /dev/null 2>&1 && ./none; {o5s} build still.o5s --bare -o still > /dev/null 2>&1; grep -l 'out of memory' none still; [ $(stat -c %s none) -lt 1500 ] && echo small");
 if none.out != "right\nstill\nsmall\n" { bad("a program without a heap gives {none.out}"); }
 Io.write("{dir}/beside.o5s", `con Io = @("std.io");
 stu Star { x: i32, y: i32, on: bool }
 stu Game { stars: [50]Star, first: Star = Star { 3, 4 }, n: int }
-fun play(g: Game): int { lop |s, i| g.stars { s.x = i32.wrap(i); s.on = i > 40; } let last = g.stars[49]; last.y = 7; g.first = last; ret g.first.x + g.first.y; }
+fn play(g: Game): int { lop |s, i| g.stars { s.x = i32.wrap(i); s.on = i > 40; } let last = g.stars[49]; last.y = 7; g.first = last; ret g.first.x + g.first.y; }
 if play(Game { }) == 56 { Io.out("right"); }
 `)!;
 let beside = Os.sh("cd {dir} && {o5s} build beside.o5s --bare --small -o beside > /dev/null 2>&1 && ./beside; grep -c 'out of memory' beside");
 if beside.out != "right\n0\n" { bad("structs that need no heap give {beside.out}"); }
 
 // What is too large to be a part of a program stays on the heap, also when it has rows.
-Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]\} \{far[0][k]\} \{near[29][19]\} \{near[k][3]\}\");\n")!;
+Io.write("{dir}/rows.o5s", "con Io = @(\"std.io\");\nsta far: [9000][8000]i32;\nsta near: [30][20]i16;\nlet k = Io.args().len;\nfar[8999][7999 - k] = 5; near[k + 29][19] = -7;\nIo.out(\"\{far[8999][7999]} \{far[0][k]} \{near[29][19]} \{near[k][3]}\");\n")!;
 let rows = Os.sh("cd {dir} && {o5s} build rows.o5s --bare --pack -o rows > log 2>&1 && ./rows || cat log").out;
 if rows != "5 0 -7 0\n" { bad("large arrays with rows: {rows}"); }
 // What a failure says goes out by parts as well, behind what was printed before.
 let why = `con Io = @("std.io");
 con Ter = @("std.ter");
-fun loud(n: int): int { Io.put("[{n}]"); ret n; }
+fn loud(n: int): int { Io.put("[{n}]"); ret n; }
 let n = Io.args().len;
 let x = n * 0.5;
 Ter.at_end("[the end]");
 Io.put("n is {n}, ");
-if n == 1 { panic("one"); }
-if n == 2 { panic("{n} of {loud(n + 1)}: {x:6.1}|{n > 0}"); }
-if n == 3 { panic("a % b"); }
+if n == 1 { panic "one"; }
+if n == 2 { panic "{n} of {loud(n + 1)}: {x:6.1}|{n > 0}"; }
+if n == 3 { panic "a % b"; }
 if n == 4 { asr loud(n) == 5; }
 if n == 5 { asr x < 1; }
-if n == 6 { panic("{["a", "b"][n - 6]}{x}"); }
-if n == 7 { panic("{[1, 2][n]}"); }
-if n == 8 { panic(""); }
-if n == 9 { panic(Io.args()[0]); }
+if n == 6 { panic "{["a", "b"][n - 6]}{x}"; }
+if n == 7 { panic "{[1, 2][n]}"; }
+if n == 8 { panic ""; }
+if n == 9 { panic Io.args()[0]; }
 Io.err("none");
 `;
-let words = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(fun(k) => "x ".times(k));
-both("why", why, words.map(fun(w) => "PROGRAM {w}"));
+let words = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(fn(k) => "x ".times(k));
+both("why", why, words.map(fn(w) => "PROGRAM {w}"));
 {
-    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build why.o5s {flags} -o it > log 2>&1 || cat log; for a in {words.map(fun(w) => "'{w}'").join(" ")}; do ./it $a 2>&1; echo \" $?\"; done").out;
+    let run = fn(flags: str) => Os.sh("cd {dir} && {o5s} build why.o5s {flags} -o it > log 2>&1 || cat log; for a in {words.map(fn(w) => "'{w}'").join(" ")}; do ./it $a 2>&1; echo \" $?\"; done").out;
     let want = run("--bare");
     lop |f| ["--bare --small", "--bare --small --pack"] { let got = run(f); if got != want { bad("failures with `{f}`\n{Txt.diff(want, got)}"); } }
     let short = run("--bare --small --terse");
@@ -608,7 +608,7 @@ both("why", why, words.map(fun(w) => "PROGRAM {w}"));
 let one = `con Io = @("std.io");
 con Rng = @("std.rng");
 stu P { n: int = 7, x: num = 0.5, ok: bool = tru, small: u8 = 200, f: f32 = 1.5 }
-fun late(n: int): int => Io.args().len + n;
+fn late(n: int): int => Io.args().len + n;
 sta first: P;
 sta zeros = P { 0, 0, fls, 0, 0 };
 sta some = P { late(3), late(4) * 0.5, late(0) > 0 };
@@ -616,7 +616,7 @@ sta other: P;
 sta own = Rng.gen(5);
 sta m: [4]int;
 HEADS
-fun add(p: P, n: int) { p.n += n; p.small = u8.wrap(p.small + n); p.x = p.x * 2; }
+fn add(p: P, n: int) { p.n += n; p.small = u8.wrap(p.small + n); p.x = p.x * 2; }
 add(first, 5); add(zeros, 1); add(some, 2);
 let was = other;
 other = P { 1 };
@@ -628,11 +628,11 @@ Io.out("{first} {zeros} {some} {other} {was} {l[0] == first} {was == other} {l[2
 Rng.seed(late(3)); Io.out("{Rng.bits()} {Rng.between(1, 6)} {Rng.next()} {own.bits()} {Rng.gen(0).bits()} {m[late(1)]}");
 `;
 both("one", one.replace("HEADS", ""), ["PROGRAM", "PROGRAM 1"]);
-both("heads", one.replace("HEADS", "let c = m; c[1] = 3; m[1] = 4; Io.out(\"\{c[1]\} \{m[1]\}\"); let d = m[..]; d[1] = 5; Io.out(m[1]);"), ["PROGRAM", "PROGRAM 1"]);
+both("heads", one.replace("HEADS", "let c = m; c[1] = 3; m[1] = 4; Io.out(\"\{c[1]} \{m[1]}\"); let d = m[..]; d[1] = 5; Io.out(m[1]);"), ["PROGRAM", "PROGRAM 1"]);
 // With AVX the stack stands on 32 bytes, so gcc moves it at the start. In some Linux systems
 // every program is made for that.
 if (Io.read("/proc/cpuinfo") ?? "").has(" avx2 ") {
-    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build one.o5s {flags} -o it > log 2>&1 || cat log; ./it 1 2>&1").out;
+    let run = fn(flags: str) => Os.sh("cd {dir} && {o5s} build one.o5s {flags} -o it > log 2>&1 || cat log; ./it 1 2>&1").out;
     let want = run("");
     lop |f| ["--bare", "--bare --small"] {
         let got = run("{f} --cc 'cc -march=x86-64-v3'");
@@ -643,8 +643,8 @@ if (Io.read("/proc/cpuinfo") ?? "").has(" avx2 ") {
 Io.write("{dir}/place.o5s", `con Io = @("std.io");
 con Sys = @("std.sys");
 con Rng = @("std.rng");
-asm fun at(s: str): int => "mov rax, rdi\nret";
-asm fun first(p: int): int => "movzx eax, byte ptr [rdi]\nret";
+asm fn at(s: str): int => "mov rax, rdi\nret";
+asm fn first(p: int): int => "movzx eax, byte ptr [rdi]\nret";
 let a = Sys.at(Io.env("PLACE") ?? "none");
 let b = at(Io.env("PLAC") ?? "x");
 Rng.seed(7);
@@ -655,8 +655,8 @@ let place = Os.sh("cd {dir} && for f in '' --small '--small --pack'; do {o5s} bu
 if place != "ther116 0 51 -1378737625805989888\nnone110 120 0 -1378737625805989888\n".times(3) + "1\n" { bad("where things of the environment are: {place}"); }
 
 // What can stand in the middle of a function, and what the C compiler has to know then.
-let reg_names = fun(of: {int: bool}): str => of.keys().map(fun(r) => Asm.Names[r][0]).sorted().join(" ");
-let regs = fun(t: str, n: int): str => if |x| Asm.inside(t, n) { "{reg_names(x.uses)} / {reg_names(x.sets)}" } el { "no" };
+let reg_names = fn(of: {int: bool}): str => of.keys().map(fn(r) => Asm.Names[r][0]).sorted().join(" ");
+let regs = fn(t: str, n: int): str => if |x| Asm.inside(t, n) { "{reg_names(x.uses)} / {reg_names(x.sets)}" } el { "no" };
 lop |(t, n, want)| [
     ("mov rax, rdi\nret", 1, "rax rdi / rax"),
     ("mov [rdi], esi\nret", 2, "rdi rsi / "),
@@ -670,14 +670,15 @@ lop |(t, n, want)| [
 // Fields and variables that nobody reads are gone, and nothing with them that can be seen: calls
 // that say something, checks that fail, copies, what a region hands out.
 both("unread", `con Io = @("std.io");
-stu Box { n: int, l: []int, name: str, seen: int, last: num, sum: int, next: ?Box, both: int }
+stu Box { n: int, l: []int, name: str, seen: int, last: num, sum: int, next: ?Box, both: int,
+    fn add(x: int): int { $sum += x; $seen = loud(x); $last = x * 0.5; $l.push(x); $both = calm(x); ret x; }
+}
 sta made = 0;
 sta noted: []int;
 sta told: int;
-fun loud(n: int): int { Io.out("loud {n}"); ret n; }
-fun calm(n: int): int => n > 3 ? n : 3;
-fun fresh(n: int): Box { made += 1; ret Box { n, [n], "box {n}", loud(n), 0.5, 0, nul, calm(n) }; }
-fun Box.add(x: int): int { slf.sum += x; slf.seen = loud(x); slf.last = x * 0.5; slf.l.push(x); slf.both = calm(x); ret x; }
+fn loud(n: int): int { Io.out("loud {n}"); ret n; }
+fn calm(n: int): int => n > 3 ? n : 3;
+fn fresh(n: int): Box { made += 1; ret Box { n, [n], "box {n}", loud(n), 0.5, 0, nul, calm(n) }; }
 let k = Io.args().len;
 let a = fresh(1 + k);
 let b = fresh(2);
@@ -698,7 +699,7 @@ let e = jmp k { 0 => { a.seen = 1; 5 } _ => { told = 1; 6 } };
 Io.out("{a.n} {a.l} {b.l} {c.n} {c.l} {kept} {a.next!.n} {e} {d == nul}");
 let list = [1, 2, 3];
 let _last = list[k + 2];
-let more = fun() { b.sum += 1; b.last = 3.0; };
+let more = fn() { b.sum += 1; b.last = 3.0; };
 more();
 told = list[k + 3];
 Io.out("never");
@@ -706,18 +707,18 @@ Io.out("never");
 
 // Functions that keep nothing lie where the program is, and do what those on the heap do.
 both("functions", `con Io = @("std.io");
-stu Act { n: int, f: fun(int): int }
-fun twice(x: int): int => x * 2;
-let acts = [Act { Io.args().len, twice }, Act { 2, fun(x) => x + 1 }];
+stu Act { n: int, f: fn(int): int }
+fn twice(x: int): int => x * 2;
+let acts = [Act { Io.args().len, twice }, Act { 2, fn(x) => x + 1 }];
 let b = |acts|;
-b[0].f = fun(x) => x - b.len;
-let list: []fun(int): int = [twice, fun(x) => x - 1];
-mem { let k = |acts[1]|; k.f = fun(x) => x * 3; list.push(k.f); }
-Io.out("{acts[0].f(4)} {acts[1].f(4)} {b[0].f(4)} {b[1].f(4)} {list.map(fun(f) => f(7))}");
-fun round(n: int, f: fun(int): int): int => n == 0 ? 0 : f(n) + round(n - 1, f);
+b[0].f = fn(x) => x - b.len;
+let list: []fn(int): int = [twice, fn(x) => x - 1];
+mem { let k = |acts[1]|; k.f = fn(x) => x * 3; list.push(k.f); }
+Io.out("{acts[0].f(4)} {acts[1].f(4)} {b[0].f(4)} {b[1].f(4)} {list.map(fn(f) => f(7))}");
+fn round(n: int, f: fn(int): int): int => n == 0 ? 0 : f(n) + round(n - 1, f);
 Io.out(round(9, twice));
-sta deep: fun(int): int = twice;
-fun down(n: int): int => n < 0 ? 0 : deep(n - 1) + 1;
+sta deep: fn(int): int = twice;
+fn down(n: int): int => n < 0 ? 0 : deep(n - 1) + 1;
 deep = down;
 Io.out(deep(1000));
 Io.out(deep(1000000000));
@@ -732,11 +733,11 @@ lop |t| ["mov rax, [rsp]\nret", "xor ebx, ebx\nret", "cpuid\nret", "lea rax, [ri
         if regs(t, 1) != "no" { bad("`{t}` has the registers {regs(t, 1)}"); }
     }
 both("asm", `con Io = @("std.io");
-asm fun at(s: str): int => "mov rax, rdi\nret";
-asm fun peek(at: int, i: int): int => "movzx eax, byte ptr [rdi+rsi]\nret";
-asm fun poke(at: int, v: u8) => "mov [rdi], sil\nret";
-asm fun where(m: [9]u8): int => "mov rax, rdi\nret";
-asm fun mix(a: u8, b: i16, c: u32, d: i32, e: int, f: u64): int => "
+asm fn at(s: str): int => "mov rax, rdi\nret";
+asm fn peek(at: int, i: int): int => "movzx eax, byte ptr [rdi+rsi]\nret";
+asm fn poke(at: int, v: u8) => "mov [rdi], sil\nret";
+asm fn where(m: [9]u8): int => "mov rax, rdi\nret";
+asm fn mix(a: u8, b: i16, c: u32, d: i32, e: int, f: u64): int => "
     movzx eax, dil
     movsx rsi, si
     add rax, rsi
@@ -747,15 +748,15 @@ asm fun mix(a: u8, b: i16, c: u32, d: i32, e: int, f: u64): int => "
     xor rax, r8
     add rax, r9
     ret";
-asm fun bits(x: int): int => "xor eax, eax\n1: lea edx, [rax+1]\ntest rdi, rdi\ncmovnz eax, edx\nshr rdi, 1\njnz 1b\nret";
-asm fun swap(a: int, b: int): int => "xchg rdi, rsi\nmov rax, rdi\nsub rax, rsi\nret";
-asm fun yes(x: int): bool => "xor eax, eax\ntest rdi, rdi\nsetnz al\nret";
-asm fun half(x: int): i8 => "mov eax, edi\nshr eax, 1\nret";
-asm fun pid(): int => "mov eax, 39\nsyscall\nret";
-asm fun top(): int => "mov rax, rsp\nret";
-asm fun twice(x: num): num => "addsd xmm0, xmm0\nret";
+asm fn bits(x: int): int => "xor eax, eax\n1: lea edx, [rax+1]\ntest rdi, rdi\ncmovnz eax, edx\nshr rdi, 1\njnz 1b\nret";
+asm fn swap(a: int, b: int): int => "xchg rdi, rsi\nmov rax, rdi\nsub rax, rsi\nret";
+asm fn yes(x: int): bool => "xor eax, eax\ntest rdi, rdi\nsetnz al\nret";
+asm fn half(x: int): i8 => "mov eax, edi\nshr eax, 1\nret";
+asm fn pid(): int => "mov eax, 39\nsyscall\nret";
+asm fn top(): int => "mov rax, rsp\nret";
+asm fn twice(x: num): num => "addsd xmm0, xmm0\nret";
 sta m: [9]u8;
-fun f(n: int): int { let k = where(m); poke(k + (n & 7), u8.wrap(n)); ret m[n & 7] + peek(k, 0); }
+fn f(n: int): int { let k = where(m); poke(k + (n & 7), u8.wrap(n)); ret m[n & 7] + peek(k, 0); }
 let s = "text {Io.args().len}"; let sum = 0;
 lop |i| 0..300 { sum = sum * 3 +% mix(u8.wrap(i), i16.wrap(i * -7), u32.wrap(i * i), i32.wrap(-i), i << 33, u64.wrap(i)) +% f(i) +% swap(i, sum) +% bits(sum); }
 Io.out("{sum} {peek(at(s), 0)} {peek(at("abc"), 2)} {m} {bits(1000)} {yes(sum)} {yes(sum - sum)} {half(-2)} {half(300)} {pid() == pid()} {top() & 7} {twice(1.5)}");
@@ -764,10 +765,10 @@ Io.out("{sum} {peek(at(s), 0)} {peek(at("abc"), 2)} {m} {bits(1000)} {yes(sum)} 
 // A thread as one writes it by hand: `ret` of the new one takes what lies on its own stack.
 Io.write("{dir}/thread.o5s", `con Io = @("std.io");
 sta stack: [4096]int;
-asm fun clone(flags: int, top: int): int => "mov eax, 56\nsyscall\nret";
-asm fun where(m: [4096]int): int => "mov rax, rdi\nret";
-asm fun begin(): int => "lea rax, [rip+1f]\nret\n1: lock add qword ptr [rsp], 5\nmov eax, 60\nxor edi, edi\nsyscall";
-asm fun rest() => "mov eax, 24\nsyscall\nret";
+asm fn clone(flags: int, top: int): int => "mov eax, 56\nsyscall\nret";
+asm fn where(m: [4096]int): int => "mov rax, rdi\nret";
+asm fn begin(): int => "lea rax, [rip+1f]\nret\n1: lock add qword ptr [rsp], 5\nmov eax, 60\nxor edi, edi\nsyscall";
+asm fn rest() => "mov eax, 24\nsyscall\nret";
 stack[4000] = begin();
 let id = clone(0x10F00, where(stack) + 4000 * 8);
 lop stack[4001] != 5 { rest(); }
@@ -780,39 +781,39 @@ if thread != "tru 5\n" { bad("a thread made by hand: {thread}"); }
 stu Refused { text: str, want: []str }
 lop |r| [
     Refused { "con Io = @(\"std.io\");\nlet code = Io.run(\"ls\");\nIo.out(code);\n", ["2:12: error: `Io.run` needs a shell, which `--bare` does not have"] },
-    Refused { "con Io = @(\"std.io\");\ncon Shell = @(\"std.os\");\nfun ask(): str => Shell.sh(\"ls\").out;\nIo.out(ask());\nIo.out(Shell.start([\"ls\"]).ok());\n", ["3:19: error: `Shell.sh` needs a shell", "5:8: error: `Shell.start` needs other programs"] },
-    Refused { "fun f(): int => 1;\nlet t = asy f();\nwat t;\n", ["2:9: error: `asy` needs threads"] },
+    Refused { "con Io = @(\"std.io\");\ncon Shell = @(\"std.os\");\nfn ask(): str => Shell.sh(\"ls\").out;\nIo.out(ask());\nIo.out(Shell.start([\"ls\"]).ok());\n", ["3:18: error: `Shell.sh` needs a shell", "5:8: error: `Shell.start` needs other programs"] },
+    Refused { "fn f(): int => 1;\nlet t = asy f();\nwat t;\n", ["2:9: error: `asy` needs threads"] },
     Refused { "con Web = @(\"std.web\");\nlet r = Web.get(\"http://localhost\");\nr!;\n", ["2:9: error: `Web.get` needs the network"] },
     Refused { "con Tsk = @(\"std.tsk\");\nlet c: Tsk.Chan[int];\nc.send(1);\nlet d = Tsk.chan[int](1);\nd.close();\n", ["2:1: error: `Chan[int]` needs threads", "4:9: error: `Tsk.chan` needs threads"] },
-    Refused { "ext \"m\" fun cos(x: num): num;\ncos(1.0);\n", ["2:1: error: `cos` comes from the C library `m`, and `--bare` links none"] },
+    Refused { "ext \"m\" fn cos(x: num): num;\ncos(1.0);\n", ["2:1: error: `cos` comes from the C library `m`, and `--bare` links none"] },
     // Nobody calls it, so it does no harm.
-    Refused { "con Io = @(\"std.io\");\npub fun unused(): int => Io.run(\"ls\");\npub fun later() \{ asy unused(); \}\nIo.out(1);\n", [] },
+    Refused { "con Io = @(\"std.io\");\npub fn unused(): int => Io.run(\"ls\");\npub fn later() \{ asy unused(); }\nIo.out(1);\n", [] },
 ] {
     Io.write("{dir}/no.o5s", r.text)!;
     let got = Os.sh("cd {dir} && {o5s} build no.o5s --bare -o no 2>&1");
-    let list = got.out.lines().keep(fun(l) => l.has("error: "));
+    let list = got.out.lines().keep(fn(l) => l.has("error: "));
     let right = list.len == r.want.len && got.ok() == (r.want.len == 0);
     lop |l, i| list { right = right && l.starts("no.o5s:{r.want[i]}"); }
     if !right { bad("other mistakes than {r.want} in\n{r.text}{got.out}"); }
 }
 // `--terse` changes what a failure says and nothing else: all programs of errors.txt that fail
 // while they run fail in the same place.
-fun terse() {
-    let parts = "\n{Io.read("tests/errors.txt")!}".split("\n!!! ").drop(1).map(fun(p) => p.split("\n=== ")[0].split_once("\n")!.1);
+fn terse() {
+    let parts = "\n{Io.read("tests/errors.txt")!}".split("\n!!! ").drop(1).map(fn(p) => p.split("\n=== ")[0].split_once("\n")!.1);
     parts.append([
         "con Io = @(\"std.io\"); Io.out(\"before\"); Io.put(\"and\"); let l = [1.5]; Io.out(l[Io.args().len + 3]);",
-        "con Io = @(\"std.io\"); let l: [][]int; lop \{ l.push([1, 2]); if l.len == 9 \{ Io.out([1, 2, 3][l.len]); \} \}",
+        "con Io = @(\"std.io\"); let l: [][]int; lop \{ l.push([1, 2]); if l.len == 9 \{ Io.out([1, 2, 3][l.len]); } }",
         "con Ter = @(\"std.ter\"); Ter.at_end(\"[the end]\"); con Io = @(\"std.io\"); Io.put(\"x\"); Io.read(\"not/there\")!;",
-        "con Io = @(\"std.io\"); fun told(x: int): int \{ Io.out(x); ret x; \} asr told(1) == 2, \"so \{told(3)\}\";",
+        "con Io = @(\"std.io\"); fn told(x: int): int \{ Io.out(x); ret x; } asr told(1) == 2, \"so \{told(3)}\";",
         "con Io = @(\"std.io\"); let s = \"text\"; Io.out(s[1..Io.args().len + 3]); Io.out(s[3..Io.args().len]);",
-        "con Io = @(\"std.io\"); let k = Io.args().len; lop |i| 0..9 by k \{ Io.out(i); \}",
+        "con Io = @(\"std.io\"); let k = Io.args().len; lop |i| 0..9 by k \{ Io.out(i); }",
         "con Io = @(\"std.io\"); let l = [1, 2]; Io.out(l.insert(Io.args().len + 7, 1));",
-        "con Io = @(\"std.io\"); fun f(l: []int, n: int): int => n < 0 ? l[0] : f(l, n + 1) + n; Io.out(f([1], 0));",
+        "con Io = @(\"std.io\"); fn f(l: []int, n: int): int => n < 0 ? l[0] : f(l, n + 1) + n; Io.out(f([1], 0));",
     ]);
     // What is wrong with one, or that it is no program for this.
-    let judge = fun(text: str, i: int): str {
+    let judge = fn(text: str, i: int): str {
         Io.write("{dir}/short{i}.o5s", text)!;
-        let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build short{i}.o5s {flags} -o short{i} > /dev/null 2>&1 && (./short{i} 2> short{i}.err; echo \"code $?\"; cat short{i}.err)").out;
+        let run = fn(flags: str) => Os.sh("cd {dir} && {o5s} build short{i}.o5s {flags} -o short{i} > /dev/null 2>&1 && (./short{i} 2> short{i}.err; echo \"code $?\"; cat short{i}.err)").out;
         let a = run("--bare");
         // Those with tasks are refused.
         if !a.has("runtime error: ") { ret "none"; }
@@ -829,7 +830,7 @@ fun terse() {
     lop |text, i| parts { work.push(asy judge(text, i)); }
     let all = wat work;
     lop |s| all { if s != "" && s != "none" { bad(s); } }
-    if all.count(fun(s) => s != "none") < 30 { bad("too few programs fail"); }
+    if all.count(fn(s) => s != "none") < 30 { bad("too few programs fail"); }
     Io.write("{dir}/short.o5s", "con Io = @(\"std.io\"); let l = [1, 2, 3]; Io.err(l[Io.args().len] > 1 ? \"a\" : \"b\");")!;
     let none = Os.sh("cd {dir} && {o5s} build short.o5s --terse 2>&1");
     if none.code != 2 || !none.out.has("only works with `--bare`") { bad("`--terse` alone gives {none.out}"); }
@@ -839,7 +840,7 @@ fun terse() {
 }
 terse();
 // `std.sys` is only there without a C library.
-Io.write("{dir}/sys.o5s", "con Io = @(\"std.io\");\ncon Sys = @(\"std.sys\");\nIo.out(Sys.call(39) > 1);\nif @bare \{ Io.out(\"bare\"); \} el \{ Io.out(\"not\"); \}\n")!;
+Io.write("{dir}/sys.o5s", "con Io = @(\"std.io\");\ncon Sys = @(\"std.sys\");\nIo.out(Sys.call(39) > 1);\nif @bare \{ Io.out(\"bare\"); } el \{ Io.out(\"not\"); }\n")!;
 let raw = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1 && ./sys");
 if !raw.out.ends("tru\nbare\n") { bad("system calls gave {raw.out}"); }
 // Where things are, and system calls that get only what they look at: number 9 looks at all six.
@@ -867,7 +868,7 @@ if few != "2\n1\n1\n" { bad("system calls with other arguments: {few}"); }
 Io.write("{dir}/maps.o5s", `con Io = @("std.io");
 let l: []int;
 lop |i| 10 { l.push(i + Io.args().len); }
-let kept = Io.read("/proc/self/smaps")!.split("\nVmFlags:").map(fun(s) => s.lines()[0]).count(fun(s) => s.has(" wr") && s.has(" dd"));
+let kept = Io.read("/proc/self/smaps")!.split("\nVmFlags:").map(fn(s) => s.lines()[0]).count(fn(s) => s.has(" wr") && s.has(" dd"));
 Io.out("{l.len} {kept}");
 `)!;
 let maps = Os.sh("cd {dir} && {o5s} build maps.o5s --bare -o maps > log 2>&1 && ./maps && (ulimit -v 5000; ./maps) && (ulimit -v 160; ./maps 2>&1)").out;
@@ -894,7 +895,7 @@ jmp n {
 }
 `)!;
 let full = Os.sh("cd {dir} && for f in '' --small; do {o5s} build full.o5s --bare $f -o full > log 2>&1 || cat log; for i in 0 1 2 3 4 5 6 7 8 9; do (ulimit -v 200000; ./full $i 2>&1; echo $?); done; done").out;
-if full != "runtime error: out of memory (a mem \{ \} block frees what it allocated)\n1\n".times(20) { bad("nothing left: {full}"); }
+if full != "runtime error: out of memory (a mem \{ } block frees what it allocated)\n1\n".times(20) { bad("nothing left: {full}"); }
 // What was printed before that still comes out, and once.
 Io.write("{dir}/said.o5s", `con Io = @("std.io");
 let l: []int;
@@ -903,7 +904,7 @@ Io.put("no end");
 lop { l.push(l.len); }
 `)!;
 let said = Os.sh("cd {dir} && for f in '' --small '--small --pack'; do {o5s} build said.o5s --bare $f -o said > log 2>&1 || cat log; (ulimit -v 200000; ./said 2> err; echo \" $?\"; cat err); done").out;
-if said != "line 0\nline 1\nline 2\nno end 1\nruntime error: out of memory (a mem \{ \} block frees what it allocated)\n".times(3) { bad("printed before nothing is left: {said}"); }
+if said != "line 0\nline 1\nline 2\nno end 1\nruntime error: out of memory (a mem \{ } block frees what it allocated)\n".times(3) { bad("printed before nothing is left: {said}"); }
 
 // What makes objects is a call with `--small`, in loops as well, and stands there where a function
 // calls itself or `--hot` names it. Texts of the program have no size as objects, and
@@ -912,18 +913,18 @@ let made = `con Io = @("std.io");
 stu Dot { x: int, name: str, next: ?Dot }
 stu Few { a: str, b: []str }
 con Names = ["zero", "one", "two", "three"];
-fun row(n: int): []Dot {
+fn row(n: int): []Dot {
     let l: []Dot;
     lop |i| n { l.push(Dot { x: i, name: i % 2 == 0 ? "even" : "odd {i}", next: l.len > 0 ? l[i - 1] : nul }); }
     ret l;
 }
-fun tree(n: int, to: []Dot): Dot {
+fn tree(n: int, to: []Dot): Dot {
     if n == 0 { ret Dot { x: 1, name: "leaf", next: nul }; }
     let d = Dot { x: n, name: "node", next: nul };
     lop |i| 2 { let k = tree(n - 1, to); d.x += k.x; if i == 1 { d.next = k; d.name = k.name + "+"; } to.push(k); }
     ret d;
 }
-fun word(n: int): str => jmp n { 0 => "nothing", 1 => "single", 2 => "pair", 3 => "few", 4 => "some", 5 => "hand", 6 => "half", 7 => "week", 8 => "byte", 9 => "nine", _ => "many" };
+fn word(n: int): str => jmp n { 0 => "nothing", 1 => "single", 2 => "pair", 3 => "few", 4 => "some", 5 => "hand", 6 => "half", 7 => "week", 8 => "byte", 9 => "nine", _ => "many" };
 let kept: []str;
 let few = Few { a: "start", b: [] };
 let ways: {str: str};
@@ -943,7 +944,7 @@ let copy = mem { let l = row(4); l[2].name = "changed"; l };
 let sum = 0;
 lop |d| to { sum += d.x * d.name.len; }
 Io.out("{few} {kept} {ways}");
-Io.out("{top.x} {top.name} {to.len} {sum} {copy[3].name} {copy[3].next!.name} {copy[1].next!.name == "even"} {copy[2].next == copy[1]}");
+Io.out("{top.x} {top.name} {to.len} {sum} {copy[3].name} {copy[3].next!.name} {copy[1].next!.name == "even"} {copy[2].next === copy[1]}");
 let at = Io.args().get(0) ?? "0";
 Io.out("{Names[at.int()!]} {kept[at.int()!]}");
 `;
@@ -951,7 +952,7 @@ both("made", made, ["./PROGRAM", "./PROGRAM 3", "./PROGRAM 4", "./PROGRAM 99", "
 Io.write("{dir}/hot.txt", "made.o5s row\n")!;
 let hot = Os.sh("cd {dir} && {o5s} build made.o5s --bare -o made > log 2>&1 && ./made 3; for f in '' --pack '--terse --pack'; do {o5s} build made.o5s --bare --small --hot hot.txt $f -o made > log 2>&1 && ./made 3 || cat log; done").out.trim().lines();
 let each = hot.len ~/ 4;
-if hot.len != 12 || [1, 2, 3].any(fun(i) => !hot[i * each..(i + 1) * each].same(hot[0..each])) { bad("other results with `--hot`: {hot}"); }
+if hot.len != 12 || [1, 2, 3].any(fn(i) => !hot[i * each..(i + 1) * each].same(hot[0..each])) { bad("other results with `--hot`: {hot}"); }
 let calls = Os.sh("cd {dir} && for f in '' '--hot hot.txt'; do {o5s} build made.o5s --bare --small $f --emit c -o made.c > log 2>&1 || cat log; for n in row tree; do sed -n \"/\{ .. $n, made.o5s:/,/ f[0-9]*(.*\{ .. /p\" made.c | grep -o 'o5_pushr[a-z_]*'; done; grep -c '= .MKHDR(T_STR' made.c; done").out;
 if calls != "o5_pushr_far\no5_pushr\n1\no5_pushr\no5_pushr\n1\n" { bad("what makes objects in loops: {calls}"); }
 let not = Os.sh("cd {dir} && {o5s} run sys.o5s 2>&1");
@@ -961,9 +962,9 @@ let odd = Os.sh("cd {dir} && {o5s} build sys.o5s --bare -o sys 2>&1");
 if odd.ok() || !odd.out.has("not `[]str`") { bad("a list of texts for the system: {odd.out}"); }
 
 // All tests of the language that can run like this, and those of the examples.
-let all = wat ["--bare", "--bare --small"].map(fun(f) => asy Os.sh("{o5s} test {f} tests/lang examples 2>&1"));
+let all = wat ["--bare", "--bare --small"].map(fn(f) => asy Os.sh("{o5s} test {f} tests/lang examples 2>&1"));
 lop |a| all { if !a.ok() || !a.out.has("skipped") { bad("some tests fail\n{a.out}"); } }
-Io.write("{dir}/t.o5s", "con Io = @(\"std.io\");\ntst \"well\" \{ asr 1 == 1; \}\ntst \"badly\" \{ asr 1 == 2; \}\ntst \"the end\" \{ Io.exit(0); \}\ntst \"last\" \{ \}\n")!;
+Io.write("{dir}/t.o5s", "con Io = @(\"std.io\");\ntst \"well\" \{ asr 1 == 1; }\ntst \"badly\" \{ asr 1 == 2; }\ntst \"the end\" \{ Io.exit(0); }\ntst \"last\" \{ }\n")!;
 let some = Os.sh("cd {dir} && {o5s} test --bare t.o5s 2>&1");
 if some.ok() || !some.out.has("✓ well") || !some.out.has("✗ badly") || !some.out.has("\nt.o5s:3:15: runtime error: assertion failed: 1 == 2") || !some.out.has("✗ the end") || !some.out.has("2 passed, 2 failed") { bad("tests that fail: {some.out}"); }
 if failed > 0 { Io.exit(1); }

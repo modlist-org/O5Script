@@ -89,14 +89,14 @@ static void values(void) {
 static const char hud[] =
     "ext Bpm: num;\next Title: str;\next Alive: bool;\next Hits: int;\n"
     "sta n = 0;\nsta last = \"\";\nsta seen: []str;\n"
-    "pub fun Label(): str => \"{Title} @ {Bpm:.1}\";\n"
-    "pub fun Count(): int { n += Hits; ret n; }\n"
-    "pub fun State(): str { let was = last; last = Title; ret was; }\n"
-    "pub fun Add(a: num, b: int, c: str, d: bool): str => \"{a + b} {c} {d}\";\n"
-    "pub fun Dead(): bool => !Alive;\n"
-    "pub fun Keep(): int { seen.push(\"{Title}{seen.len}\"); ret seen.len; }\n"
-    "pub fun All(): str => seen.join(\",\");\n"
-    "pub fun Half(): num => twice(0.25);\nfun twice(x: num): num => x * 2 * Bpm;\n";
+    "pub fn Label(): str => \"{Title} @ {Bpm:.1}\";\n"
+    "pub fn Count(): int { n += Hits; ret n; }\n"
+    "pub fn State(): str { let was = last; last = Title; ret was; }\n"
+    "pub fn Add(a: num, b: int, c: str, d: bool): str => \"{a + b} {c} {d}\";\n"
+    "pub fn Dead(): bool => !Alive;\n"
+    "pub fn Keep(): int { seen.push(\"{Title}{seen.len}\"); ret seen.len; }\n"
+    "pub fn All(): str => seen.join(\",\");\n"
+    "pub fn Half(): num => twice(0.25);\nfn twice(x: num): num => x * 2 * Bpm;\n";
 static int find(o5s_program *p, const char *name) {
     for (int i = 0; i < o5s_functions(p); i++) if (!strcmp(o5s_function(p, i, 0, 0), name)) return i;
     return -1;
@@ -161,14 +161,14 @@ static void state(void) {
 static void failures(void) {
     o5s_program *p = make(
         "ext I: int;\nsta kept = 0;\n"
-        "fun get(l: []int): int => l[I];\n"
-        "pub fun Get(): int { kept += 1; ret get([1, 2, 3]); }\n"
-        "pub fun Kept(): int => kept;\n"
-        "pub fun Loop() { lop { } }\n"
-        "pub fun Deep(): int => deep(1);\nfun deep(n: int): int => deep(n + 1) + 1;\n"
-        "pub fun Lib() {\n    let l = [1];\n    l.insert(9, 1);\n}\n"
-        "pub fun Big(): int { let l: []int; lop { l.push(1); } }\n"
-        "pub fun Panic() { panic(\"oh no\"); }\n");
+        "fn get(l: []int): int => l[I];\n"
+        "pub fn Get(): int { kept += 1; ret get([1, 2, 3]); }\n"
+        "pub fn Kept(): int => kept;\n"
+        "pub fn Loop() { lop { } }\n"
+        "pub fn Deep(): int => deep(1);\nfn deep(n: int): int => deep(n + 1) + 1;\n"
+        "pub fn Lib() {\n    let l = [1];\n    l.insert(9, 1);\n}\n"
+        "pub fn Big(): int { let l: []int; lop { l.push(1); } }\n"
+        "pub fn Panic() { panic \"oh no\"; }\n");
     o5s_value v, *in = o5s_input_values(p);
     in[0].i = 9;
     CHECK(fails(p, find(p, "Get"), O5S_FAILED, "index 9 is out of range for length 3", 3));
@@ -186,7 +186,7 @@ static void failures(void) {
     CHECK(o5s_call(p, 99, 0, 0, 0) == O5S_MISUSE && strstr(o5s_failure(p, 0, 0), "no such function"));
     o5s_free(p);
     // First values that fail half way start from nothing the next time.
-    p = make("ext D: int;\nsta a = up();\nsta b = 6 ~/ D;\nsta n = 0;\nfun up(): int { n += 1; ret n; }\npub fun A(): int => a;");
+    p = make("ext D: int;\nsta a = up();\nsta b = 6 ~/ D;\nsta n = 0;\nfn up(): int { n += 1; ret n; }\npub fn A(): int => a;");
     CHECK(fails(p, 1, O5S_FAILED, "division by zero", 3) && fails(p, 1, O5S_FAILED, "division by zero", 3));
     o5s_input_values(p)[0].i = 2;
     CHECK(o5s_call(p, 1, 0, 0, &v) == O5S_OK && v.i == 1);
@@ -214,14 +214,14 @@ static void notes(void) {
     CHECK(note("let a = 1;\nlet b = nope;\n", "nope", 2, 9, 1));
     CHECK(note("let a = 1;\nlet b = 2;\na", "`b` is never used", 2, 5, 0));
     CHECK(note("con Io = @(\"std.io\");\nlet s = Io.read(\"/etc/passwd\") ?? \"\"; s", "`read` reaches outside", 2, 11, 1));
-    CHECK(note("ext fun o5_system(cmd: str): int;\nlet f = [1];\nf", "the value of the program is a `[]int`", 3, 1, 1));
+    CHECK(note("ext fn o5_system(cmd: str): int;\nlet f = [1];\nf", "the value of the program is a `[]int`", 3, 1, 1));
     CHECK(note("con A = @(\"other.o5s\");\nA.x()", "is one file", 1, 9, 1));
     CHECK(note("let s = @str(\"/etc/passwd\"); s", "cannot read files", 1, 9, 1));
     CHECK(note("ext \"evil.c\";\n1", "C files", 1, 5, 1));
     CHECK(note("ext L: []int;\n1", "can only give", 1, 5, 1));
-    CHECK(note("fun f(): int => 1;\nasy f();\n1", "a script in a host has no tasks", 2, 1, 1));
+    CHECK(note("fn f(): int => 1;\nasy f();\n1", "a script in a host has no tasks", 2, 1, 1));
     CHECK(note("con Tsk = @(\"std.tsk\");\nlet c: Tsk.Chan[int];\nc.send(1); 1", "a script in a host has no tasks", 2, 1, 1));
-    CHECK(note("pub fun f(l: []int): int => l.len;\n1", "a host cannot call `f`", 1, 9, 0));
+    CHECK(note("pub fn f(l: []int): int => l.len;\n1", "a host cannot call `f`", 1, 8, 0));
     o5s_program *p = o5s_compile("let a = ;\nlet b = ;\nlet c = nope;", 33, "x");
     CHECK(o5s_errors(p) >= 2 && o5s_functions(p) == 0 && o5s_call(p, 0, 0, 0, 0) == O5S_MISUSE);
     o5s_output(p, 0);
@@ -234,7 +234,7 @@ static void notes(void) {
 static void parameters(void) {
     char source[2048];
     for (int n = 32; n <= 33; n++) {
-        strcpy(source, "pub fun F(");
+        strcpy(source, "pub fn F(");
         for (int i = 0; i < n; i++) sprintf(source + strlen(source), "%sa%d: %s", i ? ", " : "", i, i % 3 == 0 ? "int" : i % 3 == 1 ? "num" : "str");
         strcat(source, "): str => \"");
         for (int i = 0; i < n; i++) sprintf(source + strlen(source), "{a%d} ", i);
@@ -266,7 +266,7 @@ static void odd(void) {
     o5s_bind(p, 3, 0, 0);
     o5s_limit(p, 5);
     o5s_free(p);
-    p = make("ext S: str; pub fun F(s: str): int => s.len + S.len;");
+    p = make("ext S: str; pub fn F(s: str): int => s.len + S.len;");
     o5s_value a = {.str = 0, .len = 9}, v;
     CHECK(o5s_call(p, 1, &a, 1, &v) == O5S_OK && v.i == 0);
     a.str = "abc";
@@ -309,7 +309,7 @@ static int again(void *user, const o5s_value *a, o5s_value *r) {
     return 0;
 }
 static void hosts(void) {
-    o5s_program *p = make("ext fun beep(hz: num, s: str): str;\npub fun Go(): str {\n    ret beep(2.5, \"abc\") + beep(1, \"x\");\n}\npub fun Long(): str => beep(0, \"much too long\");");
+    o5s_program *p = make("ext fn beep(hz: num, s: str): str;\npub fn Go(): str {\n    ret beep(2.5, \"abc\") + beep(1, \"x\");\n}\npub fn Long(): str => beep(0, \"much too long\");");
     o5s_type type;
     int params;
     CHECK(o5s_hosts(p) == 1 && !strcmp(o5s_host(p, 0, &type, &params), "beep") && type == O5S_STR && params == 2 && o5s_host_param(p, 0, 0) == O5S_NUM && o5s_host_param(p, 0, 1) == O5S_STR);
@@ -320,12 +320,12 @@ static void hosts(void) {
     CHECK(fails(p, 2, O5S_FAILED, "`beep` failed", 5));
     o5s_free(p);
     // Its name means nothing to the runtime.
-    p = make("ext fun o5_sqrt(x: num, s: str): str;\no5_sqrt(4, \"abc\")");
+    p = make("ext fn o5_sqrt(x: num, s: str): str;\no5_sqrt(4, \"abc\")");
     o5s_bind(p, 0, beep, &sum);
     CHECK(gives(p, 0, "bee"));
     o5s_free(p);
-    outer = make("ext fun again(): bool; let x = 1.5; let ok = again(); if !ok { panic(\"no\"); } x * 2");
-    o5s_program *inner = make("fun deep(n: int): int => deep(n + 1) + 1; pub fun Bad(): int => deep(1); 2.5");
+    outer = make("ext fn again(): bool; let x = 1.5; let ok = again(); if !ok { panic \"no\"; } x * 2");
+    o5s_program *inner = make("fn deep(n: int): int => deep(n + 1) + 1; pub fn Bad(): int => deep(1); 2.5");
     o5s_bind(outer, 0, again, inner);
     CHECK(num(outer, 0) == 3 && !*o5s_failure(outer, 0, 0));
     o5s_free(inner);
@@ -373,7 +373,7 @@ static void threads(void) {
 #ifndef _WIN32
 // Even the smallest stack is enough for a small script.
 static void *small(void *failed) {
-    o5s_program *p = make("fun sum(n: int): int => n == 0 ? 0 : sum(n - 1) + n; pub fun A(): str => \"{sum(100)} {0.1:.3}\"; pub fun B(): int => sum(100000000);");
+    o5s_program *p = make("fn sum(n: int): int => n == 0 ? 0 : sum(n - 1) + n; pub fn A(): str => \"{sum(100)} {0.1:.3}\"; pub fn B(): int => sum(100000000);");
     *(int *)failed = !gives(p, 1, "5050 0.100") || o5s_call(p, 2, 0, 0, 0) != O5S_FAILED || !strstr(o5s_failure(p, 0, 0), "stack overflow");
     o5s_free(p);
     return 0;
@@ -393,7 +393,7 @@ static void stacks(void) {
 // program when they differ. .NET on Windows asks for that. A failure leaves many calls
 // at once, so it has to put both back.
 static void *guarded(void *none) {
-    o5s_program *p = make("ext I: int; fun down(n: int): int => n == 0 ? [1, 2][I] : down(n - 1) + 1; pub fun F(n: int): int => down(n);");
+    o5s_program *p = make("ext I: int; fn down(n: int): int => n == 0 ? [1, 2][I] : down(n - 1) + 1; pub fn F(n: int): int => down(n);");
     o5s_value *in = o5s_input_values(p), n = {0}, v;
     int fine = 1;
     for (n.i = 1; n.i < 3000; n.i = n.i * 3 + 1) {

@@ -4,34 +4,34 @@
 con Io = @("std.io");
 con Tim = @("std.tim");
 
-ext fun mcu_get8(at: u32): u8;
-ext fun mcu_get16(at: u32): u16;
-ext fun mcu_get32(at: u32): u32;
-ext fun mcu_put8(at: u32, v: int);
-ext fun mcu_put16(at: u32, v: int);
-ext fun mcu_put32(at: u32, v: int);
-ext fun mcu_doze();
-ext fun mcu_quiet(): u32;
-ext fun mcu_unquiet(was: u32);
-ext fun mcu_restart(): !;
-ext fun mcu_us(): int;
-ext fun mcu_wait(us: int);
-ext fun mcu_clock(hz: int);
-ext fun mcu_out(f: fun(u8));
-ext fun mcu_on_fail(f: fun());
-ext fun mcu_slot(n: int): int;
-ext fun mcu_on(n: int, slot: int, f: fun(int));
-ext fun mcu_off(n: int);
-ext fun mcu_fire(n: int);
+ext fn mcu_get8(at: u32): u8;
+ext fn mcu_get16(at: u32): u16;
+ext fn mcu_get32(at: u32): u32;
+ext fn mcu_put8(at: u32, v: int);
+ext fn mcu_put16(at: u32, v: int);
+ext fn mcu_put32(at: u32, v: int);
+ext fn mcu_doze();
+ext fn mcu_quiet(): u32;
+ext fn mcu_unquiet(was: u32);
+ext fn mcu_restart(): !;
+ext fn mcu_us(): int;
+ext fn mcu_wait(us: int);
+ext fn mcu_clock(hz: int);
+ext fn mcu_out(f: fn(u8));
+ext fn mcu_on_fail(f: fn());
+ext fn mcu_slot(n: int): int;
+ext fn mcu_on(n: int, slot: int, f: fn(int));
+ext fn mcu_off(n: int);
+ext fn mcu_fire(n: int);
 
 // The memory of a PC, for the registers of a test.
 sta memory: {u32: u8};
-fun load(at: u32, n: int): u32 {
+fn load(at: u32, n: int): u32 {
     let v = 0;
     lop |i| 0..n { v |= (memory.get(at + i) ?? 0) << i * 8; }
     ret v;
 }
-fun store(at: u32, n: int, v: int) {
+fn store(at: u32, n: int, v: int) {
     lop |i| 0..n { memory[at + i] = u8.wrap(v >> i * 8); }
 }
 
@@ -39,62 +39,66 @@ fun store(at: u32, n: int, v: int) {
 
 // One of 32 bits, at its address: `con Out = Mcu.Reg { 0x5000_0504 };`. To read or
 // write it is one instruction. Only the lowest 32 bits of what is written count.
-pub stu Reg { at: u32 }
-pub fun Reg.get(): u32 { if @chip != "" { ret mcu_get32(slf.at); } el { ret load(slf.at, 4); } }
-pub fun Reg.put(v: int) { if @chip != "" { mcu_put32(slf.at, v); } el { store(slf.at, 4, v); } }
-// Turns some bits on, off, or into the other; the rest stays.
-pub fun Reg.set(bits: int) { slf.put(slf.get() | bits); }
-pub fun Reg.clear(bits: int) { slf.put(slf.get() & ~bits); }
-pub fun Reg.flip(bits: int) { slf.put(slf.get() ^ bits); }
-// Whether all of these bits are 1.
-pub fun Reg.has(bits: int): bool => slf.get() & bits == bits;
-// Waits until they are, or until all are 0.
-pub fun Reg.wait(bits: int, on: bool = tru) { lop slf.get() & bits != (on ? bits : 0) { } }
-// The register `n` places further on, as in a table of them.
-pub fun Reg.next(n: int): Reg => Reg { slf.at + n * 4 };
-// `n` bits of it, from bit `from` on.
-pub fun Reg.field(from: int, n: int = 1): Field => Field { slf.at, from, n };
+pub stu Reg { at: u32,
+    fn get(): u32 { if @chip != "" { ret mcu_get32($at); } el { ret load($at, 4); } }
+    fn put(v: int) { if @chip != "" { mcu_put32($at, v); } el { store($at, 4, v); } }
+    // Turns some bits on, off, or into the other; the rest stays.
+    fn set(bits: int) { $put($get() | bits); }
+    fn clear(bits: int) { $put($get() & ~bits); }
+    fn flip(bits: int) { $put($get() ^ bits); }
+    // Whether all of these bits are 1.
+    fn has(bits: int): bool => $get() & bits == bits,
+    // Waits until they are, or until all are 0.
+    fn wait(bits: int, on: bool = tru) { lop $get() & bits != (on ? bits : 0) { } }
+    // The register `n` places further on, as in a table of them.
+    fn next(n: int): Reg => Reg { $at + n * 4 },
+    // `n` bits of it, from bit `from` on.
+    fn field(from: int, n: int = 1): Field => Field { $at, from, n },
+}
 
 // The same for registers that can only be used as 8 or 16 bits.
-pub stu Reg8 { at: u32 }
-pub fun Reg8.get(): u8 { if @chip != "" { ret mcu_get8(slf.at); } el { ret memory.get(slf.at) ?? 0; } }
-pub fun Reg8.put(v: int) { if @chip != "" { mcu_put8(slf.at, v); } el { store(slf.at, 1, v); } }
-pub fun Reg8.set(bits: int) { slf.put(slf.get() | bits); }
-pub fun Reg8.clear(bits: int) { slf.put(slf.get() & ~bits); }
-pub fun Reg8.has(bits: int): bool => slf.get() & bits == bits;
-pub fun Reg8.wait(bits: int, on: bool = tru) { lop slf.get() & bits != (on ? bits : 0) { } }
-pub stu Reg16 { at: u32 }
-pub fun Reg16.get(): u16 { if @chip != "" { ret mcu_get16(slf.at); } el { ret u16.wrap(load(slf.at, 2)); } }
-pub fun Reg16.put(v: int) { if @chip != "" { mcu_put16(slf.at, v); } el { store(slf.at, 2, v); } }
-pub fun Reg16.set(bits: int) { slf.put(slf.get() | bits); }
-pub fun Reg16.clear(bits: int) { slf.put(slf.get() & ~bits); }
-pub fun Reg16.has(bits: int): bool => slf.get() & bits == bits;
-pub fun Reg16.wait(bits: int, on: bool = tru) { lop slf.get() & bits != (on ? bits : 0) { } }
+pub stu Reg8 { at: u32,
+    fn get(): u8 { if @chip != "" { ret mcu_get8($at); } el { ret memory.get($at) ?? 0; } }
+    fn put(v: int) { if @chip != "" { mcu_put8($at, v); } el { store($at, 1, v); } }
+    fn set(bits: int) { $put($get() | bits); }
+    fn clear(bits: int) { $put($get() & ~bits); }
+    fn has(bits: int): bool => $get() & bits == bits,
+    fn wait(bits: int, on: bool = tru) { lop $get() & bits != (on ? bits : 0) { } }
+}
+pub stu Reg16 { at: u32,
+    fn get(): u16 { if @chip != "" { ret mcu_get16($at); } el { ret u16.wrap(load($at, 2)); } }
+    fn put(v: int) { if @chip != "" { mcu_put16($at, v); } el { store($at, 2, v); } }
+    fn set(bits: int) { $put($get() | bits); }
+    fn clear(bits: int) { $put($get() & ~bits); }
+    fn has(bits: int): bool => $get() & bits == bits,
+    fn wait(bits: int, on: bool = tru) { lop $get() & bits != (on ? bits : 0) { } }
+}
 
 // Some bits in the middle of a register that belong together.
-pub stu Field { at: u32, from: int, n: int }
-pub fun Field.get(): u32 => Reg { slf.at }.get() >> slf.from & (1 << slf.n) - 1;
-// Leaves the other bits as they are.
-pub fun Field.put(v: int) {
-    let all = (1 << slf.n) - 1;
-    let r = Reg { slf.at };
-    r.put(r.get() & ~(all << slf.from) | (v & all) << slf.from);
+pub stu Field { at: u32, from: int, n: int,
+    fn get(): u32 => Reg { $at }.get() >> $from & (1 << $n) - 1,
+    // Leaves the other bits as they are.
+    fn put(v: int) {
+        let all = (1 << $n) - 1;
+        let r = Reg { $at };
+        r.put(r.get() & ~(all << $from) | (v & all) << $from);
+    }
 }
 
 // ---- Interrupts ----
 
 // On a chip in the order in which they came, and mcu.c knows which is for which
 // interrupt. On a PC the numbers are in `plain`.
-sta hands: []fun();
+sta hands: []fn();
 sta plain: []int;
-fun handle(i: int) { hands[i](); }
+fn handle(i: int) { hands[i](); }
 // Calls `f` at each interrupt `n`, and lets those through. The number is that of the
 // chip, where the first one of a peripheral is 0. A handler should be short, as no
 // other one runs meanwhile, and it can only change numbers and `Ring`s: texts, lists
 // and other things that it makes are gone when it returns.
-pub fun on(n: int, f: fun()) {
+pub fn on(n: int, f: fn()) {
     if @chip != "" {
-        alone(fun() {
+        alone(fn() {
             let i = mcu_slot(n);
             if i < 0 { i = hands.len; hands.push(f); } el { hands[i] = f; }
             mcu_on(n, i, handle);
@@ -105,11 +109,11 @@ pub fun on(n: int, f: fun()) {
         hands.push(f);
     }
 }
-pub fun off(n: int) {
+pub fn off(n: int) {
     if @chip != "" { mcu_off(n); } lf |i| plain.find(n) { plain[i] = -1; }
 }
 // Makes interrupt `n` happen.
-pub fun fire(n: int) {
+pub fn fire(n: int) {
     if @chip != "" { mcu_fire(n); }
     lf held { late.push(n); }
     lf |i| plain.find(n) { hands[i](); }
@@ -118,7 +122,7 @@ pub fun fire(n: int) {
 sta held = fls;
 sta late: []int;
 // Runs `f` without any interrupt in between, for what a handler changes as well.
-pub fun alone(f) {
+pub fn alone(f) {
     if @chip != "" {
         let was = mcu_quiet();
         f();
@@ -136,36 +140,36 @@ pub fun alone(f) {
 }
 // Lets the processor rest until something happens. Without handlers that is the
 // next thousandth of a second at the earliest, once the time has been asked for.
-pub fun sleep() { if @chip != "" { mcu_doze(); } el { Tim.sleep(0.001); } }
+pub fn sleep() { if @chip != "" { mcu_doze(); } el { Tim.sleep(0.001); } }
 
 // ---- Time ----
 
 // Since the first of these calls: thousandths and millionths of a second.
-pub fun ms(): int => us() ~/ 1000;
-pub fun us(): int { if @chip != "" { ret mcu_us(); } el { ret int(Io.clock() * 1000000); } }
+pub fn ms(): int => us() ~/ 1000;
+pub fn us(): int { if @chip != "" { ret mcu_us(); } el { ret int(Io.clock() * 1000000); } }
 // Rests for so many thousandths of a second. Handlers run meanwhile.
-pub fun wait(ms) {
+pub fn wait(ms) {
     if @chip == "" { Tim.sleep(ms / 1000); }
     // Whole numbers need none of the code for others, which most chips cannot do themselves.
     lf @type(ms) == "num" { mcu_wait(int(ms * 1000)); }
     el { mcu_wait(ms * 1000); }
 }
 // Says how fast the processor runs from now on, after the program has changed it.
-pub fun clock(hz: int) { if @chip != "" { mcu_clock(hz); } }
+pub fn clock(hz: int) { if @chip != "" { mcu_clock(hz); } }
 
 // ---- The rest ----
 
 // Starts the chip again.
-pub fun restart(): ! { if @chip != "" { mcu_restart(); } el { Io.exit(0); } }
+pub fn restart(): ! { if @chip != "" { mcu_restart(); } el { Io.exit(0); } }
 // Where text goes from now on, byte by byte, such as to a serial port: that of
 // `Io.out` and the messages of failures.
-pub fun out(f: fun(u8)) { if @chip != "" { writer = f; mcu_out(write); } }
-sta writer: ?fun(u8);
-fun write(b: u8) { writer!(b); }
+pub fn out(f: fn(u8)) { if @chip != "" { writer = f; mcu_out(write); } }
+sta writer: ?fn(u8);
+fn write(b: u8) { writer!(b); }
 // Runs before a failure stops the chip, to turn off what must not go on.
-pub fun on_fail(f: fun()) { if @chip != "" { ending = f; mcu_on_fail(end); } }
-sta ending: ?fun();
-fun end() { ending!(); }
+pub fn on_fail(f: fn()) { if @chip != "" { ending = f; mcu_on_fail(end); } }
+sta ending: ?fn();
+fn end() { ending!(); }
 
 // ---- From a handler to the program ----
 
@@ -178,26 +182,26 @@ pub stu Ring[T] {
     put: u32,
     got: u32,
 
-    of(n: int): Ring[T] {
+    fn of(n: int): Ring[T] {
         asr n > 0 && n & n - 1 == 0, "a ring has room for 1, 2, 4, 8 ... numbers, not for {n}";
         let r: Ring[T];
         r.all.resize(n, T.wrap(0));
         ret r;
     }
     // How many are in it.
-    len(): int => slf.put -% slf.got,
+    fn len(): int => $put -% $got,
     // Whether there was still room for `x`.
-    push(x: T): bool {
-        if slf.len() == slf.all.len { ret fls; }
-        slf.all[slf.put & slf.all.len - 1] = x;
-        slf.put = slf.put +% 1;
+    fn push(x: T): bool {
+        if $len() == $all.len { ret fls; }
+        $all[$put & $all.len - 1] = x;
+        $put = $put +% 1;
         ret tru;
     }
     // Takes out the oldest one. Fails when there is none, so ask for `len` first.
-    pop(): T {
-        asr slf.len() > 0, "nothing is in the ring";
-        let x = slf.all[slf.got & slf.all.len - 1];
-        slf.got = slf.got +% 1;
+    fn pop(): T {
+        asr $len() > 0, "nothing is in the ring";
+        let x = $all[$got & $all.len - 1];
+        $got = $got +% 1;
         ret T.wrap(x);
     }
 }

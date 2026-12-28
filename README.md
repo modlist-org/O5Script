@@ -6,26 +6,30 @@ as machine code, and its compiler is written in itself.
 ```o5s
 con Io = @("std.io");
 
-stu Song { title: str, bpm: num, plays: int = 0 }
+stu Song {
+    title: str,
+    bpm: num,
+    plays: int = 0,
 
-fun Song.pace(): str => jmp slf.bpm {
-    0..100 => "slow",
-    100..160 => "steady",
-    _ => "fast",
-};
+    fn pace(): str => jmp $bpm {
+        0..100 => "slow",
+        100..160 => "steady",
+        _ => "fast",
+    },
+}
 
 let songs = [
     Song { "Glass", 92.5, 3 },
     Song { "Rush", 187, 12 },
     Song { title: "Tide", bpm: 128 },
 ];
-songs.sort_by(fun(a, b) => a.plays > b.plays);
+songs.sort_by(fn(a, b) => a.plays > b.plays);
 lop |s, i| songs {
     Io.out("{i + 1}. {s.title:<6} {s.bpm:6.1} bpm, {s.pace()}");
 }
 
 let least = 3;
-let known = songs.keep(fun(s) => s.plays >= least);
+let known = songs.keep(fn(s) => s.plays >= least);
 Io.out("{known.len} of {songs.len} were played {least} times or more");
 ```
 
@@ -39,10 +43,10 @@ Io.out("{known.len} of {songs.len} were played {least} times or more");
 Any call can run beside the others, on all processors:
 
 ```o5s
-fun fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
+fn fib(n: int): int => n < 2 ? n : fib(n - 1) + fib(n - 2);
 
 let large = asy fib(27);
-let small = wat [10, 11, 12].map(fun(n) => asy fib(n));
+let small = wat [10, 11, 12].map(fn(n) => asy fib(n));
 Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 ```
 

@@ -9,43 +9,44 @@ con Tim = @("std.tim");
 
 con Table = "tests/sizes.txt";
 con Front = `sta n = 3;
-fun id(x: int): int { n += x; ret n; }
+fn id(x: int): int { n += x; ret n; }
 `;
-stu Small { most: int, n: str, body: str }
+stu Small { most: int, n: str, body: str,
+    fn is_file(): bool => $body.starts("file "),
+}
 
-fun table(): (str, []Small) {
+fn table(): (str, []Small) {
     let parts = Fs.read(Table)!.split("\n=== ");
-    ret (parts[0], parts.drop(1).map(fun(s) {
+    ret (parts[0], parts.drop(1).map(fn(s) {
         let (head, body) = s.split_once("\n") ?? (s, "");
         let (most, n) = head.split_once(" ")!;
         ret Small { most.int()!, n, body.trim() };
     }));
 }
-fun Small.is_file(): bool => slf.body.starts("file ");
 // How many bytes it takes, or what the compiler says.
-fun measure(o5s: str, path: str, s: Small, flags: str = "--bare"): !int {
+fn measure(o5s: str, path: str, s: Small, flags: str = "--bare"): !int {
     let from = s.is_file() ? s.body[5..] : "{path}.o5s";
     if !s.is_file() { Fs.write(from, s.body.has("id(") ? Front + s.body : s.body)!; }
     let made = Os.sh("{o5s} build {from} {flags} -o {path} 2>&1");
-    if !made.ok() { ret bad(made.out.trim()); }
+    if !made.ok() { ret !"{made.out.trim()}"; }
     ret Fs.size(path)!;
 }
 // Puts a table between the two marks in a page, with a column for each of the flags.
-fun page(o5s: str, dir: str, file: str, name: str, all: []Small, flags: []str) {
+fn page(o5s: str, dir: str, file: str, name: str, all: []Small, flags: []str) {
     sta count = 0;
-    let rows = all.map(fun(s) => flags.map(fun(f) { count += 1; ret asy measure(o5s, "{dir}/{name}{count}", s, f); }));
+    let rows = all.map(fn(s) => flags.map(fn(f) { count += 1; ret asy measure(o5s, "{dir}/{name}{count}", s, f); }));
     let when = Tim.today().text("%Y-%m-%d");
     let to = "Bytes on Linux with x86-64 and gcc {Os.sh("cc -dumpfullversion").out.trim()}, {when}.\n\n";
-    to += "| {name} | {flags.map(fun(f) => f == "" ? "`o5s build`" : "`{f}`").join(" | ")} |\n| :--- |{" ---: |".times(flags.len)}\n";
-    lop |row, i| rows { to += "| {all[i].n} | {row.map(fun(size) => Txt.commas((wat size)!)).join(" | ")} |\n"; }
+    to += "| {name} | {flags.map(fn(f) => f == "" ? "`o5s build`" : "`{f}`").join(" | ")} |\n| :--- |{" ---: |".times(flags.len)}\n";
+    lop |row, i| rows { to += "| {all[i].n} | {row.map(fn(size) => Txt.commas((wat size)!)).join(" | ")} |\n"; }
     let text = Fs.read(file)!;
     let (before, rest) = text.split_once("<!-- sizes -->\n")!;
     let (_, behind) = rest.split_once("<!-- end -->")!;
     Fs.write(file, "{before}<!-- sizes -->\n{to}<!-- end -->{behind}")!;
 }
-fun number(s: str): int => s.replace(",", "").int() ?? 0;
+fn number(s: str): int => s.replace(",", "").int() ?? 0;
 // What is wrong with the parts that `--sizes` shows of a program, or "".
-fun parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str): str {
+fn parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str): str {
     let to = "{file}{flags.replace(" ", "").replace("'", "")}.elf";
     let plain = Os.sh("cd {dir} && {o5s} build {file}.o5s {flags} -o {to} 2>&1");
     let before = Fs.read("{dir}/{to}") ?? "";
@@ -56,7 +57,7 @@ fun parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str)
     lf Fs.read("{dir}/{to}") ?? "" != before { bad = "makes another program"; }
     el {
         // `  1,234  12%  name` is a group, and the lines below have no share.
-        let sum = r.out.lines().map(fun(l) => l.split(" ").keep(fun(w) => w != "")).keep(fun(w) => w.len > 2 && w[1].ends("%")).sum_by(fun(w) => number(w[0]));
+        let sum = r.out.lines().map(fn(l) => l.split(" ").keep(fn(w) => w != "")).keep(fn(w) => w.len > 2 && w[1].ends("%")).sum_by(fn(w) => number(w[0]));
         // Of a chip it is what goes into its flash that counts.
         let all = flags.has("--chip") ? number(r.out.split(" ")[2]) : size;
         if sum != all || !r.out.starts("sizes: {to}, {Txt.commas(all)} bytes{flags.has("--pack") ? ", " : "\n"}") { bad = "adds up to {sum} instead of {all}"; }
@@ -68,11 +69,11 @@ fun parts(o5s: str, dir: str, file: str, flags: str, wants: []str, never: []str)
 con Game = `con Io = @("std.io");
 stu P { x: num, y: num }
 sta n = 3;
-fun id(x: int): int { n += x; ret n; }
+fn id(x: int): int { n += x; ret n; }
 let all: []P;
 lop |i| id(1) { all.push(P { i * 0.5, 1 }); }
 let k = id(1);
-all = all.keep(fun(p) => p.x < k);
+all = all.keep(fn(p) => p.x < k);
 lop |p| all {
     Io.out("at {p.x:.1}");
 }
@@ -81,16 +82,16 @@ lop |p| all {
 con Checks = `con Io = @("std.io");
 con Step = 16;
 sta m: [2144]i32;
-fun fill() {
+fn fill() {
     lop |i| 16..2144 by Step { m[i] = i32.wrap(i); }
     lop |i| 2143..=0 by -3 { m[i] = m[i] ^ 1; }
     lop |i| 0..=2140 by 4 { m[i + 3] = 0; }
 }
-fun even(n: int): int => m[n & 1023] + (n >> 1);
+fn even(n: int): int => m[n & 1023] + (n >> 1);
 let n = Io.args().len;
 fill();
 if even(n) == 7 { Io.out("seven"); }
-fun odd(a: int, b: int, c: int): int {
+fn odd(a: int, b: int, c: int): int {
     let k = m[a];
     let d = b * 3 + k;
     m[c - 1] = 5;
@@ -99,16 +100,16 @@ fun odd(a: int, b: int, c: int): int {
 let (a, b) = ((Io.args().get(0) ?? "").int() ?? 1, (Io.args().get(1) ?? "").int() ?? 2);
 Io.out(odd(a, b, a ^ b));
 `;
-fun shows(o5s: str, dir: str): []str {
+fn shows(o5s: str, dir: str): []str {
     Fs.write("{dir}/checks.o5s", Checks)!;
-    Fs.write("{dir}/calm.o5s", "con Io = @(\"std.io\");\nsta m: [2144]i32;\nlop |i| 16..2144 by 16 \{ m[i] = i32.wrap(i); \}\nif m[32] == 32 \{ Io.out(\"right\"); \}\n")!;
+    Fs.write("{dir}/calm.o5s", "con Io = @(\"std.io\");\nsta m: [2144]i32;\nlop |i| 16..2144 by 16 \{ m[i] = i32.wrap(i); }\nif m[32] == 32 \{ Io.out(\"right\"); }\n")!;
     Fs.write("{dir}/game.o5s", Game)!;
-    Fs.write("{dir}/c.o5s", "con Io = @(\"std.io\");\next \"twice.c\";\next fun twice(x: int): int;\nIo.out(twice(Io.args().len));\n")!;
+    Fs.write("{dir}/c.o5s", "con Io = @(\"std.io\");\next \"twice.c\";\next fn twice(x: int): int;\nIo.out(twice(Io.args().len));\n")!;
     Fs.write("{dir}/twice.c", `#include <stdint.h>
 __attribute__((noinline)) int64_t twice(void *c, int64_t x) { static volatile int64_t sum; for (int i = 0; i < 2; i++) sum += x; return sum; }
 `)!;
     // Some C compilers put the code for this number into that for the whole text.
-    let (why, line) = ("\{p.x:.1\}", "` at game.o5s:10");
+    let (why, line) = ("\{p.x:.1}", "` at game.o5s:10");
     let odd = ["too many", "not quite"];
     let work = [
         asy parts(o5s, dir, "game", "--bare", [why, line, "number text", "the program", "headers"], odd),
@@ -126,7 +127,7 @@ __attribute__((noinline)) int64_t twice(void *c, int64_t x) { static volatile in
     ret wat work;
 }
 // `--max-size`, and `max-size` in `o5s.ini`.
-fun limits(o5s: str, dir: str): str {
+fn limits(o5s: str, dir: str): str {
     Fs.make_dir("{dir}/most")!;
     Fs.write("{dir}/most/game.o5s", Game)!;
     let bad = "";
@@ -151,27 +152,27 @@ fin Fs.remove_all(dir)!;
 
 let (head, all) = table();
 sta count = 0;
-let sizes = wat all.map(fun(s) { count += 1; ret asy measure(o5s, "{dir}/{count}", s); });
+let sizes = wat all.map(fn(s) { count += 1; ret asy measure(o5s, "{dir}/{count}", s); });
 if args.get(1) == "--write" {
     let to = head;
     lop |s, i| all {
-        let size = sizes[i] ?? |why| panic("{s.n}: {why}");
+        let size = sizes[i] ?? |why| panic "{s.n}: {why}";
         // Round, so that not every byte is a change here.
         to += "\n=== {(size * 4 ~/ 3 + 49) ~/ 50 * 50} {s.n}{s.body == "" ? "" : "\n"}{s.body}";
         Io.out("{size:>7}  {s.n}");
     }
     Fs.write(Table, "{to}\n")!;
-    page(o5s, dir, "docs/small-programs.md", "Feature", all.keep(fun(s) => !s.is_file()), ["--bare", "--bare --small"]);
+    page(o5s, dir, "docs/small-programs.md", "Feature", all.keep(fn(s) => !s.is_file()), ["--bare", "--bare --small"]);
     // The links there start at the root.
-    page(o5s, dir, "README.md", "Program", all.keep(fun(s) => s.is_file() || s.n.has("Hello")), ["", "--bare", "--bare --small", "--bare --small --pack"]);
+    page(o5s, dir, "README.md", "Program", all.keep(fn(s) => s.is_file() || s.n.has("Hello")), ["", "--bare", "--bare --small", "--bare --small --pack"]);
 } el {
     let bad: []str;
     lop |s, i| all {
         let size = sizes[i] ?? |why| { bad.push("FAIL {s.n}: {why}"); skp; };
         if size > s.most { bad.push("FAIL {s.n} takes {size} bytes with `--bare`, and {Table} allows {s.most}"); }
     }
-    bad.append(shows(o5s, dir).keep(fun(s) => s != ""));
-    bad.append([limits(o5s, dir)].keep(fun(s) => s != ""));
+    bad.append(shows(o5s, dir).keep(fn(s) => s != ""));
+    bad.append([limits(o5s, dir)].keep(fn(s) => s != ""));
     lop |s| bad { Io.out(s); }
     Io.out("sizes of programs: {bad.len == 0 ? "ok" : "{bad.len} failed"}");
     if bad.len > 0 { Fs.remove_all(dir)!; Io.exit(1); }

@@ -24,7 +24,7 @@ con Fn = Hir.Fn;
 // How many arguments the system calls of Linux on x86-64 take, by their numbers: it never
 // looks at more. 6 for those that are not here.
 con Takes = "3331222336321440344332150533333312022130433366332323345550031421666666663211223211221221232233312";
-fun takes(n: int): int => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
+fn takes(n: int): int => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
 // Statements, and the expression that is left after them.
 // More bytes than that are no part of a program.
 con Most = 1 << 26;
@@ -38,8 +38,8 @@ stu Known { n: str, cells: []str }
 // Where two tables of the same length are different, if it is worth it to store those
 // words. They have to be numbers or outside of the table: the others say where in it
 // something is.
-fun apart(a: []str, b: []str): ?[]int {
-    let free = fun(x: str): bool => !x.starts("O5_INSIDE") && !x.starts("MKHDR");
+fn apart(a: []str, b: []str): ?[]int {
+    let free = fn(x: str): bool => !x.starts("O5_INSIDE") && !x.starts("MKHDR");
     let list: []int = [];
     lop |x, i| a {
         if x == b[i] { skp; }
@@ -51,14 +51,14 @@ fun apart(a: []str, b: []str): ?[]int {
 
 // `Io.out("a {b}")`, and whatever else only puts something behind a text and hands it
 // on: the end becomes a part of the template, so the text is made once and not copied.
-fun passed_on(f: Hir.Fn, args: []HE): ?HE {
+fn passed_on(f: Hir.Fn, args: []HE): ?HE {
     if args.len != 1 || f.ext_ || f.body == nul { ret nul; }
     let parts = jmp args[0].k { .Fmt(ps) => ps[..], .Str => [Hir.FmtPart { args[0], nul }], _ => ret nul };
     let b = f.body!;
     lop { b = jmp b.k { .Seq(sts, val) => sts.len == 1 && val == nul ? sts[0] : ret nul, _ => out }; }
     let (to, text) = jmp b.k { .Call(g, xs) => g.ext_ && xs.len == 1 ? (g, xs[0]) : ret nul, _ => ret nul };
     let own = jmp text.k { .Fmt(ps) => ps, _ => ret nul };
-    if own.len == 0 || own[0].spec != nul || jmp own[0].e.k { .Var(v) => v != f.ps[0], _ => tru } { ret nul; }
+    if own.len == 0 || own[0].spec != nul || jmp own[0].e.k { .Var(v) => v !== f.ps[0], _ => tru } { ret nul; }
     lop |p| own[1..] {
         let more = jmp p.e.k { .Str(x) => x, _ => ret nul };
         let last = parts.len > 0 && parts.last().spec == nul ? jmp parts.last().e.k { .Str(x) => x, _ => nul } : nul;
@@ -70,14 +70,14 @@ fun passed_on(f: Hir.Fn, args: []HE): ?HE {
 }
 // `Snd.tone(...)` and others that only hand on what they get: the runtime gets it at once, and
 // sees which of it is known.
-fun handed_on(f: Hir.Fn, args: []HE): ?HE {
+fn handed_on(f: Hir.Fn, args: []HE): ?HE {
     let b = jmp f.body?.k ?? ret nul { .Ret(e) => e ?? ret nul, _ => ret nul };
     let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
     if !g.ext_ || !g.n.starts("snd_") || xs.len != args.len || f.ps.len != args.len { ret nul; }
-    lop |x, i| xs { if jmp x.k { .Var(v) => v != f.ps[i], _ => tru } { ret nul; } }
+    lop |x, i| xs { if jmp x.k { .Var(v) => v !== f.ps[i], _ => tru } { ret nul; } }
     ret HE { b.ty, b.pos, Hir.HK.Call(g, args) };
 }
-fun elem(t: Type): Type => jmp t.k {
+fn elem(t: Type): Type => jmp t.k {
     .List(e) => e,
     .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
     .Map(k, v) => v,
@@ -85,27 +85,27 @@ fun elem(t: Type): Type => jmp t.k {
     _ => Hir.Int,
 };
 // Whether nothing but the function itself changes what comes out.
-fun still(h: HE): bool => jmp h.k {
+fn still(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul => tru,
     .Var(v) => v.k == Hir.VarKind.Local,
     .Bin | .And | .Or | .Not | .IsNul | .ToInt | .ToNum => Hir.kids(h).all(still),
     _ => fls,
 };
-fun mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fun(k) => mentions(k, v)) };
-fun by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
+fn mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fn(k) => mentions(k, v)) };
+fn by(h: HE): int => jmp h.k { .Int(v) => v, _ => -1 };
 // Whether a new array needs nothing for this.
-fun zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, .New(vals) => Hir.val_words(e.ty) > 0 && vals.all(zero), _ => fls };
+fn zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, .New(vals) => Hir.val_words(e.ty) > 0 && vals.all(zero), _ => fls };
 // What the fields of a new struct get, or the value itself.
-fun parts(e: HE): []HE => jmp e.k { .New(vals) => Hir.val_words(e.ty) > 0 ? [e] : vals, .Seq(sts, val) => if |v| val { parts(v) } el { [] }, _ => [e] };
+fn parts(e: HE): []HE => jmp e.k { .New(vals) => Hir.val_words(e.ty) > 0 ? [e] : vals, .Seq(sts, val) => if |v| val { parts(v) } el { [] }, _ => [e] };
 // The same for what a system call gets.
-fun is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext_ && f.n == "o5_address" && is_zero(args[0]), _ => fls };
-fun writes(f: Fn): bool => f.ext_ && (f.n == "o5_write" || f.n == "o5_write_err");
+fn is_zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Call(f, args) => f.ext_ && f.n == "o5_address" && is_zero(args[0]), _ => fls };
+fn writes(f: Fn): bool => f.ext_ && (f.n == "o5_write" || f.n == "o5_write_err");
 // How many arguments a template has.
-fun args_of(ps: []Hir.FmtPart): int => ps.count(fun(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
+fn args_of(ps: []Hir.FmtPart): int => ps.count(fn(p) => p.spec != nul || jmp p.e.k { .Str => fls, _ => tru });
 // The text of a part that is known.
-fun text_of(p: Hir.FmtPart): ?str => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul;
+fn text_of(p: Hir.FmtPart): ?str => p.spec == nul ? jmp p.e.k { .Str(s) => s, _ => nul } : nul;
 // The same parts, with one for all texts that are known and stand side by side.
-fun joined(ps: []Hir.FmtPart): []Hir.FmtPart {
+fn joined(ps: []Hir.FmtPart): []Hir.FmtPart {
     let to: []Hir.FmtPart;
     lop |p| ps {
         let s = text_of(p) ?? { to.push(p); skp; };
@@ -115,10 +115,10 @@ fun joined(ps: []Hir.FmtPart): []Hir.FmtPart {
     }
     ret to;
 }
-fun wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el { nul };
+fn wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el { nul };
 // Of all templates: the most arguments that one has, how many are for something else than to be
 // written, and how many parts those have that are, with one more for the end of each.
-fun templates(p: Hir.Program): (int, int, int) {
+fn templates(p: Hir.Program): (int, int, int) {
     let most = 1;
     let others = 0;
     let parts = 0;
@@ -143,10 +143,10 @@ fun templates(p: Hir.Program): (int, int, int) {
     ret (most, others, parts);
 }
 // The functions that the program gets to, when `passed_on` has done its work.
-fun live(p: Hir.Program, more: []Fn): {int: bool} {
+fn live(p: Hir.Program, more: []Fn): {int: bool} {
     let to: {int: bool};
     let left = p.init[..];
-    let add = fun(f: Fn) { if !to.has(f.id) { to[f.id] = tru; if |b| f.body { left.push(b); } } };
+    let add = fn(f: Fn) { if !to.has(f.id) { to[f.id] = tru; if |b| f.body { left.push(b); } } };
     add(p.main);
     lop |t| p.tests { add(t.f); }
     lop |f| more { add(f); }
@@ -162,23 +162,23 @@ fun live(p: Hir.Program, more: []Fn): {int: bool} {
     ret to;
 }
 // Every node of the program.
-fun each(p: Hir.Program, f: fun(HE)) {
+fn each(p: Hir.Program, f: fn(HE)) {
     let left = p.init[..];
     if |b| p.main.body { left.push(b); }
     lop |x| p.fns { if |b| x.body { left.push(b); } }
     lop left.len > 0 { let h = left.pop(); f(h); left.append(Hir.kids(h)); }
 }
-fun maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
+fn maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
 // How much a struct has inside, in 64-bit words.
-fun words(fs: []Hir.FieldT): int => fs.sum_by(Hir.room);
+fn words(fs: []Hir.FieldT): int => fs.sum_by(Hir.room);
 // Whether a line of C goes on to the next without anything that may take memory.
 con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
-fun quiet(s: str): bool {
+fn quiet(s: str): bool {
     if s.starts("goto ") || s.starts("break") || s.starts("return") { ret fls; }
     let from = 0;
     lop |c, i| s {
         if Lex.is_word(c) { skp; }
-        if c == '\{' || c == '\}' || c == ':' || c == '(' && i > from && !Quiet.has(s[from..i]) { ret fls; }
+        if c == '\{' || c == '}' || c == ':' || c == '(' && i > from && !Quiet.has(s[from..i]) { ret fls; }
         from = i + 1;
     }
     ret tru;
@@ -190,7 +190,7 @@ pub sta why: ?{str: {str: int}};
 // program, and for what.
 pub stu Left { pos: int, note: int, kind: str }
 pub sta checks: []Left;
-fun kind(h: HE): str => jmp h.k {
+fn kind(h: HE): str => jmp h.k {
     .Bin(op) => op == Tok.IDiv || op == Tok.Percent ? "division by 0" : "overflow",
     .Neg => "overflow",
     .ToInt | .Fit => "too large for its type",
@@ -202,7 +202,7 @@ fun kind(h: HE): str => jmp h.k {
 // The same as in rt.c.
 enm Part { End, Str, Int, Uint, Iw, Uw, Bool, Num, Flt, Fix, Hex, Bin, Pad }
 
-fun quote(s: str): []u8 {
+fn quote(s: str): []u8 {
     let o: []u8;
     o.push('"');
     lop |c| s {
@@ -218,7 +218,7 @@ fun quote(s: str): []u8 {
     o.push('"');
     ret o;
 }
-fun c_num(v: num): str {
+fn c_num(v: num): str {
     if v != v { ret "o5_unbits(0x7FF8000000000000ull)"; }
     if v - v != 0.0 { ret v > 0.0 ? "(1.0 / 0.0)" : "(-1.0 / 0.0)"; }
     if v == 0.0 { ret 1.0 / v < 0.0 ? "(-0.0)" : "0.0"; }
@@ -227,9 +227,9 @@ fun c_num(v: num): str {
     lop |c| s { if c == '.' || c == 'e' { whole = fls; } }
     ret whole ? (v < 0.0 ? "({s}.0)" : "{s}.0") : v < 0.0 ? "({s})" : s;
 }
-ext fun o5_num_bits(x: num): int;
-ext fun o5_bits_num(x: int): num;
-fun c_int(v: int): str {
+ext fn o5_num_bits(x: num): int;
+ext fn o5_bits_num(x: int): num;
+fn c_int(v: int): str {
     if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
     ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
 }
@@ -319,215 +319,215 @@ stu Gen {
 
     // A reference as far as the generated code goes: structs that are passed
     // as values are not.
-    ref(t: Type): bool => Hir.is_ref(t) && Hir.val_words(t) == 0;
+    fn ref(t: Type): bool => Hir.is_ref(t) && Hir.val_words(t) == 0,
     // The C type of a value.
-    ctype(t: Type): str => jmp t.k {
+    fn ctype(t: Type): str => jmp t.k {
         .Num => "double",
         .F32 => "float",
         .Void | .Never => "void",
         .Small(bits, neg) => neg ? "iw" : "uw",
         .Bool => "iw",
         .Int | .U64 | .Item => "i64",
-        .Enm(d) => d.sum ? "void *" : d.vars.all(fun(v) => v.val >= -0x80000000 && v.val < 0x80000000) ? "iw" : "i64",
-        .Stu => Hir.val_words(t) > 0 ? slf.stu_name(t) : "void *",
+        .Enm(d) => d.sum ? "void *" : d.vars.all(fn(v) => v.val >= -0x80000000 && v.val < 0x80000000) ? "iw" : "i64",
+        .Stu => Hir.val_words(t) > 0 ? $stu_name(t) : "void *",
         _ => "void *",
-    };
+    },
     // The same for a value that is known to be in `s`.
-    kept(t: Type, s: Hir.Span): str => slf.half(t, Range.low(s)),
-    half(t: Type, note: int): str {
-        let c = slf.ctype(t);
+    fn kept(t: Type, s: Hir.Span): str => $half(t, Range.low(s)),
+    fn half(t: Type, note: int): str {
+        let c = $ctype(t);
         if c != "i64" || !Hir.whole(t) { ret c; }
         ret note & Range.Low != 0 ? "iw" : note & Range.LowU != 0 ? "uw" : c;
     }
-    vtype(v: Var): str => slf.kept(v.ty, slf.rg.var_(v)),
-    rtype(f: Fn): str => slf.kept(f.ret_, slf.rg.gives_(f)),
+    fn vtype(v: Var): str => $kept(v.ty, $rg.var_(v)),
+    fn rtype(f: Fn): str => $kept(f.ret_, $rg.gives_(f)),
     // `x`, which is kept as `c`, as an `int` or a `u64`; what is less than 0 stays so
     // beside a type without a sign.
-    full(t: Type, c: str, x: str): str => Hir.whole(t) && c != "i64" ? "(i64){x}" : x,
+    fn full(t: Type, c: str, x: str): str => Hir.whole(t) && c != "i64" ? "(i64){x}" : x,
     // The one that C libraries know.
-    abi(t: Type): str => jmp t.k { .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t", .U64 => "u64", _ => slf.ctype(t) };
+    fn abi(t: Type): str => jmp t.k { .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t", .U64 => "u64", _ => $ctype(t) },
     // The wrapper struct of an element.
-    ectype(t: Type): str => jmp t.k {
+    fn ectype(t: Type): str => jmp t.k {
         .Bool => "EU8",
         .Small(bits, neg) => "E{neg ? "I" : "U"}{bits}",
         .F32 => "EF32",
         .Num => "ENum",
-        _ => Hir.val_words(t) > 0 ? "E{slf.suffix(t)}" : Hir.is_ref(t) ? "ERef" : "EInt",
-    };
+        _ => Hir.val_words(t) > 0 ? "E{$suffix(t)}" : Hir.is_ref(t) ? "ERef" : "EInt",
+    },
     // The suffix of the runtime's element functions.
-    suffix(t: Type): str {
+    fn suffix(t: Type): str {
         if Hir.val_words(t) > 0 {
-            let s = slf.stu_name(t);
-            if slf.first("E{s}") { slf.head.append("typedef struct \{ {s} v; \} E{s};\nO5_ELEM({s}, E{s}, {s}, T_RAW, STORE_RAW)\n"); }
+            let s = $stu_name(t);
+            if $first("E{s}") { $head.append("typedef struct \{ {s} v; } E{s};\nO5_ELEM({s}, E{s}, {s}, T_RAW, STORE_RAW)\n"); }
             ret s;
         }
-        if t == Hir.U8 { ret "b"; }
+        if t === Hir.U8 { ret "b"; }
         ret jmp t.k { .Bool => "b", .Small => t.name, .F32 => "f", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
     }
-    esize(t: Type): int => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t);
-    eclass(t: Type): str => slf.ref(t) ? "T_REFS" : "T_RAW";
+    fn esize(t: Type): int => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
+    fn eclass(t: Type): str => $ref(t) ? "T_REFS" : "T_RAW",
     // A value as the 64-bit word a map or a box holds, and back.
-    to_word(t: Type, x: str): str {
+    fn to_word(t: Type, x: str): str {
         if Hir.val_words(t) > 0 {
-            let n = slf.tmp();
-            slf.heap(n, "alloc", "T_RAW, {8 * Hir.val_words(t)}", 8 * Hir.val_words(t));
-            slf.w("*({slf.stu_name(t)} *){n} = {x};\n");
+            let n = $tmp();
+            $heap(n, "alloc", "T_RAW, {8 * Hir.val_words(t)}", 8 * Hir.val_words(t));
+            $w("*({$stu_name(t)} *){n} = {x};\n");
             ret "(u64){n}";
         }
         ret jmp t.k { .Num => "o5_bits({x})", .F32 => "(u64)o5_fbits({x})", _ => "(u64)({x})" };
     }
-    from_word(t: Type, x: str): str {
-        if Hir.val_words(t) > 0 { ret "*({slf.stu_name(t)} *)({x})"; }
+    fn from_word(t: Type, x: str): str {
+        if Hir.val_words(t) > 0 { ret "*({$stu_name(t)} *)({x})"; }
         ret jmp t.k { .Num => "o5_unbits({x})", .F32 => "o5_unfbits({x})", _ => Hir.is_ref(t) ? "(void *)({x})" : "(i64)({x})" };
     }
     // A `?int` from the address of a word, or of a struct, and back.
-    opened(t: Type, s: Hir.StuT, x: str): str {
+    fn opened(t: Type, s: Hir.StuT, x: str): str {
         let of = s.fields[1].ty;
-        let at = slf.temp(Hir.Str, x);
-        let n = slf.temp(t, "\{0\}");
-        slf.w("if ({at}) {n} = ({slf.stu_name(t)})\{1, {slf.from_word(of, Hir.is_ref(of) ? at : "*(u64 *){at}")}\};\n");
+        let at = $temp(Hir.Str, x);
+        let n = $temp(t, "\{0}");
+        $w("if ({at}) {n} = ({$stu_name(t)})\{1, {$from_word(of, Hir.is_ref(of) ? at : "*(u64 *){at}")}};\n");
         ret n;
     }
-    closed(t: Type, s: Hir.StuT, x: str): str {
+    fn closed(t: Type, s: Hir.StuT, x: str): str {
         let of = s.fields[1].ty;
-        let n = slf.temp(t, x);
-        let at = slf.temp(Hir.Str, "0");
-        slf.w("if ({n}.f0) \{\n");
-        let w = slf.to_word(of, "{n}.f1");
-        slf.w("{at} = {Hir.is_ref(of) ? "(void *){w}" : "o5_box(C, {w})"};\n\}\n");
+        let n = $temp(t, x);
+        let at = $temp(Hir.Str, "0");
+        $w("if ({n}.f0) \{\n");
+        let w = $to_word(of, "{n}.f1");
+        $w("{at} = {Hir.is_ref(of) ? "(void *){w}" : "o5_box(C, {w})"};\n}\n");
         ret at;
     }
-    map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
+    fn map_kind(k: Type, v: Type): int => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0),
 
     // Whether it takes a chip more than one step to read or write it.
-    wide(v: Var): bool => !["iw", "uw", "float", "void *"].has(slf.vtype(v)),
+    fn wide(v: Var): bool => !["iw", "uw", "float", "void *"].has($vtype(v)),
 
-    w(s: str) {
-        if slf.room >= 0 && !quiet(s) { slf.room = -1; }
-        slf.o.append(s);
-        slf.note(s);
+    fn w(s: str) {
+        if $room >= 0 && !quiet(s) { $room = -1; }
+        $o.append(s);
+        $note(s);
     }
     // See `why`.
-    note(s: str) {
-        let to = slf.notes ?? ret;
+    fn note(s: str) {
+        let to = $notes ?? ret;
         let from = 0;
         lop |i| s.len + 1 {
             if i < s.len && Lex.is_word(s[i]) { skp; }
-            if i > from { to.get_or_set(s[from..i], slf.here); }
+            if i > from { to.get_or_set(s[from..i], $here); }
             from = i + 1;
         }
     }
     // Notes from here on are about the function `n`.
-    about(n: str) { let none: {str: int}; if |w| why { slf.notes = w.get_or_set(n, none); } }
+    fn about(n: str) { let none: {str: int}; if |w| why { $notes = w.get_or_set(n, none); } }
     // What the names of functions of the runtime end with where they had better be calls:
     // neither in a loop nor in a function that calls itself. With `--small` a loop is no reason.
-    far(): str => slf.again || slf.loops.len > 0 && (!slf.small || slf.hot) ? "" : "_far",
+    fn far(): str => $again || $loops.len > 0 && (!$small || $hot) ? "" : "_far",
     // Puts a new object in the C variable `n`: `make` are the arguments, and `size` what
     // it takes. That is a call where it hardly matters, or programs become much larger.
     // In a loop or a function that calls itself it stands there; and when nothing has
     // run since the last one that could take memory, the two share the look for enough
     // of it: the first one asks for both.
-    heap(n: str, make: str, how: str, size: int) {
+    fn heap(n: str, make: str, how: str, size: int) {
         let new = "void *{n} = o5_{make}_new(C, {how});\n";
-        if slf.once() { slf.w(either("static _Alignas(8) u8 {n}_[{size}];\nvoid *{n} = {n}_;\n", new)); ret; }
-        if slf.far() != "" { slf.w(new); ret; }
+        if $once() { $w(either("static _Alignas(8) u8 {n}_[{size}];\nvoid *{n} = {n}_;\n", new)); ret; }
+        if $far() != "" { $w(new); ret; }
         let mine = size + 8;
-        if slf.room >= 0 {
-            slf.taken += mine;
-            lop |c, i| "{slf.taken:08x}" { slf.o[slf.room + i] = c; }
-            slf.w("void *{n} = o5_{make}_sure(C, {how});\n");
+        if $room >= 0 {
+            $taken += mine;
+            lop |c, i| "{$taken:08x}" { $o[$room + i] = c; }
+            $w("void *{n} = o5_{make}_sure(C, {how});\n");
             ret;
         }
         let head = "void *{n} = o5_{make}_for(C, {how}, 0x";
-        slf.o.append(head);
-        slf.room = slf.o.len;
-        slf.taken = mine;
-        slf.o.append("{mine:08x});\n");
+        $o.append(head);
+        $room = $o.len;
+        $taken = mine;
+        $o.append("{mine:08x});\n");
     }
     // Whether the code here runs once at most, so that what it makes can lie beside the program.
     // Structs and arrays always do then, see side.o5s, and the rest if there is no heap at all:
     // it takes a few bytes more to get to than what is in a register.
-    once(): bool => slf.single && slf.loops.len == 0 && slf.mems.len == 0,
+    fn once(): bool => $single && $loops.len == 0 && $mems.len == 0,
     // A list of `count` elements that is made once, all zeros. The word in front of those is for
     // a list that grows, which looks there for the end of the heap.
-    placed_list(n: str, e: Type, count: int): str {
-        let to = count == 0 ? "static O5List {n}_;\n" : "static struct \{ u64 h; _Alignas(8) {slf.ectype(e)} d[{count}]; \} {n}d;\nstatic O5List {n}_ = \{{n}d.d, {count}, {count}\};\n";
+    fn placed_list(n: str, e: Type, count: int): str {
+        let to = count == 0 ? "static O5List {n}_;\n" : "static struct \{ u64 h; _Alignas(8) {$ectype(e)} d[{count}]; } {n}d;\nstatic O5List {n}_ = \{{n}d.d, {count}, {count}};\n";
         ret "{to}void *{n} = &{n}_;\n";
     }
-    list(n: str, e: Type, count: int, how: str, size: int) {
-        if slf.once() { slf.w(either(slf.placed_list(n, e, count), "void *{n} = o5_list_new(C, {how});\n")); } el { slf.heap(n, "list", how, size); }
+    fn list(n: str, e: Type, count: int, how: str, size: int) {
+        if $once() { $w(either($placed_list(n, e, count), "void *{n} = o5_list_new(C, {how});\n")); } el { $heap(n, "list", how, size); }
     }
     // `let l: []u32; l.resize(n, 0);` at once.
-    sized(a: HE, b: HE): bool {
+    fn sized(a: HE, b: HE): bool {
         let v = jmp a.k { .Let(v, e) => jmp e.k { .Empty => v, _ => ret fls }, _ => ret fls };
         let args = jmp b.k { .Op(op, args) if op == Rt.Resize => args, _ => ret fls };
         let e = jmp v.ty.k { .List(e) => e, _ => ret fls };
         let same = jmp args[0].k { .Var(x) => x.id == v.id, _ => fls };
-        let n = slf.sure(args[1]) ?? ret fls;
-        if !same || !zero(args[2]) || slf.ref(e) || n < 1 || n * slf.esize(e) > Most { ret fls; }
-        let t = slf.tmp();
-        let (was, named) = (slf.o, slf.failing);
-        slf.o = [];
-        slf.failing = {};
-        slf.repeated(fun() { slf.st(a); slf.st(b); });
-        let two = str(slf.o);
-        lop |id| slf.failing { slf.failing_heap[id] = tru; }
-        slf.o = was;
-        slf.failing = named;
-        slf.w(either("{slf.placed_list(t, e, n)}{slf.vtype(v)} v{v.id} = {t};\n", two));
+        let n = $sure(args[1]) ?? ret fls;
+        if !same || !zero(args[2]) || $ref(e) || n < 1 || n * $esize(e) > Most { ret fls; }
+        let t = $tmp();
+        let (was, named) = ($o, $failing);
+        $o = [];
+        $failing = {};
+        $repeated(fn() { $st(a); $st(b); });
+        let two = $o.str();
+        lop |id| $failing { $failing_heap[id] = tru; }
+        $o = was;
+        $failing = named;
+        $w(either("{$placed_list(t, e, n)}{$vtype(v)} v{v.id} = {t};\n", two));
         ret tru;
     }
     // What a whole number is in every run, if that is known.
-    sure(h: HE): ?int => jmp h.k {
+    fn sure(h: HE): ?int => jmp h.k {
         .Int(v) => v,
-        .Var(v) => { let s = slf.rg.var_(v); s.lo == s.hi && Hir.whole(v.ty) ? s.lo : nul }
-        .Bin(op, l, r) if op == Tok.Star => { let (a, b) = (slf.sure(l) ?? ret nul, slf.sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
+        .Var(v) => { let s = $rg.var_(v); s.lo == s.hi && Hir.whole(v.ty) ? s.lo : nul }
+        .Bin(op, l, r) if op == Tok.Star => { let (a, b) = ($sure(l) ?? ret nul, $sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
         _ => nul,
-    };
-    tmp(): str { slf.ids += 1; ret "t{slf.ids}"; }
+    },
+    fn tmp(): str { $ids += 1; ret "t{$ids}"; }
     // Puts `x` in a C variable.
-    temp(t: Type, x: str): str {
-        let n = slf.tmp();
-        slf.w("{slf.ctype(t)} {n} = {x};\n");
+    fn temp(t: Type, x: str): str {
+        let n = $tmp();
+        $w("{$ctype(t)} {n} = {x};\n");
         ret n;
     }
-    pos(h: HE): str {
+    fn pos(h: HE): str {
         let file = h.pos >> 32;
-        if file >= slf.p.srcs.len { ret "0"; }
-        slf.failing[file] = tru;
-        ret "{Hir.short(slf.p, file << 32 | slf.p.srcs[file].place(h.pos & 0xFFFFFFFF))}u";
+        if file >= $p.srcs.len { ret "0"; }
+        $failing[file] = tru;
+        ret "{Hir.short($p, file << 32 | $p.srcs[file].place(h.pos & 0xFFFFFFFF))}u";
     }
-    at(h: HE): str {
-        let at = slf.pos(h);
-        if why != nul && kind(h) != "" && !checks.any(fun(x) => x.pos == h.pos && x.kind == kind(h)) { checks.push(Left { h.pos, at.strip_end("u").int() ?? 0, kind(h) }); }
+    fn at(h: HE): str {
+        let at = $pos(h);
+        if why != nul && kind(h) != "" && !checks.any(fn(x) => x.pos == h.pos && x.kind == kind(h)) { checks.push(Left { h.pos, at.strip_end("u").int() ?? 0, kind(h) }); }
         ret "C, {at}, ";
     }
 
-    lit(s: str): str {
+    fn lit(s: str): str {
         if s == "" { ret "O5_EMPTY"; }
-        let id = slf.strs.get(s) ?? {
-            let id = slf.strs.len;
-            slf.strs[s] = id;
+        let id = $strs.get(s) ?? {
+            let id = $strs.len;
+            $strs[s] = id;
             let size = (s.len + 16) ~/ 8 * 8;
             // Nobody asks how large a text is that cannot change: what copies or moves objects
             // sees by its place that it stays.
-            slf.lits.append(slf.alone
-                ? "static const struct \{ i64 n; u8 b[{size - 8}]; \} s{id} = \{{s.len}, "
-                : "static const struct \{ u64 h; i64 n; u8 b[{size - 8}]; \} s{id} = \{MKHDR(T_STR, {size}), {s.len}, ");
-            slf.lits.append(quote(s));
-            slf.lits.append("\};\n");
+            $lits.append($alone
+                ? "static const struct \{ i64 n; u8 b[{size - 8}]; } s{id} = \{{s.len}, "
+                : "static const struct \{ u64 h; i64 n; u8 b[{size - 8}]; } s{id} = \{MKHDR(T_STR, {size}), {s.len}, ");
+            $lits.append(quote(s));
+            $lits.append("};\n");
             id
         };
         ret "((void *)&s{id}.n)";
     }
     // Only the bytes of a text, for functions that are not made here. Whether it is also
     // there as an object says the end.
-    bare_text(s: str): str { ret "q{slf.texts.get_or_set(s, slf.texts.len)}"; }
+    fn bare_text(s: str): str { ret "q{$texts.get_or_set(s, $texts.len)}"; }
     // What the names from there stand for.
-    bare_texts(): []u8 {
+    fn bare_texts(): []u8 {
         let to: []u8;
-        lop |s, id| slf.texts {
-            if |of| slf.strs.get(s) { to.append("#define q{id} ((char *)&s{of}.n + 8)\n"); skp; }
+        lop |s, id| $texts {
+            if |of| $strs.get(s) { to.append("#define q{id} ((char *)&s{of}.n + 8)\n"); skp; }
             to.append("static const char q{id}[] __attribute__((aligned(1))) = ");
             to.append(quote(s));
             to.append(";\n");
@@ -536,68 +536,68 @@ stu Gen {
     }
     // The runtime type of an object with `n` words, of which those in `refs`
     // are references.
-    rt(n: int, refs: int): str {
+    fn rt(n: int, refs: int): str {
         if refs == 0 { ret "T_RAW"; }
         let key = "{n}:{refs}";
-        let id = slf.rts.get(key) ?? {
-            let id = slf.rts.len;
-            slf.rts[key] = id;
-            slf.rt_text.append(", \{{n}, {refs}\}");
+        let id = $rts.get(key) ?? {
+            let id = $rts.len;
+            $rts[key] = id;
+            $rt_text.append(", \{{n}, {refs}}");
             id
         };
         ret "T_USER + {id}";
     }
-    first(key: str): bool {
-        if slf.done.has(key) { ret fls; }
-        slf.done[key] = tru;
+    fn first(key: str): bool {
+        if $done.has(key) { ret fls; }
+        $done[key] = tru;
         ret tru;
     }
     // Those of the struct or the variant `v` of the type `t`.
-    fields(t: Type, v: int, fs: []Hir.FieldT): str {
+    fn fields(t: Type, v: int, fs: []Hir.FieldT): str {
         let o: []u8;
-        lop |f, i| fs { if f.gone { skp; } let c = slf.ftype(t, v, i, f.ty); o.append("{["iw", "uw", "float", "void *"].has(c) ? "O5_WORD " : ""}{c} f{i}; "); }
-        ret str(o);
+        lop |f, i| fs { if f.gone { skp; } let c = $ftype(t, v, i, f.ty); o.append("{["iw", "uw", "float", "void *"].has(c) ? "O5_WORD " : ""}{c} f{i}; "); }
+        ret o.str();
     }
-    ftype(t: Type, v: int, f: int, ty: Type): str => slf.kept(ty, slf.rg.field(t, v, f, ty)),
+    fn ftype(t: Type, v: int, f: int, ty: Type): str => $kept(ty, $rg.field(t, v, f, ty)),
     // A field that has the same value in the whole program, as an option that nobody
     // changes: that value, so that the C compiler drops what is done for any other.
-    fixed(o: HE, f: int, t: Type): ?str {
-        let s = slf.rg.field(o.ty, -1, f, t);
+    fn fixed(o: HE, f: int, t: Type): ?str {
+        let s = $rg.field(o.ty, -1, f, t);
         if s.lo != s.hi { ret nul; }
         jmp o.k { .Var => {} _ => { ret nul; } }
         ret jmp t.k { .Int | .Small => c_int(s.lo), .Num => c_num(o5_bits_num(s.lo)), .Bool => "{s.lo}", _ => nul };
     }
     // The runtime type of an object: `at` words, then these fields.
-    obj(fs: []Hir.FieldT, at: int): str {
+    fn obj(fs: []Hir.FieldT, at: int): str {
         let bits = 0;
         let n = at;
         lop |f| fs {
-            if slf.ref(f.ty) && !f.gone { bits |= 1 << n; }
+            if $ref(f.ty) && !f.gone { bits |= 1 << n; }
             n += Hir.room(f);
         }
-        ret slf.rt(n, bits);
+        ret $rt(n, bits);
     }
     // The C struct of a `stu`.
-    stu_name(t: Type): str {
+    fn stu_name(t: Type): str {
         let n = "S{t.id}";
-        if slf.first(n) {
+        if $first(n) {
             jmp t.k {
                 .Stu(d) => {
-                    let fs = d.fields.all(fun(f) => f.gone) ? "i64 none; " : slf.fields(t, -1, d.fields);
-                    slf.head.append("typedef struct \{ {fs}\} {n}; // {d.n}\n");
+                    let fs = d.fields.all(fn(f) => f.gone) ? "i64 none; " : $fields(t, -1, d.fields);
+                    $head.append("typedef struct \{ {fs}} {n}; // {d.n}\n");
                 }
                 _ => {}
             }
         }
         ret n;
     }
-    variant_name(t: Type, v: int): str {
+    fn variant_name(t: Type, v: int): str {
         let n = "V{t.id}_{v}";
-        if slf.first(n) {
+        if $first(n) {
             jmp t.k {
                 .Enm(d) => {
-                    let fs = slf.fields(t, v, d.vars[v].fields);
-                    slf.head.append("typedef struct \{ O5_WORD iw tag; {fs}\} {n}; // {d.n}.{d.vars[v].n}\n");
+                    let fs = $fields(t, v, d.vars[v].fields);
+                    $head.append("typedef struct \{ O5_WORD iw tag; {fs}} {n}; // {d.n}.{d.vars[v].n}\n");
                 }
                 _ => {}
             }
@@ -605,27 +605,27 @@ stu Gen {
         ret n;
     }
     // The one object of a variant without fields.
-    single(t: Type, v: int): str {
+    fn single(t: Type, v: int): str {
         let n = "one{t.id}_{v}";
-        if slf.first(n) { slf.head.append("static const struct \{ u64 h; O5_WORD iw tag; \} {n} = \{MKHDR(T_RAW, 8), {v}\};\n"); }
+        if $first(n) { $head.append("static const struct \{ u64 h; O5_WORD iw tag; } {n} = \{MKHDR(T_RAW, 8), {v}};\n"); }
         ret "((void *)&{n}.tag)";
     }
-    enm_fun(t: Type, what: str): str {
+    fn enm_fun(t: Type, what: str): str {
         let n = "{what}{t.id}";
-        if slf.first(n) {
+        if $first(n) {
             jmp t.k {
                 .Enm(d) => {
                     let o: []u8;
                     if what == "name" {
                         o.append("static void *{n}(i64 v) \{ switch (v) \{ ");
-                        lop |v| d.vars { o.append("case {c_int(v.val)}: return {slf.lit(v.text)}; "); }
-                        o.append("\} return O5_EMPTY; \}\n");
+                        lop |v| d.vars { o.append("case {c_int(v.val)}: return {$lit(v.text)}; "); }
+                        o.append("} return O5_EMPTY; }\n");
                     } el {
                         o.append("static i64 {n}(O5 *c, uint32_t pos, i64 v) \{ switch (v) \{ ");
                         lop |v| d.vars { o.append("case {c_int(v.val)}: "); }
-                        o.append("return v; \} O5_TRAP_NUM(c, pos, \"no `{d.n}` has the value \", v, \"\"); \}\n");
+                        o.append("return v; } O5_TRAP_NUM(c, pos, \"no `{d.n}` has the value \", v, \"\"); }\n");
                     }
-                    slf.head.append(o);
+                    $head.append(o);
                 }
                 _ => {}
             }
@@ -637,7 +637,7 @@ stu Gen {
 
     // Operands from left to right. One that a later one could disturb is
     // put in a variable first.
-    args(hs: []HE): []str {
+    fn args(hs: []HE): []str {
         // The last ones that change something, differ from look to look, and fail.
         let fx = -1;
         let loose = -1;
@@ -650,25 +650,25 @@ stu Gen {
         }
         let list: []str;
         lop |h, i| hs {
-            let x = slf.ex(h);
+            let x = $ex(h);
             // C evaluates them in any order, so of two that can fail it might
             // tell about the second one.
-            if !Hir.fixed(h) && (fx > i || loose > i && Hir.fx(h) || fails > i && Hir.fails(h)) { x = slf.temp(h.ty, x); }
+            if !Hir.fixed(h) && (fx > i || loose > i && Hir.fx(h) || fails > i && Hir.fails(h)) { x = $temp(h.ty, x); }
             list.push(x);
         }
         ret list;
     }
     // The same for the elements of a list; none when there are many. Each of those
     // is stored before the next one runs, or the C compiler has to keep them all.
-    few(hs: []HE): []str => hs.len < 32 ? slf.args(hs) : [];
-    piece(h: HE): Piece {
-        let saved = slf.o;
-        slf.o = [];
-        slf.room = -1;
-        let x = slf.ex(h);
-        let r = Piece { slf.o, x };
-        slf.o = saved;
-        slf.room = -1;
+    fn few(hs: []HE): []str => hs.len < 32 ? $args(hs) : [],
+    fn piece(h: HE): Piece {
+        let saved = $o;
+        $o = [];
+        $room = -1;
+        let x = $ex(h);
+        let r = Piece { $o, x };
+        $o = saved;
+        $room = -1;
         ret r;
     }
 
@@ -679,7 +679,7 @@ stu Gen {
     // the heap, and the runtime copies that: see `o5_table`.
 
     // How many values `h` is made of, and how many of them are not known yet.
-    count(h: HE): (int, int) {
+    fn count(h: HE): (int, int) {
         let below = jmp h.k {
             .Int | .Num | .Bool | .Str | .Nul | .Empty => { ret (1, 0); }
             .New(vals) => vals,
@@ -687,244 +687,244 @@ stu Gen {
             .List(items) => items,
             // A table cannot take statements for a part of an object, and what `mem` moves
             // cannot have such an array in it.
-            .Array(items) => slf.beside(h.ty) && (slf.p.uses_mem || !items.all(fun(x) => jmp x.k { .New => tru, _ => fls })) ? ret (1, 1 << 30) : items,
+            .Array(items) => $beside(h.ty) && ($p.uses_mem || !items.all(fn(x) => jmp x.k { .New => tru, _ => fls })) ? ret (1, 1 << 30) : items,
             .Some(e) => [e],
             _ => { ret (1, 1); }
         };
         let all = 1;
         let holes = 0;
         lop |k| below {
-            let (a, b) = slf.count(k);
+            let (a, b) = $count(k);
             all += a;
             holes += b;
         }
         ret (all, holes);
     }
     // Room for one more object; gives the place of its first word.
-    object(k: Table, type: str, words: int): int {
+    fn object(k: Table, type: str, words: int): int {
         k.cells.push("MKHDR({type}, {words * 8})");
         let at = k.cells.len;
         lop |i| words { k.cells.push("0"); }
         ret at;
     }
-    inside(at: int): str => "O5_INSIDE | {at * 8}";
-    hole(k: Table, c: str, at: int, h: HE) {
+    fn inside(at: int): str => "O5_INSIDE | {at * 8}",
+    fn hole(k: Table, c: str, at: int, h: HE) {
         k.holes.push(h);
         k.places.push(c[0] == 'E' ? "(({c} *)((u8 *)@ + {at - 16}))->v" : "*({c} *)((u8 *)@ + {at - 16})");
     }
     // Puts `h` in the words from `at` on, and what it refers to behind all others. `c`
     // is the C type of a field.
-    lay(k: Table, at: int, h: HE, c: str = "") {
+    fn lay(k: Table, at: int, h: HE, c: str = "") {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { k.cells[at] = c_int(v); }
-            .Num(v) => { k.cells[at] = c_int(t == Hir.F32 ? Hir.f32_bits(v) : o5_num_bits(v)); }
+            .Num(v) => { k.cells[at] = c_int(t === Hir.F32 ? Hir.f32_bits(v) : o5_num_bits(v)); }
             .Bool(v) => { k.cells[at] = v ? "1" : "0"; }
-            .Str(v) => { k.cells[at] = "\{.p = {slf.lit(v)}\}"; }
+            .Str(v) => { k.cells[at] = "\{.p = {$lit(v)}}"; }
             .Nul => {}
             .Empty => {
                 let to = jmp t.k {
                     .Map(x, v) => {
                         // As `o5_map` makes it.
-                        let to = slf.object(k, "T_MAP", 8);
+                        let to = $object(k, "T_MAP", 8);
                         k.cells[to + 4] = "-1";
-                        k.cells[to + 5] = "{slf.map_kind(x, v)}";
+                        k.cells[to + 5] = "{$map_kind(x, v)}";
                         to
                     }
-                    _ => slf.object(k, "T_LIST", 3),
+                    _ => $object(k, "T_LIST", 3),
                 };
-                k.cells[at] = slf.inside(to);
+                k.cells[at] = $inside(to);
             }
             .New(vals) => {
                 let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
                 let to = at;
                 if Hir.val_words(t) == 0 {
-                    to = slf.object(k, slf.obj(fs, 0), words(fs).max(1));
-                    k.cells[at] = slf.inside(to);
+                    to = $object(k, $obj(fs, 0), words(fs).max(1));
+                    k.cells[at] = $inside(to);
                 }
-                slf.lay_all(k, to, t, -1, vals, fs);
+                $lay_all(k, to, t, -1, vals, fs);
             }
             .NewVariant(v, vals) => {
-                if vals.len == 0 { k.cells[at] = "\{.p = {slf.single(t, v)}\}"; ret; }
+                if vals.len == 0 { k.cells[at] = "\{.p = {$single(t, v)}}"; ret; }
                 let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
-                let to = slf.object(k, slf.obj(fs, 1), words(fs) + 1);
-                k.cells[at] = slf.inside(to);
+                let to = $object(k, $obj(fs, 1), words(fs) + 1);
+                k.cells[at] = $inside(to);
                 k.cells[to] = "{v}";
-                slf.lay_all(k, to + 1, t, v, vals, fs);
+                $lay_all(k, to + 1, t, v, vals, fs);
             }
             .List(items) => {
-                let to = slf.object(k, "T_LIST", 3);
-                k.cells[at] = slf.inside(to);
-                k.cells[to] = slf.inside(slf.lay_items(k, elem(t), items));
+                let to = $object(k, "T_LIST", 3);
+                k.cells[at] = $inside(to);
+                k.cells[to] = $inside($lay_items(k, elem(t), items));
                 k.cells[to + 1] = "{items.len}";
                 k.cells[to + 2] = "{items.len}";
             }
             .Array(items) => {
                 let e = elem(t);
-                if !slf.beside(t) { k.cells[at] = slf.inside(slf.lay_items(k, e, items)); ret; }
+                if !$beside(t) { k.cells[at] = $inside($lay_items(k, e, items)); ret; }
                 let fs = jmp e.k { .Stu(d) => d.fields, _ => [] };
                 let n = words(fs).max(1);
-                let to = slf.object(k, slf.obj(fs, 0), n * items.len);
-                k.cells[at] = slf.inside(to);
-                lop |x, i| items { jmp x.k { .New(vals) => slf.lay_all(k, to + i * n, e, -1, vals, fs), _ => {} } }
+                let to = $object(k, $obj(fs, 0), n * items.len);
+                k.cells[at] = $inside(to);
+                lop |x, i| items { jmp x.k { .New(vals) => $lay_all(k, to + i * n, e, -1, vals, fs), _ => {} } }
             }
             .Some(e) => {
                 let known = jmp e.k { .Int | .Num | .Bool => tru, .New => Hir.val_words(e.ty) > 0, _ => fls };
-                if slf.ref(e.ty) { slf.lay(k, at, e); } lf known { slf.lay_word(k, at, e, tru); } el { slf.hole(k, "void *", at * 8, h); }
+                if $ref(e.ty) { $lay(k, at, e); } lf known { $lay_word(k, at, e, tru); } el { $hole(k, "void *", at * 8, h); }
             }
-            _ => { slf.hole(k, c == "" ? slf.ctype(t) : c, at * 8, h); }
+            _ => { $hole(k, c == "" ? $ctype(t) : c, at * 8, h); }
         }
     }
-    lay_all(k: Table, at: int, t: Type, v: int, vals: []HE, fs: []Hir.FieldT) {
+    fn lay_all(k: Table, at: int, t: Type, v: int, vals: []HE, fs: []Hir.FieldT) {
         let to = at;
         lop |x, i| vals {
-            if !fs[i].gone { slf.lay(k, to, x, slf.ftype(t, v, i, x.ty)); }
+            if !fs[i].gone { $lay(k, to, x, $ftype(t, v, i, x.ty)); }
             to += Hir.room(fs[i]);
         }
     }
     // One word, with an object of its own for what takes more, or for any value.
-    lay_word(k: Table, at: int, h: HE, box: bool) {
+    fn lay_word(k: Table, at: int, h: HE, box: bool) {
         let n = Hir.val_words(h.ty);
-        if n == 0 && !box { slf.lay(k, at, h); ret; }
-        let to = slf.object(k, "T_RAW", n.max(1));
-        k.cells[at] = slf.inside(to);
-        slf.lay(k, to, h);
+        if n == 0 && !box { $lay(k, at, h); ret; }
+        let to = $object(k, "T_RAW", n.max(1));
+        k.cells[at] = $inside(to);
+        $lay(k, to, h);
     }
-    lay_items(k: Table, e: Type, items: []HE): int {
-        let size = slf.esize(e);
-        let to = slf.object(k, slf.eclass(e), ((items.len * size + 7) ~/ 8).max(1));
+    fn lay_items(k: Table, e: Type, items: []HE): int {
+        let size = $esize(e);
+        let to = $object(k, $eclass(e), ((items.len * size + 7) ~/ 8).max(1));
         if size > 4 {
-            lop |x, i| items { slf.lay(k, to + i * size ~/ 8, x); }
+            lop |x, i| items { $lay(k, to + i * size ~/ 8, x); }
             ret to;
         }
         // Several in a word.
         let per = 8 ~/ size;
         let word = 0;
         lop |x, i| items {
-            let v = jmp x.k { .Int(v) => v & (1 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => int(v), _ => { slf.hole(k, slf.ectype(e), to * 8 + i * size, x); 0 } };
+            let v = jmp x.k { .Int(v) => v & (1 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => int(v), _ => { $hole(k, $ectype(e), to * 8 + i * size, x); 0 } };
             word |= v << i % per * size * 8;
             if i % per == per - 1 || i == items.len - 1 { k.cells[to + i ~/ per] = c_int(word); word = 0; }
         }
         ret to;
     }
     // `h` by way of a table, if that is worth it.
-    table(h: HE): ?str {
-        let (all, holes) = slf.count(h);
+    fn table(h: HE): ?str {
+        let (all, holes) = $count(h);
         if all < 32 || holes * 2 > all { ret nul; }
         let k = Table { ["0"], [], [] };
-        slf.lay(k, 0, h);
-        let (from, other) = slf.like(k);
-        let n = slf.temp(h.ty, "o5_table(C, {from}, {k.cells.len * 8})");
+        $lay(k, 0, h);
+        let (from, other) = $like(k);
+        let n = $temp(h.ty, "o5_table(C, {from}, {k.cells.len * 8})");
         lop |i| other {
             let x = k.cells[i];
-            slf.w("*(O5Bits *)((u8 *){n} + {i * 8 - 16}) = {x.starts("\{.p = ") ? "(up){x[6..x.len - 1]}" : x};\n");
+            $w("*(O5Bits *)((u8 *){n} + {i * 8 - 16}) = {x.starts("\{.p = ") ? "(up){x[6..x.len - 1]}" : x};\n");
         }
-        lop |x, i| k.holes { let v = slf.ex(x); slf.w("{k.places[i].replace("@", n)} = {v};\n"); }
+        lop |x, i| k.holes { let v = $ex(x); $w("{k.places[i].replace("@", n)} = {v};\n"); }
         ret n;
     }
     // The name of a table for `k`, and which words are different in it. What a program
     // starts with and what it starts over with are often the same but for a few numbers.
-    like(k: Table): (str, []int) {
-        let all = slf.tables.get_or_set(k.cells.len, []);
+    fn like(k: Table): (str, []int) {
+        let all = $tables.get_or_set(k.cells.len, []);
         lop |t| all[(all.len - 20).max(0)..] { if |other| apart(k.cells, t.cells) { ret (t.n, other); } }
-        let n = slf.cells(k);
+        let n = $cells(k);
         all.push(Known { n, k.cells });
         ret (n, []);
     }
     // What a global starts with, as C knows it before the program runs; nul when that
     // takes some code.
-    known(h: HE): ?str {
+    fn known(h: HE): ?str {
         jmp h.k {
             .Int(v) => { ret c_int(v); }
-            .Num(v) => { if v - v == 0.0 { ret h.ty == Hir.F32 ? "(float){c_num(v)}" : c_num(v); } }
+            .Num(v) => { if v - v == 0.0 { ret h.ty === Hir.F32 ? "(float){c_num(v)}" : c_num(v); } }
             .Bool(v) => { ret v ? "1" : "0"; }
-            .Str(v) => { ret slf.lit(v); }
+            .Str(v) => { ret $lit(v); }
             .Nul => { ret "0"; }
             .New(vals) => {
                 if Hir.val_words(h.ty) == 0 { ret nul; }
                 let all: []str;
-                lop |x| vals { all.push(slf.known(x) ?? ret nul); }
-                ret "\{{all.join(", ")}\}";
+                lop |x| vals { all.push($known(x) ?? ret nul); }
+                ret "\{{all.join(", ")}}";
             }
             _ => {}
         }
         ret nul;
     }
     // The same for an object that never changes: it stays where the program is.
-    rests(h: HE): ?str {
-        let (_, holes) = slf.count(h);
+    fn rests(h: HE): ?str {
+        let (_, holes) = $count(h);
         if holes > 0 || !Hir.is_ref(h.ty) || maps(h) { ret nul; }
         let k = Table { ["0"], [], [] };
-        slf.lay(k, 0, h);
-        slf.ids += 1;
-        let n = "k{slf.ids}";
+        $lay(k, 0, h);
+        $ids += 1;
+        let n = "k{$ids}";
         // Nobody asks how large one is that cannot change.
-        let from = slf.alone && k.cells.len > 2 && k.cells[1].starts("MKHDR") ? 2 : 1;
-        let place = fun(c: str): str => "(void *)((char *){n} + {c["O5_INSIDE | ".len..].int()! - from * 8})";
+        let from = $alone && k.cells.len > 2 && k.cells[1].starts("MKHDR") ? 2 : 1;
+        let place = fn(c: str): str => "(void *)((char *){n} + {c["O5_INSIDE | ".len..].int()! - from * 8})";
         let top = k.cells[0];
         if !top.starts("O5_INSIDE") { ret nul; }
-        slf.head.append("static const O5Cell {n}[] = \{{k.cells[from..].map(fun(c) => c.starts("O5_INSIDE") ? "\{.p = {place(c)}\}" : c).join(", ")}\};\n");
+        $head.append("static const O5Cell {n}[] = \{{k.cells[from..].map(fn(c) => c.starts("O5_INSIDE") ? "\{.p = {place(c)}}" : c).join(", ")}};\n");
         ret place(top);
     }
     // And for a function that keeps nothing: what is made of it says where its code is.
-    code(h: HE): ?str {
-        let f = jmp h.k { .Seq(sts, val) if sts.len == 0 && val != nul => { ret slf.code(val!); } .New(vals) if vals.len == 1 => jmp vals[0].k { .FunRef(f) => f, _ => ret nul }, _ => ret nul };
-        slf.ids += 1;
-        let n = "k{slf.ids}";
-        slf.head.append("{slf.sig(f)};\nstatic const struct \{ {slf.alone ? "" : "u64 h; "}O5_WORD void *f; \} {n} = \{{slf.alone ? "" : "MKHDR(T_RAW, 8), "}(void *)f{f.id}\};\n");
+    fn code(h: HE): ?str {
+        let f = jmp h.k { .Seq(sts, val) if sts.len == 0 && val != nul => { ret $code(val!); } .New(vals) if vals.len == 1 => jmp vals[0].k { .FunRef(f) => f, _ => ret nul }, _ => ret nul };
+        $ids += 1;
+        let n = "k{$ids}";
+        $head.append("{$sig(f)};\nstatic const struct \{ {$alone ? "" : "u64 h; "}O5_WORD void *f; } {n} = \{{$alone ? "" : "MKHDR(T_RAW, 8), "}(void *)f{f.id}};\n");
         ret "(void *)&{n}.f";
     }
-    cells(k: Table): str {
-        slf.ids += 1;
-        let n = "k{slf.ids}";
-        slf.head.append("static const O5Cell {n}[] = \{");
-        slf.head.append(k.cells.join(", "));
-        slf.head.append("\};\n");
+    fn cells(k: Table): str {
+        $ids += 1;
+        let n = "k{$ids}";
+        $head.append("static const O5Cell {n}[] = \{");
+        $head.append(k.cells.join(", "));
+        $head.append("};\n");
         ret n;
     }
     // The same for a map: pairs of keys and values, then what they refer to.
-    table_map(keys: []HE, vals: []HE): ?str {
+    fn table_map(keys: []HE, vals: []HE): ?str {
         if keys.len < 16 { ret nul; }
         lop |x| vals {
-            let (_, holes) = slf.count(x);
+            let (_, holes) = $count(x);
             if holes > 0 { ret nul; }
         }
-        if !keys.all(fun(x) => jmp x.k { .Int | .Num | .Bool | .Str => tru, _ => fls }) { ret nul; }
+        if !keys.all(fn(x) => jmp x.k { .Int | .Num | .Bool | .Str => tru, _ => fls }) { ret nul; }
         let k = Table { [], [], [] };
         lop |i| keys.len * 2 { k.cells.push("0"); }
         lop |x, i| keys {
-            slf.lay_word(k, i * 2, x, fls);
-            slf.lay_word(k, i * 2 + 1, vals[i], fls);
+            $lay_word(k, i * 2, x, fls);
+            $lay_word(k, i * 2 + 1, vals[i], fls);
         }
-        ret "o5_table_map(C, {slf.map_kind(keys[0].ty, vals[0].ty)}, {slf.cells(k)}, {keys.len}, {k.cells.len * 8})";
+        ret "o5_table_map(C, {$map_kind(keys[0].ty, vals[0].ty)}, {$cells(k)}, {keys.len}, {k.cells.len * 8})";
     }
 
     // ---- Expressions ----
 
-    name(v: Var): str => slf.fixed_.has(v.id) && slf.often(v) ? "g{v.id}" : slf.placed.has(v.id) ? "((void *)a{v.id}{slf.heads ? ".d" : ""})" : slf.tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}";
+    fn name(v: Var): str => $fixed_.has(v.id) && $often(v) ? "g{v.id}" : $placed.has(v.id) ? "((void *)a{v.id}{$heads ? ".d" : ""})" : $tasks && v.k != Hir.VarKind.Local ? "STA->v{v.id}" : "v{v.id}",
     // Stores each of `items`, of which `a` has the values already, in the array `n`.
-    items(n: str, e: Type, items: []HE, a: []str) {
-        lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *){n})[{i}].v = {v};\n"); }
+    fn items(n: str, e: Type, items: []HE, a: []str) {
+        lop |x, i| items { let v = i < a.len ? a[i] : $ex(x); $w("(({$ectype(e)} *){n})[{i}].v = {v};\n"); }
     }
     // Stores `e` in each place of the array `n`, which is all zeros.
-    fill(n: str, et: Type, count: int, e: HE) {
+    fn fill(n: str, et: Type, count: int, e: HE) {
         if zero(e) { ret; }
-        let i = slf.tmp();
-        slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
-        slf.repeated(fun() { slf.w("(({slf.ectype(et)} *){n})[{i}].v = {slf.ex(e)};\n\}\n"); });
+        let i = $tmp();
+        $w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
+        $repeated(fn() { $w("(({$ectype(et)} *){n})[{i}].v = {$ex(e)};\n}\n"); });
     }
     // Writes what runs more than once, though it may be in a function that does not.
-    repeated(f: fun()) {
-        let was = slf.single;
-        slf.single = fls;
+    fn repeated(f: fn()) {
+        let was = $single;
+        $single = fls;
         f();
-        slf.single = was;
+        $single = was;
     }
     // Whether this is the function `n` of a module of the standard library.
-    is(f: Fn, path: str, n: str): bool => f.n == n && f.body != nul && slf.p.srcs[Hir.file_of(f.pos)].path == path,
+    fn is(f: Fn, path: str, n: str): bool => f.n == n && f.body != nul && $p.srcs[Hir.file_of(f.pos)].path == path,
     // `Sys.call` with these: what it does, so that one can see what is left out.
-    asked(f: Fn, args: []HE): ?HE {
-        if !slf.is(f, "std.sys", f.n == "at" ? "at" : "call") { ret nul; }
+    fn asked(f: Fn, args: []HE): ?HE {
+        if !$is(f, "std.sys", f.n == "at" ? "at" : "call") { ret nul; }
         let b = jmp f.body!.k { .Ret(e) => e!, _ => ret nul };
         let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
         if f.n == "at" { ret HE { b.ty, b.pos, Hir.HK.Call(g, args) }; }
@@ -934,382 +934,382 @@ stu Gen {
     }
     // Where the text `e` is, for one that only gets this and needs no object: one from the
     // environment lies there already. nul for others.
-    place(e: HE): ?HE {
+    fn place(e: HE): ?HE {
         let (first, no, yes) = jmp e.k {
             .Seq(sts, val) => sts.len != 1 || val == nul ? ret nul : jmp val!.k { .If(_, a, b) => (sts[0], a, b ?? ret nul), _ => ret nul },
             _ => ret nul,
         };
         let (v, from) = jmp first.k { .Let(v, x) => (v, x), _ => ret nul };
-        if jmp yes.k { .Unwrap(x) => jmp x.k { .Var(w) => w != v, _ => tru }, _ => tru } { ret nul; }
+        if jmp yes.k { .Unwrap(x) => jmp x.k { .Var(w) => w !== v, _ => tru }, _ => tru } { ret nul; }
         let (f, args) = jmp from.k { .Call(f, args) => (f, args), _ => ret nul };
-        if f.ext_ ? f.n != "o5_env" : !slf.is(f, "std.io", "env") { ret nul; }
+        if f.ext_ ? f.n != "o5_env" : !$is(f, "std.io", "env") { ret nul; }
         if jmp args[0].k { .Str(s) => s.has("\0"), _ => tru } || jmp no.k { .Str => fls, _ => tru } { ret nul; }
         ret HE { Hir.Int, e.pos, Hir.HK.Call(Hir.Fn { n: "o5_env_text", ext_: tru, ret_: Hir.Int }, [args[0], no]) };
     }
-    // An `asm fun` as a part of the functions that call it, `ps` are the types of what it takes
+    // An `asm fn` as a part of the functions that call it, `ps` are the types of what it takes
     // in C: under which condition, and how. That is worth it when it is hardly longer than a
     // call, or when there is only one. nul if it has to stay by itself.
-    in_line(f: Fn, ps: []str, calls: int): ?(str, str) {
-        if ps.len > 6 || f.ps.any(fun(p) => Hir.real(p.ty)) || Hir.real(f.ret_) || f.ret_ == Hir.Never { ret nul; }
+    fn in_line(f: Fn, ps: []str, calls: int): ?(str, str) {
+        if ps.len > 6 || f.ps.any(fn(p) => Hir.real(p.ty)) || Hir.real(f.ret_) || f.ret_ === Hir.Never { ret nul; }
         let x = Asm.inside(f.asm_!, ps.len) ?? ret nul;
         if x.steps > 2 && calls != 1 { ret nul; }
-        let gives = slf.abi(f.ret_);
+        let gives = $abi(f.ret_);
         let list: []str;
         lop |t, i| ps { list.push("{t} a{i}"); }
         let sig = "{gives} o5a_{f.id}({ps.len == 0 ? "void" : list.join(", ")})";
-        let text = Asm.c_text(x, sig, ps, f.ret_ == Hir.Void ? "" : gives, fun(s) => str(quote(s))) ?? ret nul;
+        let text = Asm.c_text(x, sig, ps, f.ret_ === Hir.Void ? "" : gives, fn(s) => quote(s).str()) ?? ret nul;
         ret ("defined(__x86_64__) && defined(__ELF__)", text);
     }
     // An array of numbers that a global gets when the program starts, and keeps for good, needs
     // no heap: it lies where the program is. Gives what C has to know of
     // it, and says in `init` what is left to do for it then; nul when it is none of these.
-    settle(v: Var, e: HE, init: {int: str}): ?str {
+    fn settle(v: Var, e: HE, init: {int: str}): ?str {
         let count = jmp e.k { .Fill(n) => n, .Array(items) => items.len, _ => ret nul };
         let et = elem(e.ty);
-        if count == 0 || slf.ref(et) { ret nul; }
-        slf.placed[v.id] = tru;
-        let head = "MKHDR(T_RAW, {(count * slf.esize(et) + 7) ~/ 8 * 8})";
-        let was = slf.o;
-        slf.o = [];
+        if count == 0 || $ref(et) { ret nul; }
+        $placed[v.id] = tru;
+        let head = "MKHDR(T_RAW, {(count * $esize(et) + 7) ~/ 8 * 8})";
+        let was = $o;
+        $o = [];
         let known = "";
         jmp e.k {
             .Array(items) => {
                 let all: []str;
-                lop |x| items { all.push("\{{slf.known(x) ?? out}\}"); }
-                if all.len == count { known = "\{{all.join(", ")}\}"; } el { slf.items(slf.name(v), et, items, slf.few(items)); }
+                lop |x| items { all.push("\{{$known(x) ?? out}}"); }
+                if all.len == count { known = "\{{all.join(", ")}}"; } el { $items($name(v), et, items, $few(items)); }
             }
-            .Fill(n, x) => { slf.fill(slf.name(v), et, n, x); }
+            .Fill(n, x) => { $fill($name(v), et, n, x); }
             _ => {}
         }
-        if slf.heads && known == "" { slf.w("a{v.id}.h = {head};\n"); }
-        init[v.id] = str(slf.o);
-        slf.o = was;
+        if $heads && known == "" { $w("a{v.id}.h = {head};\n"); }
+        init[v.id] = $o.str();
+        $o = was;
         // The same distance from everything as on the heap.
-        let a = "_Alignas(8) {slf.ectype(et)} {slf.heads ? "d" : "a{v.id}"}[{count}]";
-        ret slf.heads ? "struct \{ u64 h; {a}; \} a{v.id}{known == "" ? "" : " = \{{head}, {known}\}"}" : a + (known == "" ? "" : " = {known}");
+        let a = "_Alignas(8) {$ectype(et)} {$heads ? "d" : "a{v.id}"}[{count}]";
+        ret $heads ? "struct \{ u64 h; {a}; } a{v.id}{known == "" ? "" : " = \{{head}, {known}}"}" : a + (known == "" ? "" : " = {known}");
     }
     // Whether the elements of such an array are not references, but the structs themselves.
-    beside(t: Type): bool => slf.side.arrays.has(t.id),
-    often(v: Var): bool => (slf.uses.get(v.id) ?? 0) > 2,
+    fn beside(t: Type): bool => $side.arrays.has(t.id),
+    fn often(v: Var): bool => ($uses.get(v.id) ?? 0) > 2,
     // Whether `h` is a single object where the program is, whose address is known.
-    rigid(h: HE): bool => jmp h.k {
-        .New => slf.side.has(h),
-        .Index(o, i) => slf.beside(o.ty) && jmp i.k { .Int => tru, _ => fls },
+    fn rigid(h: HE): bool => jmp h.k {
+        .New => $side.has(h),
+        .Index(o, i) => $beside(o.ty) && jmp i.k { .Int => tru, _ => fls },
         _ => fls,
     },
     // The object that `h` makes, where the program is: its address, and what C has to know.
-    spot(h: HE): str {
+    fn spot(h: HE): str {
         let n = "b{h.note}";
-        if slf.first(n) { let to = slf.spot_type(h); slf.head.append("{to};\n"); }
+        if $first(n) { let to = $spot_type(h); $head.append("{to};\n"); }
         ret jmp h.k { .New => "((void *)&{n})", _ => "((void *){n})" };
     }
-    spot_type(h: HE): str {
+    fn spot_type(h: HE): str {
         let e = elem(h.ty);
-        ret jmp h.k { .New => "static {slf.stu_name(h.ty)} b{h.note}", _ => "static _Alignas(8) {slf.beside(h.ty) ? slf.stu_name(e) : slf.ectype(e)} b{h.note}[{Side.many(h.ty)}]" };
+        ret jmp h.k { .New => "static {$stu_name(h.ty)} b{h.note}", _ => "static _Alignas(8) {$beside(h.ty) ? $stu_name(e) : $ectype(e)} b{h.note}[{Side.many(h.ty)}]" };
     }
     // Makes that object.
-    put(h: HE): str {
-        let to = slf.spot(h);
+    fn put(h: HE): str {
+        let to = $spot(h);
         // What is known is there before the program runs. For a single object that is only shorter
         // when nothing is left to do.
         let first = "";
-        let fs = jmp (slf.beside(h.ty) ? elem(h.ty) : h.ty).k { .Stu(d) => d.fields, _ => [] };
-        let list = fun(vals: []HE): str {
+        let fs = jmp ($beside(h.ty) ? elem(h.ty) : h.ty).k { .Stu(d) => d.fields, _ => [] };
+        let list = fn(vals: []HE): str {
             let all: []?str;
-            lop |x, i| vals { if fs.len == 0 || !fs[i].gone { all.push(zero(x) ? nul : slf.side.has(x) ? slf.spot(x) : slf.known(x)); } }
-            ret all.all(fun(x) => x == nul) ? "" : "\{{all.map(fun(x) => x ?? "0").join(", ")}\}";
+            lop |x, i| vals { if fs.len == 0 || !fs[i].gone { all.push(zero(x) ? nul : $side.has(x) ? $spot(x) : $known(x)); } }
+            ret all.all(fn(x) => x == nul) ? "" : "\{{all.map(fn(x) => x ?? "0").join(", ")}}";
         };
         jmp h.k {
-            .New(vals) => { if vals.all(fun(x) => zero(x) || slf.side.has(x) || slf.known(x) != nul) { first = list(vals); } }
+            .New(vals) => { if vals.all(fn(x) => zero(x) || $side.has(x) || $known(x) != nul) { first = list(vals); } }
             .Array(items) => {
-                let all = slf.beside(h.ty) ? items.map(fun(x) => list(parts(x))) : items.map(fun(x) => zero(x) ? "" : "\{{slf.known(x) ?? ret ""}\}");
-                if all.any(fun(x) => x != "") { first = "\{{all.map(fun(x) => x == "" ? "\{0\}" : x).join(", ")}\}"; }
+                let all = $beside(h.ty) ? items.map(fn(x) => list(parts(x))) : items.map(fn(x) => zero(x) ? "" : "\{{$known(x) ?? ret ""}}");
+                if all.any(fn(x) => x != "") { first = "\{{all.map(fn(x) => x == "" ? "\{0}" : x).join(", ")}}"; }
             }
             _ => {}
         }
-        if first != "" { let of = slf.spot_type(h); slf.head.append("{of} = {first};\n"); }
+        if first != "" { let of = $spot_type(h); $head.append("{of} = {first};\n"); }
         jmp h.k {
-            .New => slf.make("b{h.note}", h, first != ""),
-            _ => slf.make_all(to, h, first != ""),
+            .New => $make("b{h.note}", h, first != ""),
+            _ => $make_all(to, h, first != ""),
         }
         ret to;
     }
     // Puts what `e` makes in `to`, where everything is 0 so far. With `began` what is known
     // before the program runs is there already.
-    make(to: str, e: HE, began: bool) {
+    fn make(to: str, e: HE, began: bool) {
         jmp e.k {
-            .Seq(sts, val) => { lop |s| sts { slf.st(s); } slf.make(to, val!, began); }
+            .Seq(sts, val) => { lop |s| sts { $st(s); } $make(to, val!, began); }
             .New(vals) => {
                 let left: []HE;
                 let at: []int;
-                lop |x, i| vals { if !zero(x) && (slf.side.has(x) || !began || slf.known(x) == nul) { left.push(x); at.push(i); } }
-                let a = slf.args(left);
+                lop |x, i| vals { if !zero(x) && ($side.has(x) || !began || $known(x) == nul) { left.push(x); at.push(i); } }
+                let a = $args(left);
                 let fs = jmp e.ty.k { .Stu(d) => d.fields, _ => [] };
                 lop |x, i| left {
-                    if fs[at[i]].gone || began && slf.side.has(x) { skp; }
+                    if fs[at[i]].gone || began && $side.has(x) { skp; }
                     // What is no constant may be something that `mem` moves.
-                    let kept = slf.p.uses_mem && slf.ref(x.ty) && slf.known(x) == nul && !slf.side.has(x);
-                    slf.w(kept ? "o5_set{slf.far()}(C, &{to}.f{at[i]}, {a[i]});\n" : "{to}.f{at[i]} = {a[i]};\n");
+                    let kept = $p.uses_mem && $ref(x.ty) && $known(x) == nul && !$side.has(x);
+                    $w(kept ? "o5_set{$far()}(C, &{to}.f{at[i]}, {a[i]});\n" : "{to}.f{at[i]} = {a[i]};\n");
                 }
             }
             _ => {}
         }
     }
     // The same for all elements of the array `n`.
-    make_all(n: str, h: HE, began: bool) {
+    fn make_all(n: str, h: HE, began: bool) {
         let e = elem(h.ty);
-        let beside = slf.beside(h.ty);
-        let at = "(({beside ? slf.stu_name(e) : slf.ectype(e)} *){n})";
+        let beside = $beside(h.ty);
+        let at = "(({beside ? $stu_name(e) : $ectype(e)} *){n})";
         jmp h.k {
             .Array(items) => {
-                if beside { lop |x, i| items { slf.make("{at}[{i}]", x, began); } ret; }
+                if beside { lop |x, i| items { $make("{at}[{i}]", x, began); } ret; }
                 let left: []int;
-                lop |x, i| items { if !zero(x) && !(began && slf.known(x) != nul) { left.push(i); } }
-                let a = slf.few(left.map(fun(i) => items[i]));
-                lop |i, k| left { let v = k < a.len ? a[k] : slf.ex(items[i]); slf.w("{at}[{i}].v = {v};\n"); }
+                lop |x, i| items { if !zero(x) && !(began && $known(x) != nul) { left.push(i); } }
+                let a = $few(left.map(fn(i) => items[i]));
+                lop |i, k| left { let v = k < a.len ? a[k] : $ex(items[i]); $w("{at}[{i}].v = {v};\n"); }
             }
             .Fill(count, x) => {
-                if !beside { slf.fill(n, e, Side.many(h.ty), x); ret; }
-                let i = slf.tmp();
-                let was = slf.o;
-                slf.o = [];
-                slf.repeated(fun() { slf.make("{at}[{i}]", x, began); });
-                let each = slf.o;
-                slf.o = was;
+                if !beside { $fill(n, e, Side.many(h.ty), x); ret; }
+                let i = $tmp();
+                let was = $o;
+                $o = [];
+                $repeated(fn() { $make("{at}[{i}]", x, began); });
+                let each = $o;
+                $o = was;
                 if each.len == 0 { ret; }
-                slf.w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
-                slf.o.append(each);
-                slf.w("\}\n");
+                $w("for (i64 {i} = 0; {i} < {count}; {i}++) \{\n");
+                $o.append(each);
+                $w("}\n");
             }
             _ => {}
         }
     }
     // An array without references on the heap.
-    make_new(h: HE): str {
-        if slf.p.uses_mem { panic("`mem` cannot move this array"); }
-        let n = slf.temp(h.ty, "o5_array(C, T_RAW, sizeof({slf.stu_name(elem(h.ty))}) * {Side.many(h.ty)})");
-        slf.make_all(n, h, fls);
+    fn make_new(h: HE): str {
+        if $p.uses_mem { panic "`mem` cannot move this array"; }
+        let n = $temp(h.ty, "o5_array(C, T_RAW, sizeof({$stu_name(elem(h.ty))}) * {Side.many(h.ty)})");
+        $make_all(n, h, fls);
         ret n;
     }
     // Whether nothing of what `h` makes has to be worked out.
-    done_(h: HE): bool => zero(h) || slf.known(h) != nul || slf.side.has(h) && jmp h.k {
-        .New(vals) => vals.all(fun(x) => slf.done_(x)),
-        .Array(items) => items.all(fun(x) => parts(x).all(fun(x) => slf.done_(x))),
-        .Fill(n, x) => parts(x).all(fun(x) => slf.done_(x)),
+    fn done_(h: HE): bool => zero(h) || $known(h) != nul || $side.has(h) && jmp h.k {
+        .New(vals) => vals.all(fn(x) => $done_(x)),
+        .Array(items) => items.all(fn(x) => parts(x).all(fn(x) => $done_(x))),
+        .Fill(n, x) => parts(x).all(fn(x) => $done_(x)),
         _ => fls,
     },
     // C code calls functions of ours without a context.
-    bare(f: Fn): str {
+    fn bare(f: Fn): str {
         let n = "bare{f.id}";
-        if slf.first(n) {
-            let ps = f.ps.map(fun(p) => "{slf.ctype(p.ty)} v{p.id}");
-            let args = f.ps.map(fun(p) => ", v{p.id}");
-            let none = f.ret_ == Hir.Void || f.ret_ == Hir.Never;
-            slf.head.append("{slf.sig(f)};\nstatic {slf.ctype(f.ret_)} {n}({ps.len == 0 ? "void" : ps.join(", ")}) \{ {none ? "" : "return "}f{f.id}(tsk_self(){args.join("")}); \}\n");
+        if $first(n) {
+            let ps = f.ps.map(fn(p) => "{$ctype(p.ty)} v{p.id}");
+            let args = f.ps.map(fn(p) => ", v{p.id}");
+            let none = f.ret_ === Hir.Void || f.ret_ === Hir.Never;
+            $head.append("{$sig(f)};\nstatic {$ctype(f.ret_)} {n}({ps.len == 0 ? "void" : ps.join(", ")}) \{ {none ? "" : "return "}f{f.id}(tsk_self(){args.join("")}); }\n");
         }
         ret n;
     }
-    ex(h: HE): str {
-        if slf.notes == nul { ret slf.expr(h); }
-        let was = slf.here;
-        slf.here = h.pos;
-        let x = slf.expr(h);
-        slf.note(x);
-        slf.here = was;
+    fn ex(h: HE): str {
+        if $notes == nul { ret $expr(h); }
+        let was = $here;
+        $here = h.pos;
+        let x = $expr(h);
+        $note(x);
+        $here = was;
         ret x;
     }
-    expr(h: HE): str {
+    fn expr(h: HE): str {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { ret c_int(v); }
-            .Num(v) => { ret t == Hir.F32 ? "(float)({c_num(v)})" : c_num(v); }
+            .Num(v) => { ret t === Hir.F32 ? "(float)({c_num(v)})" : c_num(v); }
             .Bool(v) => { ret v ? "1" : "0"; }
-            .Str(v) => { ret slf.lit(v); }
+            .Str(v) => { ret $lit(v); }
             .Nul => { ret "((void *)0)"; }
             .Empty => {
                 jmp t.k {
-                    .Map(k, v) => { ret "o5_map(C, {slf.map_kind(k, v)})"; }
+                    .Map(k, v) => { ret "o5_map(C, {$map_kind(k, v)})"; }
                     _ => {
-                        let n = slf.tmp();
-                        slf.list(n, elem(t), 0, "T_RAW, 0, 0", 24);
+                        let n = $tmp();
+                        $list(n, elem(t), 0, "T_RAW, 0, 0", 24);
                         ret n;
                     }
                 }
             }
             .Var(v) => {
-                let n = slf.name(v);
-                if slf.shared.has(v.id) { n = slf.wide(v) ? "O5_LOOK_ALL({n})" : "O5_LOOK({n})"; }
-                ret slf.full(v.ty, slf.vtype(v), n);
+                let n = $name(v);
+                if $shared.has(v.id) { n = $wide(v) ? "O5_LOOK_ALL({n})" : "O5_LOOK({n})"; }
+                ret $full(v.ty, $vtype(v), n);
             }
-            .FunRef(f) => { ret "(({slf.ctype(t)})f{f.id})"; }
-            .Bin(op, l, r) => { ret slf.bin(h, op, l, r); }
-            .And(l, r) => { ret slf.short(l, r, tru); }
-            .Or(l, r) => { ret slf.short(l, r, fls); }
-            .Not(e) => { ret "!({slf.ex(e)})"; }
+            .FunRef(f) => { ret "(({$ctype(t)})f{f.id})"; }
+            .Bin(op, l, r) => { ret $bin(h, op, l, r); }
+            .And(l, r) => { ret $short(l, r, tru); }
+            .Or(l, r) => { ret $short(l, r, fls); }
+            .Not(e) => { ret "!({$ex(e)})"; }
             .Neg(e) => {
-                let x = slf.ex(e);
+                let x = $ex(e);
                 if Hir.real(t) { ret "(-{x})"; }
-                if h.note & Range.Sure == 0 { ret "o5_sub({slf.at(h)}0, {x})"; }
-                ret slf.thin && h.note & Range.Low != 0 ? "(i64)(iw)(-(uw)({x}))" : "(-(i64)({x}))";
+                if h.note & Range.Sure == 0 { ret "o5_sub({$at(h)}0, {x})"; }
+                ret $thin && h.note & Range.Low != 0 ? "(i64)(iw)(-(uw)({x}))" : "(-(i64)({x}))";
             }
-            .BitNot(e) => { ret slf.thin && h.note & Range.Low != 0 ? "(i64)(~(iw)({slf.ex(e)}))" : "(~{slf.ex(e)})"; }
-            .ToNum(e) => { ret "(double)({slf.lower(h.note, e.ty)}({slf.ex(e)}))"; }
-            .ToF32(e) => { ret "(float)({slf.lower(h.note, e.ty)}({slf.ex(e)}))"; }
+            .BitNot(e) => { ret $thin && h.note & Range.Low != 0 ? "(i64)(~(iw)({$ex(e)}))" : "(~{$ex(e)})"; }
+            .ToNum(e) => { ret "(double)({$lower(h.note, e.ty)}({$ex(e)}))"; }
+            .ToF32(e) => { ret "(float)({$lower(h.note, e.ty)}({$ex(e)}))"; }
             .ToInt(e) => {
                 // Known here, so nothing can fail.
-                jmp e.k { .Num(v) => { if t != Hir.U64 && v.abs() < 1e15 { ret c_int(int(v)); } } _ => {} }
-                ret Hir.real(e.ty) ? "{t == Hir.U64 ? "o5_n2u" : "o5_n2i"}({slf.at(h)}{slf.ex(e)})" : slf.ex(e);
+                jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(int(v)); } } _ => {} }
+                ret Hir.real(e.ty) ? "{t === Hir.U64 ? "o5_n2u" : "o5_n2i"}({$at(h)}{$ex(e)})" : $ex(e);
             }
             .Fit(e, lo, hi, ty) => {
-                if h.note & Range.Sure != 0 { ret slf.ex(e); }
+                if h.note & Range.Sure != 0 { ret $ex(e); }
                 let what = "\"{ty.name[0] == 'i' ? "an" : "a"} {ty.name}\"";
-                if slf.thin { if |x| slf.fit(h, e, lo, hi, what) { ret x; } }
-                ret e.ty == Hir.U64 ? "o5_fitu({slf.at(h)}{slf.ex(e)}, {c_int(hi)}, {what})" : "o5_fit({slf.at(h)}{slf.ex(e)}, {c_int(lo)}, {c_int(hi)}, {what})";
+                if $thin { if |x| $fit(h, e, lo, hi, what) { ret x; } }
+                ret e.ty === Hir.U64 ? "o5_fitu({$at(h)}{$ex(e)}, {c_int(hi)}, {what})" : "o5_fit({$at(h)}{$ex(e)}, {c_int(lo)}, {c_int(hi)}, {what})";
             }
-            .Fmt(parts) => { ret slf.fmt(parts); }
+            .Fmt(parts) => { ret $fmt(parts); }
             .Field(o, f) => {
-                if |x| slf.fixed(o, f, t) { ret x; }
-                let c = slf.ftype(o.ty, -1, f, t);
-                if Hir.val_words(o.ty) > 0 { ret slf.full(t, c, "({slf.ex(o)}).f{f}"); }
-                ret slf.full(t, c, "(({slf.stu_name(o.ty)} *){slf.ex(o)})->f{f}");
+                if |x| $fixed(o, f, t) { ret x; }
+                let c = $ftype(o.ty, -1, f, t);
+                if Hir.val_words(o.ty) > 0 { ret $full(t, c, "({$ex(o)}).f{f}"); }
+                ret $full(t, c, "(({$stu_name(o.ty)} *){$ex(o)})->f{f}");
             }
             .Len(o) => {
-                if slf.alone && jmp o.k { .Call(f) => slf.is(f, "std.io", "args"), _ => fls } { ret "o5_args_len(C)"; }
+                if $alone && jmp o.k { .Call(f) => $is(f, "std.io", "args"), _ => fls } { ret "o5_args_len(C)"; }
                 let s = jmp o.ty.k { .Str => "O5Str", .Map => "O5Map", _ => "O5List" };
-                ret "(({s} *){slf.ex(o)})->n";
+                ret "(({s} *){$ex(o)})->n";
             }
             .Slice(o, lo, hi) => {
-                let a = slf.args([o, lo, hi]);
+                let a = $args([o, lo, hi]);
                 let e = elem(o.ty);
                 jmp o.ty.k {
-                    .Str => { ret "o5_str_slice({slf.at(h)}{a[0]}, {a[1]}, {a[2]})"; }
-                    _ => { ret "o5_list_slice({slf.at(h)}{slf.any_list(o.ty, a[0])}, {slf.eclass(e)}, {slf.esize(e)}, {a[1]}, {a[2]})"; }
+                    .Str => { ret "o5_str_slice({$at(h)}{a[0]}, {a[1]}, {a[2]})"; }
+                    _ => { ret "o5_list_slice({$at(h)}{$any_list(o.ty, a[0])}, {$eclass(e)}, {$esize(e)}, {a[1]}, {a[2]})"; }
                 }
             }
             .Index(o, i) => {
-                let a = slf.args([o, i]);
-                if h.note & Range.Sure != 0 { ret jmp o.ty.k { .Str => "((O5Str *){a[0]})->b[{a[1]}]", _ => "(({slf.ectype(elem(o.ty))} *)((O5List *){a[0]})->d)[{a[1]}].v" }; }
+                let a = $args([o, i]);
+                if h.note & Range.Sure != 0 { ret jmp o.ty.k { .Str => "((O5Str *){a[0]})->b[{a[1]}]", _ => "(({$ectype(elem(o.ty))} *)((O5List *){a[0]})->d)[{a[1]}].v" }; }
                 jmp o.ty.k {
-                    .Str => { ret "o5_byte{slf.short_(h)}({slf.at(h)}{a[0]}, {a[1]})"; }
-                    .List(e) => { ret "o5_get{slf.short_(h)}{slf.suffix(e)}({slf.at(h)}{a[0]}, {a[1]})"; }
+                    .Str => { ret "o5_byte{$short_(h)}({$at(h)}{a[0]}, {a[1]})"; }
+                    .List(e) => { ret "o5_get{$short_(h)}{$suffix(e)}({$at(h)}{a[0]}, {a[1]})"; }
                     _ => {
-                        if slf.beside(o.ty) { ret "((void *)(({slf.stu_name(t)} *){a[0]} + {a[1]}))"; }
-                        ret "(({slf.ectype(elem(o.ty))} *){a[0]})[{a[1]}].v";
+                        if $beside(o.ty) { ret "((void *)(({$stu_name(t)} *){a[0]} + {a[1]}))"; }
+                        ret "(({$ectype(elem(o.ty))} *){a[0]})[{a[1]}].v";
                     }
                 }
             }
-            .Check(i, n) => { ret h.note & Range.Sure != 0 ? slf.ex(i) : "o5_check{slf.thin && h.note & (Range.Ins | Range.InsU) != 0 ? "w" : ""}({slf.at(h)}{slf.ex(i)}, {n})"; }
+            .Check(i, n) => { ret h.note & Range.Sure != 0 ? $ex(i) : "o5_check{$thin && h.note & (Range.Ins | Range.InsU) != 0 ? "w" : ""}({$at(h)}{$ex(i)}, {n})"; }
             .New(vals) => {
-                let s = slf.stu_name(t);
-                if Hir.val_words(t) > 0 { ret "(({s})\{{slf.args(vals).join(", ")}\})"; }
-                if slf.side.has(h) { ret slf.put(h); }
-                if |x| slf.table(h) { ret x; }
-                let a = slf.args(vals);
+                let s = $stu_name(t);
+                if Hir.val_words(t) > 0 { ret "(({s})\{{$args(vals).join(", ")}})"; }
+                if $side.has(h) { ret $put(h); }
+                if |x| $table(h) { ret x; }
+                let a = $args(vals);
                 let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
-                let n = slf.tmp();
+                let n = $tmp();
                 let size = 8 * words(fs).max(1);
-                slf.heap(n, "alloc", "{slf.obj(fs, 0)}, {size}", size);
-                lop |x, i| a { if fs[i].gone { skp; } slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                $heap(n, "alloc", "{$obj(fs, 0)}, {size}", size);
+                lop |x, i| a { if fs[i].gone { skp; } $w("(({s} *){n})->f{i} = {x};\n"); }
                 ret n;
             }
             .NewVariant(v, vals) => {
-                if vals.len == 0 { ret slf.single(t, v); }
-                if |x| slf.table(h) { ret x; }
-                let a = slf.args(vals);
-                let s = slf.variant_name(t, v);
+                if vals.len == 0 { ret $single(t, v); }
+                if |x| $table(h) { ret x; }
+                let a = $args(vals);
+                let s = $variant_name(t, v);
                 let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
-                let n = slf.tmp();
+                let n = $tmp();
                 let size = 8 * (words(fs) + 1);
-                slf.heap(n, "alloc", "{slf.obj(fs, 1)}, {size}", size);
-                slf.w("((O5Tag *){n})->tag = {v};\n");
-                lop |x, i| a { slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                $heap(n, "alloc", "{$obj(fs, 1)}, {size}", size);
+                $w("((O5Tag *){n})->tag = {v};\n");
+                lop |x, i| a { $w("(({s} *){n})->f{i} = {x};\n"); }
                 ret n;
             }
             .List(items) => {
-                if |x| slf.table(h) { ret x; }
-                let a = slf.few(items);
+                if |x| $table(h) { ret x; }
+                let a = $few(items);
                 let e = elem(t);
-                let n = slf.tmp();
-                let size = (items.len * slf.esize(e) + 7) ~/ 8 * 8;
-                slf.list(n, e, items.len, "{slf.eclass(e)}, {items.len}, {size}", 24 + (size == 0 ? 0 : 8 + size));
-                lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *)((O5List *){n})->d)[{i}].v = {v};\n"); }
+                let n = $tmp();
+                let size = (items.len * $esize(e) + 7) ~/ 8 * 8;
+                $list(n, e, items.len, "{$eclass(e)}, {items.len}, {size}", 24 + (size == 0 ? 0 : 8 + size));
+                lop |x, i| items { let v = i < a.len ? a[i] : $ex(x); $w("(({$ectype(e)} *)((O5List *){n})->d)[{i}].v = {v};\n"); }
                 ret n;
             }
             .Array(items) => {
-                if slf.side.has(h) { ret slf.put(h); }
-                if |x| slf.table(h) { ret x; }
-                if slf.beside(t) { ret slf.make_new(h); }
-                let a = slf.few(items);
+                if $side.has(h) { ret $put(h); }
+                if |x| $table(h) { ret x; }
+                if $beside(t) { ret $make_new(h); }
+                let a = $few(items);
                 let e = elem(t);
-                let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {items.len * slf.esize(e)})");
-                slf.items(n, e, items, a);
+                let n = $temp(t, "o5_array(C, {$eclass(e)}, {items.len * $esize(e)})");
+                $items(n, e, items, a);
                 ret n;
             }
             .Fill(count, e) => {
-                if slf.side.has(h) { ret slf.put(h); }
-                if slf.beside(t) { ret slf.make_new(h); }
+                if $side.has(h) { ret $put(h); }
+                if $beside(t) { ret $make_new(h); }
                 let et = elem(t);
-                let n = slf.temp(t, "o5_array(C, {slf.eclass(et)}, {count * slf.esize(et)})");
-                slf.fill(n, et, count, e);
+                let n = $temp(t, "o5_array(C, {$eclass(et)}, {count * $esize(et)})");
+                $fill(n, et, count, e);
                 ret n;
             }
             .Map(keys, vals) => {
                 let kt = keys[0].ty;
                 let vt = vals[0].ty;
-                if |x| slf.table_map(keys, vals) { ret slf.temp(t, x); }
+                if |x| $table_map(keys, vals) { ret $temp(t, x); }
                 let all: []HE;
                 lop |k, i| keys { all.push(k); all.push(vals[i]); }
-                let a = slf.args(all);
-                let n = slf.temp(t, "o5_map(C, {slf.map_kind(kt, vt)})");
-                lop |k, i| keys { slf.w("o5_map_set(C, {n}, {slf.to_word(kt, a[i * 2])}, {slf.to_word(vt, a[i * 2 + 1])});\n"); }
+                let a = $args(all);
+                let n = $temp(t, "o5_map(C, {$map_kind(kt, vt)})");
+                lop |k, i| keys { $w("o5_map_set(C, {n}, {$to_word(kt, a[i * 2])}, {$to_word(vt, a[i * 2 + 1])});\n"); }
                 ret n;
             }
-            .Tag(e) => { ret "((O5Tag *){slf.ex(e)})->tag"; }
-            .Payload(e, v, f) => { ret slf.full(t, slf.ftype(e.ty, v, f, t), "(({slf.variant_name(e.ty, v)} *){slf.ex(e)})->f{f}"); }
+            .Tag(e) => { ret "((O5Tag *){$ex(e)})->tag"; }
+            .Payload(e, v, f) => { ret $full(t, $ftype(e.ty, v, f, t), "(({$variant_name(e.ty, v)} *){$ex(e)})->f{f}"); }
             .Some(e) => {
-                if slf.ref(e.ty) { ret slf.ex(e); }
-                let w = slf.to_word(e.ty, slf.ex(e));
+                if $ref(e.ty) { ret $ex(e); }
+                let w = $to_word(e.ty, $ex(e));
                 ret Hir.is_ref(e.ty) ? "((void *){w})" : "o5_box(C, {w})";
             }
             .Unwrap(e, check) => {
-                let x = slf.ex(e);
+                let x = $ex(e);
                 if Flat.opt(e.ty) != nul {
-                    let n = slf.temp(e.ty, x);
-                    slf.w("o5_has({slf.at(h)}{n}.f0);\n");
-                    ret slf.full(t, slf.ftype(e.ty, -1, 1, t), "{n}.f1");
+                    let n = $temp(e.ty, x);
+                    $w("o5_has({$at(h)}{n}.f0);\n");
+                    ret $full(t, $ftype(e.ty, -1, 1, t), "{n}.f1");
                 }
-                if check { x = "o5_some({slf.at(h)}{x})"; }
-                if slf.ref(t) { ret x; }
-                ret "({slf.from_word(t, Hir.is_ref(t) ? x : "*(u64 *){x}")})";
+                if check { x = "o5_some({$at(h)}{x})"; }
+                if $ref(t) { ret x; }
+                ret "({$from_word(t, Hir.is_ref(t) ? x : "*(u64 *){x}")})";
             }
-            .IsNul(e) => { ret "!{slf.ex(e)}"; }
+            .IsNul(e) => { ret "!{$ex(e)}"; }
             .Call(f, list) => {
-                if |x| passed_on(f, list) { ret slf.ex(x); }
-                if slf.alone && slf.is(f, "std.io", "args") { ret "o5_args(C)"; }
-                if writes(f) && slf.alone {
+                if |x| passed_on(f, list) { ret $ex(x); }
+                if $alone && $is(f, "std.io", "args") { ret "o5_args(C)"; }
+                if writes(f) && $alone {
                     jmp list[0].k {
-                        .Fmt(ps) => { if slf.told { slf.tell(ps, f.n == "o5_write_err"); ret "0"; } }
-                        .Str(s) => { ret slf.called(t, "{f.n}_text({slf.bare_text(s)}, {s.len})"); }
+                        .Fmt(ps) => { if $told { $tell(ps, f.n == "o5_write_err"); ret "0"; } }
+                        .Str(s) => { ret $called(t, "{f.n}_text({$bare_text(s)}, {s.len})"); }
                         _ => {}
                     }
                 }
-                if |x| slf.bare ? slf.asked(f, list) ?? handed_on(f, list) : nul { ret slf.ex(x); }
+                if |x| $bare ? $asked(f, list) ?? handed_on(f, list) : nul { ret $ex(x); }
                 // What a system call has no use for need not be there.
-                if slf.bare && f.ext_ && f.n == "o5_syscall" {
+                if $bare && f.ext_ && f.n == "o5_syscall" {
                     let most = jmp list[0].k { .Int(n) => takes(n), _ => 6 };
-                    lop most < list.len - 1 && !list[most + 1..].all(fun(x) => is_zero(x)) { most += 1; }
+                    lop most < list.len - 1 && !list[most + 1..].all(fn(x) => is_zero(x)) { most += 1; }
                     if most < 5 {
-                        ret slf.called(t, "o5_kernel{most}({slf.args(list[..most + 1]).join(", ")})");
+                        ret $called(t, "o5_kernel{most}({$args(list[..most + 1]).join(", ")})");
                     }
                 }
                 // A page looks for the length in front of a text; nobody else does.
-                let far = slf.alone && !slf.page && (f.asm_ != nul || f.cabi != "" || f.ext_ && (f.n == "o5_address" || f.n == "o5_env_text"));
-                let known = list.map(fun(x) => far ? jmp x.k { .Str(s) => slf.bare_text(s), _ => "" } : "");
+                let far = $alone && !$page && (f.asm_ != nul || f.cabi != "" || f.ext_ && (f.n == "o5_address" || f.n == "o5_env_text"));
+                let known = list.map(fn(x) => far ? jmp x.k { .Str(s) => $bare_text(s), _ => "" } : "");
                 let given = list[..];
                 lop |s, i| known { if s != "" { given[i] = HE { Hir.Int, h.pos, Hir.HK.Int(0) }; } }
-                let there = list.map(fun(x) => far && x.ty == Hir.Str ? slf.place(x) : nul);
+                let there = list.map(fn(x) => far && x.ty === Hir.Str ? $place(x) : nul);
                 lop |x, i| there { if |e| x { given[i] = e; } }
-                let a = slf.args(given);
+                let a = $args(given);
                 lop |x, i| there { if x != nul { known[i] = a[i]; } }
                 if f.ext_ && f.n == "o5_env_text" { ret "o5_env_text({known.join(", ")})"; }
                 // For `Sys.call`: where a text begins, or what is in a list or an array.
@@ -1321,128 +1321,128 @@ stu Gen {
                     let to: []str;
                     lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => known[i] != "" ? "(char *){known[i]}" : "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
                     let x = "{f.cabi != "" ? "o5c" : "o5a"}_{f.id}({to.join(", ")})";
-                    if slf.page { x = Target.inside(f.ret_, x); } lf f.ret_ == Hir.Str { x = "o5_cstr(C, (char *){x})"; }
-                    ret slf.called(t, x);
+                    if $page { x = Target.inside(f.ret_, x); } lf f.ret_ === Hir.Str { x = "o5_cstr(C, (char *){x})"; }
+                    ret $called(t, x);
                 }
-                if slf.tasks && f.ext_ {
+                if $tasks && f.ext_ {
                     if f.n == "tsk_go" { a[1] = jmp list[1].k { .Int(v) => v == 0 ? "0" : "set{v}", _ => a[1] }; }
-                    lop |x, i| list { jmp x.k { .FunRef(g) => { a[i] = "((void *){slf.bare(g)})"; } _ => {} } }
+                    lop |x, i| list { jmp x.k { .FunRef(g) => { a[i] = "((void *){$bare(g)})"; } _ => {} } }
                 }
                 // The runtime has a `?int` as an object.
-                if f.ext_ { lop |x, i| list { if |s| Flat.opt(x.ty) { a[i] = slf.closed(x.ty, s, a[i]); } } }
-                let at = Hir.wait_place(slf.p, h.pos, f);
-                if at > 0 { lop |x, i| list { if !Hir.fixed(x) { a[i] = slf.temp(x.ty, a[i]); } } }
-                let c = !f.ext_ && !slf.tasks ? "" : a.len > 0 ? "C, " : "C";
+                if f.ext_ { lop |x, i| list { if |s| Flat.opt(x.ty) { a[i] = $closed(x.ty, s, a[i]); } } }
+                let at = Hir.wait_place($p, h.pos, f);
+                if at > 0 { lop |x, i| list { if !Hir.fixed(x) { a[i] = $temp(x.ty, a[i]); } } }
+                let c = !f.ext_ && !$tasks ? "" : a.len > 0 ? "C, " : "C";
                 let x = "{f.ext_ ? f.n : "f{f.id}"}({c}{a.join(", ")})";
-                if !f.ext_ { x = slf.full(t, slf.rtype(f), x); }
+                if !f.ext_ { x = $full(t, $rtype(f), x); }
                 if at > 0 { x = "(C->at = {at}u, {x})"; }
                 // Those that may take a lock, see `tsk_room`.
-                if slf.tasks && f.ext_ && ["sys_", "win_", "net_", "tsk_", "o5_write", "o5_read", "o5_flush"].any(fun(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
-                if f.ext_ { if |s| Flat.opt(t) { ret slf.opened(t, s, x); } }
-                ret slf.called(t, x);
+                if $tasks && f.ext_ && ["sys_", "win_", "net_", "tsk_", "o5_write", "o5_read", "o5_flush"].any(fn(s) => f.n.starts(s)) { x = "(tsk_room(C), {x})"; }
+                if f.ext_ { if |s| Flat.opt(t) { ret $opened(t, s, x); } }
+                ret $called(t, x);
             }
             .CallRef(f, list, at) => {
                 let all = [f];
                 all.append(list);
-                let a = slf.args(all);
+                let a = $args(all);
                 let ps = ["void *"];
                 let r = t;
                 jmp Hir.code_type(f.ty, at).k {
-                    .Fun(of, gives) => { r = gives; lop |p| of { ps.push(slf.ctype(p)); } }
-                    _ => { lop |x| list { ps.push(slf.ctype(x.ty)); } }
+                    .Fun(of, gives) => { r = gives; lop |p| of { ps.push($ctype(p)); } }
+                    _ => { lop |x| list { ps.push($ctype(x.ty)); } }
                 }
                 let to = a[0];
-                if list.len > 0 || slf.tasks { to = slf.temp(f.ty, to); a[0] = to; }
-                if slf.tasks { ps.insert(0, "O5 *"); a.insert(0, "C"); }
-                ret slf.called(t, "(({slf.ctype(r)} (*)({ps.join(", ")})){at == 0 ? "*(up *){to}" : "((up *){to})[{at}]"})({a.join(", ")})");
+                if list.len > 0 || $tasks { to = $temp(f.ty, to); a[0] = to; }
+                if $tasks { ps.insert(0, "O5 *"); a.insert(0, "C"); }
+                ret $called(t, "(({$ctype(r)} (*)({ps.join(", ")})){at == 0 ? "*(up *){to}" : "((up *){to})[{at}]"})({a.join(", ")})");
             }
-            .Op(op, list) => { ret slf.op(h, op, list); }
+            .Op(op, list) => { ret $op(h, op, list); }
             .Seq(sts, val) => {
-                lop |s| sts { slf.st(s); }
-                if |v| val { ret slf.ex(v); }
+                lop |s| sts { $st(s); }
+                if |v| val { ret $ex(v); }
                 ret "0";
             }
             .If(c, a, b) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
-                let x = slf.ex(c);
-                let yes = slf.piece(a);
-                let no = slf.piece(b!);
+                if t === Hir.Void || t === Hir.Never { $st(h); ret "0"; }
+                let x = $ex(c);
+                let yes = $piece(a);
+                let no = $piece(b!);
                 if yes.code.len == 0 && no.code.len == 0 { ret "({x} ? {yes.x} : {no.x})"; }
-                let n = slf.tmp();
-                slf.w("{slf.half(t, h.note)} {n};\nif ({x}) \{\n");
-                slf.give(n, a.ty, yes);
-                slf.w("\} else \{\n");
-                slf.give(n, b!.ty, no);
-                slf.w("\}\n");
-                ret slf.full(t, slf.half(t, h.note), n);
+                let n = $tmp();
+                $w("{$half(t, h.note)} {n};\nif ({x}) \{\n");
+                $give(n, a.ty, yes);
+                $w("} else \{\n");
+                $give(n, b!.ty, no);
+                $w("}\n");
+                ret $full(t, $half(t, h.note), n);
             }
             .Switch(e, arms, other) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
-                let n = slf.tmp();
-                slf.w("{slf.half(t, h.note)} {n};\n");
-                slf.switch(h, e, arms, other, n);
-                ret slf.full(t, slf.half(t, h.note), n);
+                if t === Hir.Void || t === Hir.Never { $st(h); ret "0"; }
+                let n = $tmp();
+                $w("{$half(t, h.note)} {n};\n");
+                $switch(h, e, arms, other, n);
+                ret $full(t, $half(t, h.note), n);
             }
             .Mem(body, roots) => {
-                if t == Hir.Void || t == Hir.Never { slf.st(h); ret "0"; }
-                let n = slf.tmp();
-                slf.w("{slf.ctype(t)} {n};\no5_mem_begin(C);\n\{\n");
-                slf.mems.push(roots);
-                let x = slf.ex(body);
-                slf.w("{n} = {x};\n\}\n");
-                slf.mems.pop();
-                slf.mem_end(roots, slf.refs(t, n));
+                if t === Hir.Void || t === Hir.Never { $st(h); ret "0"; }
+                let n = $tmp();
+                $w("{$ctype(t)} {n};\no5_mem_begin(C);\n\{\n");
+                $mems.push(roots);
+                let x = $ex(body);
+                $w("{n} = {x};\n}\n");
+                $mems.pop();
+                $mem_end(roots, $refs(t, n));
                 ret n;
             }
-            _ => { slf.st(h); ret "0"; }
+            _ => { $st(h); ret "0"; }
         }
     }
-    give(n: str, t: Type, p: Piece) {
-        slf.o.append(p.code);
-        slf.room = -1;
-        if t != Hir.Never { slf.w("{n} = {p.x};\n"); }
+    fn give(n: str, t: Type, p: Piece) {
+        $o.append(p.code);
+        $room = -1;
+        if t !== Hir.Never { $w("{n} = {p.x};\n"); }
     }
     // A call that gives nothing is a statement.
-    called(t: Type, call: str): str {
-        if t != Hir.Void && t != Hir.Never { ret call; }
-        slf.w("{call};\n");
-        if t == Hir.Never { slf.w("__builtin_unreachable();\n"); }
+    fn called(t: Type, call: str): str {
+        if t !== Hir.Void && t !== Hir.Never { ret call; }
+        $w("{call};\n");
+        if t === Hir.Never { $w("__builtin_unreachable();\n"); }
         ret "0";
     }
-    short(l: HE, r: HE, and: bool): str {
-        let a = slf.ex(l);
-        let b = slf.piece(r);
+    fn short(l: HE, r: HE, and: bool): str {
+        let a = $ex(l);
+        let b = $piece(r);
         if b.code.len == 0 { ret "({a} {and ? "&&" : "||"} {b.x})"; }
-        let n = slf.temp(Hir.Bool, a);
-        slf.w("if ({and ? "" : "!"}{n}) \{\n");
-        slf.give(n, r.ty, b);
-        slf.w("\}\n");
+        let n = $temp(Hir.Bool, a);
+        $w("if ({and ? "" : "!"}{n}) \{\n");
+        $give(n, r.ty, b);
+        $w("}\n");
         ret n;
     }
-    bin(h: HE, op: Tok, l: HE, r: HE): str {
+    fn bin(h: HE, op: Tok, l: HE, r: HE): str {
         // `x << 56 >> 56` keeps the lowest 8 bits and their sign.
-        if op == Tok.Shr && l.ty != Hir.U64 && [32, 48, 56].has(by(r)) {
+        if op == Tok.Shr && l.ty !== Hir.U64 && [32, 48, 56].has(by(r)) {
             jmp l.k {
-                .Bin(op2, l2, r2) => { if op2 == Tok.Shl && by(r2) == by(r) { ret "(i64)(int{64 - by(r)}_t)({slf.ex(l2)})"; } }
+                .Bin(op2, l2, r2) => { if op2 == Tok.Shl && by(r2) == by(r) { ret "(i64)(int{64 - by(r)}_t)({$ex(l2)})"; } }
                 _ => {}
             }
         }
-        let a = slf.args([l, r]);
+        let a = $args([l, r]);
         let x = a[0];
         let y = a[1];
-        if l.ty == Hir.Str {
+        if l.ty === Hir.Str {
             if op == Tok.EqEq { ret "o5_str_eq({x}, {y})"; }
             if op == Tok.BangEq { ret "!o5_str_eq({x}, {y})"; }
             ret "(o5_str_cmp({x}, {y}) {op} 0)";
         }
-        if Hir.whole(l.ty) { if |s| slf.fast(h, op, l, r, x, y) { ret s; } }
-        if l.ty == Hir.U64 {
+        if Hir.whole(l.ty) { if |s| $fast(h, op, l, r, x, y) { ret s; } }
+        if l.ty === Hir.U64 {
             jmp op {
-                .Plus => { ret "o5_addu({slf.at(h)}{x}, {y})"; }
-                .Minus => { ret "o5_subu({slf.at(h)}{x}, {y})"; }
-                .Star => { ret "o5_mulu({slf.at(h)}{x}, {y})"; }
-                .IDiv => { ret "o5_divu({slf.at(h)}{x}, {y})"; }
-                .Percent => { ret "o5_remu({slf.at(h)}{x}, {y})"; }
+                .Plus => { ret "o5_addu({$at(h)}{x}, {y})"; }
+                .Minus => { ret "o5_subu({$at(h)}{x}, {y})"; }
+                .Star => { ret "o5_mulu({$at(h)}{x}, {y})"; }
+                .IDiv => { ret "o5_divu({$at(h)}{x}, {y})"; }
+                .Percent => { ret "o5_remu({$at(h)}{x}, {y})"; }
                 .Shr => { ret "o5_shru({x}, {y})"; }
                 .Lt | .Le | .Gt | .Ge => { ret "((u64){x} {op} (u64){y})"; }
                 _ => {}
@@ -1450,11 +1450,11 @@ stu Gen {
         }
         if Hir.whole(l.ty) {
             jmp op {
-                .Plus => { ret "o5_add({slf.at(h)}{x}, {y})"; }
-                .Minus => { ret "o5_sub({slf.at(h)}{x}, {y})"; }
-                .Star => { ret "o5_mul({slf.at(h)}{x}, {y})"; }
-                .IDiv => { ret "o5_div({slf.at(h)}{x}, {y})"; }
-                .Percent => { ret "o5_rem({slf.at(h)}{x}, {y})"; }
+                .Plus => { ret "o5_add({$at(h)}{x}, {y})"; }
+                .Minus => { ret "o5_sub({$at(h)}{x}, {y})"; }
+                .Star => { ret "o5_mul({$at(h)}{x}, {y})"; }
+                .IDiv => { ret "o5_div({$at(h)}{x}, {y})"; }
+                .Percent => { ret "o5_rem({$at(h)}{x}, {y})"; }
                 .PlusW => { ret "(i64)((u64){x} + (u64){y})"; }
                 .MinusW => { ret "(i64)((u64){x} - (u64){y})"; }
                 .StarW => { ret "(i64)((u64){x} * (u64){y})"; }
@@ -1463,22 +1463,22 @@ stu Gen {
                 _ => {}
             }
         }
-        if op == Tok.Percent { ret l.ty == Hir.F32 ? "(float)fmod({x}, {y})" : "fmod({x}, {y})"; }
+        if op == Tok.Percent { ret l.ty === Hir.F32 ? "(float)fmod({x}, {y})" : "fmod({x}, {y})"; }
         ret "({x} {op} {y})";
     }
 
     // What stands in front of a whole number that becomes another one.
-    lower(note: int, t: Type): str {
-        if slf.thin && note & Range.Low != 0 { ret "(iw)"; }
-        if slf.thin && note & Range.LowU != 0 { ret "(uw)"; }
-        ret t == Hir.U64 && note & Range.LowU == 0 ? "(u64)" : "";
+    fn lower(note: int, t: Type): str {
+        if $thin && note & Range.Low != 0 { ret "(iw)"; }
+        if $thin && note & Range.LowU != 0 { ret "(uw)"; }
+        ret t === Hir.U64 && note & Range.LowU == 0 ? "(u64)" : "";
     }
     // For an index that a chip has room for in one word.
-    short_(h: HE): str => slf.thin && h.note & (Range.Low | Range.LowU) != 0 ? "w" : "",
+    fn short_(h: HE): str => $thin && h.note & (Range.Low | Range.LowU) != 0 ? "w" : "",
     // `x op y` on whole numbers, as far as something is known about them.
-    fast(h: HE, op: Tok, l: HE, r: HE, x: str, y: str): ?str {
+    fn fast(h: HE, op: Tok, l: HE, r: HE, x: str, y: str): ?str {
         let n = h.note;
-        let wide = l.ty == Hir.U64;
+        let wide = l.ty === Hir.U64;
         // What both sides, and what the result has room in.
         let two = n & Range.InsU != 0 ? "uw" : n & Range.Ins != 0 ? "iw" : wide ? "u64" : "i64";
         let one = n & Range.Low != 0 ? "(iw)" : n & Range.LowU != 0 ? "" : nul;
@@ -1488,122 +1488,122 @@ stu Gen {
                 // It may be there only for what it does.
                 let idle = !Hir.fx(l) && !Hir.fx(r) && !Hir.fails(l) && !Hir.fails(r);
                 if idle && n & (Range.Always | Range.Never) != 0 { ret n & Range.Always != 0 ? "1" : "0"; }
-                ret slf.thin && two != "i64" ? "(({two})({x}) {op} ({two})({y}))" : nul;
+                ret $thin && two != "i64" ? "(({two})({x}) {op} ({two})({y}))" : nul;
             }
             .Plus | .Minus | .Star | .PlusW | .MinusW | .StarW => {
                 let c = jmp op { .Plus | .PlusW => "+", .Minus | .MinusW => "-", _ => "*" };
-                if slf.thin && one != nul { ret "(i64){one!}((uw)({x}) {c} (uw)({y}))"; }
+                if $thin && one != nul { ret "(i64){one!}((uw)({x}) {c} (uw)({y}))"; }
                 if !sure { ret nul; }
-                ret wide ? "(i64)((u64)({x}) {c} (u64)({y}))" : slf.thin && two != "i64" ? "((i64)({two})({x}) {c} (i64)({two})({y}))" : "((i64)({x}) {c} (i64)({y}))";
+                ret wide ? "(i64)((u64)({x}) {c} (u64)({y}))" : $thin && two != "i64" ? "((i64)({two})({x}) {c} (i64)({two})({y}))" : "((i64)({x}) {c} (i64)({y}))";
             }
-            .Amp | .Pipe | .Caret => { ret slf.thin && one != nul ? "(i64){one!}((uw)({x}) {op} (uw)({y}))" : nul; }
+            .Amp | .Pipe | .Caret => { ret $thin && one != nul ? "(i64){one!}((uw)({x}) {op} (uw)({y}))" : nul; }
             .Shl => {
-                if slf.thin && one != nul { ret "(i64){one!}((uw)({x}) << (uw)({y}))"; }
+                if $thin && one != nul { ret "(i64){one!}((uw)({x}) << (uw)({y}))"; }
                 ret sure ? "(i64)((u64)({x}) << ({y}))" : nul;
             }
             .Shr => {
                 if !sure { ret nul; }
-                ret slf.thin || wide ? "(i64)(({two})({x}) >> ({y}))" : "((i64)({x}) >> ({y}))";
+                ret $thin || wide ? "(i64)(({two})({x}) >> ({y}))" : "((i64)({x}) >> ({y}))";
             }
             .IDiv | .Percent => {
                 let c = op == Tok.IDiv ? "/" : "%";
                 // Half the bits take many processors half the time.
                 let t = two == "uw" ? "uint32_t" : two;
                 if sure { ret "(i64)(({t})({x}) {c} ({t})({y}))"; }
-                ret slf.thin && two.len == 2 ? "o5_{op == Tok.IDiv ? "div" : "rem"}{two == "uw" ? "w" : "s"}({slf.at(h)}{x}, {y})" : nul;
+                ret $thin && two.len == 2 ? "o5_{op == Tok.IDiv ? "div" : "rem"}{two == "uw" ? "w" : "s"}({$at(h)}{x}, {y})" : nul;
             }
             _ => { ret nul; }
         }
     }
     // A number that has to fit in a type, when 32 bits are enough to tell.
-    fit(h: HE, e: HE, lo: int, hi: int, what: str): ?str {
+    fn fit(h: HE, e: HE, lo: int, hi: int, what: str): ?str {
         if h.note & (Range.Ins | Range.InsU) != 0 {
             let s = h.note & Range.Ins != 0;
             let a = lo.max(s ? -0x80000000 : 0);
             let b = hi.min(s ? 0x7FFFFFFF : 0xFFFFFFFF);
-            ret "o5_fit{s ? "s" : "w"}({slf.at(h)}{slf.ex(e)}, {c_int(a)}, {c_int(b)}, {what})";
+            ret "o5_fit{s ? "s" : "w"}({$at(h)}{$ex(e)}, {c_int(a)}, {c_int(b)}, {what})";
         }
         jmp e.k {
             .Bin(op, l, r) => {
                 let how = jmp op { .Plus => "add", .Minus => "sub", .Star => "mul", _ => ret nul };
                 let s = lo == -0x80000000 && hi == 0x7FFFFFFF && e.note & Range.Ins != 0;
                 if !s && !(lo == 0 && hi == 0xFFFFFFFF && e.note & Range.InsU != 0) { ret nul; }
-                let a = slf.args([l, r]);
-                ret "o5_{how}{s ? "s" : "w"}({slf.at(h)}{a[0]}, {a[1]}, {what})";
+                let a = $args([l, r]);
+                ret "o5_{how}{s ? "s" : "w"}({$at(h)}{a[0]}, {a[1]}, {what})";
             }
             _ => { ret nul; }
         }
     }
 
-    part(how: []u8, k: Part) {
-        slf.parts |= 1 << int(k);
+    fn part(how: []u8, k: Part) {
+        $parts |= 1 << int(k);
         how.push(int(k));
-        slf.note("F_{k}".upper());
+        $note("F_{k}".upper());
     }
-    fmt(parts: []Hir.FmtPart): str {
-        if parts.len == 0 { ret slf.lit(""); }
-        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty == Hir.Str { ret slf.ex(parts[0].e); }
+    fn fmt(parts: []Hir.FmtPart): str {
+        if parts.len == 0 { ret $lit(""); }
+        if parts.len == 1 && parts[0].spec == nul && parts[0].e.ty === Hir.Str { ret $ex(parts[0].e); }
         let list: []HE;
         lop |p| parts { list.push(p.e); }
-        let a = slf.args(list);
-        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty == Hir.Str && list[1].ty == Hir.Str {
-            ret slf.temp(Hir.Str, "o5_cat(C, {a[0]}, {a[1]})");
+        let a = $args(list);
+        if parts.len == 2 && parts[0].spec == nul && parts[1].spec == nul && list[0].ty === Hir.Str && list[1].ty === Hir.Str {
+            ret $temp(Hir.Str, "o5_cat(C, {a[0]}, {a[1]})");
         }
-        ret slf.temp(Hir.Str, "o5_fmt(C, {slf.recipe(parts, a)})");
+        ret $temp(Hir.Str, "o5_fmt(C, {$recipe(parts, a)})");
     }
     // Writes a text without making it.
     // `first`: what to do before that, when the values of all parts are there.
-    tell(parts: []Hir.FmtPart, err: bool, first = "") {
+    fn tell(parts: []Hir.FmtPart, err: bool, first = "") {
         let known = parts.map(text_of);
         let list: []HE;
         lop |p, i| parts { if known[i] == nul { list.push(p.e); } }
-        let a = slf.args(list);
+        let a = $args(list);
         // Nothing of it is written before all is there: one may fail, or write something itself.
-        lop |x, i| list { a[i] = slf.temp(x.ty, a[i]); }
-        slf.w(first);
-        if err { slf.errs = tru; slf.w("o5_tell_err();\n"); }
+        lop |x, i| list { a[i] = $temp(x.ty, a[i]); }
+        $w(first);
+        if err { $errs = tru; $w("o5_tell_err();\n"); }
         let at = 0;
         lop |p, i| parts {
             if |s| known[i] {
                 // What comes last also ends it.
-                slf.w("o5_queue{!err && i == parts.len - 1 ? "_last" : ""}({slf.bare_text(s)}, {s.len});\n");
+                $w("o5_queue{!err && i == parts.len - 1 ? "_last" : ""}({$bare_text(s)}, {s.len});\n");
                 skp;
             }
-            let (k, x, prec) = slf.kind(p, a[at]);
+            let (k, x, prec) = $kind(p, a[at]);
             at += 1;
-            slf.parts |= 1 << int(k);
+            $parts |= 1 << int(k);
             let n = "{k}".lower();
             if prec >= 0 { x += ", {prec}"; }
-            slf.w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {int(c.left) + 2 * int(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
+            $w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {int(c.left) + 2 * int(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
         }
-        if err { slf.w("o5_told_err();\n"); } lf known.last() == nul { slf.w("o5_queued();\n"); }
+        if err { $w("o5_told_err();\n"); } lf known.last() == nul { $w("o5_queued();\n"); }
     }
     // What a part with the value `x` is for `o5_fmt` in rt.c, what that gets for it, and how
     // many digits it shall have behind the point, or -1.
-    kind(p: Hir.FmtPart, x: str): (Part, str, int) {
+    fn kind(p: Hir.FmtPart, x: str): (Part, str, int) {
         let t = p.e.ty;
         let prec = p.spec == nul ? -1 : p.spec!.prec;
         let bits = p.spec == nul ? 0 : p.spec!.bits;
-        let low = slf.thin ? p.e.note & (Range.Low | Range.LowU) : 0;
+        let low = $thin ? p.e.note & (Range.Low | Range.LowU) : 0;
         let whole = fls;
         let (k, v) = jmp t.k {
             .Str => (Part.Str, x),
             .Bool => (Part.Bool, "(int)({x})"),
-            .Enm => (Part.Str, "{slf.enm_fun(t, "name")}({x})"),
-            .Num | .F32 => (prec >= 0 ? Part.Fix : t == Hir.F32 ? Part.Flt : Part.Num, x),
-            _ => { whole = tru; prec >= 0 ? (Part.Fix, "(double){t == Hir.U64 ? "(u64)" : ""}({x})")
-                    : (bits == 4 ? Part.Hex : bits == 1 ? Part.Bin : low & Range.Low != 0 ? Part.Iw : low != 0 ? Part.Uw : t == Hir.U64 ? Part.Uint : Part.Int,
+            .Enm => (Part.Str, "{$enm_fun(t, "name")}({x})"),
+            .Num | .F32 => (prec >= 0 ? Part.Fix : t === Hir.F32 ? Part.Flt : Part.Num, x),
+            _ => { whole = tru; prec >= 0 ? (Part.Fix, "(double){t === Hir.U64 ? "(u64)" : ""}({x})")
+                    : (bits == 4 ? Part.Hex : bits == 1 ? Part.Bin : low & Range.Low != 0 ? Part.Iw : low != 0 ? Part.Uw : t === Hir.U64 ? Part.Uint : Part.Int,
                         "({bits > 0 || low == 0 ? "i64" : low & Range.Low != 0 ? "iw" : "uw"})({x})") }
         };
-        ret (k, slf.thin ? v : !whole && Hir.real(t) || prec >= 0 ? "o5_bits({v})" : "(u64){jmp t.k { .Str | .Enm => "(up)", _ => "" }}({v})", whole || Hir.real(t) ? prec : -1);
+        ret (k, $thin ? v : !whole && Hir.real(t) || prec >= 0 ? "o5_bits({v})" : "(u64){jmp t.k { .Str | .Enm => "(up)", _ => "" }}({v})", whole || Hir.real(t) ? prec : -1);
     }
     // What `o5_fmt` in rt.c gets for these, of which `a` has the values.
-    recipe(parts: []Hir.FmtPart, a: []str): str {
+    fn recipe(parts: []Hir.FmtPart, a: []str): str {
         let how: []u8;
         let xs: []str;
-        let was = slf.here;
+        let was = $here;
         lop |p, i| parts {
-            slf.here = p.e.pos;
+            $here = p.e.pos;
             // A constant needs no argument, unless it has a width.
             if p.spec == nul {
                 if |s| jmp p.e.k { .Str(s) => s, _ => nul } {
@@ -1617,293 +1617,293 @@ stu Gen {
                     skp;
                 }
             }
-            let (k, x, prec) = slf.kind(p, a[i]);
-            slf.part(how, k);
+            let (k, x, prec) = $kind(p, a[i]);
+            $part(how, k);
             if prec >= 0 { how.push(prec + 1); }
             xs.push(x);
-            if |s| wide(p) { slf.part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); }
+            if |s| wide(p) { $part(how, Part.Pad); how.append([4 + int(s.left) + 2 * int(s.zero), 128 + (s.width >> 7), 128 + (s.width & 127)]); }
         }
-        slf.here = was;
-        if !slf.thin {
+        $here = was;
+        if !$thin {
             // Three in registers, and all others behind each other.
             let more = xs.drop(3);
             xs.cut(3);
-            lop slf.most.min(3) - xs.len { xs.push("0"); }
-            if slf.most > 3 { xs.push(more.len > 0 ? "(const u64[])\{{more.join(", ")}\}" : "0"); }
+            lop $most.min(3) - xs.len { xs.push("0"); }
+            if $most > 3 { xs.push(more.len > 0 ? "(const u64[])\{{more.join(", ")}}" : "0"); }
         }
-        ret "{str(quote(str(how)))}{xs.map(fun(x) => ", {x}").join("")}";
+        ret "{quote(how.str()).str()}{xs.map(fn(x) => ", {x}").join("")}";
     }
 
     // What the runtime takes as a list, also for an array.
-    any_list(t: Type, x: str): str => jmp t.k { .Array(n) => "&(O5List)\{{x}, {n}, {n}\}", _ => x };
+    fn any_list(t: Type, x: str): str => jmp t.k { .Array(n) => "&(O5List)\{{x}, {n}, {n}}", _ => x },
 
-    op(h: HE, op: Rt, list: []HE): str {
-        let a = slf.args(list);
+    fn op(h: HE, op: Rt, list: []HE): str {
+        let a = $args(list);
         let t = h.ty;
         let o = list.len > 0 ? list[0].ty : t;
         let e = elem(o);
         let kt = jmp o.k { .Map(k, v) => k, _ => o };
         jmp op {
             .Push => {
-                slf.w("o5_push{slf.suffix(e)}{slf.far()}(C, {a[0]}, {a[1]});\n");
+                $w("o5_push{$suffix(e)}{$far()}(C, {a[0]}, {a[1]});\n");
                 ret "0";
             }
-            .Pop => { ret "o5_pop{slf.suffix(e)}({slf.at(h)}{a[0]})"; }
-            .Clear => { slf.w("((O5List *){a[0]})->n = 0;\n"); ret "0"; }
+            .Pop => { ret "o5_pop{$suffix(e)}({$at(h)}{a[0]})"; }
+            .Clear => { $w("((O5List *){a[0]})->n = 0;\n"); ret "0"; }
             .Resize => {
-                slf.w("o5_resize{slf.suffix(e)}({slf.at(h)}{a[0]}, {a[1]}, {a[2]});\n");
+                $w("o5_resize{$suffix(e)}({$at(h)}{a[0]}, {a[1]}, {a[2]});\n");
                 ret "0";
             }
             .Fill => {
-                slf.w("o5_fill{slf.suffix(e)}({slf.at(h)}{slf.any_list(o, a[0])}, {a[1]}, {a[2]}, {a[3]});\n");
+                $w("o5_fill{$suffix(e)}({$at(h)}{$any_list(o, a[0])}, {a[1]}, {a[2]}, {a[3]});\n");
                 ret "0";
             }
             .Over => {
-                slf.w("o5_over({slf.at(h)}{slf.any_list(o, a[0])}, {a[1]}, {slf.any_list(list[2].ty, a[2])}, {a[3]}, {a[4]}, {slf.eclass(e)}, {slf.esize(e)});\n");
+                $w("o5_over({$at(h)}{$any_list(o, a[0])}, {a[1]}, {$any_list(list[2].ty, a[2])}, {a[3]}, {a[4]}, {$eclass(e)}, {$esize(e)});\n");
                 ret "0";
             }
             .Append => {
-                let from = slf.temp(list[1].ty, a[1]);
-                if list[1].ty == Hir.Str { slf.w("o5_append(C, {a[0]}, T_RAW, 1, ((O5Str *){from})->b, ((O5Str *){from})->n);\n"); }
-                el { slf.w("o5_append(C, {a[0]}, {slf.eclass(e)}, {slf.esize(e)}, ((O5List *){from})->d, ((O5List *){from})->n);\n"); }
+                let from = $temp(list[1].ty, a[1]);
+                if list[1].ty === Hir.Str { $w("o5_append(C, {a[0]}, T_RAW, 1, ((O5Str *){from})->b, ((O5Str *){from})->n);\n"); }
+                el { $w("o5_append(C, {a[0]}, {$eclass(e)}, {$esize(e)}, ((O5List *){from})->d, ((O5List *){from})->n);\n"); }
                 ret "0";
             }
-            .MapAt => { ret "({slf.from_word(e, "o5_map_at({slf.at(h)}{a[0]}, {slf.to_word(kt, a[1])})")})"; }
+            .MapAt => { ret "({$from_word(e, "o5_map_at({$at(h)}{a[0]}, {$to_word(kt, a[1])})")})"; }
             .MapGet | .MapPeek => {
                 if |s| Flat.opt(h.ty) {
-                    let at = "{Hir.is_ref(e) ? "o5_map_ref" : "(void *)o5_map_get"}({a[0]}, {slf.to_word(kt, a[1])})";
-                    ret slf.opened(h.ty, s, at);
+                    let at = "{Hir.is_ref(e) ? "o5_map_ref" : "(void *)o5_map_get"}({a[0]}, {$to_word(kt, a[1])})";
+                    ret $opened(h.ty, s, at);
                 }
-                if op == Rt.MapPeek && !Hir.is_ref(e) { ret "((void *)o5_map_get({a[0]}, {slf.to_word(kt, a[1])}))"; }
-                ret "{Hir.is_ref(e) ? "o5_map_ref(" : "o5_map_box(C, "}{a[0]}, {slf.to_word(kt, a[1])})"; }
-            .MapSet => { slf.w("o5_map_set(C, {a[0]}, {slf.to_word(kt, a[1])}, {slf.to_word(e, a[2])});\n"); ret "0"; }
-            .MapHas => { ret "(o5_map_get({a[0]}, {slf.to_word(kt, a[1])}) != 0)"; }
-            .MapDel => { ret "(i64)o5_map_del({a[0]}, {slf.to_word(kt, a[1])})"; }
-            .MapClear => { slf.w("o5_map_clear({a[0]});\n"); ret "0"; }
+                if op == Rt.MapPeek && !Hir.is_ref(e) { ret "((void *)o5_map_get({a[0]}, {$to_word(kt, a[1])}))"; }
+                ret "{Hir.is_ref(e) ? "o5_map_ref(" : "o5_map_box(C, "}{a[0]}, {$to_word(kt, a[1])})"; }
+            .MapSet => { $w("o5_map_set(C, {a[0]}, {$to_word(kt, a[1])}, {$to_word(e, a[2])});\n"); ret "0"; }
+            .MapHas => { ret "(o5_map_get({a[0]}, {$to_word(kt, a[1])}) != 0)"; }
+            .MapDel => { ret "(i64)o5_map_del({a[0]}, {$to_word(kt, a[1])})"; }
+            .MapClear => { $w("o5_map_clear({a[0]});\n"); ret "0"; }
             .MapNext => { ret "o5_map_next({a[0]}, {a[1]})"; }
-            .MapKey => { ret "({slf.from_word(kt, "((O5Map *){a[0]})->ent[{a[1]}].k")})"; }
-            .MapVal => { ret "({slf.from_word(e, "((O5Map *){a[0]})->ent[{a[1]}].v")})"; }
-            .BytesToStr => { ret slf.temp(t, "o5_bytes_str(C, {a[0]})"); }
-            .StrToBytes => { ret slf.temp(t, "o5_str_bytes(C, {a[0]})"); }
-            .Copy => { ret slf.ref(t) ? slf.temp(t, "o5_copy(C, {a[0]})") : a[0]; }
-            .Steps => { ret "o5_steps({slf.at(h)}{a.join(", ")})"; }
-            .ToEnum => { ret "{slf.enm_fun(t, "check")}({slf.at(h)}{a[0]})"; }
+            .MapKey => { ret "({$from_word(kt, "((O5Map *){a[0]})->ent[{a[1]}].k")})"; }
+            .MapVal => { ret "({$from_word(e, "((O5Map *){a[0]})->ent[{a[1]}].v")})"; }
+            .BytesToStr => { ret $temp(t, "o5_bytes_str(C, {a[0]})"); }
+            .StrToBytes => { ret $temp(t, "o5_str_bytes(C, {a[0]})"); }
+            .Copy => { ret $ref(t) ? $temp(t, "o5_copy(C, {a[0]})") : a[0]; }
+            .Steps => { ret "o5_steps({$at(h)}{a.join(", ")})"; }
+            .ToEnum => { ret "{$enm_fun(t, "check")}({$at(h)}{a[0]})"; }
         }
     }
 
     // ---- Statements ----
 
     // Runs `h` for what it does; a value is dropped.
-    st(h: HE) {
-        let was = slf.here;
-        slf.here = h.pos;
-        slf.stat(h);
-        slf.here = was;
+    fn st(h: HE) {
+        let was = $here;
+        $here = h.pos;
+        $stat(h);
+        $here = was;
     }
-    stat(h: HE) {
+    fn stat(h: HE) {
         jmp h.k {
             .Let(v, e) => {
-                let x = slf.ex(e);
-                slf.w("{slf.vtype(v)} v{v.id} = {slf.often(v) && slf.rigid(e) ? "O5_HELD({x})" : x};\n");
+                let x = $ex(e);
+                $w("{$vtype(v)} v{v.id} = {$often(v) && $rigid(e) ? "O5_HELD({x})" : x};\n");
             }
             .Set(v, e) => {
                 // `hits += 1` for a number that a handler changes as well.
-                let whole = slf.shared.has(v.id) && (slf.wide(v) || mentions(e, v)) && !Hir.calls(e);
-                if whole { slf.w("\{ uint32_t was = o5_quiet();\n"); }
-                let x = slf.ex(e);
-                if v.k != Hir.VarKind.Local && slf.ref(v.ty) { slf.w("o5_set_sta(C, &{slf.name(v)}, {x});\n"); }
-                el { slf.w("{slf.shared.has(v.id) ? "O5_LEAVE" : ""}({slf.name(v)}{slf.shared.has(v.id) ? ", {x})" : ") = {x}"};\n"); }
-                if whole { slf.w("o5_unquiet(was); \}\n"); }
+                let whole = $shared.has(v.id) && ($wide(v) || mentions(e, v)) && !Hir.calls(e);
+                if whole { $w("\{ uint32_t was = o5_quiet();\n"); }
+                let x = $ex(e);
+                if v.k != Hir.VarKind.Local && $ref(v.ty) { $w("o5_set_sta(C, &{$name(v)}, {x});\n"); }
+                el { $w("{$shared.has(v.id) ? "O5_LEAVE" : ""}({$name(v)}{$shared.has(v.id) ? ", {x})" : ") = {x}"};\n"); }
+                if whole { $w("o5_unquiet(was); }\n"); }
             }
             .SetField(o, f, e) => {
-                let a = slf.args([o, e]);
-                let s = slf.stu_name(o.ty);
-                if slf.ref(e.ty) { slf.w("o5_set{slf.far()}(C, &(({s} *){a[0]})->f{f}, {a[1]});\n"); }
-                el { slf.w("(({s} *){a[0]})->f{f} = {a[1]};\n"); }
+                let a = $args([o, e]);
+                let s = $stu_name(o.ty);
+                if $ref(e.ty) { $w("o5_set{$far()}(C, &(({s} *){a[0]})->f{f}, {a[1]});\n"); }
+                el { $w("(({s} *){a[0]})->f{f} = {a[1]};\n"); }
             }
             .SetIndex(o, i, e) => {
-                let a = slf.args([o, i, e]);
+                let a = $args([o, i, e]);
                 let t = elem(o.ty);
                 let is_list = jmp o.ty.k { .List => tru, _ => fls };
                 if is_list && h.note & Range.Sure != 0 { a[0] = "((O5List *){a[0]})->d"; is_list = fls; }
-                if is_list { slf.w("o5_put{slf.short_(h)}{slf.suffix(t)}({slf.at(h)}{a[0]}, {a[1]}, {a[2]});\n"); }
-                lf slf.ref(t) { slf.w("o5_set{slf.far()}(C, &((ERef *){a[0]})[{a[1]}].v, {a[2]});\n"); }
-                el { slf.w("(({slf.ectype(t)} *){a[0]})[{a[1]}].v = {a[2]};\n"); }
+                if is_list { $w("o5_put{$short_(h)}{$suffix(t)}({$at(h)}{a[0]}, {a[1]}, {a[2]});\n"); }
+                lf $ref(t) { $w("o5_set{$far()}(C, &((ERef *){a[0]})[{a[1]}].v, {a[2]});\n"); }
+                el { $w("(({$ectype(t)} *){a[0]})[{a[1]}].v = {a[2]};\n"); }
             }
             .Seq(sts, val) => {
                 let i = 0;
                 lop i < sts.len {
-                    if i + 1 < sts.len && slf.once() && slf.sized(sts[i], sts[i + 1]) { i += 2; skp; }
-                    slf.st(sts[i]);
+                    if i + 1 < sts.len && $once() && $sized(sts[i], sts[i + 1]) { i += 2; skp; }
+                    $st(sts[i]);
                     i += 1;
                 }
-                if |v| val { slf.st(v); }
+                if |v| val { $st(v); }
             }
             .If(c, a, b) => {
-                slf.w("if ({slf.ex(c)}) \{\n");
-                slf.st(a);
-                if |e| b { slf.w("\} else \{\n"); slf.st(e); }
-                slf.w("\}\n");
+                $w("if ({$ex(c)}) \{\n");
+                $st(a);
+                if |e| b { $w("} else \{\n"); $st(e); }
+                $w("}\n");
             }
-            .Switch(e, arms, other) => { slf.switch(h, e, arms, other, ""); }
+            .Switch(e, arms, other) => { $switch(h, e, arms, other, ""); }
             .Loop(id, c, body, step) => {
-                slf.loops.push(LoopG { id, slf.mems.len });
-                slf.w("for (;;) \{\n");
+                $loops.push(LoopG { id, $mems.len });
+                $w("for (;;) \{\n");
                 // What it waits for may come from a handler.
-                if slf.handlers && (c == nul || !still(c!)) { slf.w("O5_SEEN;\n"); }
-                if |x| c { slf.w("if (!({slf.ex(x)})) break;\n"); }
-                slf.w("\{\n");
-                slf.st(body);
-                slf.w("\}\nskp{id}:;\n");
-                if |s| step { slf.st(s); }
-                slf.w("\}\nout{id}:;\n");
-                slf.loops.pop();
+                if $handlers && (c == nul || !still(c!)) { $w("O5_SEEN;\n"); }
+                if |x| c { $w("if (!({$ex(x)})) break;\n"); }
+                $w("\{\n");
+                $st(body);
+                $w("}\nskp{id}:;\n");
+                if |s| step { $st(s); }
+                $w("}\nout{id}:;\n");
+                $loops.pop();
             }
-            .Out(id) => { slf.leave(id, "out"); }
-            .Skp(id) => { slf.leave(id, "skp"); }
+            .Out(id) => { $leave(id, "out"); }
+            .Skp(id) => { $leave(id, "skp"); }
             .Ret(e) => {
                 let x = "";
                 if |v| e {
-                    x = slf.ex(v);
-                    if slf.void_ { slf.w("(void)({x});\n"); x = ""; }
-                    if slf.mems.len > 0 && x != "" { x = slf.temp(v.ty, x); }
-                    lop |i| slf.mems.len { slf.mem_end([], slf.refs(v.ty, x)); }
-                } el { lop |i| slf.mems.len { slf.mem_end([], []); } }
-                slf.w("return {x};\n");
+                    x = $ex(v);
+                    if $void_ { $w("(void)({x});\n"); x = ""; }
+                    if $mems.len > 0 && x != "" { x = $temp(v.ty, x); }
+                    lop |i| $mems.len { $mem_end([], $refs(v.ty, x)); }
+                } el { lop |i| $mems.len { $mem_end([], []); } }
+                $w("return {x};\n");
             }
             .Mem(body, roots) => {
-                if !slf.p.uses_mem { panic("a `mem` that nobody knows of"); }
-                slf.w("o5_mem_begin(C);\n\{\n");
-                slf.mems.push(roots);
-                slf.st(body);
-                slf.w("\}\n");
-                slf.mems.pop();
-                if body.ty != Hir.Never { slf.mem_end(roots, []); }
+                if !$p.uses_mem { panic "a `mem` that nobody knows of"; }
+                $w("o5_mem_begin(C);\n\{\n");
+                $mems.push(roots);
+                $st(body);
+                $w("}\n");
+                $mems.pop();
+                if body.ty !== Hir.Never { $mem_end(roots, []); }
             }
             .Trap(msg, said) => {
                 // The library only says why a check of its own has failed.
-                if slf.terse && (!said || slf.p.srcs[Hir.file_of(h.pos)].path.starts("std.")) {
-                    if Hir.fx(msg) { jmp msg.k { .Fmt(ps) => { lop |p| ps { slf.st(p.e); } } _ => { slf.st(msg); } } }
-                    slf.w("o5_stop();\n");
+                if $terse && (!said || $p.srcs[Hir.file_of(h.pos)].path.starts("std.")) {
+                    if Hir.fx(msg) { jmp msg.k { .Fmt(ps) => { lop |p| ps { $st(p.e); } } _ => { $st(msg); } } }
+                    $w("o5_stop();\n");
                     ret;
                 }
                 // As with what is written, only a text that something else needs too is an object.
-                if slf.alone {
-                    let part = fun(s: str) => Hir.FmtPart { HE { Hir.Str, h.pos, Hir.HK.Str(s) }, nul };
-                    let all = joined([part(slf.terse ? "runtime error: " : ""), ..jmp msg.k { .Fmt(ps) => ps, _ => [Hir.FmtPart { msg, nul }] }, part("\n")]);
+                if $alone {
+                    let part = fn(s: str) => Hir.FmtPart { HE { Hir.Str, h.pos, Hir.HK.Str(s) }, nul };
+                    let all = joined([part($terse ? "runtime error: " : ""), ..jmp msg.k { .Fmt(ps) => ps, _ => [Hir.FmtPart { msg, nul }] }, part("\n")]);
                     let text = all.len == 1 ? text_of(all[0])! : "\0";
                     if !text.has("\0") {
-                        slf.w(slf.terse ? "o5_stop_with({slf.bare_text(text)}, {text.len});\n" : "o5_trap({slf.at(h)}{slf.bare_text(text[..text.len - 1])});\n");
+                        $w($terse ? "o5_stop_with({$bare_text(text)}, {text.len});\n" : "o5_trap({$at(h)}{$bare_text(text[..text.len - 1])});\n");
                         ret;
                     }
-                    if slf.told && jmp msg.k { .Fmt => tru, _ => fls } {
-                        slf.tell(all, tru, slf.terse ? "o5_at_end(C);\n" : "o5_place({slf.at(h).strip_end(", ")});\n");
-                        slf.w("_exit(1);\n");
+                    if $told && jmp msg.k { .Fmt => tru, _ => fls } {
+                        $tell(all, tru, $terse ? "o5_at_end(C);\n" : "o5_place({$at(h).strip_end(", ")});\n");
+                        $w("_exit(1);\n");
                         ret;
                     }
                 }
-                let x = slf.ex(msg);
-                slf.w("o5_panic({slf.at(h)}{x});\n");
+                let x = $ex(msg);
+                $w("o5_panic({$at(h)}{x});\n");
             }
             _ => {
-                let x = slf.ex(h);
-                if x != "0" { slf.w("(void)({x});\n"); }
+                let x = $ex(h);
+                if x != "0" { $w("(void)({x});\n"); }
             }
         }
     }
     // The references in the value `x`.
-    refs(t: Type, x: str): []str {
-        if slf.ref(t) { ret [x]; }
+    fn refs(t: Type, x: str): []str {
+        if $ref(t) { ret [x]; }
         let to: []str;
-        if |s| Flat.res(t) { lop |f, i| s.fields { to.append(slf.refs(f.ty, "{x}.f{i}")); } }
+        if |s| Flat.res(t) { lop |f, i| s.fields { to.append($refs(f.ty, "{x}.f{i}")); } }
         ret to;
     }
     // Ends the innermost region; `extra` are more references to keep.
-    mem_end(roots: []Var, extra: []str) {
+    fn mem_end(roots: []Var, extra: []str) {
         let names: []str;
-        lop |v| roots { names.append(slf.refs(v.ty, slf.name(v))); }
+        lop |v| roots { names.append($refs(v.ty, $name(v))); }
         names.append(extra);
-        if names.len == 0 { slf.w("o5_mem_end(C, 0, 0);\n"); ret; }
-        let r = slf.tmp();
-        slf.w("\{ void *{r}[] = \{{names.join(", ")}\};\no5_mem_end(C, {r}, {names.len});\n");
-        lop |n, i| names { slf.w("{n} = {r}[{i}];\n"); }
-        slf.w("\}\n");
+        if names.len == 0 { $w("o5_mem_end(C, 0, 0);\n"); ret; }
+        let r = $tmp();
+        $w("\{ void *{r}[] = \{{names.join(", ")}};\no5_mem_end(C, {r}, {names.len});\n");
+        lop |n, i| names { $w("{n} = {r}[{i}];\n"); }
+        $w("}\n");
     }
-    leave(id: int, how: str) {
-        lop |l| slf.loops {
+    fn leave(id: int, how: str) {
+        lop |l| $loops {
             if l.id == id {
-                let i = slf.mems.len;
-                lop i > l.mems { i -= 1; slf.mem_end(slf.mems[i], []); }
+                let i = $mems.len;
+                lop i > l.mems { i -= 1; $mem_end($mems[i], []); }
             }
         }
-        slf.w("goto {how}{id};\n");
+        $w("goto {how}{id};\n");
     }
-    switch(h: HE, e: HE, arms: []Hir.SwArm, other: ?HE, to: str) {
+    fn switch(h: HE, e: HE, arms: []Hir.SwArm, other: ?HE, to: str) {
         // A constant alone would be a C `int`, and cut the cases down to that.
-        let small = jmp e.k { .Tag => tru, _ => Hir.small(e.ty) || slf.ctype(e.ty) == "iw" };
+        let small = jmp e.k { .Tag => tru, _ => Hir.small(e.ty) || $ctype(e.ty) == "iw" };
         // Cases that it never has could look like others then.
-        if h.note & Range.Ins != 0 { small = arms.all(fun(a) => a.vals.all(fun(s) => Range.low(s) & Range.Low != 0)); }
-        slf.w("switch (({small ? "iw" : "i64"})({slf.ex(e)})) \{\n");
+        if h.note & Range.Ins != 0 { small = arms.all(fn(a) => a.vals.all(fn(s) => Range.low(s) & Range.Low != 0)); }
+        $w("switch (({small ? "iw" : "i64"})({$ex(e)})) \{\n");
         lop |a| arms {
-            lop |r| a.vals { slf.w(r.lo == r.hi ? "case {c_int(r.lo)}:\n" : "case {c_int(r.lo)} ... {c_int(r.hi)}:\n"); }
-            slf.arm(a.body, to);
+            lop |r| a.vals { $w(r.lo == r.hi ? "case {c_int(r.lo)}:\n" : "case {c_int(r.lo)} ... {c_int(r.hi)}:\n"); }
+            $arm(a.body, to);
         }
-        slf.w("default:\n");
-        if |o| other { slf.arm(o, to); } el { slf.w("__builtin_unreachable();\n"); }
-        slf.w("\}\n");
+        $w("default:\n");
+        if |o| other { $arm(o, to); } el { $w("__builtin_unreachable();\n"); }
+        $w("}\n");
     }
-    arm(body: HE, to: str) {
-        slf.w("\{\n");
-        if to == "" { slf.st(body); } el { slf.give(to, body.ty, slf.piece(body)); }
-        slf.w("\}\nbreak;\n");
+    fn arm(body: HE, to: str) {
+        $w("\{\n");
+        if to == "" { $st(body); } el { $give(to, body.ty, $piece(body)); }
+        $w("}\nbreak;\n");
     }
 
     // ---- The file ----
 
-    sig(f: Fn): str {
+    fn sig(f: Fn): str {
         let ps: []str;
-        if slf.tasks { ps.push("O5 *c"); }
-        lop |p| f.ps { ps.push("{slf.vtype(p)} v{p.id}"); }
-        let never = f.ret_ == Hir.Never ? "__attribute__((noreturn)) " : "";
+        if $tasks { ps.push("O5 *c"); }
+        lop |p| f.ps { ps.push("{$vtype(p)} v{p.id}"); }
+        let never = f.ret_ === Hir.Never ? "__attribute__((noreturn)) " : "";
         // C compilers take one of those into itself when it is small, which saves many
         // calls. By themselves they would not, unless told to be generous everywhere.
-        let how = Hir.facts(f).again ? "inline " : slf.bare && f == slf.p.main ? "inline __attribute__((always_inline)) " : "";
-        ret "UNUSED {never}static {slf.marks.get(f.id) ?? ""}{how}{slf.rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
+        let how = Hir.facts(f).again ? "inline " : $bare && f === $p.main ? "inline __attribute__((always_inline)) " : "";
+        ret "UNUSED {never}static {$marks.get(f.id) ?? ""}{how}{$rtype(f)} f{f.id}({ps.len == 0 ? "void" : ps.join(", ")})";
     }
-    count_uses(h: HE) {
-        jmp h.k { .Var(v) => { slf.uses.add(v.id, 1); } _ => {} }
-        lop |k| Hir.kids(h) { slf.count_uses(k); }
+    fn count_uses(h: HE) {
+        jmp h.k { .Var(v) => { $uses.add(v.id, 1); } _ => {} }
+        lop |k| Hir.kids(h) { $count_uses(k); }
     }
-    fun_(f: Fn) {
+    fn fun_(f: Fn) {
         let body = f.body ?? ret;
-        slf.notes = nul;
-        slf.void_ = f.ret_ == Hir.Void;
-        slf.again = Hir.facts(f).again;
-        slf.single = slf.side.singles.has(f.id);
-        slf.hot = slf.marks.get(f.id) == "O5_HOT ";
+        $notes = nul;
+        $void_ = f.ret_ === Hir.Void;
+        $again = Hir.facts(f).again;
+        $single = $side.singles.has(f.id);
+        $hot = $marks.get(f.id) == "O5_HOT ";
         // A test is called whatever its author likes, and a closure has no name at all.
         let file = Hir.file_of(f.pos);
-        let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
-        slf.w("{slf.sig(f)} \{ // {"{f.n}{place}".replace("\n", " ").replace("\\", "/")}\n");
-        slf.about("f{f.id}");
-        if slf.deep.has(f.id) { slf.w("O5_STACK{slf.gates.has(f.id) ? "" : "_ON"}({Hir.facts(f).frame});\n"); }
-        slf.uses = {};
-        if slf.side.once.len > 0 {
-            slf.count_uses(body);
-            lop |id, h| slf.fixed_ { if (slf.uses.get(id) ?? 0) > 2 { slf.w("void *g{id} = O5_HELD({slf.spot(h)});\n"); } }
+        let place = file < $p.srcs.len ? ", {$p.srcs[file].path}:{$p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
+        $w("{$sig(f)} \{ // {"{f.n}{place}".replace("\n", " ").replace("\\", "/")}\n");
+        $about("f{f.id}");
+        if $deep.has(f.id) { $w("O5_STACK{$gates.has(f.id) ? "" : "_ON"}({Hir.facts(f).frame});\n"); }
+        $uses = {};
+        if $side.once.len > 0 {
+            $count_uses(body);
+            lop |id, h| $fixed_ { if ($uses.get(id) ?? 0) > 2 { $w("void *g{id} = O5_HELD({$spot(h)});\n"); } }
         }
-        slf.st(body);
-        slf.uses = {};
-        if f.ret_ == Hir.Never { slf.w("__builtin_unreachable();\n"); }
-        slf.w("\}\n");
+        $st(body);
+        $uses = {};
+        if f.ret_ === Hir.Never { $w("__builtin_unreachable();\n"); }
+        $w("}\n");
     }
 }
 
 // What to write for a program without a heap, and for one with it. Which of them it is shows
 // when all is written.
-fun either(none: str, heap: str): str => "\x01{none}\x02{heap}\x03";
+fn either(none: str, heap: str): str => "\x01{none}\x02{heap}\x03";
 // The text for one of the two.
-fun chosen(text: str, heap: bool): str {
+fn chosen(text: str, heap: bool): str {
     let to: []u8;
     lop |s, i| text.split("\x01") {
         if i == 0 { to.append(s); skp; }
@@ -1911,14 +1911,14 @@ fun chosen(text: str, heap: bool): str {
         to.append(heap ? s[a + 1..b] : s[..a]);
         to.append(s[b + 1..]);
     }
-    ret str(to);
+    ret to.str();
 }
 // Whether anything that runs could come to `n`, by what names what in the C code. That does
 // not show functions that are values.
-fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
+fn gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
     let seen: {str: bool};
     let left = ["_start", "o5_enter", "main"];
-    each(p, fun(h) { jmp h.k { .FunRef(f) => { left.push("f{f.id}"); } _ => {} } });
+    each(p, fn(h) { jmp h.k { .FunRef(f) => { left.push("f{f.id}"); } _ => {} } });
     lop left.len > 0 {
         let k = left.pop();
         if k == n { ret tru; }
@@ -1931,11 +1931,11 @@ fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
 
 // The whole program as one C file; `rt` is the text of rt.c. A library has no
 // `main`: C files that belong to it start it with `o5_lib` and find each
-// `pub fun name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
+// `pub fn name` as `o5x_name`. For a chip `chip` has what chip.o5s says of it.
 // `firm`: what the functions for a firmware begin with, or nothing. `os`: what a program
 // without a C library runs on, when that is no chip. `hot`: see hot.o5s. `terse`: see `Gen`.
 // `small`: that `--small` is given.
-pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls, small: bool = fls): str {
+pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls, small: bool = fls): str {
     Keys.run(p);
     let page = bare && os == "wasi";
     // What a page calls, and gives memory back between two calls.
@@ -1950,23 +1950,23 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     g.gates = Hir.gates(p, sure, g.deep);
     if g.alone {
         let used = live(p, page ? p.exports : []);
-        p.fns = p.fns.keep(fun(f) => used.has(f.id));
+        p.fns = p.fns.keep(fn(f) => used.has(f.id));
     }
     let (most, others, parts) = templates(p);
     g.most = most;
     // Every part is a call then. For many of them what reads a line for `o5_fmt` is less.
     g.told = g.alone && others == 0 && parts < 400;
-    if p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
+    if p.fns.any(fn(f) => f.ext_ && f.n == "mcu_on") { g.handlers = tru; g.shared = Reach.shared(p); }
     let protos: []u8;
     let asms: []u8;
     let calls: {int: int};
-    if g.bare && p.fns.any(fun(f) => f.asm_ != nul) { each(p, fun(h) { jmp h.k { .Call(f) => { calls.add(f.id, 1); } _ => {} } }); }
+    if g.bare && p.fns.any(fn(f) => f.asm_ != nul) { each(p, fn(h) { jmp h.k { .Call(f) => { calls.add(f.id, 1); } _ => {} } }); }
     lop |f| p.fns {
         if page && f.cabi != "" { protos.append(Target.taken(f)); }
         lf f.cabi != "" {
             let ps: []str;
             lop |x| f.ps { ps.push(g.abi(x.ty)); }
-            protos.append("extern {g.abi(f.ret_)} o5c_{f.id}({ps.len == 0 ? "void" : ps.join(", ")}) __asm__({str(quote(f.n))});\n");
+            protos.append("extern {g.abi(f.ret_)} o5c_{f.id}({ps.len == 0 ? "void" : ps.join(", ")}) __asm__({quote(f.n).str()});\n");
         } lf f.asm_ != nul {
             let ps: []str;
             lop |x| f.ps { ps.push(g.abi(x.ty)); }
@@ -1981,8 +1981,8 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
             let win = "{head}.globl o5a_{f.id}\no5a_{f.id}:\n{body}";
             // On a chip in the language of its assembler, and with a type for the linker.
             let own = "{head}.globl o5a_{f.id}\n.type o5a_{f.id}, %function\no5a_{f.id}:\n{f.asm_!}\n.size o5a_{f.id}, .-o5a_{f.id}\n";
-            if chip != "" { asms.append("__asm__(O5_SYNTAX {str(quote(own))});\n"); skp; }
-            asms.append("#if {here == nul ? "" : "{here!.0}\n#elif "}defined(__APPLE__)\n__asm__({str(quote(mac))});\n#elif defined(_WIN32)\n__asm__({str(quote(win))});\n#else\n__asm__({str(quote(elf))});\n#endif\n");
+            if chip != "" { asms.append("__asm__(O5_SYNTAX {quote(own).str()});\n"); skp; }
+            asms.append("#if {here == nul ? "" : "{here!.0}\n#elif "}defined(__APPLE__)\n__asm__({quote(mac).str()});\n#elif defined(_WIN32)\n__asm__({quote(win).str()});\n#else\n__asm__({quote(elf).str()});\n#endif\n");
         } lf !f.ext_ {
             protos.append("{g.sig(f)};\n");
         }
@@ -1995,7 +1995,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     let sets: {int: int};
     let room = Most;
     if g.bare && !g.tasks && !lib {
-        each(p, fun(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } _ => {} } });
+        each(p, fn(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } _ => {} } });
         if g.alone { g.side = Side.look(p, room ~/ 2, small); }
     }
     if !g.tasks && !lib {
@@ -2010,7 +2010,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
                         g.o = [];
                         ready[v.id] = "const v{v.id} = {g.put(e)}";
                         if g.rigid(e) { g.fixed_[v.id] = e; }
-                        init[v.id] = str(g.o);
+                        init[v.id] = g.o.str();
                         g.o = was;
                         skp;
                     }
@@ -2022,7 +2022,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     }
     if bare && chip == "" && !g.tasks && !lib {
         g.heads = p.cs.len > 0;
-        each(p, fun(h) { jmp h.k { .Op(op) => { if op == Rt.Copy { g.heads = tru; } } _ => {} } });
+        each(p, fn(h) { jmp h.k { .Op(op) => { if op == Rt.Copy { g.heads = tru; } } _ => {} } });
         lop |h| p.init {
             let (v, e) = jmp h.k { .Set(v, e) => (v, e), _ => skp };
             // Of an array of arrays these are the numbers in all of its rows.
@@ -2038,11 +2038,11 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     }
     lop |v| p.globals { protos.append("{g.tasks ? "" : "static "}{g.placed.has(v.id) ? ready[v.id] : "{g.vtype(v)} {ready.get(v.id) ?? "v{v.id}"}"}; // {v.n}\n"); }
     if g.tasks {
-        protos.append("\} O5Sta;\nstatic struct \{ O5 c; O5Sta g; \} o5_all;\n#undef C\n#define C c\n#define STA ((O5Sta *)(c + 1))\n");
+        protos.append("} O5Sta;\nstatic struct \{ O5 c; O5Sta g; } o5_all;\n#undef C\n#define C c\n#define STA ((O5Sta *)(c + 1))\n");
         lop |set, i| p.sets {
             protos.append("static const i64 set{i + 1}[] = \{{set.len}");
             lop |n| set { protos.append(", TSK_SET(O5Sta, v{n.v.id}, {g.ref(n.v.ty) ? int(n.how) : 0})"); }
-            protos.append("\};\n");
+            protos.append("};\n");
         }
     }
     // Lists grow, and a copy or `mem` has to know where they are.
@@ -2057,39 +2057,39 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     g.about("o5_init");
     lop |h| p.init {
         let v = jmp h.k { .Set(v, e) => v.id, _ => -1 };
-        if |x| init.get(v) { if x != "" { g.w("\{\n{x}\}\n"); } }
+        if |x| init.get(v) { if x != "" { g.w("\{\n{x}}\n"); } }
         if ready.has(v) { skp; }
         g.w("\{\n");
         g.st(h);
-        g.w("\}\n");
+        g.w("}\n");
     }
     g.notes = nul;
-    g.w("\}\n");
-    if firm != "" { g.w("static void o5_lib(void) \{\no5_init();\nf{p.main.id}();\n\}\n{doors(p, firm)}"); }
-    lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n\}\n"); }
+    g.w("}\n");
+    if firm != "" { g.w("static void o5_lib(void) \{\no5_init();\nf{p.main.id}();\n}\n{doors(p, firm)}"); }
+    lf lib { g.w("static void o5_lib(void) \{\nC->types = o5_types;\nC->files = o5_files;\nC->lines = o5_lines;\no5_init();\nf{p.main.id}();\n}\n"); }
     lf g.tasks { g.w("int main(int argc, char **argv) \{\nO5 *c = &o5_all.c;\ntsk_host.globals = sizeof(O5Sta);\ntsk_host.first = c;\no5_start_in(c, argc, argv, o5_types, o5_files);\nc->lines = o5_lines;\no5_init(c);\n"); }
     el { g.w("int main(int argc, char **argv) \{\no5_start(argc, argv{bare ? "" : ", o5_types, o5_files"});\n{bare ? "" : "C->lines = o5_lines;\n"}{opens ? "o5_mem_begin(C);\n" : ""}o5_init();\n"); }
     if bare && p.tests.len > 0 {
         // A failure is the end of the program, so it runs only one: the one whose number it gets.
         g.w("int i = 0;\nfor (const char *s = argc > 1 ? argv[1] : \"\"; *s; s++) i = i * 10 + *s - '0';\nswitch (i) \{\n");
         lop |t, i| p.tests { g.w("case {i}: f{t.f.id}(); break;\n"); }
-        g.w("\}\no5_exit(C, {Bare.Fine});\n\}\n");
+        g.w("}\no5_exit(C, {Bare.Fine});\n}\n");
     } lf !lib && p.tests.len > 0 {
         g.w("static const O5Test tests[] = \{");
-        lop |t| p.tests { g.w("\{"); g.o.append(quote(t.n)); g.w(", f{t.f.id}\}, "); }
-        g.w("\};\no5_exit(C, o5_test(C, tests, {p.tests.len}));\n\}\n");
-    } lf !lib { g.w("f{p.main.id}({c});\n{g.tasks ? "tsk_exit(c);" : page ? "o5_at_end(C);\nreturn 0;" : "o5_exit(C, 0);"}\n\}\n{opens ? Target.doors(p) : ""}"); }
+        lop |t| p.tests { g.w("\{"); g.o.append(quote(t.n)); g.w(", f{t.f.id}}, "); }
+        g.w("};\no5_exit(C, o5_test(C, tests, {p.tests.len}));\n}\n");
+    } lf !lib { g.w("f{p.main.id}({c});\n{g.tasks ? "tsk_exit(c);" : page ? "o5_at_end(C);\nreturn 0;" : "o5_exit(C, 0);"}\n}\n{opens ? Target.doors(p) : ""}"); }
 
     let all: []u8;
     if lib { lop |f| p.exports { all.append("#define o5x_{f.n} f{f.id}\n"); } }
     // Pasted C files may bring programs that do.
-    let has = p.fns.keep(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul).map(fun(f) => f.n).uniq();
+    let has = p.fns.keep(fn(f) => f.ext_ && f.cabi == "" && f.asm_ == nul).map(fn(f) => f.n).uniq();
     // An interrupt handler has a heap like that of a region.
     if !p.uses_mem && p.cs.len == 0 && !has.has("mcu_on") { all.append("#define O5_NO_REGIONS\n"); }
     if g.tasks { all.append("#define O5_TASKS\n"); }
     all.append("#define O5_F {g.parts}\n{g.thin ? "" : "#define O5_IN_WORDS\n#define O5_ARGS {g.most}\n"}");
     if g.told { all.append(g.errs ? "#define O5_TOLD\n#define O5_TOLD_ERR\n" : "#define O5_TOLD\n"); }
-    let calls = fun(start: str) => has.any(fun(n) => n.starts(start));
+    let calls = fn(start: str) => has.any(fn(n) => n.starts(start));
     let sys = calls("sys_") || calls("win_");
     if bare { all.append("#define O5_BARE\n"); }
     if terse { all.append("#define O5_TERSE\n"); }
@@ -2119,9 +2119,9 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if bare && chip == "" && sys { all.append(Target.headers(os)); }
     if calls("win_open") && g.alone {
         let opens_: [][]HE;
-        each(p, fun(h) { jmp h.k { .Call(f, args) => { if f.ext_ && f.n == "win_open" { opens_.push(args[..3]); } } _ => {} } });
-        let sizes = opens_[0].map(fun(x) => g.sure(x) ?? 0);
-        if opens_.len == 1 && sizes.all(fun(n) => n > 0) { all.append("#define O5_WIN_W {sizes[0]}\n#define O5_WIN_H {sizes[1]}\n#define O5_WIN_SCALE {sizes[2]}\n"); }
+        each(p, fn(h) { jmp h.k { .Call(f, args) => { if f.ext_ && f.n == "win_open" { opens_.push(args[..3]); } } _ => {} } });
+        let sizes = opens_[0].map(fn(x) => g.sure(x) ?? 0);
+        if opens_.len == 1 && sizes.all(fn(n) => n > 0) { all.append("#define O5_WIN_W {sizes[0]}\n#define O5_WIN_H {sizes[1]}\n#define O5_WIN_SCALE {sizes[2]}\n"); }
     }
     if bare { all.append(Lib.text(Lib.Bare)); }
     if chip != "" { all.append(Lib.text(firm != "" ? Lib.Firm : Lib.Chip)); }
@@ -2130,8 +2130,8 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if chip != "" { all.append(Lib.text(Lib.Mcu)); }
     if g.tasks { all.append(Lib.text(Lib.Tsk)); }
     // A program may bring these itself, as the compiler does.
-    let add = fun(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
-    let sql = p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
+    let add = fn(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
+    let sql = p.fns.any(fn(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
     if bare && chip == "" && os == "linux" && sys { add(Lib.Posix); }
     if sql || calls("con_") || sys || calls("net_") { add(Lib.Sys); }
     if calls("win_") { add(Lib.Screen); }
@@ -2142,18 +2142,18 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     let hid = bare ? "" : "static ";
     all.append("\n// ---- The program ----\n\n{hid}const char *const o5_files[] = \{");
     // Without a C library only those that a failure can name.
-    let named = fun(of: fun(int): str) {
+    let named = fn(of: fn(int): str) {
         lop |_, i| p.srcs {
             let x = "{of(i)}, ";
             if !bare || g.failing.has(i) { all.append(x); } lf g.failing_heap.has(i) { all.append(either("", x)); }
         }
     };
-    named(fun(i) => str(quote(p.srcs[i].path)));
-    all.append("\};\n{hid}const uint32_t o5_lines[] = \{");
-    named(fun(i) => "{Hir.lines(p)[i]}");
-    all.append("0xFFFFFFFF\};\n{hid}const O5Type o5_types[] = \{O5_BASE_TYPES");
+    named(fn(i) => quote(p.srcs[i].path).str());
+    all.append("};\n{hid}const uint32_t o5_lines[] = \{");
+    named(fn(i) => "{Hir.lines(p)[i]}");
+    all.append("0xFFFFFFFF};\n{hid}const O5Type o5_types[] = \{O5_BASE_TYPES");
     all.append(g.rt_text);
-    all.append("\};\n");
+    all.append("};\n");
     all.append(g.lits);
     all.append(g.bare_texts());
     // The structs that the globals and signatures need come before those.
@@ -2162,9 +2162,9 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     all.append(g.o);
     all.append(asms);
     if g.heads && g.placed.len > 0 {
-        all.append("static int o5_placed(const void *p) \{ return {g.placed.keys().map(fun(id) => "p == (void *)&a{id}.d").join(" || ")}; \}\n");
+        all.append("static int o5_placed(const void *p) \{ return {g.placed.keys().map(fn(id) => "p == (void *)&a{id}.d").join(" || ")}; }\n");
     }
-    let text = str(all);
+    let text = all.str();
     if bare && chip == "" && !g.tasks && !opens && p.cs.len == 0 {
         // Nothing makes an object if it cannot get to the code for when the heap is full.
         let none = chosen(text, fls);
@@ -2176,7 +2176,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
 // ---- For a firmware ----
 
 // What a type is in C there; nul for one that C does not have.
-fun outside(t: Type): ?str => jmp t.k {
+fn outside(t: Type): ?str => jmp t.k {
     .Int => "int64_t",
     .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t",
     .U64 => "uint64_t",
@@ -2188,18 +2188,18 @@ fun outside(t: Type): ?str => jmp t.k {
     _ => nul,
 };
 // How C sees `f`, or nul if it cannot call that.
-fun door(f: Fn, firm: str): ?str {
+fn door(f: Fn, firm: str): ?str {
     let ps: []str;
     lop |v, i| f.ps { let t = outside(v.ty) ?? ret nul; ps.push("{t}{t.ends("*") ? "" : " "}{named(v.n, i)}"); }
     let r = outside(f.ret_) ?? ret nul;
     ret "{r}{r.ends("*") ? "" : " "}{firm}_{f.n}({ps.len == 0 ? "void" : ps.join(", ")})";
 }
 // A name that means nothing else in C.
-fun named(n: str, i: int): str => n.bytes().all(fun(c) => c < 128) && n != "" && n[0] != '_' && !Words.has(n) ? n : "p{i + 1}";
+fn named(n: str, i: int): str => n.bytes().all(fn(c) => c < 128) && n != "" && n[0] != '_' && !Words.has(n) ? n : "p{i + 1}";
 con Words = ["auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void", "volatile", "while", "class", "new", "delete", "this", "private", "public", "protected", "template", "operator", "namespace", "try", "catch", "throw", "using", "virtual", "friend"];
 // The functions that a firmware calls. What one has made is gone when the next one
 // begins, unless a global has it: so a text that it gives stays until then.
-fun doors(p: Hir.Program, firm: str): str {
+fn doors(p: Hir.Program, firm: str): str {
     let to = "
 static int o5_open;
 static void o5_come_in(void) \{
@@ -2208,7 +2208,7 @@ if (o5_open == 2) o5_trap(C, 0, \"the program was called while it runs, or after
 o5_open = 2;
 o5_mem_end(C, 0, 0);
 o5_mem_begin(C);
-\}
+}
 void {firm}_start(void) \{
 if (o5_open) return;
 o5_open = 2;
@@ -2216,23 +2216,23 @@ o5_start(0, 0);
 o5_mem_begin(C);
 o5_lib();
 o5_open = 1;
-\}
+}
 ";
     lop |f| p.exports {
         let head = door(f, firm) ?? skp;
         let args: []str;
-        lop |v, i| f.ps { let n = named(v.n, i); args.push(v.ty == Hir.Str ? "o5_str(C, {n}, strlen({n}))" : v.ty == Hir.Bool ? "{n} != 0" : n); }
+        lop |v, i| f.ps { let n = named(v.n, i); args.push(v.ty === Hir.Str ? "o5_str(C, {n}, strlen({n}))" : v.ty === Hir.Bool ? "{n} != 0" : n); }
         let call = "f{f.id}({args.join(", ")})";
         let r = f.ret_;
         to += "{head} \{\no5_come_in();\n";
-        if r == Hir.Void { to += "{call};\no5_open = 1;\n\}\n"; skp; }
-        to += "{outside(r)!} o5_r = {r == Hir.Str ? "(const char *)((O5Str *){call})->b" : call};\no5_open = 1;\nreturn o5_r;\n\}\n";
+        if r === Hir.Void { to += "{call};\no5_open = 1;\n}\n"; skp; }
+        to += "{outside(r)!} o5_r = {r === Hir.Str ? "(const char *)((O5Str *){call})->b" : call};\no5_open = 1;\nreturn o5_r;\n}\n";
     }
     ret to;
 }
 // The header for them, and for what the firmware has to have.
-pub fun header(p: Hir.Program, firm: str, file: str): str {
-    let has = fun(n: str): bool => p.fns.any(fun(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && f.n == n);
+pub fn header(p: Hir.Program, firm: str, file: str): str {
+    let has = fn(n: str): bool => p.fns.any(fn(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && f.n == n);
     let up = firm.upper();
     let to = "// Made by `o5s build --lib --chip` from {file}.
 #ifndef {up}_H
@@ -2262,7 +2262,7 @@ void o5_embed_exit(int code);
     if has("mcu_quiet") { to += "// Lets nothing else run, and gives how it was before; then as it was.\nuint32_t o5_embed_quiet(void);\nvoid o5_embed_unquiet(uint32_t was);\n"; }
     ret to + "
 #ifdef __cplusplus
-\}
+}
 #endif
 #endif
 ";

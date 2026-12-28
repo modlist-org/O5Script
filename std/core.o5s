@@ -1,48 +1,48 @@
 // Methods of the built-in types, known everywhere without an import.
 // The compiler itself provides: .len, x[i], x[a..b]; list push, pop, append,
 // clear, resize; map get, has, del, clear; str bytes.
-ext fun o5_parse_num(s: str): ?num;
-ext fun o5_fabs(x: num): num;
-ext fun o5_find(s: str, part: str, from: int): int;
-ext fun o5_same_at(s: str, part: str, at: int): bool;
-ext fun o5_join(list: []str, by: str): str;
-ext fun o5_bytes_str(bytes: []u8): str;
+ext fn o5_parse_num(s: str): ?num;
+ext fn o5_fabs(x: num): num;
+ext fn o5_find(s: str, part: str, from: int): int;
+ext fn o5_same_at(s: str, part: str, at: int): bool;
+ext fn o5_join(list: []str, by: str): str;
+ext fn o5_bytes_str(bytes: []u8): str;
 
 // ---- What can fail ----
 
 // What `!T` is, and `!()` without the value.
 enm Res[T] { Ok(v: T), Bad(why: str) }
 // Whether there is a value.
-fun Res.ok(): bool => jmp slf { .Ok => tru, _ => fls };
+fn Res.ok(): bool => jmp slf { .Ok => tru, _ => fls };
 // Why there is none, or "".
-fun Res.why(): str => jmp slf { .Bad(why) => why, _ => "" };
+fn Res.why(): str => jmp slf { .Bad(why) => why, _ => "" };
 // The value or `nul`, without the reason.
-fun Res.opt(): ?T => jmp slf { .Ok(v) => v, _ => nul };
+fn Res.opt(): ?T => jmp slf { .Ok(v) => v, _ => nul };
 
 // ---- Text ----
 
-fun str.starts(part: str): bool => o5_same_at(slf, part, 0);
-fun str.ends(part: str): bool => o5_same_at(slf, part, slf.len - part.len);
-fun str.has(part: str): bool => o5_find(slf, part, 0) >= 0;
+fn str.starts(part: str): bool => o5_same_at(slf, part, 0);
+fn str.ends(part: str): bool => o5_same_at(slf, part, $len - part.len);
+fn str.has(part: str): bool => o5_find(slf, part, 0) >= 0;
 // The byte offset of the first `part`, from byte `from` on, or nul.
-fun str.find(part: str, from: int = 0): ?int {
-    if from < 0 || from > slf.len { ret nul; }
+fn str.find(part: str, from: int = 0): ?int {
+    if from < 0 || from > $len { ret nul; }
     let i = o5_find(slf, part, from);
     ret i < 0 ? nul : i;
 }
 // The byte offset of the last `part`, or nul.
-fun str.rfind(part: str): ?int {
-    if part == "" { ret slf.len; }
+fn str.rfind(part: str): ?int {
+    if part == "" { ret $len; }
     // The first byte alone needs no copy.
-    lop |i| slf.len - part.len..=0 by -1 { if slf[i] == part[0] && slf[i..i + part.len] == part { ret i; } }
+    lop |i| $len - part.len..=0 by -1 { if slf[i] == part[0] && slf[i..i + part.len] == part { ret i; } }
     ret nul;
 }
 // How many times `part` is in there. None of them overlaps another.
-fun str.count(part: str): int => part == "" ? 0 : slf.split(part).len - 1;
+fn str.count(part: str): int => part == "" ? 0 : $split(part).len - 1;
 // Pieces between separators: "a,,b" has three, "" has one. An empty `by` fails.
-fun str.split(by: str): []str {
+fn str.split(by: str): []str {
     let parts: []str;
-    if by == "" { panic("split needs a separator"); }
+    if by == "" { panic "split needs a separator"; }
     let from = 0;
     lop {
         let i = o5_find(slf, by, from);
@@ -55,59 +55,59 @@ fun str.split(by: str): []str {
 }
 // What is before and after the first `by`, or nul when there is none: `if
 // |(key, value)| line.split_once("=") { }`.
-fun str.split_once(by: str): ?(str, str) {
-    let i = slf.find(by) ?? ret nul;
+fn str.split_once(by: str): ?(str, str) {
+    let i = $find(by) ?? ret nul;
     ret (slf[..i], slf[i + by.len..]);
 }
 // The same for the last `by`.
-fun str.rsplit_once(by: str): ?(str, str) {
-    let i = slf.rfind(by) ?? ret nul;
+fn str.rsplit_once(by: str): ?(str, str) {
+    let i = $rfind(by) ?? ret nul;
     ret (slf[..i], slf[i + by.len..]);
 }
 // Spaces, tabs and line ends, but not other signs that nobody sees: colours in a
 // text begin with one.
-fun is_gap(c: int): bool => c <= ' ' && (c == ' ' || c >= 9 && c <= 13);
+fn is_gap(c: int): bool => c <= ' ' && (c == ' ' || c >= 9 && c <= 13);
 // The pieces between spaces and line ends. None of them is empty.
-fun str.words(): []str {
+fn str.words(): []str {
     let list: []str;
     let from = 0;
-    lop |i| slf.len + 1 {
-        if i < slf.len && !is_gap(slf[i]) { skp; }
+    lop |i| $len + 1 {
+        if i < $len && !is_gap(slf[i]) { skp; }
         if i > from { list.push(slf[from..i]); }
         from = i + 1;
     }
     ret list;
 }
 // Every `old` becomes `new`. An empty `old` fails.
-fun str.replace(old: str, new: str): str => slf.split(old).join(new);
+fn str.replace(old: str, new: str): str => $split(old).join(new);
 // Without spaces, tabs and line ends at both ends, or only at one.
-fun str.trim(): str => slf.trim_end().trim_start();
-fun str.trim_start(): str {
+fn str.trim(): str => $trim_end().trim_start();
+fn str.trim_start(): str {
     let a = 0;
-    lop a < slf.len && is_gap(slf[a]) { a += 1; }
+    lop a < $len && is_gap(slf[a]) { a += 1; }
     ret slf[a..];
 }
-fun str.trim_end(): str {
-    let b = slf.len;
+fn str.trim_end(): str {
+    let b = $len;
     lop b > 0 && is_gap(slf[b - 1]) { b -= 1; }
     ret slf[..b];
 }
 // Without the bytes in `set` at both ends: `"--x-".trim_of("-")` is "x".
-fun str.trim_of(set: str): str {
+fn str.trim_of(set: str): str {
     let a = 0;
-    let b = slf.len;
+    let b = $len;
     lop a < b && set.has(slf[a..a + 1]) { a += 1; }
     lop b > a && set.has(slf[b - 1..b]) { b -= 1; }
     ret slf[a..b];
 }
 // Without `part` at the start or at the end, if it is there.
-fun str.strip_start(part: str): str => slf.starts(part) ? slf[part.len..] : slf;
-fun str.strip_end(part: str): str => slf.ends(part) ? slf[..slf.len - part.len] : slf;
+fn str.strip_start(part: str): str => $starts(part) ? slf[part.len..] : slf;
+fn str.strip_end(part: str): str => $ends(part) ? slf[..$len - part.len] : slf;
 // Filled up with `by`, in front or behind, until it is `n` characters long.
-fun str.pad_start(n: int, by: str = " "): str => filler(n - slf.char_count(), by) + slf;
-fun str.pad_end(n: int, by: str = " "): str => slf + filler(n - slf.char_count(), by);
+fn str.pad_start(n: int, by: str = " "): str => filler(n - $char_count(), by) + slf;
+fn str.pad_end(n: int, by: str = " "): str => slf + filler(n - $char_count(), by);
 // `n` characters of `by`, again and again.
-fun filler(n: int, by: str): str {
+fn filler(n: int, by: str): str {
     let size = by.char_count();
     if n <= 0 || size == 0 { ret ""; }
     let s = by.times(n ~/ size);
@@ -119,53 +119,53 @@ fun filler(n: int, by: str): str {
 }
 // The lines without their ends. After a line end that is the last thing comes
 // no empty line.
-fun str.lines(): []str {
-    let list = slf.split("\n");
+fn str.lines(): []str {
+    let list = $split("\n");
     if list[list.len - 1] == "" { list.pop(); }
     lop |s, i| list { if s.ends("\r") { list[i] = s[0..s.len - 1]; } }
     ret list;
 }
-fun str.times(n: int): str {
+fn str.times(n: int): str {
     let to: []u8;
     lop n { to.append(slf); }
-    ret str(to);
+    ret to.str();
 }
 // With large letters. Only those of ASCII change; `Chr.upper` knows others.
-fun str.upper(): str {
-    let to = slf.bytes();
+fn str.upper(): str {
+    let to = $bytes();
     lop |c, i| to { if c >= 'a' && c <= 'z' { to[i] = c - 32; } }
-    ret str(to);
+    ret to.str();
 }
 // With small letters, also only for ASCII.
-fun str.lower(): str {
-    let to = slf.bytes();
+fn str.lower(): str {
+    let to = $bytes();
     lop |c, i| to { if c >= 'A' && c <= 'Z' { to[i] = c + 32; } }
-    ret str(to);
+    ret to.str();
 }
 // The first letter large, if it is one of ASCII.
-fun str.capital(): str => slf == "" ? "" : slf[..1].upper() + slf[1..];
+fn str.capital(): str => slf == "" ? "" : slf[..1].upper() + slf[1..];
 // Whether both are the same but for small and large ASCII letters.
-fun str.alike(other: str): bool => slf.len == other.len && slf.lower() == other.lower();
+fn str.alike(other: str): bool => $len == other.len && $lower() == other.lower();
 // Less than 0 when it comes before `other`, 0 when it is the same.
-fun str.cmp(other: str): int => slf < other ? -1 : slf == other ? 0 : 1;
+fn str.cmp(other: str): int => slf < other ? -1 : slf == other ? 0 : 1;
 // How many Unicode characters there are; `len` counts bytes.
-fun str.char_count(): int {
+fn str.char_count(): int {
     let n = 0;
     lop |c| slf { if c & 0xC0 != 0x80 { n += 1; } }
     ret n;
 }
 // The Unicode characters as numbers. Broken text gives U+FFFD.
-fun str.chars(): []int {
+fn str.chars(): []int {
     let list: []int;
     let i = 0;
-    lop i < slf.len {
+    lop i < $len {
         let c = slf[i];
         if c < 0x80 { list.push(c); i += 1; skp; }
         let more = c < 0xC2 ? -1 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : c < 0xF5 ? 3 : -1;
         let v = more <= 0 ? c : c & 0x3F >> more;
         i += 1;
         lop |k| more {
-            if i >= slf.len || slf[i] & 0xC0 != 0x80 { more = -1; out; }
+            if i >= $len || slf[i] & 0xC0 != 0x80 { more = -1; out; }
             v = v << 6 | slf[i] & 0x3F;
             i += 1;
         }
@@ -176,17 +176,17 @@ fun str.chars(): []int {
     ret list;
 }
 // The whole text as a number, or nul.
-fun str.num(): ?num => o5_parse_num(slf);
+fn str.num(): ?num => o5_parse_num(slf);
 // The whole text as an `int`, or nul, also when it does not fit. `base` is from
 // 2 to 36: `"ff".int(16)`.
-fun str.int(base: int = 10): ?int {
+fn str.int(base: int = 10): ?int {
     if base != 10 { ret int_in(slf, base); }
     let i = 0;
-    let neg = slf.len > 0 && slf[0] == '-';
-    if neg || slf.len > 0 && slf[0] == '+' { i = 1; }
-    if i == slf.len { ret nul; }
+    let neg = $len > 0 && slf[0] == '-';
+    if neg || $len > 0 && slf[0] == '+' { i = 1; }
+    if i == $len { ret nul; }
     let v = 0;
-    lop i < slf.len {
+    lop i < $len {
         let d = slf[i] - '0';
         if d < 0 || d > 9 { ret nul; }
         // Counted below zero, where there is room for one more.
@@ -196,7 +196,7 @@ fun str.int(base: int = 10): ?int {
     }
     ret neg ? v : 0 - v;
 }
-fun int_in(s: str, base: int): ?int {
+fn int_in(s: str, base: int): ?int {
     let neg = s.len > 0 && s[0] == '-';
     let from = neg || s.len > 0 && s[0] == '+' ? 1 : 0;
     if base < 2 || base > 36 || s.len == from { ret nul; }
@@ -211,99 +211,99 @@ fun int_in(s: str, base: int): ?int {
     }
     ret neg ? v : -v;
 }
-fun str.same(other: str): bool => slf == other;
-fun str.show(): str => slf;
+fn str.same(other: str): bool => slf == other;
+fn str.show(): str => slf;
 
 // ---- Lists and arrays ----
 
-fun list.has(x): bool {
+fn list.has(x): bool {
     lop |y| slf { if y == x { ret tru; } }
     ret fls;
 }
 // The index of the first element that is `x`, or nul.
-fun list.find(x): ?int {
+fn list.find(x): ?int {
     lop |y, i| slf { if y == x { ret i; } }
     ret nul;
 }
 // The index of the last one, or nul.
-fun list.rfind(x): ?int {
-    lop |i| slf.len - 1..=0 by -1 { if slf[i] == x { ret i; } }
+fn list.rfind(x): ?int {
+    lop |i| $len - 1..=0 by -1 { if slf[i] == x { ret i; } }
     ret nul;
 }
 // The index of the first element that `f` says `tru` to, or nul.
-fun list.find_by(f): ?int {
+fn list.find_by(f): ?int {
     lop |x, i| slf { if f(x) { ret i; } }
     ret nul;
 }
 // That element itself, or nul.
-fun list.first_by(f) {
+fn list.first_by(f) {
     lop |x| slf { if f(x) { ret x; } }
     ret nul;
 }
 // An empty list has neither and fails; `get` does not.
-fun list.first() => slf[0];
-fun list.last() => slf[slf.len - 1];
+fn list.first() => slf[0];
+fn list.last() => slf[$len - 1];
 // The element at `i`, or nul when there is none.
-fun list.get(i: int) => i >= 0 && i < slf.len ? slf[i] : nul;
+fn list.get(i: int) => i >= 0 && i < $len ? slf[i] : nul;
 // The first `n` elements, and all but those. A short list gives what it has.
-fun list.take(n: int) => slf[..n.clamp(0, slf.len)];
-fun list.drop(n: int) => slf[n.clamp(0, slf.len)..];
+fn list.take(n: int) => slf[..n.clamp(0, $len)];
+fn list.drop(n: int) => slf[n.clamp(0, $len)..];
 // Drops everything from index `n` on.
-fun list.cut(n: int) { let left = n.max(0); if slf.len > left { slf.resize(left, slf[0]); } }
+fn list.cut(n: int) { let left = n.max(0); if $len > left { $resize(left, slf[0]); } }
 // Puts `x` in front of the element at `at`, or behind all when that is the
 // length.
-fun list.insert(at: int, x) {
-    if at < 0 || at > slf.len { panic("insert at {at} into a list of length {slf.len}"); }
-    slf.push(x);
-    lop |i| slf.len - 1..at by -1 { slf[i] = slf[i - 1]; }
+fn list.insert(at: int, x) {
+    if at < 0 || at > $len { panic "insert at {at} into a list of length {$len}"; }
+    $push(x);
+    lop |i| $len - 1..at by -1 { slf[i] = slf[i - 1]; }
     slf[at] = x;
 }
 // Takes out the element at `at` and gives it. Those behind it move up.
-fun list.remove(at: int) {
+fn list.remove(at: int) {
     let x = slf[at];
-    lop |i| at + 1..slf.len { slf[i - 1] = slf[i]; }
-    slf.pop();
+    lop |i| at + 1..$len { slf[i - 1] = slf[i]; }
+    $pop();
     ret x;
 }
 // The same, but the last element takes the place: quick, but the order changes.
-fun list.swap_remove(at: int) {
+fn list.swap_remove(at: int) {
     let x = slf[at];
-    slf[at] = slf[slf.len - 1];
-    slf.pop();
+    slf[at] = slf[$len - 1];
+    $pop();
     ret x;
 }
 // Takes out every element that `f` says `tru` to, and tells how many.
-fun list.remove_by(f): int {
+fn list.remove_by(f): int {
     let n = 0;
     lop |x| slf { if !f(x) { slf[n] = x; n += 1; } }
-    let gone = slf.len - n;
-    slf.cut(n);
+    let gone = $len - n;
+    $cut(n);
     ret gone;
 }
-fun list.swap(i: int, j: int) {
+fn list.swap(i: int, j: int) {
     let x = slf[i];
     slf[i] = slf[j];
     slf[j] = x;
 }
 // Every element becomes `x` itself, not a copy of it, or only those from index `from`
 // up to `to`, as in `l[from..to]`. Of numbers that is much faster than a loop.
-fun list.fill(x, from: int = 0, to: ?int = nul) { slf.fill_in(x, from, to ?? slf.len); }
+fn list.fill(x, from: int = 0, to: ?int = nul) { $fill_in(x, from, to ?? $len); }
 // Puts the elements of `src` over those from index `at` on, or only `src[from..to]`.
 // All of them have to fit. `src` may be the same list.
-fun list.copy(src, at: int = 0, from: int = 0, to: ?int = nul) { slf.copy_in(src, at, from, to ?? src.len); }
+fn list.copy(src, at: int = 0, from: int = 0, to: ?int = nul) { $copy_in(src, at, from, to ?? src.len); }
 // The first `n` elements go to the end; a negative `n` turns the other way.
-fun list.rotate(n: int) {
-    if slf.len == 0 { ret; }
-    let at = n % slf.len;
+fn list.rotate(n: int) {
+    if $len == 0 { ret; }
+    let at = n % $len;
     let old = slf[..];
     if at < 0 { at += old.len; }
     lop |i| old.len { slf[i] = old[(i + at) % old.len]; }
 }
 // The other way round: as a new list, and in place.
-fun list.reversed() { let to = slf[..]; to.reverse(); ret to; }
-fun list.reverse() {
-    let j = slf.len - 1;
-    lop |i| slf.len ~/ 2 {
+fn list.reversed() { let to = slf[..]; to.reverse(); ret to; }
+fn list.reverse() {
+    let j = $len - 1;
+    lop |i| $len ~/ 2 {
         let t = slf[i];
         slf[i] = slf[j];
         slf[j] = t;
@@ -311,70 +311,70 @@ fun list.reverse() {
     }
 }
 // What `f` gives for each element.
-fun list.map(f) {
+fn list.map(f) {
     let to = [];
     lop |x| slf { to.push(f(x)); }
     ret to;
 }
 // For tasks: `wat list` gives what each of them does.
-fun list.wait() => slf.map(fun(t) => t.wait());
+op list.wait() => $map(fn(t) => t.wait());
 // The elements that `f` says `tru` to.
-fun list.keep(f) {
+fn list.keep(f) {
     // Not `[]`: what is kept of bytes are bytes.
     let to = slf[..0];
     lop |x| slf { if f(x) { to.push(x); } }
     ret to;
 }
 // `map` and `keep` in one: what `f` gives, without every nul.
-fun list.map_some(f) {
+fn list.map_some(f) {
     let to = [];
     lop |x| slf { if |y| f(x) { to.push(y); } }
     ret to;
 }
 // All elements of the lists in this list.
-fun list.flat() {
+fn list.flat() {
     let to = [];
     lop |x| slf { to.append(x); }
     ret to;
 }
 // All elements of the lists that `f` gives.
-fun list.flat_map(f) {
+fn list.flat_map(f) {
     let to = [];
     lop |x| slf { to.append(f(x)); }
     ret to;
 }
 // Pairs with the elements at the same place, up to the end of the shorter list,
 // or what `f(x, y)` makes of them.
-fun list.zip(other, f = fun(a, b) => (a, b)) {
+fn list.zip(other, f = fn(a, b) => (a, b)) {
     let to = [];
-    lop |i| slf.len.min(other.len) { to.push(f(slf[i], other[i])); }
+    lop |i| $len.min(other.len) { to.push(f(slf[i], other[i])); }
     ret to;
 }
 // Pieces of `n` elements; the last one may be shorter.
-fun list.chunks(n: int) {
+fn list.chunks(n: int) {
     let to = [];
-    if n < 1 { panic("chunks of {n} elements"); }
-    lop |i| 0..slf.len by n { to.push(slf[i..(i + n).min(slf.len)]); }
+    if n < 1 { panic "chunks of {n} elements"; }
+    lop |i| 0..$len by n { to.push(slf[i..(i + n).min($len)]); }
     ret to;
 }
 // Every `n` elements side by side: `[1, 2, 3].windows(2)` is `[[1, 2], [2,
 // 3]]`. None when the list is shorter.
-fun list.windows(n: int) {
+fn list.windows(n: int) {
     let to = [];
-    if n < 1 { panic("windows of {n} elements"); }
-    lop |i| slf.len - n + 1 { to.push(slf[i..i + n]); }
+    if n < 1 { panic "windows of {n} elements"; }
+    lop |i| $len - n + 1 { to.push(slf[i..i + n]); }
     ret to;
 }
 // Those that `f` says `tru` to, and the others:
-// `let (old, young) = people.part(fun(p) => p.age > 60);`.
-fun list.part(f) {
+// `let (old, young) = people.part(fn(p) => p.age > 60);`.
+fn list.part(f) {
     let yes = slf[..0];
     let no = slf[..0];
     lop |x| slf { if f(x) { yes.push(x); } el { no.push(x); } }
     ret (yes, no);
 }
 // A map from each `f(x)` to the list of the elements with it.
-fun list.group_by(f) {
+fn list.group_by(f) {
     let to = {};
     lop |x| slf {
         let k = f(x);
@@ -384,103 +384,103 @@ fun list.group_by(f) {
 }
 // A map from pairs of keys and values. Of two with the same key the last one
 // stays.
-fun list.to_map() {
+fn list.to_map() {
     let to = {};
     lop |(k, v)| slf { to[k] = v; }
     ret to;
 }
 // How often each element is there, as a map.
-fun list.tally() {
+fn list.tally() {
     let to = {};
     lop |x| slf { to[x] = (to.get(x) ?? 0) + 1; }
     ret to;
 }
 // Each element once, where it is first.
-fun list.uniq() {
+fn list.uniq() {
     let to = slf[..0];
     let seen = {};
     lop |x| slf { if !seen.has(x) { seen[x] = tru; to.push(x); } }
     ret to;
 }
 // How many elements `f` says `tru` to.
-fun list.count(f): int {
+fn list.count(f): int {
     let n = 0;
     lop |x| slf { if f(x) { n += 1; } }
     ret n;
 }
 // Begins with `start` and makes `f(value, x)` of it for each element:
-// `list.fold(0, fun(sum, x) => sum + x)` adds them up.
-fun list.fold(start, f) {
+// `list.fold(0, fn(sum, x) => sum + x)` adds them up.
+fn list.fold(start, f) {
     let v = start;
     lop |x| slf { v = f(v, x); }
     ret v;
 }
-fun list.any(f): bool {
+fn list.any(f): bool {
     lop |x| slf { if f(x) { ret tru; } }
     ret fls;
 }
-fun list.all(f): bool {
+fn list.all(f): bool {
     lop |x| slf { if !f(x) { ret fls; } }
     ret tru;
 }
 // All elements added up; 0 for an empty list.
-fun list.sum() {
-    let v = blank(slf.get(0));
+fn list.sum() {
+    let v = blank($get(0));
     lop |x| slf { v += x; }
     ret v;
 }
 // 0 for numbers, and whatever else is empty for others.
-fun blank[T](like: ?T): T { let v: T; ret v; }
+fn blank[T](like: ?T): T { let v: T; ret v; }
 // The same for `f(x)`.
-fun list.sum_by(f) {
+fn list.sum_by(f) {
     let v = 0;
     lop |x| slf { v += f(x); }
     ret v;
 }
 // 1 for an empty list.
-fun list.product() {
+fn list.product() {
     let v = 1;
     lop |x| slf { v *= x; }
     ret v;
 }
 // The smallest element. An empty list fails.
-fun list.min() {
+fn list.min() {
     let v = slf[0];
     lop |x| slf { if x < v { v = x; } }
     ret v;
 }
 // The largest element. An empty list fails.
-fun list.max() {
+fn list.max() {
     let v = slf[0];
     lop |x| slf { if x > v { v = x; } }
     ret v;
 }
 // The element with the smallest `f(x)`, the first of several. An empty list
 // fails.
-fun list.min_by(f) {
+fn list.min_by(f) {
     let v = slf[0];
     let k = f(v);
     lop |x| slf { let n = f(x); if n < k { v = x; k = n; } }
     ret v;
 }
 // The one with the largest `f(x)`, the first of several.
-fun list.max_by(f) {
+fn list.max_by(f) {
     let v = slf[0];
     let k = f(v);
     lop |x| slf { let n = f(x); if n > k { v = x; k = n; } }
     ret v;
 }
 // Whether the contents are the same, all the way down.
-fun list.same(other): bool {
-    if slf.len != other.len { ret fls; }
+fn list.same(other): bool {
+    if $len != other.len { ret fls; }
     lop |x, i| slf { if !x.same(other[i]) { ret fls; } }
     ret tru;
 }
 // The elements as one text, with `by` between them.
-fun list.join(by: str): str => @type(slf) == "[]str" ? o5_join(slf, by) : o5_join(slf.map(fun(x) => "{x}"), by);
+fn list.join(by: str): str => @type(slf) == "[]str" ? o5_join(slf, by) : o5_join($map(fn(x) => "{x}"), by);
 // The text that the bytes in a `[]u8` are: "AB" for `[65, 66]`. Other lists have none.
-fun list.str(): str { let bytes: []u8 = slf; ret o5_bytes_str(bytes); }
-fun list.show(): str {
+fn list.str(): str { let bytes: []u8 = slf; ret o5_bytes_str(bytes); }
+op list.show(): str {
     let to: []u8;
     to.push('[');
     lop |x, i| slf {
@@ -488,18 +488,18 @@ fun list.show(): str {
         to.append("{x}");
     }
     to.push(']');
-    ret str(to);
+    ret to.str();
 }
 // Sorts in place, smallest first; equal elements keep their order. `sorted`
 // gives a new list instead.
-fun list.sort() { slf.sort_by(fun(a, b) => a < b); }
-fun list.sorted() { let to = slf[..]; to.sort(); ret to; }
+fn list.sort() { $sort_by(fn(a, b) => a < b); }
+fn list.sorted() { let to = slf[..]; to.sort(); ret to; }
 // Sorts in place by `f(x)`, smallest first.
-fun list.sort_on(f) { slf.sort_by(fun(a, b) => f(a) < f(b)); }
+fn list.sort_on(f) { $sort_by(fn(a, b) => f(a) < f(b)); }
 // Where `x` belongs in a sorted list: the first index whose element is not less.
-fun list.place(x): int {
+fn list.place(x): int {
     let lo = 0;
-    let hi = slf.len;
+    let hi = $len;
     lop lo < hi {
         let mid = (lo + hi) ~/ 2;
         if slf[mid] < x { lo = mid + 1; } el { hi = mid; }
@@ -507,13 +507,13 @@ fun list.place(x): int {
     ret lo;
 }
 // The index of `x` in a sorted list, or nul. Much quicker than `find`.
-fun list.search(x): ?int {
-    let i = slf.place(x);
-    ret i < slf.len && slf[i] == x ? i : nul;
+fn list.search(x): ?int {
+    let i = $place(x);
+    ret i < $len && slf[i] == x ? i : nul;
 }
 // Sorts in place. `before(a, b)` says whether `a` has to come before `b`.
-fun list.sort_by(before) {
-    let n = slf.len;
+fn list.sort_by(before) {
+    let n = $len;
     // Runs of 12 by insertion, then merged in pairs.
     lop |from| 0..n by 12 {
         lop |i| from + 1..(from + 12 < n ? from + 12 : n) {
@@ -548,179 +548,185 @@ fun list.sort_by(before) {
 // The elements one at a time: `xs.lazy().map(f).keep(g).sum()` goes through `xs` once and
 // makes no list in between, so it costs what a loop does. Nothing happens before the
 // step that gives something, and that one stops as soon as it knows.
-fun list.lazy() => Lazy { from: LazyAll { list: slf } };
+fn list.lazy() => Lazy { from: LazyAll { list: slf } };
 // `from.walk(v, g)` calls `g(v, x)` for each element, which gives the next `v` and
 // whether to go on. `from.like()` is nul and only says of which type the elements are.
-stu Lazy[S] { from: S }
-stu LazyAll[L] { list: L }
-stu LazyMap[S, F] { from: S, f: F }
-stu LazyKeep[S, F] { from: S, f: F }
-stu LazyTake[S] { from: S, n: int }
-stu LazySkip[S] { from: S, n: int }
-fun LazyAll.walk(v, g) {
-    let v = v;
-    lop |x| slf.list { let (w, on) = g(v, x); v = w; if !on { out; } }
-    ret v;
+stu Lazy[S] { from: S,
+    // What `f` makes of each.
+    fn map(f) => Lazy { from: LazyMap { from: $from, f: f } },
+    // Those that `f` says `tru` to.
+    fn keep(f) => Lazy { from: LazyKeep { from: $from, f: f } },
+    // The first `n`, or fewer if there are fewer.
+    fn take(n: int) => Lazy { from: LazyTake { from: $from, n: n } },
+    // All but the first `n`.
+    fn skip(n: int) => Lazy { from: LazySkip { from: $from, n: n } },
+    // Begins with `start` and makes `f(value, x)` of it for each.
+    fn fold(start, f) => $from.walk(start, fn(v, x) => (f(v, x), tru)),
+    // Calls `f` with each.
+    fn each(f) { $from.walk(0, fn(v, x) { f(x); ret (0, tru); }); }
+    // They as a list.
+    fn list() { let to = list_like($from.like()); $each(fn(x) { to.push(x); }); ret to; }
+    // All added up; 0 if there are none.
+    fn sum() => $fold(blank_like($from.like()), fn(v, x) => v + x),
+    // How many there are.
+    fn count(): int => $fold(0, fn(v, x) => v + 1),
+    fn any(f): bool => $from.walk(fls, fn(v, x) { let is: bool = f(x); ret (is, !is); }),
+    fn all(f): bool => $from.walk(tru, fn(v, x) { let is: bool = f(x); ret (is, is); }),
+    // The first one, or nul.
+    fn first() => $take(1).list().get(0),
 }
-fun LazyMap.walk(v, g) { let f = slf.f; ret slf.from.walk(v, fun(v, x) => g(v, f(x))); }
-fun LazyKeep.walk(v, g) { let f = slf.f; ret slf.from.walk(v, fun(v, x) => f(x) ? g(v, x) : (v, tru)); }
-fun LazyTake.walk(v, g) {
-    if slf.n <= 0 { ret v; }
-    let (r, _) = slf.from.walk((v, slf.n), fun(p, x) {
-        let (v, n) = p;
-        let (w, on) = g(v, x);
-        ret ((w, n - 1), on && n > 1);
-    });
-    ret r;
+stu LazyAll[L] { list: L,
+    fn walk(v, g) {
+        let v = v;
+        lop |x| $list { let (w, on) = g(v, x); v = w; if !on { out; } }
+        ret v;
+    }
+    fn like() { if $list.len < 0 { ret ($list[0], 0); } ret nul; }
 }
-fun LazySkip.walk(v, g) {
-    let (r, _) = slf.from.walk((v, slf.n), fun(p, x) {
-        let (v, n) = p;
-        if n > 0 { ret ((v, n - 1), tru); }
-        let (w, on) = g(v, x);
-        ret ((w, 0), on);
-    });
-    ret r;
+stu LazyMap[S, F] { from: S, f: F,
+    fn walk(v, g) { let f = $f; ret $from.walk(v, fn(v, x) => g(v, f(x))); }
+    fn like() { if |x| $from.like() { ret ($f(x.0), 0); } ret nul; }
 }
-fun LazyAll.like() { if slf.list.len < 0 { ret (slf.list[0], 0); } ret nul; }
-fun LazyMap.like() { if |x| slf.from.like() { ret (slf.f(x.0), 0); } ret nul; }
-fun LazyKeep.like() => slf.from.like();
-fun LazyTake.like() => slf.from.like();
-fun LazySkip.like() => slf.from.like();
-fun blank_like[T](like: ?(T, int)): T { let v: T; ret v; }
-fun list_like[T](like: ?(T, int)): []T => [];
-// What `f` makes of each.
-fun Lazy.map(f) => Lazy { from: LazyMap { from: slf.from, f: f } };
-// Those that `f` says `tru` to.
-fun Lazy.keep(f) => Lazy { from: LazyKeep { from: slf.from, f: f } };
-// The first `n`, or fewer if there are fewer.
-fun Lazy.take(n: int) => Lazy { from: LazyTake { from: slf.from, n: n } };
-// All but the first `n`.
-fun Lazy.skip(n: int) => Lazy { from: LazySkip { from: slf.from, n: n } };
-// Begins with `start` and makes `f(value, x)` of it for each.
-fun Lazy.fold(start, f) => slf.from.walk(start, fun(v, x) => (f(v, x), tru));
-// Calls `f` with each.
-fun Lazy.each(f) { slf.from.walk(0, fun(v, x) { f(x); ret (0, tru); }); }
-// They as a list.
-fun Lazy.list() { let to = list_like(slf.from.like()); slf.each(fun(x) { to.push(x); }); ret to; }
-// All added up; 0 if there are none.
-fun Lazy.sum() => slf.fold(blank_like(slf.from.like()), fun(v, x) => v + x);
-// How many there are.
-fun Lazy.count(): int => slf.fold(0, fun(v, x) => v + 1);
-fun Lazy.any(f): bool => slf.from.walk(fls, fun(v, x) { let is: bool = f(x); ret (is, !is); });
-fun Lazy.all(f): bool => slf.from.walk(tru, fun(v, x) { let is: bool = f(x); ret (is, is); });
-// The first one, or nul.
-fun Lazy.first() => slf.take(1).list().get(0);
+stu LazyKeep[S, F] { from: S, f: F,
+    fn walk(v, g) { let f = $f; ret $from.walk(v, fn(v, x) => f(x) ? g(v, x) : (v, tru)); }
+    fn like() => $from.like(),
+}
+stu LazyTake[S] { from: S, n: int,
+    fn walk(v, g) {
+        if $n <= 0 { ret v; }
+        let (r, _) = $from.walk((v, $n), fn(p, x) {
+            let (v, n) = p;
+            let (w, on) = g(v, x);
+            ret ((w, n - 1), on && n > 1);
+        });
+        ret r;
+    }
+    fn like() => $from.like(),
+}
+stu LazySkip[S] { from: S, n: int,
+    fn walk(v, g) {
+        let (r, _) = $from.walk((v, $n), fn(p, x) {
+            let (v, n) = p;
+            if n > 0 { ret ((v, n - 1), tru); }
+            let (w, on) = g(v, x);
+            ret ((w, 0), on);
+        });
+        ret r;
+    }
+    fn like() => $from.like(),
+}
+fn blank_like[T](like: ?(T, int)): T { let v: T; ret v; }
+fn list_like[T](like: ?(T, int)): []T => [];
 
 // ---- Maps ----
 
 // The keys in the order in which they were added.
-fun map.keys() {
+fn map.keys() {
     let list = [];
     lop |k, v| slf { list.push(k); }
     ret list;
 }
-fun map.vals() {
+fn map.vals() {
     let list = [];
     lop |k, v| slf { list.push(v); }
     ret list;
 }
-// Keys with their values: `m.pairs().sort_on(fun((k, v)) => v)`.
-fun map.pairs() {
+// Keys with their values: `m.pairs().sort_on(fn((k, v)) => v)`.
+fn map.pairs() {
     let list = [];
     lop |k, v| slf { list.push((k, v)); }
     ret list;
 }
 // Adds `n` to the number at `k`, which starts at 0.
-fun map.add(k, n) { slf[k] = (slf.get(k) ?? 0) + n; }
+fn map.add(k, n) { slf[k] = ($get(k) ?? 0) + n; }
 // What is at `k`, after putting `x` there if nothing was:
 // `m.get_or_set(k, []).push(v)`.
-fun map.get_or_set(k, x) {
-    if |v| slf.get(k) { ret v; }
+fn map.get_or_set(k, x) {
+    if |v| $get(k) { ret v; }
     slf[k] = x;
     ret slf[k];
 }
 // Takes out the entry of `k` and gives its value, or nul.
-fun map.pop(k) {
-    let v = slf.get(k);
-    slf.del(k);
+fn map.pop(k) {
+    let v = $get(k);
+    $del(k);
     ret v;
 }
 // All entries of `other` too; those win.
-fun map.merge(other) { lop |k, v| other { slf[k] = v; } }
+fn map.merge(other) { lop |k, v| other { slf[k] = v; } }
 // A new map with `f(value)` for each key.
-fun map.map(f) {
+fn map.map(f) {
     let to = {};
     lop |k, v| slf { to[k] = f(v); }
     ret to;
 }
 // The entries that `f(key, value)` says `tru` to.
-fun map.keep(f) {
+fn map.keep(f) {
     let to = {};
     lop |k, v| slf { if f(k, v) { to[k] = v; } }
     ret to;
 }
 // Whether `f(key, value)` says `tru` to one entry.
-fun map.any(f): bool {
+fn map.any(f): bool {
     lop |k, v| slf { if f(k, v) { ret tru; } }
     ret fls;
 }
 // Whether it says `tru` to all of them.
-fun map.all(f): bool {
+fn map.all(f): bool {
     lop |k, v| slf { if !f(k, v) { ret fls; } }
     ret tru;
 }
 // The first key with the value `x`, or nul.
-fun map.find(x) {
+fn map.find(x) {
     lop |k, v| slf { if v == x { ret k; } }
     ret nul;
 }
 // A new map from the values to the keys. Of two with the same value the last
 // key stays.
-fun map.flip() {
+fn map.flip() {
     let to = {};
     lop |k, v| slf { to[v] = k; }
     ret to;
 }
 // A new map with the entries in the order of the keys.
-fun map.sorted() {
+fn map.sorted() {
     let to = {};
-    lop |k| slf.keys().sorted() { to[k] = slf[k]; }
+    lop |k| $keys().sorted() { to[k] = slf[k]; }
     ret to;
 }
 // Whether both have the same entries, in whatever order.
-fun map.same(other): bool {
-    if slf.len != other.len { ret fls; }
+fn map.same(other): bool {
+    if $len != other.len { ret fls; }
     lop |k, v| slf {
         // Not `get`: the value itself may be `nul`.
         if !other.has(k) || !v.same(other[k]) { ret fls; }
     }
     ret tru;
 }
-fun map.show(): str {
+op map.show(): str {
     let to: []u8;
     to.push('\{');
     lop |k, v| slf {
         if to.len > 1 { to.append(", "); }
         to.append("{k}: {v}");
     }
-    to.push('\}');
-    ret str(to);
+    to.push('}');
+    ret to.str();
 }
 
 // ---- Numbers ----
 
 // `clamp` gives the closest number from `lo` to `hi`, `sign` -1, 0 or 1.
-fun int.abs(): int => slf < 0 ? -slf : slf;
-fun int.min(x: int): int => slf < x ? slf : x;
-fun int.max(x: int): int => slf > x ? slf : x;
-fun int.clamp(lo: int, hi: int): int => slf < lo ? lo : slf > hi ? hi : slf;
-fun int.sign(): int => slf > 0 ? 1 : slf < 0 ? -1 : 0;
+fn int.abs(): int => slf < 0 ? -slf : slf;
+fn int.min(x: int): int => slf < x ? slf : x;
+fn int.max(x: int): int => slf > x ? slf : x;
+fn int.clamp(lo: int, hi: int): int => slf < lo ? lo : slf > hi ? hi : slf;
+fn int.sign(): int => slf > 0 ? 1 : slf < 0 ? -1 : 0;
 // The remainder that is never negative: `(-1).mod(7)` is 6.
-fun int.mod(n: int): int { let r = slf % n; ret r >= 0 ? r : n < 0 ? r - n : r + n; }
+fn int.mod(n: int): int { let r = slf % n; ret r >= 0 ? r : n < 0 ? r - n : r + n; }
 // Fails for an `n` below 0, and when the result does not fit.
-fun int.pow(n: int): int {
-    if n < 0 { panic("{slf} to the power of {n} is no whole number"); }
+fn int.pow(n: int): int {
+    if n < 0 { panic "{slf} to the power of {n} is no whole number"; }
     let v = 1;
     let x = slf;
     let left = n;
@@ -732,17 +738,17 @@ fun int.pow(n: int): int {
     ret v;
 }
 // The text of a character, which is a number: `'a'.char()` is "a".
-fun int.char(): str {
+fn int.char(): str {
     let to: []u8;
     if slf < 0x80 { to.push(slf); }
     lf slf < 0x800 { to.push(0xC0 | slf >> 6); to.push(0x80 | slf & 63); }
     lf slf < 0x10000 { to.push(0xE0 | slf >> 12); to.push(0x80 | slf >> 6 & 63); to.push(0x80 | slf & 63); }
     el { to.push(0xF0 | slf >> 18); to.push(0x80 | slf >> 12 & 63); to.push(0x80 | slf >> 6 & 63); to.push(0x80 | slf & 63); }
-    ret str(to);
+    ret to.str();
 }
 // In another base from 2 to 36: `255.in(16)` is "ff".
-fun int.in(base: int): str {
-    if base < 2 || base > 36 { panic("numbers in base {base}"); }
+fn int.in(base: int): str {
+    if base < 2 || base > 36 { panic "numbers in base {base}"; }
     if slf == 0 { ret "0"; }
     let to: []u8;
     let v = slf;
@@ -753,18 +759,18 @@ fun int.in(base: int): str {
     }
     if slf < 0 { to.push('-'); }
     to.reverse();
-    ret str(to);
+    ret to.str();
 }
-fun int.same(x: int): bool => slf == x;
+fn int.same(x: int): bool => slf == x;
 // A `u64` can be larger than any `int`.
-fun u64.same(x: u64): bool => slf == x;
-fun u64.min(x: u64): u64 => slf < x ? slf : x;
-fun u64.max(x: u64): u64 => slf > x ? slf : x;
-fun u64.clamp(lo: u64, hi: u64): u64 => slf < lo ? lo : slf > hi ? hi : slf;
-fun u64.sign(): int => slf > 0 ? 1 : 0;
-fun u64.mod(n: u64): u64 => slf % n;
-fun u64.pow(n: int): u64 {
-    if n < 0 { panic("{slf} to the power of {n} is no whole number"); }
+fn u64.same(x: u64): bool => slf == x;
+fn u64.min(x: u64): u64 => slf < x ? slf : x;
+fn u64.max(x: u64): u64 => slf > x ? slf : x;
+fn u64.clamp(lo: u64, hi: u64): u64 => slf < lo ? lo : slf > hi ? hi : slf;
+fn u64.sign(): int => slf > 0 ? 1 : 0;
+fn u64.mod(n: u64): u64 => slf % n;
+fn u64.pow(n: int): u64 {
+    if n < 0 { panic "{slf} to the power of {n} is no whole number"; }
     let v = 1u64;
     let x = slf;
     let left = n;
@@ -775,8 +781,8 @@ fun u64.pow(n: int): u64 {
     }
     ret v;
 }
-fun u64.in(base: int): str {
-    if base < 2 || base > 36 { panic("numbers in base {base}"); }
+fn u64.in(base: int): str {
+    if base < 2 || base > 36 { panic "numbers in base {base}"; }
     let to: []u8;
     let v = slf;
     lop {
@@ -786,43 +792,43 @@ fun u64.in(base: int): str {
         if v == 0 { out; }
     }
     to.reverse();
-    ret str(to);
+    ret to.str();
 }
-fun bool.same(x: bool): bool => slf == x;
-fun num.same(x: num): bool => slf == x || slf != slf && x != x;
-fun num.sign(): int => slf > 0 ? 1 : slf < 0 ? -1 : 0;
+fn bool.same(x: bool): bool => slf == x;
+fn num.same(x: num): bool => slf == x || slf != slf && x != x;
+fn num.sign(): int => slf > 0 ? 1 : slf < 0 ? -1 : 0;
 // The remainder that is never negative.
-fun num.mod(n: slf): slf { let r = slf % n; ret r < 0 ? r + n.abs() : r; }
+fn num.mod(n: slf): slf { let r = slf % n; ret r < 0 ? r + n.abs() : r; }
 // Neither infinite nor NaN.
-fun num.is_finite(): bool => slf - slf == 0;
+fn num.is_finite(): bool => slf - slf == 0;
 // Whether both are at most `off` apart.
-fun num.near(x: num, off: num = 1e-9): bool => o5_fabs(slf - x) <= off;
+fn num.near(x: num, off: num = 1e-9): bool => o5_fabs(slf - x) <= off;
 // As for an `int`, and for an `f32` in its own size.
-fun num.abs(): num => o5_fabs(slf);
-fun num.min(x: slf): slf => slf < x ? slf : x;
-fun num.max(x: slf): slf => slf > x ? slf : x;
-fun num.clamp(lo: slf, hi: slf): slf => slf < lo ? lo : slf > hi ? hi : slf;
+fn num.abs(): num => o5_fabs(slf);
+fn num.min(x: slf): slf => slf < x ? slf : x;
+fn num.max(x: slf): slf => slf > x ? slf : x;
+fn num.clamp(lo: slf, hi: slf): slf => slf < lo ? lo : slf > hi ? hi : slf;
 // NaN is what `0.0 / 0.0` gives. It is not even equal to itself.
-fun num.is_nan(): bool => slf != slf;
+fn num.is_nan(): bool => slf != slf;
 
 // ---- Optionals ----
 
 // `f` of the value, if there is one.
-fun opt.map(f) {
+fn opt.map(f) {
     if |x| slf { ret f(x); }
     ret nul;
 }
 // The value, if there is one and `f` says `tru` to it.
-fun opt.keep(f): slf {
+fn opt.keep(f): slf {
     if |x| slf { if f(x) { ret x; } }
     ret nul;
 }
 // Whether there is a value that is the same as `x`.
-fun opt.has(x): bool {
+fn opt.has(x): bool {
     if |y| slf { ret y.same(x); }
     ret fls;
 }
-fun opt.same(other): bool {
+fn opt.same(other): bool {
     if |x| slf { if |y| other { ret x.same(y); } }
     ret slf == nul && other == nul;
 }
@@ -830,11 +836,11 @@ fun opt.same(other): bool {
 // ---- Structs and enums ----
 
 // Whether all fields are the same, all the way down.
-fun stu.same(other: slf): bool {
+fn stu.same(other: slf): bool {
     lop |n, x| slf { lop |m, y| other { if n == m { if !x.same(y) { ret fls; } } } }
     ret tru;
 }
-fun enm.same(x: slf): bool => slf == x;
+fn enm.same(x: slf): bool => slf == x;
 // How `<` compares tuples: the first part that differs decides.
 op stu.cmp(other: slf): int {
     lop |n, x| slf { lop |m, y| other { if n == m { if x < y { ret -1; } if y < x { ret 1; } } } }
@@ -845,8 +851,8 @@ op stu.cmp(other: slf): int {
 
 // `T.from(text)` works for every type that one word can stand for. For enums
 // that is the text of the variant: `Color.from("red")`.
-fun int.from(text: str): ?slf => fitting(text.int() ?? ret nul);
-fun u64.from(text: str): ?u64 {
+fn int.from(text: str): ?slf => fitting(text.int() ?? ret nul);
+fn u64.from(text: str): ?u64 {
     let v = 0u64;
     let s = text.strip_start("+");
     if s == "" || s.len > 20 { ret nul; }
@@ -858,18 +864,18 @@ fun u64.from(text: str): ?u64 {
     }
     ret v;
 }
-fun num.from(text: str): ?slf { let v: slf = text.num() ?? ret nul; ret v; }
+fn num.from(text: str): ?slf { let v: slf = text.num() ?? ret nul; ret v; }
 // `x` as a number of this type, if that has room for it: `u8.fit(300)` is nul.
 // `x` is any whole number, also a `u64`.
-fun int.fit(x): ?slf => x > 9223372036854775807 ? nul : fitting(int.wrap(x));
-fun u64.fit(x): ?u64 => x < 0 ? nul : u64.wrap(x);
-fun fitting[T](x: int): ?T { if x < T.min || x > T.max { ret nul; } ret T.wrap(x); }
-fun str.from(text: str): ?str => text;
-fun bool.from(text: str): ?bool => jmp text.lower() { "tru" | "true" | "yes" | "on" | "1" => tru, "fls" | "false" | "no" | "off" | "0" => fls, _ => nul };
-fun opt.from(text: str): slf => text == "" ? nul : from_text(text);
-fun enm.from(text: str): ?slf => variant(text);
-fun from_text[T](text: str): ?T => T.from(text);
-fun variant[T](text: str): ?T {
+fn int.fit(x): ?slf => x > 9223372036854775807 ? nul : fitting(int.wrap(x));
+fn u64.fit(x): ?u64 => x < 0 ? nul : u64.wrap(x);
+fn fitting[T](x: int): ?T { if x < T.min || x > T.max { ret nul; } ret T.wrap(x); }
+fn str.from(text: str): ?str => text;
+fn bool.from(text: str): ?bool => jmp text.lower() { "tru" | "true" | "yes" | "on" | "1" => tru, "fls" | "false" | "no" | "off" | "0" => fls, _ => nul };
+fn opt.from(text: str): slf => text == "" ? nul : from_text(text);
+fn enm.from(text: str): ?slf => variant(text);
+fn from_text[T](text: str): ?T => T.from(text);
+fn variant[T](text: str): ?T {
     lop |x| T.all() { if "{x}" == text { ret x; } }
     ret nul;
 }

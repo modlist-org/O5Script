@@ -48,18 +48,18 @@ stu Machine {
     // a key goes down, but not when it comes up.
     held: [16]int,
 
-    new(program: []u8): Machine {
+    fn new(program: []u8): Machine {
         let m = Machine { };
         lop |b, k| Digits { m.mem[k] = b; }
         lop |b, k| program { m.mem[Start + k] = b; }
         ret m;
     }
     // Runs one instruction. Gives what is wrong with it, or "".
-    step(): str {
-        if slf.at < 0 || slf.at > 4094 { ret "the program ran out of memory at {slf.at:03x}"; }
-        let from = slf.at;
-        let op = slf.mem[from] << 8 | slf.mem[from + 1];
-        slf.at += 2;
+    fn step(): str {
+        if $at < 0 || $at > 4094 { ret "the program ran out of memory at {$at:03x}"; }
+        let from = $at;
+        let op = $mem[from] << 8 | $mem[from + 1];
+        $at += 2;
         let x = op >> 8 & 15;
         let y = op >> 4 & 15;
         let n = op & 15;
@@ -68,32 +68,32 @@ stu Machine {
         let known = tru;
         jmp op >> 12 {
             0 => jmp op {
-                0x00E0 => slf.points.fill(fls),
-                0x00EE => { if slf.calls.len == 0 { ret "a return without a call at {from:03x}"; } slf.at = slf.calls.pop(); }
+                0x00E0 => $points.fill(fls),
+                0x00EE => { if $calls.len == 0 { ret "a return without a call at {from:03x}"; } $at = $calls.pop(); }
                 _ => { known = fls; }
             },
-            1 => { slf.at = nnn; }
-            2 => { if slf.calls.len == 64 { ret "too many calls at {from:03x}"; } slf.calls.push(slf.at); slf.at = nnn; }
-            3 => slf.skip(slf.v[x] == kk),
-            4 => slf.skip(slf.v[x] != kk),
-            5 => slf.skip(slf.v[x] == slf.v[y]),
-            6 => { slf.v[x] = kk; }
-            7 => { slf.v[x] = slf.v[x] + kk & 255; }
-            8 => { known = slf.math(n, x, y); }
-            9 => slf.skip(slf.v[x] != slf.v[y]),
-            10 => { slf.i = nnn; }
-            11 => { slf.at = nnn + slf.v[0]; }
-            12 => { slf.v[x] = Rng.between(0, 255) & kk; }
-            13 => slf.draw(slf.v[x] % W, slf.v[y] % H, n),
-            14 => { known = kk == 0x9E || kk == 0xA1; slf.skip((slf.held[slf.v[x] & 15] > 0) == (kk == 0x9E)); }
-            _ => { known = slf.more(kk, x); }
+            1 => { $at = nnn; }
+            2 => { if $calls.len == 64 { ret "too many calls at {from:03x}"; } $calls.push($at); $at = nnn; }
+            3 => $skip($v[x] == kk),
+            4 => $skip($v[x] != kk),
+            5 => $skip($v[x] == $v[y]),
+            6 => { $v[x] = kk; }
+            7 => { $v[x] = $v[x] + kk & 255; }
+            8 => { known = $math(n, x, y); }
+            9 => $skip($v[x] != $v[y]),
+            10 => { $i = nnn; }
+            11 => { $at = nnn + $v[0]; }
+            12 => { $v[x] = Rng.between(0, 255) & kk; }
+            13 => $draw($v[x] % W, $v[y] % H, n),
+            14 => { known = kk == 0x9E || kk == 0xA1; $skip(($held[$v[x] & 15] > 0) == (kk == 0x9E)); }
+            _ => { known = $more(kk, x); }
         }
         ret known ? "" : "there is no instruction {op:04x}, at {from:03x}";
     }
-    skip(yes: bool) { if yes { slf.at += 2; } }
+    fn skip(yes: bool) { if yes { $at += 2; } }
     // Two registers. The last one gets what does not fit.
-    math(n: int, x: int, y: int): bool {
-        let (a, b) = (slf.v[x], slf.v[y]);
+    fn math(n: int, x: int, y: int): bool {
+        let (a, b) = ($v[x], $v[y]);
         let (to, flag) = jmp n {
             0 => (b, -1),
             1 => (a | b, -1),
@@ -106,72 +106,72 @@ stu Machine {
             14 => (a << 1, a >> 7),
             _ => ret fls,
         };
-        slf.v[x] = to & 255;
-        if flag >= 0 { slf.v[15] = flag; }
+        $v[x] = to & 255;
+        if flag >= 0 { $v[15] = flag; }
         ret tru;
     }
     // Clocks, keys and memory.
-    more(kk: int, x: int): bool {
+    fn more(kk: int, x: int): bool {
         jmp kk {
-            0x07 => { slf.v[x] = slf.delay; }
+            0x07 => { $v[x] = $delay; }
             // Waits for a key: the same instruction again until there is one.
-            0x0A => { if |k| slf.held.find_by(fun(n) => n > 0) { slf.v[x] = k; slf.held[k] = 0; } el { slf.at -= 2; } }
-            0x15 => { slf.delay = slf.v[x]; }
-            0x18 => { slf.sound = slf.v[x]; }
-            0x1E => { slf.i = slf.i + slf.v[x] & 0xFFF; }
-            0x29 => { slf.i = (slf.v[x] & 15) * 5; }
-            0x33 => { lop |d, k| [100, 10, 1] { slf.put(k, slf.v[x] ~/ d % 10); } }
-            0x55 => { lop |k| x + 1 { slf.put(k, slf.v[k]); } }
-            0x65 => { lop |k| x + 1 { slf.v[k] = slf.mem[slf.i + k & 0xFFF]; } }
+            0x0A => { if |k| $held.find_by(fn(n) => n > 0) { $v[x] = k; $held[k] = 0; } el { $at -= 2; } }
+            0x15 => { $delay = $v[x]; }
+            0x18 => { $sound = $v[x]; }
+            0x1E => { $i = $i + $v[x] & 0xFFF; }
+            0x29 => { $i = ($v[x] & 15) * 5; }
+            0x33 => { lop |d, k| [100, 10, 1] { $put(k, $v[x] ~/ d % 10); } }
+            0x55 => { lop |k| x + 1 { $put(k, $v[k]); } }
+            0x65 => { lop |k| x + 1 { $v[k] = $mem[$i + k & 0xFFF]; } }
             _ => { ret fls; }
         }
         ret tru;
     }
-    put(k: int, b: int) { slf.mem[slf.i + k & 0xFFF] = b; }
+    fn put(k: int, b: int) { $mem[$i + k & 0xFFF] = b; }
     // Turns over the points of a shape. The last register tells whether one of
     // them went out, which is how games notice that things touch.
-    draw(x: int, y: int, rows: int) {
-        slf.v[15] = 0;
+    fn draw(x: int, y: int, rows: int) {
+        $v[15] = 0;
         lop |r| rows.min(H - y) {
-            let bits = slf.mem[slf.i + r & 0xFFF];
+            let bits = $mem[$i + r & 0xFFF];
             lop |c| 8.min(W - x) {
                 if bits >> 7 - c & 1 == 0 { skp; }
                 let p = (y + r) * W + x + c;
-                if slf.points[p] { slf.v[15] = 1; }
-                slf.points[p] = !slf.points[p];
+                if $points[p] { $v[15] = 1; }
+                $points[p] = !$points[p];
             }
         }
     }
     // Everything that happens in a sixtieth of a second. Gives what went wrong,
     // or "".
-    turn(): str {
-        lop Speed { let bad = slf.step(); if bad != "" { ret bad; } }
-        (slf.delay, slf.sound) = ((slf.delay - 1).max(0), (slf.sound - 1).max(0));
-        lop |n, k| slf.held { if n > 0 { slf.held[k] = n - 1; } }
+    fn turn(): str {
+        lop Speed { let bad = $step(); if bad != "" { ret bad; } }
+        ($delay, $sound) = (($delay - 1).max(0), ($sound - 1).max(0));
+        lop |n, k| $held { if n > 0 { $held[k] = n - 1; } }
         ret "";
     }
     // Two rows of points in each line, `left` columns from the side.
-    text(left: int = 0): str {
+    fn text(left: int = 0): str {
         let to: []u8;
         lop |y| 0..H by 2 {
             if y > 0 { to.push('\n'); }
             to.append(" ".times(left));
             lop |x| W {
-                let (a, b) = (slf.points[y * W + x], slf.points[(y + 1) * W + x]);
+                let (a, b) = ($points[y * W + x], $points[(y + 1) * W + x]);
                 to.append(a && b ? "█" : a ? "▀" : b ? "▄" : " ");
             }
         }
-        ret str(to);
+        ret to.str();
     }
 }
-fun bytes(words: []int): []u8 {
+fn bytes(words: []int): []u8 {
     let to: []u8;
     lop |w| words { to.push(w >> 8); to.push(w); }
     ret to;
 }
 
 // Runs until someone ends it. Gives what went wrong, or "".
-fun play(program: []u8): str {
+fn play(program: []u8): str {
     let m = Machine.new(program);
     let size = Ter.Size { };
     let next = Io.clock();
@@ -194,7 +194,7 @@ fun play(program: []u8): str {
     }
 }
 
-fun fail(why: str): ! { Io.err(why); Io.exit(1); }
+fn fail(why: str): ! { Io.err(why); Io.exit(1); }
 let program = bytes(Ball);
 if |path| Io.args().get(0) {
     program = (Io.read(path) ?? |why| fail(why)).bytes();
@@ -218,7 +218,7 @@ if !Ter.is_tty() {
 }
 
 // A machine that has run so many instructions of a program.
-fun after(steps: int, words: []int): Machine {
+fn after(steps: int, words: []int): Machine {
     let m = Machine.new(bytes(words));
     lop steps { asr m.step() == ""; }
     ret m;
@@ -237,13 +237,13 @@ tst "calls and skips" {
 tst "digits of a number, and their shapes" {
     let m = after(6, [0x609C, 0xA300, 0xF033, 0xF265, 0xF129, 0xD005]);
     asr m.v[0] == 1 && m.v[1] == 5 && m.v[2] == 6;
-    asr m.points.count(fun(p) => p) == 14;
+    asr m.points.count(fn(p) => p) == 14;
 }
 tst "drawing twice leaves nothing, and the ball is in every picture" {
     let m = after(3, [0xF029, 0xD125, 0xD125]);
-    asr m.v[15] == 1 && !m.points.any(fun(p) => p);
+    asr m.v[15] == 1 && !m.points.any(fn(p) => p);
     let ball = Machine.new(bytes(Ball));
-    lop 1000 { asr ball.turn() == "" && ball.points.count(fun(p) => p) == 21; }
+    lop 1000 { asr ball.turn() == "" && ball.points.count(fn(p) => p) == 21; }
 }
 tst "mistakes in a program" {
     asr Machine.new(bytes([0x00EE])).step() == "a return without a call at 200";

@@ -21,7 +21,7 @@ con Same = [
     ("texts, numbers and maps", `con Io = @("std.io");
 let sum = 0;
 lop |i| 1..=10 { sum += i * i; }
-Io.out("{sum} {1.5 * 3} {0.1 + 0.2} {f32(1) / 3} {255:x} {2.5:.3} {-7 ~/ 2} {-7 % 3} {[1, 2, 3].map(fun(x) => x * 2)}");
+Io.out("{sum} {1.5 * 3} {0.1 + 0.2} {f32(1) / 3} {255:x} {2.5:.3} {-7 ~/ 2} {-7 % 3} {[1, 2, 3].map(fn(x) => x * 2)}");
 let m: {str: int};
 lop |w| "a b a c b a".words() { m.add(w, 1); }
 Io.out("{m} {"x".times(3)} {"12".int()} {"1e3".num()}");
@@ -66,7 +66,7 @@ con Shapes = [Shape.Square(3), Shape.Dot];
 con Grown = [7, 8];
 sta n = 7;
 sta small: u8 = 9;
-fun more(l: []int) { l.push(l.len); }
+fn more(l: []int) { l.push(l.len); }
 more(Grown);
 Loose.x += 1;
 n += 1;
@@ -77,7 +77,7 @@ Io.out("{Font} {Font[1]} {Grid} {Fixed} {Loose} {Names[1]} {Shapes} {Grown} {n} 
 sta count = 0;
 sta seen: []int;
 let last = "none";
-fun later(n: int): str => "n{n}";
+fn later(n: int): str => "n{n}";
 lop {
     count += 1;
     let s = later(count) + "!";
@@ -95,11 +95,11 @@ sta total = 0;
 sta quick: u32 = 0;
 sta done = fls;
 con Ring = Mcu.Ring[u8].of(8);
-Mcu.on(5, fun() { hits += 1; quick += 2; total += hits * 1_000_000_000_0; let s = "in handler {hits}"; Ring.push(s.len); });
-Mcu.on(7, fun() { done = tru; });
+Mcu.on(5, fn() { hits += 1; quick += 2; total += hits * 1_000_000_000_0; let s = "in handler {hits}"; Ring.push(s.len); });
+Mcu.on(7, fn() { done = tru; });
 lop 0..5 { Mcu.fire(5); }
 Io.out("{hits} {quick} {total} {Ring.len()} {Ring.pop()} {Ring.pop()} {Ring.len()}");
-Mcu.alone(fun() { Mcu.fire(5); Io.out("alone {hits}"); });
+Mcu.alone(fn() { Mcu.fire(5); Io.out("alone {hits}"); });
 Io.out("after {hits}");
 let from = Mcu.ms();
 Mcu.wait(20);
@@ -117,8 +117,8 @@ Mcu.off(5);
 `),
     ("C and assembly", `con Io = @("std.io");
 ext "side.c";
-ext fun thrice(n: int): int;
-ext "c" fun half(n: i32): i32;
+ext fn thrice(n: int): int;
+ext "c" fn half(n: i32): i32;
 Io.out("{thrice(7)} {half(-8)}");
 `),
     ("a number that is too large", `con Io = @("std.io");
@@ -126,49 +126,49 @@ let x: u8 = 253;
 lop { x += 1; Io.out(x); }
 `),
     ("a place that a list does not have", `con Io = @("std.io");
-fun at(l: []int, i: int): int => l[i];
+fn at(l: []int, i: int): int => l[i];
 lop |i| 2..5 { Io.out(at([1, 2, 3], i)); }
 `),
 ];
 // Those that differ from a PC: what they have to print there, and their code.
 con Other = [
     ("a full stack", `con Io = @("std.io");
-fun f(n: int): int => n == 0 ? 0 : f(n + 1) + 1;
+fn f(n: int): int => n == 0 ? 0 : f(n + 1) + 1;
 Io.out("start");
 Io.out(f(1));
 `, "start\nruntime error: stack overflow (too much recursion)\nexit 1\n"),
     ("no memory", `let l: []str; lop l.len >= 0 { l.push("text {l.len}"); }`, "runtime error: out of memory (a mem \{ } block frees what it allocated)\nexit 1\n"),
     ("last things before the end", `con Io = @("std.io");
 con Mcu = @("std.mcu");
-Mcu.on_fail(fun() { Io.out("lights off"); });
-panic("on {@os}{@cpu}");
+Mcu.on_fail(fn() { Io.out("lights off"); });
+panic "on {@os}{@cpu}";
 `, "@:4:1: runtime error: on CPU\nlights off\nexit 1\n"),
     ("a handler keeps nothing", `con Mcu = @("std.mcu");
 sta last = "none";
-Mcu.on(3, fun() { last = "at {Mcu.us()}"; });
+Mcu.on(3, fn() { last = "at {Mcu.us()}"; });
 Mcu.fire(3);
-panic(last);
+panic last;
 `, "runtime error: an interrupt handler can only change numbers: what it makes is gone when it returns\nexit 1\n"),
     ("a handler does not wait", `con Mcu = @("std.mcu");
-Mcu.on(3, fun() { Mcu.wait(5); });
+Mcu.on(3, fn() { Mcu.wait(5); });
 Mcu.fire(3);
 `, "runtime error: an interrupt handler cannot wait: the time stands still in it\nexit 1\n"),
 ];
 // The language of the assembler differs, so these are not for a PC.
 con Arm = `con Io = @("std.io");
-asm fun rev(x: u32): u32 => "rev r0, r0\nbx lr";
-asm fun sum(a: int, b: int): int => "adds r0, r0, r2\nadcs r1, r3\nbx lr";
+asm fn rev(x: u32): u32 => "rev r0, r0\nbx lr";
+asm fn sum(a: int, b: int): int => "adds r0, r0, r2\nadcs r1, r3\nbx lr";
 Io.out("{rev(0x11223344):x} {sum(int.max - 5, 3) == int.max - 2}");
 `;
 
 let o5s = Io.args().get(0) ?? "bin/o5s";
 let dir = Fs.temp_dir("o5s-chip")!;
 sta failed = 0;
-fun must(ok: bool, what: str, got: str) {
+fn must(ok: bool, what: str, got: str) {
     if ok { Io.out("  ✓ {what}"); } el { failed += 1; Io.out("  ✗ {what}\n{got}"); }
 }
-fun sh(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
-fun can(cmd: str): bool => Os.sh("{cmd} --version 2>&1").ok();
+fn sh(cmd: str): str { let r = Os.sh("{cmd} 2>&1"); ret "{r.out}exit {r.code}\n"; }
+fn can(cmd: str): bool => Os.sh("{cmd} --version 2>&1").ok();
 
 // ---- A part of a firmware ----
 // The firmware here is a program for this machine, and for QEMU one with the C library
@@ -177,18 +177,18 @@ Io.write("{dir}/app.o5s", `con Io = @("std.io");
 con Mcu = @("std.mcu");
 sta seen: []str;
 sta total = 0;
-pub fun tick(n: int, fine: bool): int {
+pub fn tick(n: int, fine: bool): int {
     total += fine ? n : -n;
-    let junk = "tick {n} {total}".split(" ").map(fun(s) => s + "!");
+    let junk = "tick {n} {total}".split(" ").map(fn(s) => s + "!");
     if n % 1000 == 0 { seen.push(junk.join("-")); }
     ret total;
 }
-pub fun name(who: str, x: f32): str => "hello {who} {x * 1.5:.2} {seen.len}";
-pub fun last(): str => seen.last();
-pub fun at(i: u8): u16 { ret seen[i].len; }
-pub fun list(l: []int) { total += l.len; }
-pub fun rest(int: int) { let from = Mcu.us(); Mcu.wait(int); asr Mcu.us() - from >= int * 1000; }
-pub fun safe() { Mcu.alone(fun() { total += 1; }); }
+pub fn name(who: str, x: f32): str => "hello {who} {x * 1.5:.2} {seen.len}";
+pub fn last(): str => seen.last();
+pub fn at(i: u8): u16 { ret seen[i].len; }
+pub fn list(l: []int) { total += l.len; }
+pub fn rest(int: int) { let from = Mcu.us(); Mcu.wait(int); asr Mcu.us() - from >= int * 1000; }
+pub fn safe() { Mcu.alone(fn() { total += 1; }); }
 Io.out("ready {@chip}");
 `)!;
 Io.write("{dir}/main.c", `#include <math.h>
@@ -225,13 +225,13 @@ int main(int argc, char **argv) {
     return 0;
 }
 `)!;
-con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-66683334! 20\nwaits 5000\nquiet\nas before 7\n@/app.o5s:13:34: runtime error: index 200 is out of range for length 20\nend 1\nexit 0\n";
+con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-66683334! 20\nwaits 5000\nquiet\nas before 7\n@/app.o5s:13:33: runtime error: index 200 is out of range for length 20\nend 1\nexit 0\n";
 {
     let made = sh("{o5s} build {dir}/app.o5s --chip esp32,heap=4K --lib");
     must(made.has("app.c") && made.has("a heap of 4 KB"), "a part of a firmware", made);
     let head = Io.read("{dir}/app.h") ?? "";
     let wants = ["void app_start(void);", "int64_t app_tick(int64_t n, int fine);", "const char *app_name(const char *who, float x);", "uint16_t app_at(uint8_t i);", "// `list` takes or gives", "void app_rest(int64_t p1);", "void o5_embed_wait(", "uint32_t o5_embed_quiet("];
-    must(wants.all(fun(w) => head.has(w)), "its header", head);
+    must(wants.all(fn(w) => head.has(w)), "its header", head);
     let cc = Os.env("CC") ?? "cc";
     // Firmwares are often built so that a warning is a mistake.
     let strict = "-O2 -Wall -Wextra -Werror -o {dir}/app {dir}/main.c {dir}/app.c -lm";
@@ -249,7 +249,7 @@ con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-6668333
             must(got == Told, "called from C in {qemu}", got);
         }
     }
-    Io.write("{dir}/keys.o5s", "con Mcu = @(\"std.mcu\"); Mcu.on(3, fun() \{ \});")!;
+    Io.write("{dir}/keys.o5s", "con Mcu = @(\"std.mcu\"); Mcu.on(3, fn() \{ });")!;
     lop |(cmd, want)| [
         ("keys.o5s --chip esp32 --lib", "the interrupts belong to the firmware"),
         ("app.o5s --chip pico,heap=4K", "`heap=` goes with `--lib`"),
@@ -263,22 +263,22 @@ con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-6668333
 let ccs = ["arm-none-eabi-gcc", "zig cc"].keep(can);
 if ccs.len == 0 { Io.out("skipped: this takes `arm-none-eabi-gcc` or `zig`"); Fs.remove_all(dir) ?? {}; Io.exit(0); }
 
-Io.write("{dir}/side.c", "int32_t half(int32_t n) \{ return n / 2; \}\nstatic i64 thrice(O5 *c, i64 n) \{ return n * 3; \}\n")!;
-fun build(o5s: str, dir: str, i: int, chip: str, cc: str, to: str): str => sh("{o5s} build {dir}/{i}.o5s --chip {chip},out=semihosting --cc '{cc}' -o {to}");
-fun play(dir: str, i: int, b: Board, elf: str): str => sh("timeout 60 qemu-system-{b.qemu} -kernel {elf} -nographic -monitor none -serial none -semihosting-config enable=on,target=native < /dev/null").replace("{dir}/{i}.o5s", "@");
+Io.write("{dir}/side.c", "int32_t half(int32_t n) \{ return n / 2; }\nstatic i64 thrice(O5 *c, i64 n) \{ return n * 3; }\n")!;
+fn build(o5s: str, dir: str, i: int, chip: str, cc: str, to: str): str => sh("{o5s} build {dir}/{i}.o5s --chip {chip},out=semihosting --cc '{cc}' -o {to}");
+fn play(dir: str, i: int, b: Board, elf: str): str => sh("timeout 60 qemu-system-{b.qemu} -kernel {elf} -nographic -monitor none -serial none -semihosting-config enable=on,target=native < /dev/null").replace("{dir}/{i}.o5s", "@");
 
-let texts = Same.map(fun((n, s)) => s);
-texts.append(Other.map(fun((n, s, w)) => s));
+let texts = Same.map(fn((n, s)) => s);
+texts.append(Other.map(fn((n, s, w)) => s));
 texts.push(Arm);
 lop |s, i| texts { Io.write("{dir}/{i}.o5s", s)!; }
-let wants = texts.map(fun(s) => "");
+let wants = texts.map(fn(s) => "");
 // A chip does not know who called.
-lop |i| Same.len { wants[i] = sh("{o5s} run {dir}/{i}.o5s").replace("{dir}/{i}.o5s", "@").lines().keep(fun(l) => !l.starts("    at ")).join("\n") + "\n"; }
+lop |i| Same.len { wants[i] = sh("{o5s} run {dir}/{i}.o5s").replace("{dir}/{i}.o5s", "@").lines().keep(fn(l) => !l.starts("    at ")).join("\n") + "\n"; }
 lop |i| Other.len { let (_, _, w) = Other[i]; wants[Same.len + i] = w; }
 wants[texts.len - 1] = "44332211 tru\nexit 0\n";
 
 // All programs on one board: a line for the report, and what went wrong.
-fun board(o5s: str, dir: str, b: Board, cc: str, texts: []str, wants: []str): (str, str) {
+fn board(o5s: str, dir: str, b: Board, cc: str, texts: []str, wants: []str): (str, str) {
     let arm = b.qemu.starts("arm");
     let there = can("qemu-system-{b.qemu.words()[0]}");
     let bad = "";
@@ -296,7 +296,7 @@ fun board(o5s: str, dir: str, b: Board, cc: str, texts: []str, wants: []str): (s
 }
 let all: [](Board, str);
 lop |b| Boards { lop |cc| ccs { if b.qemu.starts("arm") || cc.starts("zig") { all.push((b, cc)); } } }
-lop |(what, bad)| wat all.map(fun((b, cc)) => asy board(o5s, dir, b, cc, texts, wants)) { must(bad == "", what, bad); }
+lop |(what, bad)| wat all.map(fn((b, cc)) => asy board(o5s, dir, b, cc, texts, wants)) { must(bad == "", what, bad); }
 {
     let i = Same.len - 1;
     let made = build(o5s, dir, i, "microbit", ccs[0], "{dir}/short.elf --terse");
@@ -315,8 +315,8 @@ let raw = sh("({o5s} build {dir}/blink.o5s --cc '{cc}' -o {dir}/blink.bin; {o5s}
 let bin = (Io.read("{dir}/blink.bin") ?? "").bytes();
 let uf2 = (Io.read("{dir}/blink.uf2") ?? "").bytes();
 let hex = Io.read("{dir}/blink.hex") ?? "";
-fun word(b: []u8, at: int): int => at + 4 > b.len ? -1 : b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24;
-fun same(bin: []u8, uf2: []u8): bool {
+fn word(b: []u8, at: int): int => at + 4 > b.len ? -1 : b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24;
+fn same(bin: []u8, uf2: []u8): bool {
     lop |x, i| bin { if uf2.get(i ~/ 256 * 512 + 32 + i % 256) != x { ret fls; } }
     ret tru;
 }

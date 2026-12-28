@@ -20,23 +20,23 @@ stu Maze {
     // Where the digger is, and how it got there.
     path: [](int, int),
 
-    new(w: int, h: int): Maze {
+    fn new(w: int, h: int): Maze {
         let m = Maze { Col.Grid.new(w * 2 + 1, h * 2 + 1, Cell.Wall) };
-        m.g.set(1, 1, .Free);
+        m.g[1, 1] = .Free;
         m.path.push((1, 1));
         ret m;
     }
     // Digs into a room next to this one, or goes back when there is none. `fls`
     // when everything is done.
-    dig(): bool {
-        if slf.path.len == 0 { ret fls; }
-        let (x, y) = slf.path.last();
-        let open = Steps.keep(fun((dx, dy)) => slf.g.has(x + 2 * dx, y + 2 * dy) && slf.g.at(x + 2 * dx, y + 2 * dy) == .Wall);
-        if open.len == 0 { slf.path.pop(); ret tru; }
+    fn dig(): bool {
+        if $path.len == 0 { ret fls; }
+        let (x, y) = $path.last();
+        let open = Steps.keep(fn((dx, dy)) => $g.has(x + 2 * dx, y + 2 * dy) && $g[x + 2 * dx, y + 2 * dy] == .Wall);
+        if open.len == 0 { $path.pop(); ret tru; }
         let (dx, dy) = Rng.pick(open);
-        slf.g.set(x + dx, y + dy, .Free);
-        slf.g.set(x + 2 * dx, y + 2 * dy, .Free);
-        slf.path.push((x + 2 * dx, y + 2 * dy));
+        $g[x + dx, y + dy] = .Free;
+        $g[x + 2 * dx, y + 2 * dy] = .Free;
+        $path.push((x + 2 * dx, y + 2 * dy));
         ret tru;
     }
 }
@@ -49,32 +49,32 @@ stu Search {
     // For each place, the one it was reached from.
     from: {int: int},
 
-    new(g: Col.Grid[Cell]): Search {
+    fn new(g: Col.Grid[Cell]): Search {
         let s = Search { g };
         s.next.push(g.index(1, 1));
         s.from[g.index(1, 1)] = -1;
         ret s;
     }
     // Looks at one place. `fls` when the way is found, or there is none.
-    step(): bool {
-        let at = slf.next.pop() ?? ret fls;
-        slf.g.cells[at] = .Seen;
-        if at == slf.g.index(slf.g.w - 2, slf.g.h - 2) { ret fls; }
+    fn step(): bool {
+        let at = $next.pop() ?? ret fls;
+        $g.cells[at] = .Seen;
+        if at == $g.index($g.w - 2, $g.h - 2) { ret fls; }
         lop |(dx, dy)| Steps {
-            let to = at + dy * slf.g.w + dx;
-            if slf.g.cells[to] != .Free || slf.from.has(to) { skp; }
-            slf.from[to] = at;
-            slf.next.push(to);
+            let to = at + dy * $g.w + dx;
+            if $g.cells[to] != .Free || $from.has(to) { skp; }
+            $from[to] = at;
+            $next.push(to);
         }
         ret tru;
     }
     // Draws the way that was found, and gives its length.
-    mark(): int {
+    fn mark(): int {
         let n = 0;
-        let at = slf.g.index(slf.g.w - 2, slf.g.h - 2);
-        lop at >= 0 && slf.from.has(at) {
-            slf.g.cells[at] = .Way;
-            at = slf.from[at];
+        let at = $g.index($g.w - 2, $g.h - 2);
+        lop at >= 0 && $from.has(at) {
+            $g.cells[at] = .Way;
+            at = $from[at];
             n += 1;
         }
         ret n;
@@ -82,32 +82,32 @@ stu Search {
 }
 
 // Two rows of the maze in each line, as the upper and the lower half.
-fun text(g: Col.Grid[Cell], color: bool): str {
+fn text(g: Col.Grid[Cell], color: bool): str {
     let to: []u8;
     lop |y| 0..g.h by 2 {
         if y > 0 { to.push('\n'); }
         lop |x| g.w {
-            let a = g.at(x, y);
-            let b = y + 1 < g.h ? g.at(x, y + 1) : Cell.Free;
+            let a = g[x, y];
+            let b = y + 1 < g.h ? g[x, y + 1] : Cell.Free;
             if color { to.append("\x1b[38;5;{paint(a)};48;5;{paint(b)}m▀"); skp; }
             let (up, low) = (a == .Wall, b == .Wall);
             to.append(up && low ? "█" : up ? "▀" : low ? "▄" : a == .Way || b == .Way ? "·" : " ");
         }
         if color { to.append("\x1b[0m"); }
     }
-    ret str(to);
+    ret to.str();
 }
-fun paint(c: Cell): int => jmp c { .Wall => 60, .Free => 233, .Seen => 24, .Way => 221 };
+fn paint(c: Cell): int => jmp c { .Wall => 60, .Free => 233, .Seen => 24, .Way => 221 };
 
 stu Flags { seed: ?int, width: ?int, height: ?int }
 
 // Shows a picture and waits. `tru` when it is time to end.
-fun show(g: Col.Grid[Cell], seconds: num): bool {
+fn show(g: Col.Grid[Cell], seconds: num): bool {
     mem { Io.put("\x1b[H{text(g, Ter.has_colors())}"); }
     let key = Ter.key(seconds) ?? ret fls;
     ret key == "q" || key == "escape" || key == "ctrl_c";
 }
-fun play(f: Flags) {
+fn play(f: Flags) {
     lop {
         // Everything a maze needs is gone after it.
         mem {
@@ -155,8 +155,8 @@ tst "every room can be reached, and there are no circles" {
     let m = Maze.new(12, 9);
     lop m.dig() { }
     // As many doors as rooms, but for one: that is a tree.
-    asr m.g.cells.count(fun(c) => c == .Free) == 12 * 9 * 2 - 1;
-    lop |y| 9 { lop |x| 12 { asr m.g.at(x * 2 + 1, y * 2 + 1) == .Free; } }
+    asr m.g.cells.count(fn(c) => c == .Free) == 12 * 9 * 2 - 1;
+    lop |y| 9 { lop |x| 12 { asr m.g[x * 2 + 1, y * 2 + 1] == .Free; } }
 }
 tst "the way leads from corner to corner" {
     Rng.seed(2);
@@ -166,5 +166,5 @@ tst "the way leads from corner to corner" {
     lop find.step() { }
     let n = find.mark();
     asr n >= 29 && n % 2 == 1;
-    asr m.g.at(1, 1) == .Way && m.g.at(15, 15) == .Way;
+    asr m.g[1, 1] == .Way && m.g[15, 15] == .Way;
 }

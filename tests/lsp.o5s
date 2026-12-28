@@ -36,160 +36,160 @@ stu Editor {
     checked: {str: int},
     logs: []str,
 
-    path(name: str): str => Pth.join(slf.dir, name),
-    uri(name: str): str => uri_of(slf.path(name)),
-    raw(text: str) { slf.to.write(text)!; slf.to.flush()!; }
-    send(text: str) { slf.raw("Content-Length: {text.len}\r\n\r\n{text}"); }
-    tell(what: str, params: str) { slf.send(`{"jsonrpc":"2.0","method":"` + what + `","params":` + params + "}"); }
+    fn path(name: str): str => Pth.join($dir, name),
+    fn uri(name: str): str => uri_of($path(name)),
+    fn raw(text: str) { $to.write(text)!; $to.flush()!; }
+    fn send(text: str) { $raw("Content-Length: {text.len}\r\n\r\n{text}"); }
+    fn tell(what: str, params: str) { $send(`{"jsonrpc":"2.0","method":"` + what + `","params":` + params + "}"); }
     // The next message of the server.
-    next(): Json {
+    fn next(): Json {
         let since = Tim.clock();
         lop {
-            if |i| slf.rest.find("\r\n\r\n") {
-                let n = slf.rest[..i].strip_start("Content-Length: ").int() ?? panic("a bad header: {slf.rest[..i]}");
+            if |i| $rest.find("\r\n\r\n") {
+                let n = $rest[..i].strip_start("Content-Length: ").int() ?? panic "a bad header: {$rest[..i]}";
                 let end = i + 4 + n;
-                if slf.rest.len >= end {
-                    let j = Jsn.parse(slf.rest[i + 4..end]) ?? |why| panic("{why} in {slf.rest[i + 4..end]}");
-                    slf.rest = slf.rest[end..];
-                    slf.note(j);
+                if $rest.len >= end {
+                    let j = Jsn.parse($rest[i + 4..end]) ?? |why| panic "{why} in {$rest[i + 4..end]}";
+                    $rest = $rest[end..];
+                    $note(j);
                     ret j;
                 }
             }
-            slf.from.seek(slf.at)!;
-            if |new| slf.from.read(1 << 20) { slf.at += new.len; slf.rest += new; skp; }
-            if |code| Io.read(slf.path("code")) { panic("the server has ended with {code}"); }
-            if Tim.clock() - since > 30 { panic("the server says nothing"); }
+            $from.seek($at)!;
+            if |new| $from.read(1 << 20) { $at += new.len; $rest += new; skp; }
+            if |code| Io.read($path("code")) { panic "the server has ended with {code}"; }
+            if Tim.clock() - since > 30 { panic "the server says nothing"; }
             Tim.sleep(0.0002);
         }
     }
-    note(j: Json) {
+    fn note(j: Json) {
         jmp text(j, "method") {
             "textDocument/publishDiagnostics" => {
                 let path = path_of(text(j, "params.uri"));
-                slf.found[path] = j.path("params.diagnostics")!;
-                slf.checked[path] = (j.path("params.version") ?? Json.Null).int() ?? -1;
+                $found[path] = j.path("params.diagnostics")!;
+                $checked[path] = (j.path("params.version") ?? Json.Null).int() ?? -1;
             }
-            "window/logMessage" => slf.logs.push(text(j, "params.message")),
+            "window/logMessage" => $logs.push(text(j, "params.message")),
             _ => {}
         }
     }
     // The whole answer to a request.
-    answer(what: str, params: str): Json {
-        slf.id += 1;
-        slf.send(`{"jsonrpc":"2.0","id":` + "{slf.id}" + `,"method":"` + what + `","params":` + params + "}");
-        ret slf.reply(slf.id);
+    fn answer(what: str, params: str): Json {
+        $id += 1;
+        $send(`{"jsonrpc":"2.0","id":` + "{$id}" + `,"method":"` + what + `","params":` + params + "}");
+        ret $reply($id);
     }
-    reply(id: int): Json {
-        lop { let j = slf.next(); if (j.get("id") ?? skp).int() ?? -1 == id { ret j; } }
+    fn reply(id: int): Json {
+        lop { let j = $next(); if (j.get("id") ?? skp).int() ?? -1 == id { ret j; } }
     }
-    ask(what: str, params: str): Json {
-        let j = slf.answer(what, params);
-        ret j.get("result") ?? panic("{what}: {j}");
+    fn ask(what: str, params: str): Json {
+        let j = $answer(what, params);
+        ret j.get("result") ?? panic "{what}: {j}";
     }
     // Why it does not.
-    refuses(what: str, params: str): str => text(slf.answer(what, params), "error.message"),
-    doc(name: str): str => `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name) }) + "}",
+    fn refuses(what: str, params: str): str => text($answer(what, params), "error.message"),
+    fn doc(name: str): str => `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + "}",
     // Parameters for a place in a file; `more` is `,"name":value`.
-    spot(name: str, at: int, more: str = ""): str => slf.spot_of(name, slf.pos(slf.texts[slf.path(name)], at), more),
-    spot_of(name: str, p: Pos, more: str = ""): str =>
-        `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name) }) + `,"position":` + Jsn.text(p) + more + "}",
-    pos(text: str, at: int): Pos {
+    fn spot(name: str, at: int, more: str = ""): str => $spot_of(name, $pos($texts[$path(name)], at), more),
+    fn spot_of(name: str, p: Pos, more: str = ""): str =>
+        `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + `,"position":` + Jsn.text(p) + more + "}",
+    fn pos(text: str, at: int): Pos {
         let start = (text[..at].rfind("\n") ?? -1) + 1;
-        ret Pos { text[..start].count("\n"), slf.bytes ? at - start : units(text[start..at]) };
+        ret Pos { text[..start].count("\n"), $bytes ? at - start : units(text[start..at]) };
     }
-    open(name: str, text: str) {
-        slf.version += 1;
-        slf.texts[slf.path(name)] = text;
-        slf.tell("textDocument/didOpen", `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name), version: slf.version, text: text }) + "}");
+    fn open(name: str, text: str) {
+        $version += 1;
+        $texts[$path(name)] = text;
+        $tell("textDocument/didOpen", `{"textDocument":` + Jsn.text(Doc { uri: $uri(name), version: $version, text: text }) + "}");
     }
-    changes(name: str, list: str) {
-        slf.version += 1;
-        slf.tell("textDocument/didChange", `{"textDocument":` + Jsn.text(Doc { uri: slf.uri(name), version: slf.version }) + `,"contentChanges":[` + list + "]}");
+    fn changes(name: str, list: str) {
+        $version += 1;
+        $tell("textDocument/didChange", `{"textDocument":` + Jsn.text(Doc { uri: $uri(name), version: $version }) + `,"contentChanges":[` + list + "]}");
     }
-    write(name: str, text: str) {
-        slf.texts[slf.path(name)] = text;
-        slf.changes(name, `{"text":` + Jsn.text(text) + "}");
+    fn write(name: str, text: str) {
+        $texts[$path(name)] = text;
+        $changes(name, `{"text":` + Jsn.text(text) + "}");
     }
     // Puts `new` where `from` to `end` is.
-    edit(name: str, from: int, end: int, new: str) {
-        let old = slf.texts[slf.path(name)];
-        slf.texts[slf.path(name)] = old[..from] + new + old[end..];
-        slf.changes(name, Jsn.text(Change { Range { slf.pos(old, from), slf.pos(old, end) }, new }));
+    fn edit(name: str, from: int, end: int, new: str) {
+        let old = $texts[$path(name)];
+        $texts[$path(name)] = old[..from] + new + old[end..];
+        $changes(name, Jsn.text(Change { Range { $pos(old, from), $pos(old, end) }, new }));
     }
-    close(name: str) { slf.texts.pop(slf.path(name)); slf.tell("textDocument/didClose", slf.doc(name)); }
+    fn close(name: str) { $texts.pop($path(name)); $tell("textDocument/didClose", $doc(name)); }
     // What is wrong with the last version of the file that was changed last.
-    wait(name: str): str {
-        let path = slf.path(name);
-        lop slf.checked.get(path) ?? -2 != slf.version { slf.next(); }
-        ret slf.told(name);
+    fn wait(name: str): str {
+        let path = $path(name);
+        lop $checked.get(path) ?? -2 != $version { $next(); }
+        ret $told(name);
     }
     // Waits for news about another file.
-    news(name: str): str {
-        slf.found.pop(slf.path(name));
-        lop !slf.found.has(slf.path(name)) { slf.next(); }
-        ret slf.told(name);
+    fn news(name: str): str {
+        $found.pop($path(name));
+        lop !$found.has($path(name)) { $next(); }
+        ret $told(name);
     }
-    told(name: str): str => (slf.found[slf.path(name)].list() ?? []).map(fun(d) {
+    fn told(name: str): str => ($found[$path(name)].list() ?? []).map(fn(d) {
         let r: Range = Jsn.from(d.get("range")!)!;
         ret "{r.start.line + 1}:{r.start.character + 1}-{r.end.character + 1} {text(d, "message")}";
     }).join("\n"),
     // Asks about the first `mark` in a file, `off` bytes behind its start.
-    about(what: str, name: str, mark: str, off: int = 0, more: str = ""): Json =>
-        slf.ask("textDocument/{what}", slf.spot(name, (slf.texts[slf.path(name)].find(mark) ?? panic("no {mark}")) + off, more)),
-    hover(name: str, mark: str, off: int = 0): str => text(slf.about("hover", name, mark, off), "contents.value"),
+    fn about(what: str, name: str, mark: str, off: int = 0, more: str = ""): Json =>
+        $ask("textDocument/{what}", $spot(name, ($texts[$path(name)].find(mark) ?? panic "no {mark}") + off, more)),
+    fn hover(name: str, mark: str, off: int = 0): str => text($about("hover", name, mark, off), "contents.value"),
     // A place, as the file and the line with its text.
-    line(j: Json): str {
+    fn line(j: Json): str {
         let path = path_of(text(j, "uri"));
         let n = ((j.path("range.start.line") ?? ret "nothing").int())!;
-        ret "{Pth.name(path)}:{n + 1} {(slf.texts.get(path) ?? Io.read(path)!).lines()[n].trim()}";
+        ret "{Pth.name(path)}:{n + 1} {($texts.get(path) ?? Io.read(path)!).lines()[n].trim()}";
     }
     // The names that are offered at `¦`, the best first.
-    offers(name: str, code: str): []str {
+    fn offers(name: str, code: str): []str {
         let at = code.find("¦")!;
-        slf.write(name, code.replace("¦", ""));
-        let l = slf.ask("textDocument/completion", slf.spot(name, at)).list() ?? ret [];
-        l.sort_on(fun(x) => text(x, "sortText"));
-        ret l.map(fun(x) => text(x, "label"));
+        $write(name, code.replace("¦", ""));
+        let l = $ask("textDocument/completion", $spot(name, at)).list() ?? ret [];
+        l.sort_on(fn(x) => text(x, "sortText"));
+        ret l.map(fn(x) => text(x, "label"));
     }
     // What the edits of the server make of a file.
-    edited(name: str, edits: Json): str {
-        let s = slf.texts[slf.path(name)];
+    fn edited(name: str, edits: Json): str {
+        let s = $texts[$path(name)];
         let l: []Edit = Jsn.from(edits)!;
-        l.sort_by(fun(a, b) => a.range.start.line > b.range.start.line || a.range.start.line == b.range.start.line && a.range.start.character > b.range.start.character);
-        lop |e| l { s = s[..slf.offset(s, e.range.start)] + e.newText + s[slf.offset(s, e.range.end)..]; }
+        l.sort_by(fn(a, b) => a.range.start.line > b.range.start.line || a.range.start.line == b.range.start.line && a.range.start.character > b.range.start.character);
+        lop |e| l { s = s[..$offset(s, e.range.start)] + e.newText + s[$offset(s, e.range.end)..]; }
         ret s;
     }
-    offset(s: str, p: Pos): int {
+    fn offset(s: str, p: Pos): int {
         let at = 0;
         lop p.line { at = s.find("\n", at)! + 1; }
-        lop slf.pos(s, at).character < p.character { at += 1; lop at < s.len && s[at] & 0xC0 == 0x80 { at += 1; } }
+        lop $pos(s, at).character < p.character { at += 1; lop at < s.len && s[at] & 0xC0 == 0x80 { at += 1; } }
         ret at;
     }
     // Ends it in good order; gives its exit code.
-    end(): str {
-        asr slf.ask("shutdown", "null") == Json.Null;
-        slf.tell("exit", "null");
-        ret slf.gone();
+    fn end(): str {
+        asr $ask("shutdown", "null") == Json.Null;
+        $tell("exit", "null");
+        ret $gone();
     }
-    gone(): str {
-        slf.to.close() ?? {};
-        slf.p.wait();
-        slf.from.close() ?? {};
-        let code = (Io.read(slf.path("code")) ?? "?").trim();
-        Fs.remove_all(Pth.dir(slf.dir)) ?? {};
+    fn gone(): str {
+        $to.close() ?? {};
+        $p.wait();
+        $from.close() ?? {};
+        let code = (Io.read($path("code")) ?? "?").trim();
+        Fs.remove_all(Pth.dir($dir)) ?? {};
         ret code;
     }
 }
 
-fun text(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
+fn text(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
 // Halves of UTF-16.
-fun units(s: str): int => s.bytes().sum_by(fun(c) => c >= 0xF0 ? 2 : c & 0xC0 != 0x80 ? 1 : 0);
-fun uri_of(path: str): str => "file://" + path.split("/").map(Enc.percent).join("/");
-fun path_of(uri: str): str => Enc.unpercent(uri.strip_start("file://")) ?? panic("a bad address: {uri}");
+fn units(s: str): int => s.bytes().sum_by(fn(c) => c >= 0xF0 ? 2 : c & 0xC0 != 0x80 ? 1 : 0);
+fn uri_of(path: str): str => "file://" + path.split("/").map(Enc.percent).join("/");
+fn path_of(uri: str): str => Enc.unpercent(uri.strip_start("file://")) ?? panic "a bad address: {uri}";
 
 // A server for a new directory. What it reads comes through a named pipe, and what
 // it says goes to a file: so neither side ever waits for the other to read.
-fun server(): Editor {
+fn server(): Editor {
     let dir = "{Fs.temp_dir("o5s-lsp")!}/내 project";
     Fs.make_dir(dir)!;
     // It writes the library there, for the editor to show.
@@ -203,12 +203,12 @@ fun server(): Editor {
     let to = Fs.edit("{dir}/in")!;
     ret Editor { dir, p, to, from: Fs.open("{dir}/out")! };
 }
-fun begin(e: Editor, more: str = ""): Json {
+fn begin(e: Editor, more: str = ""): Json {
     let j = e.ask("initialize", `{"rootUri":` + Jsn.text(uri_of(e.dir)) + `,"capabilities":{"general":{"positionEncodings":[` + (e.bytes ? `"utf-8",` : "") + `"utf-16"]},"textDocument":{"hover":{"contentFormat":["markdown"]},"documentSymbol":{"hierarchicalDocumentSymbolSupport":true},"publishDiagnostics":{"relatedInformation":true}}}` + more + "}");
-    e.tell("initialized", "\{\}");
+    e.tell("initialized", "\{}");
     ret j;
 }
-fun started(bytes: bool = fls): Editor { let e = server(); e.bytes = bytes; begin(e); ret e; }
+fn started(bytes: bool = fls): Editor { let e = server(); e.bytes = bytes; begin(e); ret e; }
 
 // ---- The tests ----
 
@@ -220,13 +220,13 @@ stu Vec {
     // How far right.
     x: num,
     y: num,
-    len2(): num => slf.x * slf.x + slf.y * slf.y,
-    scaled(by: num): Vec => Vec { slf.x * by, slf.y * by },
+    fn len2(): num => $x * $x + $y * $y,
+    fn scaled(by: num): Vec => Vec { $x * by, $y * by },
 }
 enm Color { Red, Green, Blue }
 
 // The area, more than once.
-fun area(w: num, h: num, times: int = 1): num => w * h * times;
+fn area(w: num, h: num, times: int = 1): num => w * h * times;
 
 let v = Vec { 1, 2 };
 let 이름 = "한글 😀 {v.x}"; let end = v.scaled(2);
@@ -236,19 +236,19 @@ Io.out(Color.Red); Io.out(Fs.temp());
 
 tst "mistakes while typing" {
     let e = started();
-    e.open("main.o5s", "fun twice(n: int): int => n * 2;\ntwice(2);\n");
+    e.open("main.o5s", "fn twice(n: int): int => n * 2;\ntwice(2);\n");
     asr e.wait("main.o5s") == "";
-    e.edit("main.o5s", 39, 40, `"2"`);
+    e.edit("main.o5s", 38, 39, `"2"`);
     asr e.wait("main.o5s") == "2:7-10 expected `int`, but this is `str`; `s.int()` reads a number from text";
-    let near = e.found[e.path("main.o5s")].path("0.relatedInformation.0") ?? panic("nothing is near");
-    asr e.line(near.get("location")!) == "main.o5s:1 fun twice(n: int): int => n * 2;";
+    let near = e.found[e.path("main.o5s")].path("0.relatedInformation.0") ?? panic "nothing is near";
+    asr e.line(near.get("location")!) == "main.o5s:1 fn twice(n: int): int => n * 2;";
     // A string that is not closed yet says nothing about the lines below it.
-    e.write("main.o5s", "let a = 1;\nstr(a);\nlet b = 2;\nstr(b);\n");
+    e.write("main.o5s", "let a = 1;\n\"\{a}\";\nlet b = 2;\n\"\{b}\";\n");
     asr e.wait("main.o5s") == "";
     e.edit("main.o5s", 15, 16, "\"a");
     asr e.wait("main.o5s").lines().len == 1;
     // Neither does half a number, and what is on its left is known.
-    e.write("main.o5s", "let a = \"b\"; let n = 0x; a.trim();\nstu A \{ x: int \}\n");
+    e.write("main.o5s", "let a = \"b\"; let n = 0x; a.trim();\nstu A \{ x: int }\n");
     asr e.wait("main.o5s") == "1:22-24 digits are missing";
     asr e.hover("main.o5s", "a.trim").has("a: str") && e.ask("textDocument/documentSymbol", e.doc("main.o5s")).list()!.len == 1;
     // The editor sends several changes at once, each for the text after the last.
@@ -261,41 +261,41 @@ tst "mistakes while typing" {
 
 tst "files that need each other" {
     let e = started();
-    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => n / 2;\n")!;
-    let main = "con Lib = @(\"lib.o5s\");\nstr(Lib.half(3));\n";
+    Io.write(e.path("lib.o5s"), "pub fn half(n: num): num => n / 2;\n")!;
+    let main = "con Lib = @(\"lib.o5s\");\n\"\{Lib.half(3)}\";\n";
     e.open("main.o5s", main);
     asr e.wait("main.o5s") == "";
     // Text that is not saved counts, in both directions.
-    e.open("lib.o5s", "pub fun halve(n: num): num => n / 2;\n");
+    e.open("lib.o5s", "pub fn halve(n: num): num => n / 2;\n");
     asr e.wait("lib.o5s") == "";
-    asr e.news("main.o5s").starts("2:9-13 ") && e.told("main.o5s").ends(" declares no `half`");
-    asr e.line(e.about("definition", "main.o5s", "Lib.half", 1)) == "lib.o5s:1 pub fun halve(n: num): num => n / 2;";
+    asr e.news("main.o5s").starts("2:7-11 ") && e.told("main.o5s").ends(" declares no `half`");
+    asr e.line(e.about("definition", "main.o5s", "Lib.half", 1)) == "lib.o5s:1 pub fn halve(n: num): num => n / 2;";
     asr e.line(e.about("declaration", "main.o5s", "Lib.half", 1)) == "main.o5s:1 con Lib = @(\"lib.o5s\");";
     // Closed without being saved, the file on the disk counts again.
     e.close("lib.o5s");
     asr e.news("main.o5s") == "";
     // A mistake in a closed file is shown there, until it is gone.
-    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => m / 2;\n")!;
-    e.tell("workspace/didChangeWatchedFiles", "\{\"changes\":[]\}");
-    asr e.news("lib.o5s") == "1:30-31 there is no `m`";
-    Io.write(e.path("lib.o5s"), "pub fun half(n: num): num => n / 2;\n")!;
+    Io.write(e.path("lib.o5s"), "pub fn half(n: num): num => m / 2;\n")!;
+    e.tell("workspace/didChangeWatchedFiles", "\{\"changes\":[]}");
+    asr e.news("lib.o5s") == "1:29-30 there is no `m`";
+    Io.write(e.path("lib.o5s"), "pub fn half(n: num): num => n / 2;\n")!;
     e.tell("textDocument/didSave", e.doc("main.o5s"));
     e.write("main.o5s", main);
     asr e.news("lib.o5s") == "";
     // One that is missing, and then there.
     e.write("main.o5s", main.replace("lib.o5s", "new.o5s"));
     asr e.wait("main.o5s").has("new.o5s");
-    e.open("new.o5s", "pub fun half(n: num): num => n / 2;\n");
+    e.open("new.o5s", "pub fn half(n: num): num => n / 2;\n");
     asr e.news("main.o5s") == "";
     asr e.end() == "0";
 }
 
 tst "types behind a `!`, and the name of a reason" {
     let e = started();
-    e.open("r.o5s", "stu Port \{ n: int \}\nfun port(s: str): !Port => bad(s);\nfun list(s: str): ![]Port => [try port(s)];\nlet p = port(\"x\") ?? |why| Port \{ why.len \};\nstr(p); str(list(\"\"));\n");
+    e.open("r.o5s", "stu Port \{ n: int }\nfn port(s: str): !Port => !\"\{s}\";\nfn list(s: str): ![]Port => [try port(s)];\nlet p = port(\"x\") ?? |why| Port \{ why.len };\n\"\{p}\"; \"\{list(\"\")}\";\n");
     asr e.wait("r.o5s") == "";
-    lop |what| ["Port => bad", "Port => [", "Port \{ why"] { asr e.line(e.about("definition", "r.o5s", what)) == "r.o5s:1 stu Port \{ n: int \}", what; }
-    asr e.line(e.about("definition", "r.o5s", "why.len")) == "r.o5s:4 let p = port(\"x\") ?? |why| Port \{ why.len \};";
+    lop |what| ["Port => !", "Port => [", "Port \{ why"] { asr e.line(e.about("definition", "r.o5s", what)) == "r.o5s:1 stu Port \{ n: int }", what; }
+    asr e.line(e.about("definition", "r.o5s", "why.len")) == "r.o5s:4 let p = port(\"x\") ?? |why| Port \{ why.len };";
     asr e.hover("r.o5s", "why.len").has("why: str") && e.hover("r.o5s", "port(\"x").has("!Port");
     asr e.end() == "0";
 }
@@ -304,36 +304,37 @@ tst "what a name is" {
     let e = started();
     e.open("a.o5s", Shapes);
     asr e.wait("a.o5s") == "";
-    asr e.hover("a.o5s", "area(2").has("fun area(w: num, h: num, times: int = 1): num") && e.hover("a.o5s", "area(2").has("The area, more than once.");
-    asr e.hover("a.o5s", "x\}").has("x: num") && e.hover("a.o5s", "x\}").has("How far right.");
+    asr e.hover("a.o5s", "area(2").has("fn area(w: num, h: num, times: int = 1): num") && e.hover("a.o5s", "area(2").has("The area, more than once.");
+    asr e.hover("a.o5s", "x}").has("x: num") && e.hover("a.o5s", "x}").has("How far right.");
     asr e.hover("a.o5s", "end.len2").has("end: Vec") && e.hover("a.o5s", "이름)", 3).has("이름: str");
     asr e.about("hover", "a.o5s", "// A point", 4) == Json.Null;
-    asr e.line(e.about("definition", "a.o5s", "len2())")) == "a.o5s:9 len2(): num => slf.x * slf.x + slf.y * slf.y,";
-    asr e.line(e.about("definition", "a.o5s", "times: 2")) == "a.o5s:15 fun area(w: num, h: num, times: int = 1): num => w * h * times;";
+    asr e.line(e.about("definition", "a.o5s", "len2())")) == "a.o5s:9 fn len2(): num => $x * $x + $y * $y,";
+    asr e.line(e.about("definition", "a.o5s", "times: 2")) == "a.o5s:15 fn area(w: num, h: num, times: int = 1): num => w * h * times;";
     // The library is shown in files of its own, about which nothing is said.
     let far = e.about("definition", "a.o5s", "out(이름");
-    asr e.line(far).starts("io.o5s:") && e.line(far).has("fun out(");
+    asr e.line(far).starts("io.o5s:") && e.line(far).has("fn out(");
     let io = path_of(text(far, "uri"));
     e.open(io, Io.read(io)!);
-    asr e.hover(io, "fun out(", 5).has("fun out(") && !e.found.has(io);
+    asr e.hover(io, "fn out(", 5).has("fn out(") && !e.found.has(io);
     e.close(io);
 
     let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
-    asr tree.map(fun(x) => text(x, "name")).join(" ") == "Io Fs Vec Color area";
-    asr (tree[2].path("children")!.list())!.map(fun(x) => text(x, "name")).join(" ") == "x y len2 scaled";
-    asr e.about("documentHighlight", "a.o5s", "slf.x", 4).list()!.len == 5;
+    asr tree.map(fn(x) => text(x, "name")).join(" ") == "Io Fs Vec Color area";
+    asr (tree[2].path("children")!.list())!.map(fn(x) => text(x, "name")).join(" ") == "x y len2 scaled";
+    asr e.about("documentHighlight", "a.o5s", "$x", 1).list()!.len == 5;
     let all = e.about("references", "a.o5s", "v = Vec", 0, `,"context":{"includeDeclaration":true}`).list()!;
-    asr all.map(fun(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:17 a.o5s:18 a.o5s:18";
+    asr all.map(fn(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:17 a.o5s:18 a.o5s:18";
     asr e.end() == "0";
 }
 
 tst "names in patterns" {
     let e = started();
     let code = `enm Ex { Num(v: int), Mul(left: Ex, right: Ex), List(of: []Ex) }
-fun f(e: Ex, m: ?int): !int => jmp (e, m) {
-    (.Mul(.Num(aa), bb), |cc|) if aa > cc => aa + cc,
-    (.List([dd, ..ee]), nul) => ee.len,
-    (_, gg) => try f(e, gg),
+fn f(e: Ex, m: ?int): !int => jmp (e, m) {
+    (.List([dd, ..ee]), gg) => gg ?? ee.len,
+    (_, nul) => 0,
+    (.Mul(.Num(aa), bb), cc) if aa > cc => aa + cc,
+    _ => try f(e, nul),
 };
 if |.Num(hh)| Ex.Num(1) { hh; }
 if |ii| f(.Num(1), 2) { ii; } el |jj| { jj; }
@@ -341,24 +342,24 @@ if |ii| f(.Num(1), 2) { ii; } el |jj| { jj; }
     e.open("a.o5s", code);
     asr e.hover("a.o5s", "aa + cc").has("aa: int") && e.hover("a.o5s", "cc =>").has("cc: int");
     asr e.hover("a.o5s", "bb)").has("bb: Ex") && e.hover("a.o5s", "ee.len").has("ee: []Ex");
-    asr e.hover("a.o5s", "dd,").has("dd: Ex") && e.hover("a.o5s", "gg),").has("gg: ?int");
+    asr e.hover("a.o5s", "dd,").has("dd: Ex") && e.hover("a.o5s", "gg ??").has("gg: ?int");
     asr e.hover("a.o5s", "hh;").has("hh: int") && e.hover("a.o5s", "ii;").has("ii: int") && e.hover("a.o5s", "jj;").has("jj: str");
-    asr e.line(e.about("definition", "a.o5s", "aa > cc")) == "a.o5s:3 (.Mul(.Num(aa), bb), |cc|) if aa > cc => aa + cc,";
-    asr e.about("references", "a.o5s", "cc|", 0, `,"context":{"includeDeclaration":true}`).list()!.len == 3;
-    asr e.offers("a.o5s", code.replace("=> aa + cc", "=> ¦")).has("bb") && !e.offers("a.o5s", code.replace("=> ee.len", "=> ¦")).has("bb");
+    asr e.line(e.about("definition", "a.o5s", "aa > cc")) == "a.o5s:5 (.Mul(.Num(aa), bb), cc) if aa > cc => aa + cc,";
+    asr e.about("references", "a.o5s", "cc) if", 0, `,"context":{"includeDeclaration":true}`).list()!.len == 3;
+    asr e.offers("a.o5s", code.replace("=> aa + cc", "=> ¦")).has("bb") && !e.offers("a.o5s", code.replace("=> gg ?? ee.len", "=> ¦")).has("bb");
     asr e.offers("a.o5s", code.replace(`{ jj; }`, `{ ¦ }`)).has("jj") && e.offers("a.o5s", code + "¦").has("bad") && !e.offers("a.o5s", code + "¦").has("jj");
     asr e.end() == "0";
 }
 
 tst "interfaces" {
     let e = started();
-    let code = "// Has a size.\nitf Shape \{\n    // How large.\n    area(): num,\n    twice(): num => slf.area() * 2,\n\}\nstu Sq \{ a: num, area(): num => slf.a \}\nfun f(s: Shape): num => s.area();\nf(Sq \{ 1 \});\n";
+    let code = "// Has a size.\nitf Shape \{\n    // How large.\n    fn area(): num,\n    fn twice(): num => $area() * 2,\n}\nstu Sq \{ a: num, fn area(): num => $a }\nfn f(s: Shape): num => s.area();\nf(Sq \{ 1 });\n";
     e.open("a.o5s", code);
     asr e.wait("a.o5s") == "";
-    asr e.hover("a.o5s", "Shape):").has("itf Shape \{ area(): num \}") && e.hover("a.o5s", "Shape):").has("Has a size.");
+    asr e.hover("a.o5s", "Shape):").has("itf Shape \{ fn area(): num }") && e.hover("a.o5s", "Shape):").has("Has a size.");
     asr e.hover("a.o5s", "area();").has("area(): num") && e.hover("a.o5s", "area();").has("How large.");
-    asr e.line(e.about("definition", "a.o5s", "area() * 2")) == "a.o5s:4 area(): num,";
-    asr e.offers("a.o5s", code + "fun g(s: Shape) \{ s.¦ \}\n").join(" ").starts("area twice");
+    asr e.line(e.about("definition", "a.o5s", "area() * 2")) == "a.o5s:4 fn area(): num,";
+    asr e.offers("a.o5s", code + "fn g(s: Shape) \{ s.¦ }\n").join(" ").starts("area twice");
     let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
     asr text(tree[0], "name") == "Shape" && tree[0].path("kind")!.int()! == 11 && tree[0].path("children")!.list()!.len == 2;
     asr e.end() == "0";
@@ -368,21 +369,21 @@ tst "what could follow" {
     let e = started();
     e.open("a.o5s", Shapes);
     asr e.offers("a.o5s", Shapes + "v.¦").join(" ").starts("x y len2 scaled");
-    asr e.offers("a.o5s", Shapes + "fun g(p: Vec) \{\n    if p.x > 1 && p.¦ \{\n    \}\n\}\n").join(" ").starts("x y len2 scaled");
-    asr e.offers("a.o5s", Shapes + "fun g(p: ?Vec) \{ p?.¦ \}\n").join(" ").starts("x y len2 scaled");
+    asr e.offers("a.o5s", Shapes + "fn g(p: Vec) \{\n    if p.x > 1 && p.¦ \{\n    }\n}\n").join(" ").starts("x y len2 scaled");
+    asr e.offers("a.o5s", Shapes + "fn g(p: ?Vec) \{ p?.¦ }\n").join(" ").starts("x y len2 scaled");
     asr e.offers("a.o5s", Shapes + `Io.out("{end.¦`).join(" ").starts("x y len2 scaled");
     asr e.offers("a.o5s", Shapes + "let c: Color = .¦;\n").join(" ").starts("Blue Green Red");
     asr e.offers("a.o5s", Shapes + "Fs.¦\n").has("is_dir");
     asr e.offers("a.o5s", Shapes + "\"a\".¦\n").has("split");
-    asr e.offers("a.o5s", Shapes + "fun g(alpha: int) \{\n    let beta = 1;\n    ¦\n\}\n").same(e.offers("a.o5s", Shapes + "fun g(alpha: int) \{\n    let beta = 1;\n    ¦"));
-    asr e.offers("a.o5s", Shapes + "fun g(alpha: int) \{ ¦ \}\n").has("alpha") && !e.offers("a.o5s", Shapes + "fun g(alpha: int) \{ \}\n¦").has("alpha");
+    asr e.offers("a.o5s", Shapes + "fn g(alpha: int) \{\n    let beta = 1;\n    ¦\n}\n").same(e.offers("a.o5s", Shapes + "fn g(alpha: int) \{\n    let beta = 1;\n    ¦"));
+    asr e.offers("a.o5s", Shapes + "fn g(alpha: int) \{ ¦ }\n").has("alpha") && !e.offers("a.o5s", Shapes + "fn g(alpha: int) \{ }\n¦").has("alpha");
     asr e.offers("a.o5s", "con A = @(\"std.¦").has("std.jsn") && e.offers("a.o5s", "// v.¦").len == 0;
     let of = e.offers("a.o5s", Shapes + "u8.¦\n");
     asr of.has("max") && of.has("wrap") && of.has("fit") && !of.has("abs"), "{of}";
     asr e.offers("a.o5s", Shapes + "if @c¦").same(["bare", "chip", "cpu", "gz", "os", "str", "type"]);
     asr e.offers("a.o5s", Shapes + "let x: ¦").has("u16") && e.offers("a.o5s", Shapes + "let x = 5u8;\nx.¦\n").has("abs");
     // A long file costs no more than it has to, however far away the next declaration is.
-    asr e.offers("a.o5s", "fun g(v: []int) \{ v.¦\n" + "    // nothing\n".times(20000) + "fun h() \{ \}\n").has("push");
+    asr e.offers("a.o5s", "fn g(v: []int) \{ v.¦\n" + "    // nothing\n".times(20000) + "fn h() \{ }\n").has("push");
     asr held(e) < 100, "{held(e)} MB";
     let code = Shapes + "area(1, ";
     e.write("a.o5s", code);
@@ -416,7 +417,7 @@ fn Shape.round(): bool => slf == .Dot;
 // Half of it.
 fn half(n: num): !num { if n < 0 { ret !"below"; } if n > 99 { panic "too much"; } ret n / 2; }
 let v = Vec { 3, 4 }; let t = (1, "b");
-v.grow(2); str(t);
+v.grow(2); "{t}";
 Io.out("{v + v} {v === v} {v[0]} {v.longer(v)} {half(1)} {Shape.Dot.round()} {Shape.Dot * 2}");
 `;
 
@@ -438,14 +439,14 @@ tst "`$name`, `fn`, `op` and `panic`" {
     asr e.hover("a.o5s", "panic").has("panic x") && e.hover("a.o5s", "panic").has("Ends the program");
     e.open("all.o5s", "let v = 1;\n// How all compare.\nop stu.cmp(o: slf): int => 0;\nv;\n");
     asr e.hover("all.o5s", "cmp(").has("op stu.cmp(o: slf): int") && e.hover("all.o5s", "cmp(").has("How all compare.");
-    let names = fun(l: ?[]Json): str => l!.map(fun(x) => text(x, "name")).join(" ");
+    let names = fn(l: ?[]Json): str => l!.map(fn(x) => text(x, "name")).join(" ");
     let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
     asr names(tree) == "Io Vec Sum Shape op Shape.== op Shape.* Shape.round half", names(tree);
     asr names(tree[1].path("children")!.list()) == "x y op + op == op [] op show len longer grow";
     // `$x` counts like `slf.x`, for all that looks for it.
     asr e.about("documentHighlight", "a.o5s", "x: num").list()!.len == Points.count("$x") + 2;
     let all = e.about("references", "a.o5s", "$len", 0, `,"context":{"includeDeclaration":true}`).list()!;
-    asr all.map(fun(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:12 a.o5s:13 a.o5s:13";
+    asr all.map(fn(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:12 a.o5s:13 a.o5s:13";
     let change = e.about("rename", "a.o5s", "$x + o.x", 0, `,"newName":"east"`).get("changes")!.map()![uri_of(e.path("a.o5s"))];
     asr e.edited("a.o5s", change) == Points.replace("$x", "$east").replace(" x: num,", " east: num,").replace("o.x", "o.east");
     lop |mark| ["+(o: Vec)", "[](i", "show(): str =>", "*(by"] { asr e.refuses("textDocument/rename", e.spot("a.o5s", Points.find(mark)!, `,"newName":"zork"`)).has("belongs to the language"), mark; }
@@ -457,20 +458,20 @@ tst "what could follow a `$` and an `op`" {
     let e = started();
     e.open("a.o5s", Points);
     let own = "x y grow len longer show ";
-    let at = fun(code: str): str => e.offers("a.o5s", Points.replace(`fn grow(by: num) {`, `fn grow(by: num) { ` + code + "\n")).join(" ");
-    lop |code| ["$¦", "$¦;", "let a = $¦;", "$g¦", `if $x > 1 && $¦ { }`, `str("{$¦`] { asr at(code).starts(own), "{code}: {at(code)}"; }
+    let at = fn(code: str): str => e.offers("a.o5s", Points.replace(`fn grow(by: num) {`, `fn grow(by: num) { ` + code + "\n")).join(" ");
+    lop |code| ["$¦", "$¦;", "let a = $¦;", "$g¦", `if $x > 1 && $¦ { }`, `Io.out("{$¦`] { asr at(code).starts(own), "{code}: {at(code)}"; }
     // Whatever an editor takes for the word before the cursor, only the name is replaced.
     e.write("a.o5s", Points.replace("$len() >", "$le() >"));
-    let one = e.about("completion", "a.o5s", "$le()", 3).list()!.first_by(fun(x) => text(x, "label") == "len")!;
+    let one = e.about("completion", "a.o5s", "$le()", 3).list()!.first_by(fn(x) => text(x, "label") == "len")!;
     let start = e.pos(e.texts[e.path("a.o5s")], e.texts[e.path("a.o5s")].find("$le()")! + 1);
     asr text(one, "textEdit.newText") == "len" && one.path("textEdit.range.start.character")!.int()! == start.character;
     asr e.about("completion", "a.o5s", "v.grow", 2).list()![0].path("textEdit") == nul;
     // Those of a loop are no members, and there is no `slf` out here.
     asr at(`$a: lop { out $¦; }`) == "" && e.offers("a.o5s", Points + "$¦").len == 0;
     // Signs are no names, but what they do can be used.
-    asr !e.offers("a.o5s", Points + "v.¦").any(fun(n) => n.has("+") || n.has("[") || n.has("=")) && e.offers("a.o5s", Points + "v.¦").has("show");
+    asr !e.offers("a.o5s", Points + "v.¦").any(fn(n) => n.has("+") || n.has("[") || n.has("=")) && e.offers("a.o5s", Points + "v.¦").has("show");
     let words = e.offers("a.o5s", Points + "¦");
-    asr words.has("fn") && words.has("op") && words.count(fun(w) => w == "panic") == 1;
+    asr words.has("fn") && words.has("op") && words.count(fn(w) => w == "panic") == 1;
     asr e.offers("a.o5s", Points.replace("op show(): str =>", "op ¦(): str =>")).join(" ").starts("cmp next show wait");
     asr e.offers("a.o5s", Points + "op ¦").has("Shape") && e.offers("a.o5s", Points + "fn ¦").len == 0;
     asr e.end() == "0";
@@ -495,7 +496,7 @@ tst "columns behind Korean and emoji" {
 
 tst "formatting" {
     let e = started();
-    let messy = "let  a=[1,2 ];\n\n\n\nif a.len>1\{\nstr( \"😀\" , a[0]);   // 한글\n\}\n\n\n";
+    let messy = "let  a=[1,2 ];\n\n\n\nif a.len>1\{\nput( \"😀\" , a[0]);   // 한글\n}\n\n\n";
     lop |text| [messy, messy.replace("\n", "\r\n"), messy.trim(), "", "\n\n", "\r\n", "let a = 1;"] {
         e.open("a.o5s", text);
         Io.write(e.path("b.o5s"), text)!;
@@ -517,36 +518,36 @@ tst "formatting" {
 
 tst "renaming" {
     let e = started();
-    let lib = "// 한글\npub stu Box \{ size: int, grow(by: int) \{ slf.size += by; \} \}\npub fun box(size: int): Box => Box \{ size \};\n";
-    let main = "con Lib = @(\"lib.o5s\");\nlet b = Lib.box(1);\nb.grow(2); str(\"😀 \{b.size\}\"); str(b.size);\n";
+    let lib = "// 한글\npub stu Box \{ size: int, fn grow(by: int) \{ $size += by; } }\npub fn box(size: int): Box => Box \{ size };\n";
+    let main = "con Lib = @(\"lib.o5s\");\nlet b = Lib.box(1);\nb.grow(2); \"😀 \{b.size}\"; int(b.size);\n";
     Io.write(e.path("lib.o5s"), lib)!;
-    Io.write(e.path("other.o5s"), "let size = 1;\nstr(size);\n")!;
+    Io.write(e.path("other.o5s"), "let size = 1;\n\"\{size}\";\n")!;
     e.open("main.o5s", main);
     let change = e.about("rename", "main.o5s", "b.size", 2, `,"newName":"count"`).get("changes")!;
     asr change.map()!.len == 2;
     asr e.edited("main.o5s", change.map()![uri_of(e.path("main.o5s"))]) == main.replace("size", "count");
     e.open("lib.o5s", lib);
     // The parameter of `box` has the same name and stays.
-    asr e.edited("lib.o5s", change.map()![uri_of(e.path("lib.o5s"))]) == lib.replace("\{ size: int", "\{ count: int").replace("slf.size", "slf.count");
+    asr e.edited("lib.o5s", change.map()![uri_of(e.path("lib.o5s"))]) == lib.replace("\{ size: int", "\{ count: int").replace("$size", "$count");
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"grow"`)).has("taken already");
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"if"`)) == "`if` is no name";
-    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("str")!, `,"newName":"text"`)).has("belongs to");
-    e.write("lib.o5s", lib + "fun f() => (;\n");
+    asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("int(")!, `,"newName":"text"`)).has("belongs to");
+    e.write("lib.o5s", lib + "fn f() => (;\n");
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"count"`)).has("mistakes in");
     asr e.end() == "0";
 }
 
 tst "messages that make no sense" {
     let e = server();
-    asr e.refuses("textDocument/hover", "\{\}") == "`initialize` comes first";
+    asr e.refuses("textDocument/hover", "\{}") == "`initialize` comes first";
     e.tell("textDocument/didOpen", "null");
     asr text(begin(e), "serverInfo.name") == "o5s";
     asr e.refuses("foo/bar", "null") == "there is no request `foo/bar`";
-    asr e.refuses("initialize", "\{\}") == "`initialize` comes only once";
+    asr e.refuses("initialize", "\{}") == "`initialize` comes only once";
     e.tell("foo/bar", "3");
     e.send(`{"a":`);
     asr text(e.next(), "error.message").starts("this is no JSON");
-    lop |s| ["3", "[]", "\{\}", `{"id":7}`, `{"method":5}`, `{"id":"x","result":null}`] { e.send(s); }
+    lop |s| ["3", "[]", "\{}", `{"id":7}`, `{"method":5}`, `{"id":"x","result":null}`] { e.send(s); }
     lop |p| ["null", "[]", `{"textDocument":{"uri":5},"position":[]}`, `{"textDocument":{"uri":"file:///none"},"position":{"line":-3,"character":-9}}`, `{"textDocument":{"uri":"untitled:Untitled-1"},"position":{"line":1,"character":1}}`] {
         lop |what| ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "rename", "prepareRename", "documentHighlight"] { asr e.answer("textDocument/{what}", p).get("result") ?? Json.Str("") == Json.Null; }
         lop |what| ["didChange", "didSave", "didClose"] { e.tell("textDocument/{what}", p); }
@@ -564,36 +565,36 @@ tst "messages that make no sense" {
     e.raw(twice);
     asr text(e.reply(901), "error.message") == "taken back";
     asr e.logs.len == 0 && e.ask("shutdown", "null") == Json.Null;
-    asr e.refuses("textDocument/hover", "\{\}").starts("nothing comes after `shutdown`");
+    asr e.refuses("textDocument/hover", "\{}").starts("nothing comes after `shutdown`");
     e.tell("exit", "null");
     asr e.gone() == "0";
     // An editor that vanished.
     asr started().gone() == "1";
 }
-fun framed(s: str): str => "Content-Length: {s.len}\r\n\r\n{s}";
+fn framed(s: str): str => "Content-Length: {s.len}\r\n\r\n{s}";
 
 // What somebody who types leaves behind for a moment, and worse.
-con Bits = ["\"", "`", "\{", "\}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "$", "$text", "$0", "fun ", "fn ", "op ", "op []=(", "op ==", "===", "panic ", "!\"", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B \}", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n\}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
+con Bits = ["\"", "`", "\{", "}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "$", "$text", "$0", "fn ", "fn ", "op ", "op []=(", "op ==", "===", "panic ", "!\"", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B }", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
 
 // The start of the character at `at`.
-fun edge(s: str, at: int): int {
+fn edge(s: str, at: int): int {
     let i = at.min(s.len);
     lop i > 0 && i < s.len && s[i] & 0xC0 == 0x80 { i -= 1; }
     ret i;
 }
 // Megabytes that the server has, or 0 where the system does not tell.
-fun held(e: Editor): int {
+fn held(e: Editor): int {
     let pid = (Io.read(e.path("pid")) ?? "").trim();
-    let line = (Io.read("/proc/{pid}/status") ?? "").lines().first_by(fun(l) => l.starts("VmRSS:")) ?? "";
+    let line = (Io.read("/proc/{pid}/status") ?? "").lines().first_by(fn(l) => l.starts("VmRSS:")) ?? "";
     ret ((line.words().get(1) ?? "0").int() ?? 0) ~/ 1024;
 }
 
 tst "a long day of typing in the compiler" {
     let e = started();
-    let names = ["compiler/lex.o5s", "compiler/parse.o5s", "compiler/check.o5s", "compiler/names.o5s", "std/jsn.o5s", "tests/lang/data.o5s"].map(fun(n) => Fs.full(n)!);
-    let first = names.map(fun(n) => (n, Io.read(n)!)).to_map();
+    let names = ["compiler/lex.o5s", "compiler/parse.o5s", "compiler/check.o5s", "compiler/names.o5s", "std/jsn.o5s", "tests/lang/data.o5s"].map(fn(n) => Fs.full(n)!);
+    let first = names.map(fn(n) => (n, Io.read(n)!)).to_map();
     lop |n| names { e.open(n, first[n]); }
-    let r = Rng.gen(7);
+    let r = Rng.gen(8);
     let what = ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "prepareRename", "rename", "documentHighlight"];
     let n = names[0];
     let most = 0;
@@ -602,7 +603,7 @@ tst "a long day of typing in the compiler" {
         let s = e.texts[n];
         let at = edge(s, r.between(0, s.len));
         // Mostly where somebody would type.
-        if r.chance(0.5) { at = s.find(r.pick([".", "(", "\{", "\n"]), at).map(fun(k) => k + 1) ?? at; }
+        if r.chance(0.5) { at = s.find(r.pick([".", "(", "\{", "\n"]), at).map(fn(k) => k + 1) ?? at; }
         jmp r.between(0, 9) {
             0..=4 => e.edit(n, at, at, r.pick(Bits)),
             5 | 6 => e.edit(n, at, edge(s, at + r.pick([1, 2, 5, 40, 400])), ""),
@@ -624,9 +625,9 @@ tst "a long day of typing in the compiler" {
     // After all that it knows what one does that has only seen the end.
     let other = started();
     lop |k| names { other.open(k, e.texts[k]); }
-    let ends = [e, other].map(fun(x) {
+    let ends = [e, other].map(fn(x) {
         lop |k| names { x.write(k, x.texts[k]); x.wait(k); }
-        ret names.map(fun(k) { x.write(k, x.texts[k]); ret x.wait(k) + x.ask("textDocument/documentSymbol", x.doc(k)).show(); });
+        ret names.map(fn(k) { x.write(k, x.texts[k]); ret x.wait(k) + x.ask("textDocument/documentSymbol", x.doc(k)).show(); });
     });
     lop |k, i| names { asr ends[0][i].len > 100 && ends[0][i].replace(e.dir, "") == ends[1][i].replace(other.dir, ""); }
     asr e.end() == "0" && other.end() == "0";

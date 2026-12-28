@@ -22,7 +22,7 @@ examples; this is the short reference.
 - UTF-8. White space only separates. `// ...` and `/* ... */` are comments.
 - Names consist of letters, digits and `_` and do not start with a digit. Names of
   structs, enums and interfaces start with `A` to `Z`. A label is `$` and a name.
-- Keywords: `asm asr asy con el enm ext fin fls fun if itf jmp let lf lop mem nul out pub ret skp sta stu tru try tst wat`.
+- Keywords: `asm asr asy con el enm ext fin fls fn fun if itf jmp let lf lop mem nul out pub ret skp sta stu tru try tst wat`.
   After a dot every word is a name. `slf` and `_` are names with a meaning of
   their own. `by` means something only in the head of a loop.
 
@@ -60,7 +60,7 @@ examples; this is the short reference.
 | `!T`, `!()` | A `T`, or a text that says why there is none; `!()` has no value either way. An enum with the variants `Ok(v: T)`, or `Ok`, and `Bad(why: str)` | None |
 | `(A, B)` | Tuple: a struct without a name, whose fields are `.0`, `.1` ... | The empty values of its parts |
 | `Name`, `Mod.Name`, `Name[T]` | Struct, enum or interface | Struct: every field's default. Plain enum: the first variant. Enum with fields and interface: none |
-| `fun(A, B): R` | Function | None |
+| `fn(A, B): R` | Function | None |
 | `!` | No value: the result of what never returns. Nothing may touch it from behind that could be a type | |
 | `slf` | In methods, the type they belong to | |
 
@@ -84,7 +84,7 @@ in an `int` and becomes one by itself, so arithmetic with them has the results o
 `T.min` and `T.max` are the ends of a number type, for `f32` and `num` the lowest and
 the highest finite number. `T.fit(n)` is a `?T`: `nul` for a whole number that does not fit.
 Every type of integer has the methods of `int`, `f32` those of `num`, and a method of
-its own can be declared for each: `fun u8.hex(): str`. Where such a method says `slf`
+its own can be declared for each: `fn u8.hex(): str`. Where such a method says `slf`
 as a type, that is the exact type.
 
 **Values and references.** Numbers, `bool`, `str`, plain enums and functions
@@ -95,7 +95,7 @@ can be reached from `e`; what occurs twice, or in a circle, does so in the copy.
 **Conversions** that happen by themselves: small integers to `int`, and back with a
 check; integers to `num` and `f32`; between `f32` and `num`; `T` to `?T` and `!T`;
 `nul` to `?T`; `bad(e)` to any `!T`; any type to an interface whose methods it has; `!`
-to anything; `[]` and `{}` to any list and map; a function to a `fun`
+to anything; `[]` and `{}` to any list and map; a function to a `fn`
 type that it fits. Everything else is an error.
 
 **Inference.** `let x = e;` has the type of `e`, with two exceptions. A variable
@@ -108,10 +108,10 @@ At the top of a file, in any order:
 
 | | |
 | :--- | :--- |
-| `fun name(a: T, b, c: T = e): R { ... }` | Function. `=> e;` is short for `{ ret e; }` |
-| `fun Type.name(...)` | Method of a struct or enum, of `str`, `int`, `num`, `bool`, or of every `list`, `map`, `opt`, `stu` or `enm` |
+| `fn name(a: T, b, c: T = e): R { ... }` | Function. `=> e;` is short for `{ ret e; }` |
+| `fn Type.name(...)` | Method of a struct or enum, of `str`, `int`, `num`, `bool`, or of every `list`, `map`, `opt`, `stu` or `enm` |
 | `stu Name { x: T, y: T = e, m() { ... } }` | Struct |
-| `stu Name[T] { ... }` `enm Name[T] { ... }` `fun name[T](...)` | The same with names for types, see [7](#7-generic-code) |
+| `stu Name[T] { ... }` `enm Name[T] { ... }` `fn name[T](...)` | The same with names for types, see [7](#7-generic-code) |
 | `enm Name { A, B = 5, C }` | Plain enum. A value is one more than the one before; the first is 0 |
 | `enm Name { A = "+" }` | The variant is shown as this text |
 | `enm Name { A, B(x: T) }` | Enum with fields |
@@ -120,7 +120,7 @@ At the top of a file, in any order:
 | `asy sta name: T = e;` | Global that every task has for itself, see [11](#11-tasks) |
 | `con name = e;` | Constant, module, or another name for a type or function |
 | `ext name: T;` | Value from the host |
-| `ext fun name(a: T): R;` | Function from C or the host |
+| `ext fn name(a: T): R;` | Function from C or the host |
 | `ext "file.c";` | C code of this module |
 | `tst "name" { ... }` | Test |
 
@@ -359,7 +359,7 @@ once for each combination of argument types, as if they were written there. An
 `int` that is passed becomes a `num` if the function assigns a `num` to the
 parameter. Without any call a generic function is not checked.
 
-`fun first[T](xs: []T): ?T` gives a type a name. What it stands for is found out
+`fn first[T](xs: []T): ?T` gives a type a name. What it stands for is found out
 from the arguments and from the type that is wanted, or written down:
 `first[num]([])`. `stu Queue[T]` and `enm Res[T, E]` are a type for every
 combination: `Queue[int]`. In `Queue { [1, 2] }` and `Queue.of(list)` the types are
@@ -371,14 +371,14 @@ and plain enums.
 
 ## 8. Functions as values
 
-`fun(a, b: T) => e` and `fun(a) { ... }` are functions without a name. They can use
+`fn(a, b: T) => e` and `fn(a) { ... }` are functions without a name. They can use
 the variables around them, as copies made when the function is made. Those copies
 cannot be assigned to. A `sta` is not copied.
 
 Every function has a type of its own, so calls through generic parameters and
-variables are direct calls. Where a `fun(A): R` is wanted, any function that takes
+variables are direct calls. Where a `fn(A): R` is wanted, any function that takes
 the same number of arguments fits if `A` converts to its parameters and its result
-to `R`. Parameters without a type get theirs from there. A `fun` type without a
+to `R`. Parameters without a type get theirs from there. A `fn` type without a
 result takes functions with any result. A function with values of its own for some
 parameters still takes all of them as a value.
 
@@ -444,7 +444,7 @@ cannot have them.
 The globals are set, then the main program runs. `o5s test` sets the globals and
 runs the tests of a file one after the other instead of its main program.
 
-A host calls the `pub fun`s and the main program, whose value is that of its last
+A host calls the `pub fn`s and the main program, whose value is that of its last
 expression. Globals keep their values between calls.
 
 ## 13. Grammar

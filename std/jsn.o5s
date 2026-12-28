@@ -16,22 +16,22 @@ pub enm Json {
 // ---- Reading ----
 
 // Any JSON.
-pub fun parse(text: str): !Json {
+pub fn parse(text: str): !Json {
     let r = Scan { s: text };
-    let v = r.value() ?? ret bad(r.bad);
+    let v = r.value() ?? ret !"{r.bad}";
     r.space();
-    if r.at < text.len { r.fail("something follows the value"); ret bad(r.bad); }
+    if r.at < text.len { r.fail("something follows the value"); ret !"{r.bad}"; }
     ret v;
 }
 // JSON as a type: structs by the names of their fields, lists, maps, plain
 // enums by the text of their variants, optionals with `null` for nul. A field
 // that is not there keeps its default, and what has no field is left out.
-pub fun read[T](text: str): !T => from(try parse(text));
+pub fn read[T](text: str): !T => from(try parse(text));
 // The same for what `parse` gave.
-pub fun from[T](j: Json): !T {
+pub fn from[T](j: Json): !T {
     let r = Reader { };
     let x: T = get(r, j);
-    ret r.bad == "" ? x : bad(r.bad);
+    ret r.bad == "" ? x : !"{r.bad}";
 }
 
 stu Scan {
@@ -40,121 +40,121 @@ stu Scan {
     deep: int,
     bad: str,
 
-    fail(what: str) {
-        let line = slf.s[..slf.at].count("\n") + 1;
-        let start = (slf.s[..slf.at].rfind("\n") ?? -1) + 1;
-        slf.bad = "line {line}, column {slf.at - start + 1}: {what}";
+    fn fail(what: str) {
+        let line = $s[..$at].count("\n") + 1;
+        let start = ($s[..$at].rfind("\n") ?? -1) + 1;
+        $bad = "line {line}, column {$at - start + 1}: {what}";
     }
     // Without a copy of all that is left.
-    next_is(w: str): bool => slf.at + w.len <= slf.s.len && slf.s[slf.at..slf.at + w.len] == w,
-    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : 0,
-    space() { lop slf.at < slf.s.len && (slf.s[slf.at] == ' ' || slf.s[slf.at] == '\n' || slf.s[slf.at] == '\r' || slf.s[slf.at] == '\t') { slf.at += 1; } }
-    word(w: str, v: Json): ?Json {
-        if !slf.next_is(w) { slf.fail("expected a value"); ret nul; }
-        slf.at += w.len;
+    fn next_is(w: str): bool => $at + w.len <= $s.len && $s[$at..$at + w.len] == w,
+    fn here(): int => $at < $s.len ? $s[$at] : 0,
+    fn space() { lop $at < $s.len && ($s[$at] == ' ' || $s[$at] == '\n' || $s[$at] == '\r' || $s[$at] == '\t') { $at += 1; } }
+    fn word(w: str, v: Json): ?Json {
+        if !$next_is(w) { $fail("expected a value"); ret nul; }
+        $at += w.len;
         ret v;
     }
-    value(): ?Json {
-        slf.space();
-        let c = slf.here();
+    fn value(): ?Json {
+        $space();
+        let c = $here();
         jmp c {
-            '"' => { ret Json.Str(slf.text() ?? ret nul); }
+            '"' => { ret Json.Str($text() ?? ret nul); }
             '{' | '[' => {
-                slf.deep += 1;
-                if slf.deep > 1000 { slf.fail("this is nested too deeply"); ret nul; }
-                slf.at += 1;
-                let v = c == '[' ? slf.list() : slf.map();
-                slf.deep -= 1;
+                $deep += 1;
+                if $deep > 1000 { $fail("this is nested too deeply"); ret nul; }
+                $at += 1;
+                let v = c == '[' ? $list() : $map();
+                $deep -= 1;
                 ret v;
             }
-            't' => { ret slf.word("true", .Bool(tru)); }
-            'f' => { ret slf.word("false", .Bool(fls)); }
-            'n' => { ret slf.word("null", .Null); }
-            _ => { ret slf.number(); }
+            't' => { ret $word("true", .Bool(tru)); }
+            'f' => { ret $word("false", .Bool(fls)); }
+            'n' => { ret $word("null", .Null); }
+            _ => { ret $number(); }
         }
     }
-    number(): ?Json {
-        let from = slf.at;
+    fn number(): ?Json {
+        let from = $at;
         let real = fls;
-        if slf.here() == '-' { slf.at += 1; }
-        let first = slf.here();
-        let start = slf.at;
-        slf.digits();
-        if slf.at == start || first == '0' && slf.at > start + 1 { slf.at = from; slf.fail(from < slf.s.len ? "expected a value" : "the text ends too early"); ret nul; }
-        if slf.here() == '.' {
-            slf.at += 1;
+        if $here() == '-' { $at += 1; }
+        let first = $here();
+        let start = $at;
+        $digits();
+        if $at == start || first == '0' && $at > start + 1 { $at = from; $fail(from < $s.len ? "expected a value" : "the text ends too early"); ret nul; }
+        if $here() == '.' {
+            $at += 1;
             real = tru;
-            if !slf.digits() { ret nul; }
+            if !$digits() { ret nul; }
         }
-        if slf.here() | 32 == 'e' {
-            slf.at += 1;
+        if $here() | 32 == 'e' {
+            $at += 1;
             real = tru;
-            if slf.here() == '+' || slf.here() == '-' { slf.at += 1; }
-            if !slf.digits() { ret nul; }
+            if $here() == '+' || $here() == '-' { $at += 1; }
+            if !$digits() { ret nul; }
         }
-        let s = slf.s[from..slf.at];
+        let s = $s[from..$at];
         if !real {
             if |v| s.int() { ret Json.Int(v); }
             if |v| u64.from(s) { ret Json.Large(v); }
         }
         ret Json.Num(s.num() ?? 0);
     }
-    digits(): bool {
-        let from = slf.at;
-        lop Chr.is_digit(slf.here()) { slf.at += 1; }
-        if slf.at == from { slf.fail("expected a digit"); }
-        ret slf.at > from;
+    fn digits(): bool {
+        let from = $at;
+        lop Chr.is_digit($here()) { $at += 1; }
+        if $at == from { $fail("expected a digit"); }
+        ret $at > from;
     }
-    list(): ?Json {
+    fn list(): ?Json {
         let l: []Json;
-        slf.space();
-        if slf.here() == ']' { slf.at += 1; ret Json.List(l); }
+        $space();
+        if $here() == ']' { $at += 1; ret Json.List(l); }
         lop {
-            l.push(slf.value() ?? ret nul);
-            if !slf.more(']') { ret slf.bad == "" ? Json.List(l) : nul; }
+            l.push($value() ?? ret nul);
+            if !$more(']') { ret $bad == "" ? Json.List(l) : nul; }
         }
     }
-    map(): ?Json {
+    fn map(): ?Json {
         let m: {str: Json};
-        slf.space();
-        if slf.here() == '}' { slf.at += 1; ret Json.Map(m); }
+        $space();
+        if $here() == '}' { $at += 1; ret Json.Map(m); }
         lop {
-            slf.space();
-            if slf.here() != '"' { slf.fail("expected a name in quotes"); ret nul; }
-            let k = slf.text() ?? ret nul;
-            slf.space();
-            if slf.here() != ':' { slf.fail("expected `:`"); ret nul; }
-            slf.at += 1;
-            m[k] = slf.value() ?? ret nul;
-            if !slf.more('}') { ret slf.bad == "" ? Json.Map(m) : nul; }
+            $space();
+            if $here() != '"' { $fail("expected a name in quotes"); ret nul; }
+            let k = $text() ?? ret nul;
+            $space();
+            if $here() != ':' { $fail("expected `:`"); ret nul; }
+            $at += 1;
+            m[k] = $value() ?? ret nul;
+            if !$more('}') { ret $bad == "" ? Json.Map(m) : nul; }
         }
     }
     // After an element: whether another one comes. Without a comma or the end
     // `bad` tells so.
-    more(end: int): bool {
-        slf.space();
-        let c = slf.here();
-        slf.bad = "";
-        if c == ',' || c == end { slf.at += 1; ret c == ','; }
-        slf.fail(slf.at < slf.s.len ? "expected `,` or `{Chr.text(end)}`" : "the text ends too early");
+    fn more(end: int): bool {
+        $space();
+        let c = $here();
+        $bad = "";
+        if c == ',' || c == end { $at += 1; ret c == ','; }
+        $fail($at < $s.len ? "expected `,` or `{Chr.text(end)}`" : "the text ends too early");
         ret fls;
     }
-    text(): ?str {
-        slf.at += 1;
-        let from = slf.at;
-        lop slf.at < slf.s.len && slf.s[slf.at] != '"' && slf.s[slf.at] != '\\' && slf.s[slf.at] >= ' ' { slf.at += 1; }
+    fn text(): ?str {
+        $at += 1;
+        let from = $at;
+        lop $at < $s.len && $s[$at] != '"' && $s[$at] != '\\' && $s[$at] >= ' ' { $at += 1; }
         // Most have nothing that needs more care.
-        if slf.here() == '"' { slf.at += 1; ret slf.s[from..slf.at - 1]; }
-        let to = slf.s[from..slf.at].bytes();
+        if $here() == '"' { $at += 1; ret $s[from..$at - 1]; }
+        let to = $s[from..$at].bytes();
         lop {
-            let c = slf.here();
-            if slf.at >= slf.s.len { slf.fail("this text is never closed"); ret nul; }
-            if c < ' ' { slf.fail("a line end or the like in a text has to be written as `\\n`"); ret nul; }
-            slf.at += 1;
-            if c == '"' { ret str(to); }
+            let c = $here();
+            if $at >= $s.len { $fail("this text is never closed"); ret nul; }
+            if c < ' ' { $fail("a line end or the like in a text has to be written as `\\n`"); ret nul; }
+            $at += 1;
+            if c == '"' { ret to.str(); }
             if c != '\\' { to.push(c); skp; }
-            let e = slf.here();
-            slf.at += 1;
+            let e = $here();
+            $at += 1;
             jmp e {
                 'n' => to.push('\n'),
                 't' => to.push('\t'),
@@ -163,28 +163,28 @@ stu Scan {
                 'f' => to.push(12),
                 '"' | '\\' | '/' => to.push(e),
                 'u' => {
-                    let v = slf.four() ?? ret nul;
-                    if v >= 0xD800 && v < 0xDC00 && slf.next_is(`\u`) {
+                    let v = $four() ?? ret nul;
+                    if v >= 0xD800 && v < 0xDC00 && $next_is(`\u`) {
                         // Large characters come in two halves.
-                        let back = slf.at;
-                        slf.at += 2;
-                        let w = slf.four() ?? ret nul;
-                        if w >= 0xDC00 && w < 0xE000 { v = 0x10000 + (v - 0xD800 << 10) + w - 0xDC00; } el { slf.at = back; }
+                        let back = $at;
+                        $at += 2;
+                        let w = $four() ?? ret nul;
+                        if w >= 0xDC00 && w < 0xE000 { v = 0x10000 + (v - 0xD800 << 10) + w - 0xDC00; } el { $at = back; }
                     }
                     Chr.put(to, v >= 0xD800 && v < 0xE000 ? 0xFFFD : v);
                 }
                 _ => {
-                    slf.at -= 2;
-                    slf.fail(slf.at + 1 < slf.s.len ? "unknown escape" : "this text is never closed");
+                    $at -= 2;
+                    $fail($at + 1 < $s.len ? "unknown escape" : "this text is never closed");
                     ret nul;
                 }
             }
         }
     }
-    four(): ?int {
-        let v = slf.at + 4 <= slf.s.len && slf.s[slf.at] != '-' && slf.s[slf.at] != '+' ? slf.s[slf.at..slf.at + 4].int(16) : nul;
-        if v == nul { slf.fail("`\\u` needs four digits"); ret nul; }
-        slf.at += 4;
+    fn four(): ?int {
+        let v = $at + 4 <= $s.len && $s[$at] != '-' && $s[$at] != '+' ? $s[$at..$at + 4].int(16) : nul;
+        if v == nul { $fail("`\\u` needs four digits"); ret nul; }
+        $at += 4;
         ret v;
     }
 }
@@ -194,20 +194,20 @@ pub stu Reader {
     path: []str,
     bad: str,
     // Says what was wanted, and what is there.
-    fail(want: str, j: Json) {
-        if slf.bad != "" { ret; }
-        let at = slf.path.join("").strip_start(".");
-        slf.bad = "{at == "" ? "" : "`{at}`: "}expected {want}, but found {jmp j { .List => "a list", .Map => "an object", _ => "{j}" }}";
+    fn fail(want: str, j: Json) {
+        if $bad != "" { ret; }
+        let at = $path.join("").strip_start(".");
+        $bad = "{at == "" ? "" : "`{at}`: "}expected {want}, but found {jmp j { .List => "a list", .Map => "an object", _ => "{j}" }}";
     }
 }
 // A type can say itself how it is read, with a function of this name.
-pub fun get[T](r: Reader, j: Json): T => T.get_json(r, j);
-fun some[T](r: Reader, j: Json): ?T { let x: T = get(r, j); ret x; }
+pub fn get[T](r: Reader, j: Json): T => T.get_json(r, j);
+fn some[T](r: Reader, j: Json): ?T { let x: T = get(r, j); ret x; }
 
-fun Json.get_json(r: Reader, j: Json): Json => j;
-fun int.get_json(r: Reader, j: Json): slf => whole(r, j);
-fun u64.get_json(r: Reader, j: Json): u64 => jmp j { .Large(v) => v, _ => whole(r, j) };
-fun whole[T](r: Reader, j: Json): T {
+fn Json.get_json(r: Reader, j: Json): Json => j;
+fn int.get_json(r: Reader, j: Json): slf => whole(r, j);
+fn u64.get_json(r: Reader, j: Json): u64 => jmp j { .Large(v) => v, _ => whole(r, j) };
+fn whole[T](r: Reader, j: Json): T {
     let v = jmp j { .Int(v) => v, .Num(v) => v % 1 == 0 && v.abs() < 9000000000000000000 ? some_int(v) : nul, _ => nul } ?? {
         r.fail("a whole number", j);
         ret 0;
@@ -217,22 +217,22 @@ fun whole[T](r: Reader, j: Json): T {
         ret 0;
     };
 }
-fun some_int(v: num): ?int => int(v);
-fun num.get_json(r: Reader, j: Json): num => j.num() ?? {
+fn some_int(v: num): ?int => int(v);
+fn num.get_json(r: Reader, j: Json): num => j.num() ?? {
     r.fail("a number", j);
     ret 0;
 };
-fun bool.get_json(r: Reader, j: Json): bool {
+fn bool.get_json(r: Reader, j: Json): bool {
     jmp j { .Bool(v) => { ret v; } _ => { r.fail("true or false", j); ret fls; } }
 }
-fun str.get_json(r: Reader, j: Json): str {
+fn str.get_json(r: Reader, j: Json): str {
     jmp j { .Str(v) => { ret v; } _ => { r.fail("a text", j); ret ""; } }
 }
-fun opt.get_json(r: Reader, j: Json): slf {
+fn opt.get_json(r: Reader, j: Json): slf {
     if j == .Null { ret nul; }
     ret some(r, j);
 }
-fun list.get_json(r: Reader, j: Json): slf {
+fn list.get_json(r: Reader, j: Json): slf {
     let to: slf;
     jmp j {
         .List(l) => {
@@ -246,7 +246,7 @@ fun list.get_json(r: Reader, j: Json): slf {
     }
     ret to;
 }
-fun arr.get_json(r: Reader, j: Json): slf {
+fn arr.get_json(r: Reader, j: Json): slf {
     let to: slf;
     jmp j {
         .List(l) => {
@@ -261,7 +261,7 @@ fun arr.get_json(r: Reader, j: Json): slf {
     }
     ret to;
 }
-fun map.get_json(r: Reader, j: Json): slf {
+fn map.get_json(r: Reader, j: Json): slf {
     let to: slf;
     jmp j {
         .Map(m) => {
@@ -275,12 +275,12 @@ fun map.get_json(r: Reader, j: Json): slf {
     }
     ret to;
 }
-fun key[K](r: Reader, k: str): K {
+fn key[K](r: Reader, k: str): K {
     // What is no name says so as it does for a value.
     ret from_text[K](k) ?? get(r, .Str(k));
 }
-fun from_text[K](k: str): ?K => K.from(k);
-fun stu.get_json(r: Reader, j: Json): slf {
+fn from_text[K](k: str): ?K => K.from(k);
+fn stu.get_json(r: Reader, j: Json): slf {
     let to: slf;
     jmp j {
         .Map(m) => {
@@ -296,36 +296,36 @@ fun stu.get_json(r: Reader, j: Json): slf {
     }
     ret to;
 }
-fun enm.get_json(r: Reader, j: Json): slf {
+fn enm.get_json(r: Reader, j: Json): slf {
     let all: []slf = options();
     jmp j { .Str(s) => { lop |x| all { if "{x}" == s { ret x; } } } _ => {} }
-    r.fail("one of {all.map(fun(x) => "\"{x}\"").join(", ")}", j);
+    r.fail("one of {all.map(fn(x) => "\"{x}\"").join(", ")}", j);
     ret all[0];
 }
-fun options[T](): []T => T.all();
+fn options[T](): []T => T.all();
 
 // ---- Looking into a value of any shape ----
 
 // The entry of an object, or the element of a list.
-fun Json.get(name: str): ?Json => jmp slf { .Map(m) => m.get(name), _ => nul };
-fun Json.at(i: int): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Json.get(name: str): ?Json => jmp slf { .Map(m) => m.get(name), _ => nul };
+fn Json.at(i: int): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `j.path("users.0.name")`.
-fun Json.path(names: str): ?Json {
+fn Json.path(names: str): ?Json {
     let j = slf;
     lop |n| names.split(".") { j = (jmp j { .List(l) => l.get(n.int() ?? -1), _ => j.get(n) }) ?? ret nul; }
     ret j;
 }
 // The value as what it is; nul when it is something else.
-fun Json.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
-fun Json.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
-fun Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), .Large(v) => num(v), _ => nul };
-fun Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
-fun Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
-fun Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
+fn Json.str(): ?str => jmp slf { .Str(v) => v, _ => nul };
+fn Json.int(): ?int => jmp slf { .Int(v) => v, _ => nul };
+fn Json.num(): ?num => jmp slf { .Num(v) => v, .Int(v) => num(v), .Large(v) => num(v), _ => nul };
+fn Json.bool(): ?bool => jmp slf { .Bool(v) => v, _ => nul };
+fn Json.list(): ?[]Json => jmp slf { .List(v) => v, _ => nul };
+fn Json.map(): ?{str: Json} => jmp slf { .Map(v) => v, _ => nul };
 // As JSON, so `"{j}"` is a text that can be read again.
-fun Json.show(): str => text(slf);
+op Json.show(): str => text(slf);
 // The order of the names in an object does not matter.
-fun Json.same(other: Json): bool => jmp slf {
+op Json.==(other: Json): bool => jmp slf {
     .List(l) => { let o = other.list() ?? ret fls; l.same(o) }
     .Map(m) => { let o = other.map() ?? ret fls; m.same(o) }
     _ => text(slf) == text(other),
@@ -334,17 +334,17 @@ fun Json.same(other: Json): bool => jmp slf {
 // ---- Writing ----
 
 // Any value as JSON in one line, and with a line for each entry.
-pub fun text(x): str { let to: []u8; x.put_json(to); ret str(to); }
-pub fun pretty(x, by: str = "  "): str => indent(text(x), by);
-// A type can say itself how it is written: `fun Name.put_json(to: []u8)`, which
+pub fn text(x): str { let to: []u8; x.put_json(to); ret to.str(); }
+pub fn pretty(x, by: str = "  "): str => indent(text(x), by);
+// A type can say itself how it is written: `fn Name.put_json(to: []u8)`, which
 // adds the JSON to `to`, for example with this.
-pub fun put(to: []u8, x) { x.put_json(to); }
+pub fn put(to: []u8, x) { x.put_json(to); }
 
-fun int.put_json(to: []u8) { to.append("{slf}"); }
+fn int.put_json(to: []u8) { to.append("{slf}"); }
 // JSON has no infinite numbers.
-fun num.put_json(to: []u8) { to.append(slf.is_finite() ? "{slf}" : "null"); }
-fun bool.put_json(to: []u8) { to.append(slf ? "true" : "false"); }
-fun str.put_json(to: []u8) {
+fn num.put_json(to: []u8) { to.append($is_finite() ? "{slf}" : "null"); }
+fn bool.put_json(to: []u8) { to.append(slf ? "true" : "false"); }
+fn str.put_json(to: []u8) {
     to.push('"');
     let from = 0;
     lop |c, i| slf {
@@ -363,8 +363,8 @@ fun str.put_json(to: []u8) {
     to.append(from == 0 ? slf : slf[from..]);
     to.push('"');
 }
-fun opt.put_json(to: []u8) { if |x| slf { x.put_json(to); } el { to.append("null"); } }
-fun list.put_json(to: []u8) {
+fn opt.put_json(to: []u8) { if |x| slf { x.put_json(to); } el { to.append("null"); } }
+fn list.put_json(to: []u8) {
     to.push('[');
     lop |x, i| slf {
         if i > 0 { to.push(','); }
@@ -372,7 +372,7 @@ fun list.put_json(to: []u8) {
     }
     to.push(']');
 }
-fun map.put_json(to: []u8) {
+fn map.put_json(to: []u8) {
     let first = tru;
     to.push('{');
     lop |k, v| slf {
@@ -384,7 +384,7 @@ fun map.put_json(to: []u8) {
     }
     to.push('}');
 }
-fun stu.put_json(to: []u8) {
+fn stu.put_json(to: []u8) {
     let first = tru;
     to.push('{');
     lop |name, x| slf {
@@ -394,9 +394,9 @@ fun stu.put_json(to: []u8) {
     }
     to.push('}');
 }
-fun enm.put_json(to: []u8) { "{Plain { int(slf), "{slf}" }.text}".put_json(to); }
+fn enm.put_json(to: []u8) { "{Plain { int(slf), "{slf}" }.text}".put_json(to); }
 stu Plain { n: int, text: str }
-fun Json.put_json(to: []u8) {
+fn Json.put_json(to: []u8) {
     jmp slf {
         .Null => to.append("null"),
         .Bool(v) => v.put_json(to),
@@ -405,7 +405,7 @@ fun Json.put_json(to: []u8) {
         .Num(v) => {
             v.put_json(to);
             // `1e+15` can be seen to be one.
-            if v % 1 == 0 && !"{v}".has("e") { to.append(".0"); }
+            if v % 1 == 0 && !("{v}".has("e")) { to.append(".0"); }
         }
         .Str(v) => v.put_json(to),
         .List(v) => v.put_json(to),
@@ -414,7 +414,7 @@ fun Json.put_json(to: []u8) {
 }
 
 // Writes JSON again with new lines, each level `by` further to the right.
-pub fun indent(text: str, by: str = "  "): str {
+pub fn indent(text: str, by: str = "  "): str {
     let to: []u8;
     let deep = 0;
     let quoted = fls;
@@ -442,16 +442,16 @@ pub fun indent(text: str, by: str = "  "): str {
             _ => to.push(c),
         }
     }
-    ret str(to);
+    ret to.str();
 }
-fun line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
+fn line(to: []u8, by: str, deep: int) { to.push('\n'); lop deep { to.append(by); } }
 // Whether the quote at `i` belongs to the text around it.
-fun escaped(s: str, i: int): bool {
+fn escaped(s: str, i: int): bool {
     let n = 0;
     lop s[i - 1 - n] == '\\' { n += 1; }
     ret n % 2 == 1;
 }
-fun closes(s: str, from: int): bool {
+fn closes(s: str, from: int): bool {
     let i = from;
     lop i < s.len && s[i] <= ' ' { i += 1; }
     ret i < s.len && (s[i] == '}' || s[i] == ']');

@@ -15,7 +15,7 @@ public sealed class O5Input {
     }
 }
 
-/// <summary>A `pub fun` that the host can call, or an `ext fun` that it provides.</summary>
+/// <summary>A `pub fn` that the host can call, or an `ext fn` that it provides.</summary>
 public sealed class O5Function {
     // Reading an array is far cheaper than asking an interface.
     internal readonly O5Type[] Types;

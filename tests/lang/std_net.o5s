@@ -14,21 +14,21 @@ con Zip = Std.Zip;
 
 // A directory with two certificates that vouch for themselves: a.pem for this
 // machine, and b.pem for another one.
-fun certs(): ?str {
+fn certs(): ?str {
     if !Net.can_encrypt() || !Os.sh("openssl version 2>&1").ok() { Io.err("    skipped: there is no OpenSSL"); ret nul; }
     // A proxy knows nothing of this machine.
     lop |n| ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { Os.set_env(n, ""); }
     let dir = Fs.temp_dir("o5s-certs")!;
     lop |(n, names)| [("a", "DNS:localhost,IP:127.0.0.1"), ("b", "DNS:other.example")] {
         let r = Os.sh("cd {dir} && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=o5s -addext subjectAltName={names} -keyout {n}.key -out {n}.pem 2>&1");
-        if !r.ok() { panic(r.out); }
+        if !r.ok() { panic r.out; }
     }
     ret dir;
 }
-fun list_of(n: int): []int { let to: []int; lop |i| n { to.push(i); } ret to; }
+fn list_of(n: int): []int { let to: []int; lop |i| n { to.push(i); } ret to; }
 
 // Answers each line of everyone who comes.
-fun echo(s: Net.Server, cert: Net.Cert): ! {
+fn echo(s: Net.Server, cert: Net.Cert): ! {
     lop {
         let c = s.accept() ?? { Tim.sleep(0.01); skp; };
         asy {
@@ -39,12 +39,12 @@ fun echo(s: Net.Server, cert: Net.Cert): ! {
 }
 // Stands between the two sides, listens, and cuts the line after some bytes of
 // the answer.
-fun between(s: Net.Server, port: int, most: int, heard: Tsk.Cell[[]str]) {
+fn between(s: Net.Server, port: int, most: int, heard: Tsk.Cell[[]str]) {
     let a = s.accept()!;
     let b = Net.dial("localhost", port)!;
-    let t = asy { lop { let x = a.read() ?? out; heard.with(fun(all) { all.push(x); }); b.write(x) ?? out; } };
+    let t = asy { lop { let x = a.read() ?? out; heard.with(fn(all) { all.push(x); }); b.write(x) ?? out; } };
     let left = most;
-    lop left > 0 { let x = b.read() ?? out; heard.with(fun(all) { all.push(x); }); a.write(x[..left.min(x.len)]) ?? out; left -= x.len; }
+    lop left > 0 { let x = b.read() ?? out; heard.with(fn(all) { all.push(x); }); a.write(x[..left.min(x.len)]) ?? out; left -= x.len; }
     a.close();
     b.close();
     wat t;
@@ -62,10 +62,10 @@ tst "encrypted connections" {
     let big = "0123456789".times(300000);
     asr c.write(big + "\n").ok() && c.line(9000000) == "re: " + big && Net.ready([c], 0).len == 0;
     // Each text of each task arrives in one piece.
-    wat list_of(8).map(fun(i) => asy { lop 50 { c.write(str(i).times(3000) + "\n")!; } });
+    wat list_of(8).map(fn(i) => asy { lop 50 { c.write("{i}".times(3000) + "\n")!; } });
     let seen: {str: int};
     lop 400 { let l = c.line()!; seen[l] = (seen.get(l) ?? 0) + 1; }
-    lop |i| 8 { asr seen["re: " + str(i).times(3000)] == 50; }
+    lop |i| 8 { asr seen["re: " + "{i}".times(3000)] == 50; }
     let old = c;
     old.close();
     asr c.write("x").why() == "the connection is closed";
@@ -110,14 +110,14 @@ tst "https" {
     let a = dir + "/a.pem";
     asr Web.listen("localhost", 0, a, dir + "/b.key").why() != "";
     let s = Web.listen("localhost", 0, a, dir + "/a.key")!;
-    let t = asy s.run(fun(r) => r.path() == "/go" ? Web.go("/there") : Web.text("{r.path()} {r.body}"));
+    let t = asy s.run(fn(r) => r.path() == "/go" ? Web.go("/there") : Web.text("{r.path()} {r.body}"));
     let u = "https://localhost:{s.port}";
     asr Web.get(u).why().has("not to be trusted");
     asr Web.send(Web.Request { url: u + "/go", trust: a })!.body == "/there ";
     let big = "x".times(3000000);
     asr Web.send(Web.Request { method: "POST", url: u, body: big, trust: a })!.body == "/ " + big;
-    let all = wat list_of(50).map(fun(i) => asy Web.send(Web.Request { url: "{u}/{i}", trust: a }));
-    asr all.all(fun(r) => r!.ok());
+    let all = wat list_of(50).map(fn(i) => asy Web.send(Web.Request { url: "{u}/{i}", trust: a }));
+    asr all.all(fn(r) => r!.ok());
     // Without encryption there is no answer.
     asr !Web.get("http://localhost:{s.port}/", seconds: 5).ok();
     let w = Web.socket("wss://localhost:{s.port}/", {}, 5, a);
@@ -127,21 +127,21 @@ tst "https" {
 }
 
 con Ends = Tsk.cell("");
-fun socket_server(r: Web.Request): Web.Reply => jmp r.path() {
-    "/echo" | "/quiet" => Web.upgrade(r, fun(s) {
+fn socket_server(r: Web.Request): Web.Reply => jmp r.path() {
+    "/echo" | "/quiet" => Web.upgrade(r, fn(s) {
         s.most = 3000000;
         if r.path() == "/quiet" { s.quiet = 0.2; }
         lop { mem { let m = s.next() ?? out; s.send(m, s.binary) ?? out; } }
         Ends.set("{s.code} {s.reason}");
     }),
-    "/kick" => Web.upgrade(r, fun(s) { let t = asy s.close(4001, "enough"); lop |m| s { s.send(m)!; } wat t; }),
-    "/broken" => Web.upgrade(r, fun(s) { s.send("{s.next()!.int()!}")!; }),
-    "/any" => Web.upgrade(r, fun(s) { s.send("hi")!; }, ["*"]).with("Sec-WebSocket-Protocol", "chat"),
+    "/kick" => Web.upgrade(r, fn(s) { let t = asy s.close(4001, "enough"); lop |m| s { s.send(m)!; } wat t; }),
+    "/broken" => Web.upgrade(r, fn(s) { s.send("{s.next()!.int()!}")!; }),
+    "/any" => Web.upgrade(r, fn(s) { s.send("hi")!; }, ["*"]).with("Sec-WebSocket-Protocol", "chat"),
     _ => Web.fail(404),
 };
 // What the server answers to some bytes, as hex.
 con Ask = " HTTP/1.1\r\nHost: x\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
-fun raw(port: int, hex: str, path: str = "/echo"): str {
+fn raw(port: int, hex: str, path: str = "/echo"): str {
     let c = Net.dial("localhost", port)!;
     c.limit(5);
     c.write("GET " + path + Ask + Enc.unhex(hex.replace(" ", ""))!)!;
@@ -153,7 +153,7 @@ fun raw(port: int, hex: str, path: str = "/echo"): str {
 }
 tst "an answer that is packed" {
     let s = Web.listen("localhost", 0)!;
-    let t = asy s.run(fun(r) => jmp r.path() {
+    let t = asy s.run(fn(r) => jmp r.path() {
         "/broken" => Web.text("nothing packed").with("content-encoding", "gzip"),
         _ => (r.headers.get("accept-encoding") == "gzip" ? Web.text(Zip.gzip("word ".times(10000))).with("content-encoding", "gzip") : Web.text("plain")),
     });
@@ -179,9 +179,9 @@ tst "web sockets" {
     }
     asr c.send("\xff").why().has("UTF-8");
     // Several tasks send, and one receives.
-    let work = list_of(4).map(fun(i) => asy { lop |k| 100 { c.send("{i} {k}")!; } });
+    let work = list_of(4).map(fn(i) => asy { lop |k| 100 { c.send("{i} {k}")!; } });
     let next = [0, 0, 0, 0];
-    lop 400 { let l = c.next()!.split(" "); let i = l[0].int()!; asr l[1] == str(next[i]); next[i] += 1; }
+    lop 400 { let l = c.next()!.split(" "); let i = l[0].int()!; asr l[1] == "{next[i]}"; next[i] += 1; }
     wat work;
     c.close(3000, "done");
     asr c.next() == nul && !c.send("x").ok() && c.code == 3000;
@@ -218,7 +218,7 @@ tst "web sockets" {
         ("82ff 0000010000000000 00000000", 1009), ("8181 00000000 ff", 1007), ("8881 00000000 61", 1002), ("8882 00000000 03ed", 1002),
     ] {
         let got = raw(p, sent);
-        if !got.starts("88") || got[4..8] != "{code:04x}" { panic("{sent}: {got}"); }
+        if !got.starts("88") || got[4..8] != "{code:04x}" { panic "{sent}: {got}"; }
     }
     asr raw(p, "8880 00000000") == "8800";
     // One who never answers.
@@ -228,7 +228,7 @@ tst "web sockets" {
 }
 // Tasks share nothing but such things.
 con Hits = Tsk.Count { };
-fun answer(r: Web.Request): Web.Reply {
+fn answer(r: Web.Request): Web.Reply {
     Hits.add(1);
     if r.path().starts("/files/") { ret Web.file("tests", r.path()[7..]); }
     ret jmp r.path() {
@@ -249,7 +249,7 @@ fun answer(r: Web.Request): Web.Reply {
 tst "a web server and its visitor" {
     let s = Web.listen("localhost", 0)!;
     let t = asy s.run(answer);
-    let p = Os.start([Io.env("O5S") ?? "bin/o5s", "run", "tests/web_client.o5s", str(s.port)])!;
+    let p = Os.start([Io.env("O5S") ?? "bin/o5s", "run", "tests/web_client.o5s", "{s.port}"])!;
     asr p.wait() == 0 && Hits.get() > 115;
     t.stop();
     s.close();

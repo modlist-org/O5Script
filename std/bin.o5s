@@ -1,10 +1,10 @@
 // Numbers and texts as bytes, one after the other, as files and other
 // programs have them. The lowest byte comes first (little endian) unless `big`
 // is set.
-ext fun o5_num_bits(x: num): int;
-ext fun o5_bits_num(x: int): num;
-ext fun o5_small_bits(x: num): int;
-ext fun o5_bits_small(x: int): num;
+ext fn o5_num_bits(x: num): int;
+ext fn o5_bits_num(x: int): num;
+ext fn o5_small_bits(x: num): int;
+ext fn o5_bits_small(x: int): num;
 
 pub stu Writer {
     // What was written so far, and whether the highest byte comes first.
@@ -13,26 +13,26 @@ pub stu Writer {
 
     // The lowest `n` bytes of a number; `u8` to `i64` are 1, 2, 4 and 8 of
     // them. `f32` and `f64` keep a `num`, the first with some 7 digits only.
-    int(x: int, n: int) { lop |i| n { slf.to.push(x >> (slf.big ? n - 1 - i : i) * 8); } }
-    u8(x: int) { slf.to.push(x); }
-    u16(x: int) { slf.int(x, 2); }
-    u32(x: int) { slf.int(x, 4); }
-    i64(x: int) { slf.int(x, 8); }
-    f32(x: num) { slf.int(o5_small_bits(x), 4); }
-    f64(x: num) { slf.int(o5_num_bits(x), 8); }
+    fn int(x: int, n: int) { lop |i| n { $to.push(x >> ($big ? n - 1 - i : i) * 8); } }
+    fn u8(x: int) { $to.push(x); }
+    fn u16(x: int) { $int(x, 2); }
+    fn u32(x: int) { $int(x, 4); }
+    fn i64(x: int) { $int(x, 8); }
+    fn f32(x: num) { $int(o5_small_bits(x), 4); }
+    fn f64(x: num) { $int(o5_num_bits(x), 8); }
     // Small numbers take fewer bytes: 7 bits in each, and a sign.
-    var(x: int) {
+    fn var(x: int) {
         let v = x << 1 ^ x >> 63;
-        lop v < 0 || v > 127 { slf.to.push(v & 127 | 128); v = v >> 7 & 0x1FFFFFFFFFFFFFF; }
-        slf.to.push(v);
+        lop v < 0 || v > 127 { $to.push(v & 127 | 128); v = v >> 7 & 0x1FFFFFFFFFFFFFF; }
+        $to.push(v);
     }
     // The bytes alone; and with their number as a `var` in front.
-    raw(s: str) { slf.to.append(s); }
-    text(s: str) { slf.var(s.len); slf.to.append(s); }
+    fn raw(s: str) { $to.append(s); }
+    fn text(s: str) { $var(s.len); $to.append(s); }
     // Zeros until the length is a multiple of `n`.
-    align(n: int) { lop slf.to.len % n != 0 { slf.to.push(0); } }
+    fn align(n: int) { lop $to.len % n != 0 { $to.push(0); } }
     // Everything that was written.
-    done(): str => str(slf.to)
+    fn done(): str => $to.str()
 }
 
 // Reads the same back. After the end of the text everything is 0 or "", and
@@ -46,49 +46,49 @@ pub stu Reader {
     ok: bool = tru,
 
     // How many bytes are left.
-    left(): int => slf.from.len - slf.at,
+    fn left(): int => $from.len - $at,
     // Skips `n` bytes. `fls` when there are not that many.
-    take(n: int): bool {
-        if n < 0 || n > slf.left() || !slf.ok { slf.ok = fls; ret fls; }
-        slf.at += n;
+    fn take(n: int): bool {
+        if n < 0 || n > $left() || !$ok { $ok = fls; ret fls; }
+        $at += n;
         ret tru;
     }
     // A number of `n` bytes, never below 0 up to 7 of them.
-    int(n: int): int {
-        if !slf.take(n) { ret 0; }
+    fn int(n: int): int {
+        if !$take(n) { ret 0; }
         let v = 0;
-        lop |i| n { v = v << 8 | slf.from[slf.big ? slf.at - n + i : slf.at - 1 - i]; }
+        lop |i| n { v = v << 8 | $from[$big ? $at - n + i : $at - 1 - i]; }
         ret v;
     }
-    u8(): int => slf.int(1),
-    u16(): int => slf.int(2),
-    u32(): int => slf.int(4),
+    fn u8(): int => $int(1),
+    fn u16(): int => $int(2),
+    fn u32(): int => $int(4),
     // The same with a sign.
-    i8(): int => slf.int(1) << 56 >> 56,
-    i16(): int => slf.int(2) << 48 >> 48,
-    i32(): int => slf.int(4) << 32 >> 32,
+    fn i8(): int => $int(1) << 56 >> 56,
+    fn i16(): int => $int(2) << 48 >> 48,
+    fn i32(): int => $int(4) << 32 >> 32,
     // What `i64`, `f32`, `f64` and `var` of the writer wrote.
-    i64(): int => slf.int(8),
-    f32(): num => o5_bits_small(slf.int(4)),
-    f64(): num => o5_bits_num(slf.int(8)),
-    var(): int {
+    fn i64(): int => $int(8),
+    fn f32(): num => o5_bits_small($int(4)),
+    fn f64(): num => o5_bits_num($int(8)),
+    fn var(): int {
         let v = 0;
         let shift = 0;
         lop {
-            let b = slf.u8();
+            let b = $u8();
             v = v | (b & 127) << shift;
             shift += 7;
             if b < 128 { out; }
-            if shift > 63 { slf.ok = fls; ret 0; }
+            if shift > 63 { $ok = fls; ret 0; }
         }
         ret v >> 1 & 0x7FFFFFFFFFFFFFFF ^ -(v & 1);
     }
     // The next `n` bytes; and as many as the number in front of them says.
-    raw(n: int): str => slf.take(n) ? slf.from[slf.at - n..slf.at] : "",
-    text(): str => slf.raw(slf.var()),
+    fn raw(n: int): str => $take(n) ? $from[$at - n..$at] : "",
+    fn text(): str => $raw($var()),
     // Goes on at the next multiple of `n`.
-    align(n: int) { lop slf.at % n != 0 && slf.ok { slf.take(1); } }
+    fn align(n: int) { lop $at % n != 0 && $ok { $take(1); } }
 }
 // One that starts empty, and one for the bytes in `s`.
-pub fun writer(): Writer => Writer { };
-pub fun reader(s: str): Reader => Reader { s };
+pub fn writer(): Writer => Writer { };
+pub fn reader(s: str): Reader => Reader { s };

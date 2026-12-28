@@ -72,18 +72,18 @@ have its script: with `-o game.wasm` the module asks its host for these, and for
 
 ## In a page of your own
 
-Then functions of the page are those of a library called `env`, and every `pub fun` of
+Then functions of the page are those of a library called `env`, and every `pub fn` of
 the file that is built is one that the page can call:
 
 ```o5s
-ext "env" fun fill(x: num, y: num, w: num, h: num, color: int);
-ext "env" fun write(text: str, x: num, y: num);
+ext "env" fn fill(x: num, y: num, w: num, h: num, color: int);
+ext "env" fn write(text: str, x: num, y: num);
 
 sta x = 0.0;
 sta keys: {str: bool} = {};
 
-pub fun key(name: str, down: bool) { keys[name] = down; }
-pub fun frame(dt: num) {
+pub fn key(name: str, down: bool) { keys[name] = down; }
+pub fn frame(dt: num) {
     if keys.get("ArrowRight") ?? fls { x += 200.0 * dt; }
     fill(x, 80.0, 20.0, 20.0, 0xFF8800);
     write("x is {x:.0}", 10.0, 20.0);
@@ -95,7 +95,7 @@ WASI at all, only the page. This is all that the page needs for it:
 
 ```js
 // o5s.js: starts a program that `o5s build --bare` made as WebAssembly. `imports` gets
-// the same helpers as are given back, and makes the functions for `ext "env" fun`.
+// the same helpers as are given back, and makes the functions for `ext "env" fn`.
 export async function load(bytes, imports = () => ({})) {
   let run;
   const at = (address, size) => new Uint8Array(run.memory.buffer, address, size);
@@ -145,7 +145,7 @@ requestAnimationFrame(function next(now) {
 | `str` | An address: `text(address)` gives the text, and `give("...")` one for the program |
 | A list or an array of numbers | Only from the program, as the address of its first number. The length has to go along, and the page may write there |
 
-A `pub fun` with other types is left out, and `o5s build` says so.
+A `pub fn` with other types is left out, and `o5s build` says so.
 
 - What a call has made is gone when the next one begins, unless a global variable has
   it. So a game may run for days and never needs `mem`. The page has to use a text or a list

@@ -51,7 +51,7 @@ Declared functions do not see the `let`s of the main program:
 
 ```o5s
 let speed = 5;
-fun faster(): int => speed * 2; // error: declare it with `sta`
+fn faster(): int => speed * 2; // error: declare it with `sta`
 Io.out(faster());
 ```
 
@@ -59,7 +59,7 @@ A function without a name has copies of what it uses:
 
 ```o5s
 let n = 0;
-let count = fun() { n += 1; }; // error: this function has a copy of `n`
+let count = fn() { n += 1; }; // error: this function has a copy of `n`
 count();
 ```
 

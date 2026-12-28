@@ -21,7 +21,7 @@ The [specification](../SPEC.md) is the short, exact reference.
 
 | Keyword | Meaning | Keyword | Meaning |
 | :--- | :--- | :--- | :--- |
-| `let` | Variable | `fun` | Function |
+| `let` | Variable | `fn` | Function |
 | `asm` | Function in assembly | `con` | Constant or module |
 | `ret` | Return | `sta` | Global variable |
 | `stu` | Struct | `if` | If |

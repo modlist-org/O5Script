@@ -1,7 +1,7 @@
 // Programs that fill the terminal. Each round of the loop draws the whole
 // picture, and only what differs from the last one is written:
 //
-//     let s = Tui.open(1) ?? panic("this needs a terminal");
+//     let s = Tui.open(1) ?? panic "this needs a terminal";
 //     fin s.close();
 //     lop |key| s {
 //         if key == "q" { out; }
@@ -10,9 +10,9 @@
 con Io = @("std.io");
 con Chr = @("std.chr");
 con Ter = @("std.ter");
-ext fun sys_tty(fd: int): bool;
-ext fun sys_key(ms: int): int;
-ext fun sys_undo(text: ?str);
+ext fn sys_tty(fd: int): bool;
+ext fn sys_key(ms: int): int;
+ext fn sys_undo(text: ?str);
 
 // ---- Looks ----
 
@@ -39,11 +39,11 @@ con Color = (1 << 25) - 1;
 con Styles = 50;
 
 // Any colour: `Tui.rgb(0xFF8800)`.
-pub fun rgb(color: int): int => Rgb | color & 0xFFFFFF;
+pub fn rgb(color: int): int => Rgb | color & 0xFFFFFF;
 // A colour for what is behind the text.
-pub fun on(color: int): int => (color & Color) << 25;
+pub fn on(color: int): int => (color & Color) << 25;
 // The colour at a place from 0 to 1 on the way through others: `Tui.Heat`.
-pub fun blend(colors: []int, part: num): int {
+pub fn blend(colors: []int, part: num): int {
     let at = share(part) * (colors.len - 1);
     let i = int(at);
     let a = colors[i];
@@ -58,28 +58,28 @@ pub fun blend(colors: []int, part: num): int {
 // From green over yellow to red.
 pub con Heat = [0x77CA9B, 0xCBC06C, 0xDC4C4C];
 // Between 0 and 1, also for what 0 / 0 gives.
-fun share(x: num): num => x > 0 ? x.min(1) : 0;
+fn share(x: num): num => x > 0 ? x.min(1) : 0;
 
 // What a terminal has to be told to go from one look to another.
-fun change(old: int, new: int): str {
+fn change(old: int, new: int): str {
     if new == 0 { ret "\x1b[m"; }
     let codes: []str;
     let old = old;
     if old >> Styles & ~(new >> Styles) != 0 { codes.push("0"); old = 0; }
-    lop |c| 1..10 { if (new & ~old) >> Styles + c & 1 == 1 { codes.push(str(c)); } }
+    lop |c| 1..10 { if (new & ~old) >> Styles + c & 1 == 1 { codes.push("{c}"); } }
     if (new ^ old) & Color != 0 { codes.push(color(new & Color, 30)); }
     if (new ^ old) >> 25 & Color != 0 { codes.push(color(new >> 25 & Color, 40)); }
     ret "\x1b[{codes.join(";")}m";
 }
-fun color(c: int, base: int): str {
-    if c == 0 { ret str(base + 9); }
-    if c <= 16 { ret str(c <= 8 ? base + c - 1 : base + 51 + c); }
+fn color(c: int, base: int): str {
+    if c == 0 { ret "{base + 9}"; }
+    if c <= 16 { ret "{c <= 8 ? base + c - 1 : base + 51 + c}"; }
     if c <= 256 { ret "{base + 8};5;{c - 1}"; }
     ret "{base + 8};2;{c >> 16 & 255};{c >> 8 & 255};{c & 255}";
 }
 // The other way round: a look after the codes of `Ter.red` and the like. 0 goes
 // back to the one that the text began with.
-fun follow(codes: []int, first: int, look: int): int {
+fn follow(codes: []int, first: int, look: int): int {
     let look = look;
     let i = 0;
     lop i < codes.len {
@@ -107,7 +107,7 @@ fun follow(codes: []int, first: int, look: int): int {
 
 // A sign is what one sees as one: mostly a character, but accents, the parts of
 // a Korean letter and what makes one emoji out of several belong to it.
-fun sign_end(cs: []int, i: int): int {
+fn sign_end(cs: []int, i: int): int {
     let last = cs[i];
     let flag = is_flag(last);
     let end = i + 1;
@@ -121,8 +121,8 @@ fun sign_end(cs: []int, i: int): int {
     }
     ret end;
 }
-fun is_flag(c: int): bool => c >= 0x1F1E6 && c <= 0x1F1FF;
-fun is_control(c: int): bool => c < 32 || c >= 127 && c < 160;
+fn is_flag(c: int): bool => c >= 0x1F1E6 && c <= 0x1F1FF;
+fn is_control(c: int): bool => c < 32 || c >= 127 && c < 160;
 
 // Text that is ready to be drawn: the sign, the columns and the look of each
 // place. A new line is a sign too.
@@ -131,17 +131,17 @@ stu Line {
     wide: []int,
     looks: []int,
 
-    push(sign: int, wide: int, look: int) { slf.signs.push(sign); slf.wide.push(wide); slf.looks.push(look); }
+    fn push(sign: int, wide: int, look: int) { $signs.push(sign); $wide.push(wide); $looks.push(look); }
     // Where the lines of at most `w` columns begin and end.
-    wrap(w: int): [](int, int) {
+    fn wrap(w: int): [](int, int) {
         let to: [](int, int);
         let from = 0;
         let used = 0;
         // Behind the last space, where the line can be broken.
         let gap = 0;
-        lop |sign, i| slf.signs {
+        lop |sign, i| $signs {
             if sign == '\n' { to.push((from, i)); from = i + 1; used = 0; skp; }
-            used += slf.wide[i];
+            used += $wide[i];
             // Spaces at the end of a line need no room.
             if sign == ' ' { gap = i + 1; }
             if used <= w || sign == ' ' { skp; }
@@ -149,10 +149,10 @@ stu Line {
             to.push((from, end));
             from = end;
             used = 0;
-            lop |k| from..=i { used += slf.wide[k]; }
+            lop |k| from..=i { used += $wide[k]; }
         }
         // A sign wider than the line has ended the last one already.
-        if from < slf.signs.len || to.len == 0 || slf.signs.last() == '\n' { to.push((from, slf.signs.len)); }
+        if from < $signs.len || to.len == 0 || $signs.last() == '\n' { to.push((from, $signs.len)); }
         ret to;
     }
 }
@@ -185,43 +185,43 @@ pub stu Screen {
     begun: bool,
     was_key: bool,
 
-    area(): Area => Area { slf, 0, 0, slf.w, slf.h },
+    fn area(): Area => Area { slf, 0, 0, $w, $h },
     // The text of a line, and the look at a place.
-    row(y: int): str {
+    fn row(y: int): str {
         let to: []u8;
-        lop |sign| slf.signs[y * slf.w..(y + 1) * slf.w] { slf.write(to, sign); }
-        ret str(to);
+        lop |sign| $signs[y * $w..(y + 1) * $w] { $write(to, sign); }
+        ret to.str();
     }
-    look(x: int, y: int): int => slf.looks[y * slf.w + x],
-    write(to: []u8, sign: int) {
+    fn look(x: int, y: int): int => $looks[y * $w + x],
+    fn write(to: []u8, sign: int) {
         if sign > 0 { Chr.put(to, sign); }
-        lf sign < 0 { to.append(slf.joined[-sign - 1]); }
+        lf sign < 0 { to.append($joined[-sign - 1]); }
     }
-    resize(w: int, h: int) {
-        (slf.w, slf.h) = (w, h);
-        lop |l| [slf.signs, slf.old_signs] { l.clear(); l.resize(w * h, ' '); }
-        lop |l| [slf.looks, slf.old_looks] { l.clear(); l.resize(w * h, 0); }
-        slf.fresh = tru;
+    fn resize(w: int, h: int) {
+        ($w, $h) = (w, h);
+        lop |l| [$signs, $old_signs] { l.clear(); l.resize(w * h, ' '); }
+        lop |l| [$looks, $old_looks] { l.clear(); l.resize(w * h, 0); }
+        $fresh = tru;
     }
     // Everything drawn so far is gone.
-    clear() { slf.signs.fill(' '); slf.looks.fill(0); slf.cursor = nul; }
+    fn clear() { $signs.fill(' '); $looks.fill(0); $cursor = nul; }
 
-    set(x: int, y: int, sign: int, wide: int, look: int) {
-        let i = y * slf.w + x;
+    fn set(x: int, y: int, sign: int, wide: int, look: int) {
+        let i = y * $w + x;
         let end = i + wide;
         // Half of a wide sign cannot stay.
-        if slf.signs[i] == 0 { slf.signs[i - 1] = ' '; }
-        if end < slf.signs.len && slf.signs[end] == 0 { slf.signs[end] = ' '; }
-        let look = slf.colors ? look : look >> Styles << Styles;
+        if $signs[i] == 0 { $signs[i - 1] = ' '; }
+        if end < $signs.len && $signs[end] == 0 { $signs[end] = ' '; }
+        let look = $colors ? look : look >> Styles << Styles;
         // Without a colour behind it the text is on what is there.
-        if look >> 25 & Color == 0 { look |= slf.looks[i] & Color << 25; }
-        slf.signs[i] = sign;
-        slf.looks[i] = look;
-        if wide == 2 { slf.signs[i + 1] = 0; slf.looks[i + 1] = look; }
+        if look >> 25 & Color == 0 { look |= $looks[i] & Color << 25; }
+        $signs[i] = sign;
+        $looks[i] = look;
+        if wide == 2 { $signs[i + 1] = 0; $looks[i + 1] = look; }
     }
     // Takes a text apart. Colours in it count; whatever else could command the
     // terminal is left out.
-    read(s: str, look: int): Line {
+    fn read(s: str, look: int): Line {
         let to = Line { };
         let cs = s.chars();
         let first = look;
@@ -236,7 +236,7 @@ pub stu Screen {
                 let kind = i + 1 < cs.len ? cs[i + 1] : 0;
                 if kind == '[' {
                     lop end < cs.len && (cs[end] < '@' || cs[end] > '~') { end += 1; }
-                    if end < cs.len && cs[end] == 'm' { look = follow(Chr.join(cs[i + 2..end]).split(";").map(fun(n) => n.int() ?? 0), first, look); }
+                    if end < cs.len && cs[end] == 'm' { look = follow(Chr.join(cs[i + 2..end]).split(";").map(fn(n) => n.int() ?? 0), first, look); }
                     end += 1;
                 }
                 // Titles and links go up to a bell or to `ESC \`.
@@ -255,8 +255,8 @@ pub stu Screen {
             if end == i + 1 { if wide > 0 { to.push(c, wide, look); } }
             el {
                 let text = Chr.join(cs[i..end]);
-                let n = slf.places.get(text) ?? 0;
-                if n == 0 { slf.joined.push(text); n = -slf.joined.len; slf.places[text] = n; }
+                let n = $places.get(text) ?? 0;
+                if n == 0 { $joined.push(text); n = -$joined.len; $places[text] = n; }
                 // Two letters are a flag, and U+FE0F asks for the wide form.
                 wide = is_flag(c) || cs[i + 1] == 0xFE0F ? 2 : wide.max(1);
                 to.push(n, wide, look);
@@ -269,43 +269,43 @@ pub stu Screen {
 
     // What the terminal has to be sent to show this picture instead of the last
     // one. After it an empty one begins.
-    frame(): str {
+    fn frame(): str {
         let to: []u8;
-        if slf.fresh { to.append("\x1b[m" + Ter.Clear); slf.old_signs.fill(' '); slf.old_looks.fill(0); }
+        if $fresh { to.append("\x1b[m" + Ter.Clear); $old_signs.fill(' '); $old_looks.fill(0); }
         let look = 0;
         // The place the terminal writes to next, or -1 when that is not sure.
-        let at = slf.fresh ? 0 : -1;
-        lop |y| slf.h {
+        let at = $fresh ? 0 : -1;
+        lop |y| $h {
             // Terminals do not agree how wide joined signs are. What such a one
             // may have covered is written once more.
             let covered = 0;
-            lop |x| slf.w {
-                let i = y * slf.w + x;
-                let sign = slf.signs[i];
-                if sign == 0 || sign == slf.old_signs[i] && slf.looks[i] == slf.old_looks[i] && x >= covered { skp; }
-                if at != i { to.append(at > i - x && at < i ? "\x1b[{i - at == 1 ? "" : str(i - at)}C" : Ter.move(x + 1, y + 1)); }
-                if slf.looks[i] != look { to.append(change(look, slf.looks[i])); look = slf.looks[i]; }
-                let wide = x + 1 < slf.w && slf.signs[i + 1] == 0 ? 2 : 1;
+            lop |x| $w {
+                let i = y * $w + x;
+                let sign = $signs[i];
+                if sign == 0 || sign == $old_signs[i] && $looks[i] == $old_looks[i] && x >= covered { skp; }
+                if at != i { to.append(at > i - x && at < i ? "\x1b[{i - at == 1 ? "" : "{i - at}"}C" : Ter.move(x + 1, y + 1)); }
+                if $looks[i] != look { to.append(change(look, $looks[i])); look = $looks[i]; }
+                let wide = x + 1 < $w && $signs[i + 1] == 0 ? 2 : 1;
                 if sign < 0 {
                     to.append(" ".times(wide) + Ter.move(x + 1, y + 1));
-                    covered = x + slf.joined[-sign - 1].len;
+                    covered = x + $joined[-sign - 1].len;
                 }
-                slf.write(to, sign);
-                at = sign < 0 || x + wide == slf.w ? -1 : i + wide;
+                $write(to, sign);
+                at = sign < 0 || x + wide == $w ? -1 : i + wide;
             }
         }
         if look != 0 { to.append("\x1b[m"); }
-        let s = str(to);
-        if s != "" || !slf.cursor.same(slf.old_cursor) {
+        let s = to.str();
+        if s != "" || !$cursor.same($old_cursor) {
             // The cursor is away while something is drawn.
-            if slf.old_cursor != nul { s = Ter.Hide + s; }
-            if |(x, y)| slf.cursor { s += Ter.move(x + 1, y + 1) + Ter.Show; }
+            if $old_cursor != nul { s = Ter.Hide + s; }
+            if |(x, y)| $cursor { s += Ter.move(x + 1, y + 1) + Ter.Show; }
         }
-        slf.fresh = fls;
-        slf.old_cursor = slf.cursor;
-        (slf.signs, slf.old_signs) = (slf.old_signs, slf.signs);
-        (slf.looks, slf.old_looks) = (slf.old_looks, slf.looks);
-        slf.clear();
+        $fresh = fls;
+        $old_cursor = $cursor;
+        ($signs, $old_signs) = ($old_signs, $signs);
+        ($looks, $old_looks) = ($old_looks, $looks);
+        $clear();
         // Many terminals show what is between these two at once.
         ret s == "" ? s : "\x1b[?2026h{s}\x1b[?2026l";
     }
@@ -313,19 +313,19 @@ pub stu Screen {
     // Shows what was drawn and waits: gives the next key as `Ter.key` does, ""
     // when it is time for the next round, and "resize" when the window has
     // another size. nul after ctrl-c, or when the terminal is gone.
-    next(): ?str {
+    op next(): ?str {
         // The first round has nothing to wait for.
-        if !slf.begun { slf.begun = tru; ret ""; }
+        if !$begun { $begun = tru; ret ""; }
         let now = Io.clock();
         // Keys and the time take turns when there is too much of both.
-        let c = slf.was_key && slf.every != nul && now >= slf.due ? -2 : sys_key(0);
+        let c = $was_key && $every != nul && now >= $due ? -2 : sys_key(0);
         let drawn = tru;
         lop {
             // Keys that have come already need no picture in between, unless
             // that goes on for long.
-            if drawn && (c == -2 || now > slf.shown + 0.05) {
-                mem { Io.put(slf.frame()); }
-                slf.shown = now;
+            if drawn && (c == -2 || now > $shown + 0.05) {
+                mem { Io.put($frame()); }
+                $shown = now;
                 drawn = fls;
             }
             if c == -1 { ret nul; }
@@ -333,55 +333,55 @@ pub stu Screen {
                 let key = Ter.named(c);
                 if key == "ctrl_c" { ret nul; }
                 if key == "unknown" { c = sys_key(0); skp; }
-                if drawn { slf.clear(); }
-                slf.was_key = tru;
+                if drawn { $clear(); }
+                $was_key = tru;
                 ret key;
             }
             let size = Ter.size();
-            if size.cols != slf.w || size.rows != slf.h { slf.resize(size.cols, size.rows); ret "resize"; }
+            if size.cols != $w || size.rows != $h { $resize(size.cols, size.rows); ret "resize"; }
             // It looks at the size ten times a second.
             let wait = 0.1;
-            if |every| slf.every {
+            if |every| $every {
                 now = Io.clock();
-                if now >= slf.due { slf.due = (slf.due + every).max(now); slf.was_key = fls; ret ""; }
-                wait = wait.min(slf.due - now);
+                if now >= $due { $due = ($due + every).max(now); $was_key = fls; ret ""; }
+                wait = wait.min($due - now);
             }
             c = sys_key(int(wait * 1000) + 1);
         }
     }
-    start() {
+    fn start() {
         Ter.raw(tru);
         sys_undo("\x1b[m\x1b[?7h{Ter.NoMouse}{Ter.Show}{Ter.Leave}");
         // Without line breaks of its own the last column is one like the others.
-        Io.put("{Ter.Enter}{Ter.Hide}\x1b[?7l{slf.mouse ? Ter.Mouse : ""}");
+        Io.put("{Ter.Enter}{Ter.Hide}\x1b[?7l{$mouse ? Ter.Mouse : ""}");
         let size = Ter.size();
-        slf.resize(size.cols, size.rows);
-        slf.old_cursor = nul;
-        slf.begun = fls;
-        slf.due = Io.clock() + (slf.every ?? 0);
+        $resize(size.cols, size.rows);
+        $old_cursor = nul;
+        $begun = fls;
+        $due = Io.clock() + ($every ?? 0);
     }
     // Gives the terminal back. The end of the program does so too.
-    close() { sys_undo(nul); }
+    fn close() { sys_undo(nul); }
     // Gives it back while `f` runs, for an editor or a shell.
-    pause(f) { slf.close(); f(); slf.start(); }
+    fn pause(f) { $close(); f(); $start(); }
 }
 // Takes the terminal; fails when there is none. The loop runs for each key, and
 // also every so many seconds if that is said. With `mouse` clicks are keys too,
 // but the terminal does not mark text any more.
-pub fun open(every: ?num = nul, mouse: bool = fls): !Screen {
-    if !sys_tty(0) || !sys_tty(1) { ret bad("this needs a terminal"); }
+pub fn open(every: ?num = nul, mouse: bool = fls): !Screen {
+    if !sys_tty(0) || !sys_tty(1) { ret !"this needs a terminal"; }
     let s = Screen { every: every, mouse: mouse, colors: Ter.has_colors() };
     s.start();
     ret s;
 }
 // A screen without a terminal: `frame` gives what one would be sent.
-pub fun screen(w: int, h: int): Screen { let s = Screen { }; s.resize(w, h); ret s; }
+pub fn screen(w: int, h: int): Screen { let s = Screen { }; s.resize(w, h); ret s; }
 
 // ---- Areas ----
 
 // The length of each part: from 1 on in cells, below that a share of all, and
 // parts with 0 get what is left.
-fun split(all: int, sizes: []num): []int {
+fn split(all: int, sizes: []num): []int {
     let to: []int;
     let left = all;
     let part = 0.0;
@@ -393,14 +393,14 @@ fun split(all: int, sizes: []num): []int {
         left -= size;
         to.push(size);
     }
-    let rest = sizes.count(fun(n) => n <= 0);
+    let rest = sizes.count(fn(n) => n <= 0);
     let k = 0;
     lop |n, i| sizes { if n <= 0 { to[i] = left * (k + 1) ~/ rest - left * k ~/ rest; k += 1; } }
     ret to;
 }
 // Which part of a long list is shown: the first one of `h`, so that number `at`
 // is in the middle where that is possible.
-pub fun first(len: int, at: int, h: int): int => (at - h ~/ 2).min(len - h).max(0);
+pub fn first(len: int, at: int, h: int): int => (at - h ~/ 2).min(len - h).max(0);
 
 // A rectangle of the screen. Places in it count from 0, and nothing gets out.
 pub stu Area {
@@ -412,86 +412,86 @@ pub stu Area {
 
     // Side by side and below each other: `area.rows([1, 0.3, 0])` are one line,
     // three tenths and the rest.
-    cols(sizes: []num): []Area {
+    fn cols(sizes: []num): []Area {
         let to: []Area;
         let x = 0;
-        lop |n| split(slf.w, sizes) { to.push(slf.part(x, 0, n, slf.h)); x += n; }
+        lop |n| split($w, sizes) { to.push($part(x, 0, n, $h)); x += n; }
         ret to;
     }
-    rows(sizes: []num): []Area {
+    fn rows(sizes: []num): []Area {
         let to: []Area;
         let y = 0;
-        lop |n| split(slf.h, sizes) { to.push(slf.part(0, y, slf.w, n)); y += n; }
+        lop |n| split($h, sizes) { to.push($part(0, y, $w, n)); y += n; }
         ret to;
     }
     // As much of a rectangle as is inside of this one.
-    part(x: int, y: int, w: int, h: int): Area {
-        let a = x.clamp(0, slf.w);
-        let b = y.clamp(0, slf.h);
-        ret Area { slf.s, slf.x + a, slf.y + b, (x + w).clamp(a, slf.w) - a, (y + h).clamp(b, slf.h) - b };
+    fn part(x: int, y: int, w: int, h: int): Area {
+        let a = x.clamp(0, $w);
+        let b = y.clamp(0, $h);
+        ret Area { $s, $x + a, $y + b, (x + w).clamp(a, $w) - a, (y + h).clamp(b, $h) - b };
     }
-    middle(w: int, h: int): Area => slf.part((slf.w - w).max(0) ~/ 2, (slf.h - h).max(0) ~/ 2, w, h),
+    fn middle(w: int, h: int): Area => $part(($w - w).max(0) ~/ 2, ($h - h).max(0) ~/ 2, w, h),
 
     // Spaces everywhere, over whatever was there.
-    fill(look: int = 0) {
-        lop |y| slf.h { lop |x| slf.w { slf.s.looks[(slf.y + y) * slf.s.w + slf.x + x] = 0; slf.dot(x, y, ' ', look); } }
+    fn fill(look: int = 0) {
+        lop |y| $h { lop |x| $w { $s.looks[($y + y) * $s.w + $x + x] = 0; $dot(x, y, ' ', look); } }
     }
-    dot(x: int, y: int, sign: int, look: int) { slf.s.set(slf.x + x, slf.y + y, sign, 1, look); }
-    paint(l: Line, from: int, to: int, x: int, y: int): int {
+    fn dot(x: int, y: int, sign: int, look: int) { $s.set($x + x, $y + y, sign, 1, look); }
+    fn paint(l: Line, from: int, to: int, x: int, y: int): int {
         let x = x;
-        if y < 0 || y >= slf.h || slf.w == 0 { ret x; }
+        if y < 0 || y >= $h || $w == 0 { ret x; }
         lop |i| from..to {
-            if x >= slf.w { out; }
+            if x >= $w { out; }
             let (sign, wide, look) = (l.signs[i], l.wide[i], l.looks[i]);
             if sign == '\n' { sign = ' '; }
-            if x >= 0 && x + wide <= slf.w { slf.s.set(slf.x + x, slf.y + y, sign, wide, look); }
+            if x >= 0 && x + wide <= $w { $s.set($x + x, $y + y, sign, wide, look); }
             // Of a wide sign at the edge only one half would be inside.
-            lf x + wide > 0 { slf.dot(x.max(0), y, ' ', look); }
+            lf x + wide > 0 { $dot(x.max(0), y, ' ', look); }
             x += wide;
         }
         ret x;
     }
     // Text on one line. Gives the column behind it, for more.
-    put(x: int, y: int, text: str, look: int = 0): int {
-        let l = slf.s.read(text, look);
-        ret slf.paint(l, 0, l.signs.len, x, y);
+    fn put(x: int, y: int, text: str, look: int = 0): int {
+        let l = $s.read(text, look);
+        ret $paint(l, 0, l.signs.len, x, y);
     }
     // The same, with "…" where it had to be cut.
-    line(y: int, text: str, look: int = 0) {
-        let l = slf.s.read(text, look);
-        if l.wide.sum() <= slf.w { slf.paint(l, 0, l.signs.len, 0, y); ret; }
+    fn line(y: int, text: str, look: int = 0) {
+        let l = $s.read(text, look);
+        if l.wide.sum() <= $w { $paint(l, 0, l.signs.len, 0, y); ret; }
         let end = 0;
         let used = 0;
-        lop used + l.wide[end] < slf.w { used += l.wide[end]; end += 1; }
-        slf.paint(l, 0, end, 0, y);
-        if slf.w > 0 && y >= 0 && y < slf.h { slf.dot(used, y, '…', l.looks[end]); }
+        lop used + l.wide[end] < $w { used += l.wide[end]; end += 1; }
+        $paint(l, 0, end, 0, y);
+        if $w > 0 && y >= 0 && y < $h { $dot(used, y, '…', l.looks[end]); }
     }
     // Text in as many lines as it takes, from line `from` on. Gives their number.
-    text(text: str, look: int = 0, from: int = 0): int {
-        let l = slf.s.read(text, look);
-        let lines = l.wrap(slf.w.max(1));
-        lop |(a, b), i| lines { slf.paint(l, a, b, 0, i - from); }
+    fn text(text: str, look: int = 0, from: int = 0): int {
+        let l = $s.read(text, look);
+        let lines = l.wrap($w.max(1));
+        lop |(a, b), i| lines { $paint(l, a, b, 0, i - from); }
         ret lines.len;
     }
     // A frame with a title. Gives what is inside.
-    box(title: str = "", look: int = Gray): Area {
-        let (r, b) = (slf.w - 1, slf.h - 1);
-        if r < 1 || b < 1 { ret slf.part(0, 0, 0, 0); }
-        lop |x| 1..r { slf.dot(x, 0, '─', look); slf.dot(x, b, '─', look); }
-        lop |y| 1..b { slf.dot(0, y, '│', look); slf.dot(r, y, '│', look); }
-        slf.dot(0, 0, '╭', look);
-        slf.dot(r, 0, '╮', look);
-        slf.dot(0, b, '╰', look);
-        slf.dot(r, b, '╯', look);
-        if title != "" { slf.part(2, 0, slf.w - 4, 1).line(0, " {title} ", Bold); }
-        ret slf.part(1, 1, slf.w - 2, slf.h - 2);
+    fn box(title: str = "", look: int = Gray): Area {
+        let (r, b) = ($w - 1, $h - 1);
+        if r < 1 || b < 1 { ret $part(0, 0, 0, 0); }
+        lop |x| 1..r { $dot(x, 0, '─', look); $dot(x, b, '─', look); }
+        lop |y| 1..b { $dot(0, y, '│', look); $dot(r, y, '│', look); }
+        $dot(0, 0, '╭', look);
+        $dot(r, 0, '╮', look);
+        $dot(0, b, '╰', look);
+        $dot(r, b, '╯', look);
+        if title != "" { $part(2, 0, $w - 4, 1).line(0, " {title} ", Bold); }
+        ret $part(1, 1, $w - 2, $h - 2);
     }
     // One thing on each line, and number `at` marked. Gives the number of the
     // first one that is shown.
-    list(items, at: int = -1, mark: int = Invert): int {
-        let from = first(items.len, at, slf.h);
-        lop |y| slf.h.min(items.len - from) {
-            let row = slf.part(0, y, slf.w, 1);
+    fn list(items, at: int = -1, mark: int = Invert): int {
+        let from = first(items.len, at, $h);
+        lop |y| $h.min(items.len - from) {
+            let row = $part(0, y, $w, 1);
             let look = from + y == at ? mark : 0;
             if look != 0 { row.fill(look); }
             row.line(0, "{items[from + y]}", look);
@@ -500,67 +500,67 @@ pub stu Area {
     }
     // Rows with columns of these sizes below their names, else like `list`.
     // Numbers go to the right with a format: `"{n:6}"`.
-    table(names: []str, sizes: []num, rows: [][]str, at: int = -1, mark: int = Invert): int {
-        let cols = slf.cols(sizes);
-        let body = slf.part(0, 1, slf.w, slf.h - 1);
+    fn table(names: []str, sizes: []num, rows: [][]str, at: int = -1, mark: int = Invert): int {
+        let cols = $cols(sizes);
+        let body = $part(0, 1, $w, $h - 1);
         let from = first(rows.len, at, body.h);
         // The last column of each stays empty, but for the one at the edge.
-        let cell = fun(i: int, y: int, s: str, look: int) {
-            if i < cols.len { let c = cols[i]; c.part(0, y, c.x + c.w < slf.x + slf.w ? c.w - 1 : c.w, 1).line(0, s, look); }
+        let cell = fn(i: int, y: int, s: str, look: int) {
+            if i < cols.len { let c = cols[i]; c.part(0, y, c.x + c.w < $x + $w ? c.w - 1 : c.w, 1).line(0, s, look); }
         };
         lop |s, i| names { cell(i, 0, s, Bold); }
         lop |y| body.h.min(rows.len - from) {
             let look = from + y == at ? mark : 0;
-            if look != 0 { body.part(0, y, slf.w, 1).fill(look); }
+            if look != 0 { body.part(0, y, $w, 1).fill(look); }
             lop |s, i| rows[from + y] { cell(i, y + 1, s, look); }
         }
         ret from;
     }
 
     // How much of something there is, from 0 to 1.
-    meter(part: num, colors: []int = Heat) {
-        let n = int(share(part) * slf.w + 0.5);
-        if slf.h == 0 { ret; }
-        lop |x| slf.w {
-            if x < n { slf.dot(x, 0, '■', blend(colors, x / (slf.w - 1).max(1))); }
-            el { slf.dot(x, 0, slf.s.colors ? '■' : '·', Gray | Dim); }
+    fn meter(part: num, colors: []int = Heat) {
+        let n = int(share(part) * $w + 0.5);
+        if $h == 0 { ret; }
+        lop |x| $w {
+            if x < n { $dot(x, 0, '■', blend(colors, x / ($w - 1).max(1))); }
+            el { $dot(x, 0, $s.colors ? '■' : '·', Gray | Dim); }
         }
     }
     // The last of these values as a graph as high as the area, two in each
     // column. `most` is the one that reaches the top.
-    graph(values: []num, most: num = 1, colors: []int = Heat) {
-        let high = slf.h * 4;
+    fn graph(values: []num, most: num = 1, colors: []int = Heat) {
+        let high = $h * 4;
         // A value of 0 has a dot too: there it is, and it is 0.
-        let dots = fun(i: int): int => i < 0 ? 0 : int(share(values[i] / most) * high + 0.5).max(1);
-        lop |x| slf.w {
-            let i = values.len - (slf.w - x) * 2;
+        let dots = fn(i: int): int => i < 0 ? 0 : int(share(values[i] / most) * high + 0.5).max(1);
+        lop |x| $w {
+            let i = values.len - ($w - x) * 2;
             let (a, b) = (dots(i), dots(i + 1));
-            lop |y| slf.h {
+            lop |y| $h {
                 let below = high - 4 - y * 4;
                 let bits = Left[(a - below).clamp(0, 4)] | Right[(b - below).clamp(0, 4)];
                 // A single line shows by its colour what it has no height for.
-                let part = slf.h == 1 ? (a.max(b) - 1) / 3 : 1 - (y + 0.5) / slf.h;
-                if bits != 0 { slf.dot(x, y, 0x2800 | bits, blend(colors, part)); }
+                let part = $h == 1 ? (a.max(b) - 1) / 3 : 1 - (y + 0.5) / $h;
+                if bits != 0 { $dot(x, y, 0x2800 | bits, blend(colors, part)); }
             }
         }
     }
 
     // Where the cursor of the terminal is to be seen. Korean and the like is put
     // together there.
-    cursor(x: int, y: int) { if x >= 0 && x < slf.w && y >= 0 && y < slf.h { slf.s.cursor = (slf.x + x, slf.y + y); } }
+    fn cursor(x: int, y: int) { if x >= 0 && x < $w && y >= 0 && y < $h { $s.cursor = ($x + x, $y + y); } }
     // The place of the last click or turn of the wheel, if it was in here.
-    mouse(): ?(int, int) {
+    fn mouse(): ?(int, int) {
         let (x, y) = Ter.mouse();
-        let (x, y) = (x - 1 - slf.x, y - 1 - slf.y);
-        ret x >= 0 && x < slf.w && y >= 0 && y < slf.h ? (x, y) : nul;
+        let (x, y) = (x - 1 - $x, y - 1 - $y);
+        ret x >= 0 && x < $w && y >= 0 && y < $h ? (x, y) : nul;
     }
     // A line that is being typed, with the cursor in it.
-    input(i: Input, look: int = 0) {
-        let l = slf.s.read(i.text, look);
-        let x = slf.s.read(Chr.join(i.text.chars()[..i.at]), look).wide.sum();
-        let from = (slf.w - 1 - x).min(0);
-        slf.paint(l, 0, l.signs.len, from, 0);
-        slf.cursor(from + x, 0);
+    fn input(i: Input, look: int = 0) {
+        let l = $s.read(i.text, look);
+        let x = $s.read(Chr.join(i.text.chars()[..i.at]), look).wide.sum();
+        let from = ($w - 1 - x).min(0);
+        $paint(l, 0, l.signs.len, from, 0);
+        $cursor(from + x, 0);
     }
 }
 // The dots of a braille sign, filled from below.
@@ -575,37 +575,37 @@ pub stu Input {
     // How many characters are in front of the cursor.
     at: int,
 
-    of(text: str): Input => Input { text, text.char_count() },
+    fn of(text: str): Input => Input { text, text.char_count() },
     // Whether the key had something to do with the text.
-    key(key: str): bool {
-        let cs = slf.text.chars();
+    fn key(key: str): bool {
+        let cs = $text.chars();
         // The signs before and behind the cursor.
         let from = 0;
-        lop from < slf.at && sign_end(cs, from) < slf.at { from = sign_end(cs, from); }
-        let end = slf.at < cs.len ? sign_end(cs, slf.at) : cs.len;
+        lop from < $at && sign_end(cs, from) < $at { from = sign_end(cs, from); }
+        let end = $at < cs.len ? sign_end(cs, $at) : cs.len;
         jmp key {
-            "left" => { slf.at = from; }
-            "right" => { slf.at = end; }
-            "home" | "ctrl_a" => { slf.at = 0; }
-            "end" | "ctrl_e" => { slf.at = cs.len; }
-            "backspace" => { slf.cut(cs, from, slf.at); }
-            "delete" => { slf.cut(cs, slf.at, end); }
-            "ctrl_u" => { slf.cut(cs, 0, slf.at); }
-            "ctrl_k" => { slf.cut(cs, slf.at, cs.len); }
+            "left" => { $at = from; }
+            "right" => { $at = end; }
+            "home" | "ctrl_a" => { $at = 0; }
+            "end" | "ctrl_e" => { $at = cs.len; }
+            "backspace" => { $cut(cs, from, $at); }
+            "delete" => { $cut(cs, $at, end); }
+            "ctrl_u" => { $cut(cs, 0, $at); }
+            "ctrl_k" => { $cut(cs, $at, cs.len); }
             "ctrl_w" => {
-                let from = slf.at;
+                let from = $at;
                 lop from > 0 && cs[from - 1] == ' ' { from -= 1; }
                 lop from > 0 && cs[from - 1] != ' ' { from -= 1; }
-                slf.cut(cs, from, slf.at);
+                $cut(cs, from, $at);
             }
             _ => {
                 // The others have names.
                 if key.char_count() != 1 { ret fls; }
-                slf.text = Chr.join(cs[..slf.at]) + key + Chr.join(cs[slf.at..]);
-                slf.at += 1;
+                $text = Chr.join(cs[..$at]) + key + Chr.join(cs[$at..]);
+                $at += 1;
             }
         }
         ret tru;
     }
-    cut(cs: []int, from: int, to: int) { slf.text = Chr.join(cs[..from]) + Chr.join(cs[to..]); slf.at = from; }
+    fn cut(cs: []int, from: int, to: int) { $text = Chr.join(cs[..from]) + Chr.join(cs[to..]); $at = from; }
 }

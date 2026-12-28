@@ -13,7 +13,7 @@ tests with `o5s test examples/life.o5s`.
 | [dig](dig.o5s) | A game: gems, stones that fall, and bats | `o5s dig.o5s` |
 | [donut](donut.o5s) | A donut that turns | `o5s donut.o5s` |
 | [fetch](fetch.o5s) | Asks many addresses at once, with a progress line | `o5s fetch.o5s example.com` |
-| [grep](grep.o5s) | Searches whole directories, on all processors | `o5s grep.o5s "fun \w+" std` |
+| [grep](grep.o5s) | Searches whole directories, on all processors | `o5s grep.o5s "fn \w+" std` |
 | [life](life.o5s) | Conway's Game of Life | `o5s life.o5s gun` |
 | [mandel](mandel.o5s) | A flight into the Mandelbrot set | `o5s mandel.o5s` |
 | [maze](maze.o5s) | Digs a maze and finds the way through | `o5s maze.o5s` |

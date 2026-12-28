@@ -21,24 +21,267 @@ pub stu Pen {
     add: bool,
     // For `poly`: where the edges cross a row.
     cuts: ?Pen,
+
+    // `alpha` in 256 parts.
+    fn weight(): int => whole($alpha * 256 + 0.5, 256),
+    // The same for pixels `l` to `r` of a row, which have to be in the picture.
+    fn run(row: int, l: int, r: int, color: int, k: int) {
+        let at = row * $width;
+        let px = $pixels;
+        let add = $add;
+        if k > 255 && !add { px.fill(color, at + l, at + r); ret; }
+        let paint = wide(color);
+        lop |i| at + l..at + r { mix(px, i, paint, k, add); }
+    }
+    fn clear(color: int = 0) { $pixels.fill(color); }
+    fn dot(x: int, y: int, color: int) {
+        if x >= 0 && x < $width && y >= 0 && y < $height { $run(y, x, x + 1, color, $weight()); }
+    }
+    fn box(x: int, y: int, w: int, h: int, color: int) {
+        let (l, r) = cut(x, w, $width);
+        let (top, end) = cut(y, h, $height);
+        let k = $weight();
+        lop |row| top..end { $run(row, l, r, color, k); }
+    }
+    // The outline of a box.
+    fn frame(x: int, y: int, w: int, h: int, color: int) {
+        if w < 1 || h < 1 { ret; }
+        $box(x, y, w, 1, color);
+        $box(x, y +% 1, 1, h - 2, color);
+        if w > 1 { $box(x +% w -% 1, y +% 1, 1, h - 2, color); }
+        if h > 1 { $box(x, y +% h -% 1, w, 1, color); }
+    }
+    // With both ends, and the same in both directions.
+    fn line(x0: int, y0: int, x1: int, y1: int, color: int) {
+        // Along and across: `a` goes on with each dot, `b` now and then.
+        let (a0, b0, a1, b1) = (far(x0), far(y0), far(x1), far(y1));
+        let steep = (b1 - b0).abs() > (a1 - a0).abs();
+        if steep { (a0, b0, a1, b1) = (b0, a0, b1, a1); }
+        if a0 > a1 { (a0, b0, a1, b1) = (a1, b1, a0, b0); }
+        let n = (a1 - a0) * 2;
+        let m = (b1 - b0).abs() * 2;
+        let step = b1 < b0 ? -1 : 1;
+        let from = a0.max(0);
+        let left = (from - a0) * m + (a1 - a0);
+        let b = b0;
+        if n > 0 { b += left ~/ n * step; left = left % n; }
+        lop |a| from..=a1.min((steep ? $height : $width) - 1) {
+            if steep { $dot(b, a, color); } el { $dot(a, b, color); }
+            left += m;
+            if left >= n { left -= n; b += step; }
+        }
+    }
+    // `w` times `h` pixels of another picture from `sx`, `sy` on, or all there are; without
+    // those of the color `leave`.
+    fn copy(from, x: int, y: int, sx: int = 0, sy: int = 0, w: int = Most, h: int = Most, leave: int = -1) {
+        let (l, r) = both(x, sx, w, $width, from.width);
+        let (top, end) = both(y, sy, h, $height, from.height);
+        if l == r { ret; }
+        let k = $weight();
+        let px = $pixels;
+        let add = $add;
+        lop |i| end - top {
+            // From below when it moves down, for it may be the same picture.
+            let row = y > sy ? end - 1 - i : top + i;
+            let at = row * $width;
+            let src = (row -% y +% sy) *% from.width -% x +% sx;
+            if k > 255 && !add && leave < 0 { px.copy(from.pixels, at + l, src + l, src + r); skp; }
+            lop |j| l..r {
+                let c = from.pixels[src + j];
+                if c != leave { mix(px, at + j, wide(c), k, add); }
+            }
+        }
+    }
+    // A sprite, each of its pixels as a box of `scale` to each side; `flip` changes left and
+    // right, `over` top and bottom.
+    fn sprite(s, x: int, y: int, scale: int = 1, flip: bool = fls, over: bool = fls) {
+        let size = scale.clamp(0, Most);
+        lop |row| s.height {
+            let at = (over ? s.height - 1 - row : row) * s.width;
+            let i = 0;
+            lop i < s.width {
+                let from = i;
+                let c = s.pixels[at + i];
+                lop i < s.width && s.pixels[at + i] == c { i += 1; }
+                if c != Clear { $box(x +% (flip ? s.width - i : from) * size, y +% row * size, (i - from) * size, size, c); }
+            }
+        }
+    }
+    // What is thinner than a pixel is as wide as one, but more faint. In 256 parts.
+    fn faint(w: num): num => $weight() * (1.0).min(w),
+    fn disc(x: num, y: num, r: num, color: int) {
+        let rim = r.max(0.5) + 0.5;
+        $round(x, y, rim, rim - 1, tru, color, $faint(r * 2), fn(q) => rim - Mat.sqrt(q));
+    }
+    // A circle with a line of width `w`, half of it on each side of `r`.
+    fn ring(x: num, y: num, r: num, w: num, color: int) {
+        let half = w.max(1) / 2 + 0.5;
+        $round(x, y, r + half, r - half, fls, color, $faint(w), fn(q) => half - (Mat.sqrt(q) - r).abs());
+    }
+    // A light that fades from the middle to the edge.
+    fn glow(x: num, y: num, r: num, color: int) {
+        let k = 1 / (r * r);
+        $round(x, y, r, 0, fls, color, $faint(r), fn(q) => (1 - q * k) * (1 - q * k));
+    }
+    // What is round. It ends at the distance `rim`; up to `flat` it is the same everywhere,
+    // there or not as `solid` says. `part` takes the square of the distance.
+    fn round(x: num, y: num, rim: num, flat: num, solid: bool, color: int, k: num, part) {
+        if !(rim > 0) { ret; }
+        let paint = wide(color);
+        let add = $add;
+        lop |row| whole(y - rim + 0.5, $height)..whole(y + rim + 0.5, $height) {
+            let q = (row + 0.5 - y) * (row + 0.5 - y);
+            // How far a circle of this size goes to each side here.
+            let reach = Mat.sqrt((rim * rim - q).max(0));
+            let same = Mat.sqrt((flat * flat.max(0) - q).max(0));
+            let from = whole(x - same + 0.5, $width);
+            let to = whole(x + same + 0.5, $width);
+            let i = whole(x - reach + 0.5, $width);
+            lop i < whole(x + reach + 0.5, $width) {
+                if i >= from && i < to {
+                    if solid { $run(row, from, to, color, whole(k + 0.5, 256)); }
+                    i = to;
+                } el {
+                    let u = i + 0.5 - x;
+                    soft($pixels, row * $width + i, paint, part(u * u + q) * k, add);
+                    i += 1;
+                }
+            }
+        }
+    }
+    // A line of any width with round ends.
+    fn stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
+        if y1 < y0 { (x0, y0, x1, y1) = (x1, y1, x0, y0); }
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        // Not 0, for both are divided by.
+        let square = (dx * dx + dy * dy).max(1e-9);
+        let down = dy.max(1e-9);
+        let half = w.max(1) / 2 + 0.5;
+        let reach = half * Mat.sqrt(square);
+        let k = $faint(w);
+        let paint = wide(color);
+        let add = $add;
+        lop |row| whole(y0 - half + 0.5, $height)..whole(y1 + half + 0.5, $height) {
+            let v = row + 0.5 - y0;
+            // Where the long sides cross this row, but not further than the ends.
+            let l = ((v * dx - reach) / down).max(dx.min(0) - half);
+            let r = ((v * dx + reach) / down).min(dx.max(0) + half);
+            lop |i| whole(x0 + l + 0.5, $width)..whole(x0 + r + 0.5, $width) {
+                let u = i + 0.5 - x0;
+                // The nearest place on the line, from 0 to 1, and how far it is.
+                let t = ((u * dx + v * dy) / square).clamp(0, 1);
+                let far = Mat.sqrt((u - t * dx) * (u - t * dx) + (v - t * dy) * (v - t * dy));
+                soft($pixels, row * $width + i, paint, (half - far) * k, add);
+            }
+        }
+    }
+    // The area between points, given as x, y, x, y and so on. It is closed by itself.
+    fn poly(points: []num, color: int) {
+        let top = Mat.inf;
+        let low = -Mat.inf;
+        // The point before, and the one at hand.
+        let (ax, ay, bx) = (0.0, 0.0, 0.0);
+        let sum = 0.0;
+        lop |v, i| points {
+            sum += v * 0;
+            if i & 1 == 0 { bx = v; skp; }
+            (ax, ay) = (bx, v);
+            top = top.min(v);
+            low = low.max(v);
+        }
+        // One of them is no number, or without an end.
+        if sum != 0 { ret; }
+        let line = $cuts ?? { let new = sheet($width + 2, 1); $cuts = new; new };
+        let cuts = line.pixels;
+        let k = $weight();
+        lop |row| whole(top, $height)..whole(low + 1, $height) {
+            // Eight lines through each row. Where an edge crosses one, the area begins or
+            // ends, and that is noted in 256 parts of a pixel.
+            let i = Most;
+            let end = 0;
+            lop |v, j| points {
+                if j & 1 == 0 { bx = v; skp; }
+                if ay.min(v) < row + 1 && ay.max(v) > row {
+                    let slope = (bx - ax) / (v - ay);
+                    let way = ay < v ? 1 : -1;
+                    lop |part| 8 {
+                        let y = row + part * 0.125 + 0.0625;
+                        if (ay <= y) == (v <= y) { skp; }
+                        let at = whole((ax + (y - ay) * slope) * 256, $width * 256);
+                        let x = at >> 8;
+                        cuts[x] += (256 - (at & 255)) * way;
+                        cuts[x + 1] += (at & 255) * way;
+                        i = i.min(x);
+                        end = end.max(x + 2);
+                    }
+                }
+                (ax, ay) = (bx, v);
+            }
+            // Between two of them it is the same all the way. It is 0 again at the end.
+            let area = 0;
+            lop i < end {
+                let from = i;
+                area = i32.wrap(area + cuts[i]);
+                cuts[i] = 0;
+                i += 1;
+                lop i < end && cuts[i] == 0 { i += 1; }
+                if area != 0 { $run(row, from, i, color, area.abs().min(2048) * k >> 11); }
+            }
+        }
+    }
+    // Letters of 5 times 7 dots, each dot a box of `size` to each side.
+    fn text(x: int, y: int, s: str, color: int, size: int = 1) {
+        let k = size.clamp(0, Most);
+        lop |c, i| s {
+            if c <= ' ' || c > '~' { skp; }
+            lop |j| 40 {
+                if Font[(c - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 1 { $box(x +% (i * 6 + (j >> 3)) *% k, y +% (j & 7) * k, k, k, color); }
+            }
+        }
+    }
+    // The same letters at the same places, but smooth and at any size: with lines from dot
+    // to dot, `size` pixels from one to the next.
+    fn write(x: num, y: num, s: str, color: int, size: num) {
+        if !(size > 0) { ret; }
+        let half = (size * 0.42).max(0.6) + 0.5;
+        let k = $weight();
+        let paint = wide(color);
+        let add = $add;
+        lop |c, i| s {
+            if c <= ' ' || c > '~' { skp; }
+            // From here on there is an empty dot on each side.
+            let left = x + (i * 6 - 0.5) * size;
+            let top = y - 0.5 * size;
+            lop |row| whole(top + 0.5, $height)..whole(top + 9 * size + 0.5, $height) {
+                let v = (row + 0.5 - top) / size;
+                let down = whole(v, 8);
+                lop |i| whole(left + 0.5, $width)..whole(left + 6 * size + 0.5, $width) {
+                    let u = (i + 0.5 - left) / size;
+                    let col = whole(u, 5);
+                    let far = near(dots(c, col) >> down, dots(c, col + 1) >> down, u - col, v - down);
+                    if far < 9 { soft($pixels, row * $width + i, paint, (half - Mat.sqrt(far) * size) * k, add); }
+                }
+            }
+        }
+    }
 }
 
 // For anything with `pixels`, row by row from the top left, `width` and `height`.
-pub fun on(x): Pen => Pen { x.pixels, side(x.width), side(x.height) };
+pub fn on(x): Pen => Pen { x.pixels, side(x.width), side(x.height) };
 // A picture in memory, black.
-pub fun sheet(width: int, height: int): Pen {
+pub fn sheet(width: int, height: int): Pen {
     let p = Pen { [], side(width), side(height) };
     p.pixels.resize(p.width * p.height, 0);
     ret p;
 }
-fun side(n: int): int {
-    if n > Most { panic("a picture has at most 32767 pixels to each side"); }
+fn side(n: int): int {
+    if n > Most { panic "a picture has at most 32767 pixels to each side"; }
     ret n.max(0);
 }
 // A picture from text, one line for each row, all as long as the first. Each of the
 // `signs` stands for the color at the same place in `colors`, and any other for `Clear`.
 // Blanks and empty lines do not count, so that it can be indented.
-pub fun sprite(rows: str, signs: str, colors: []int): Pen {
+pub fn sprite(rows: str, signs: str, colors: []int): Pen {
     let p = Pen { [], 0, 0 };
     let n = 0;
     lop |i| 0..=rows.len {
@@ -61,249 +304,39 @@ pub fun sprite(rows: str, signs: str, colors: []int): Pen {
 // ---- Mixing ----
 
 // `x` without its fraction, from 0 to `most`; 0 for what is no number.
-fun whole(x: num, most: int): int => x > 0 ? (x < Finest ? int(x) : Finest).clamp(0, most) : 0;
-// `alpha` in 256 parts.
-fun Pen.weight(): int => whole(slf.alpha * 256 + 0.5, 256);
+fn whole(x: num, most: int): int => x > 0 ? (x < Finest ? int(x) : Finest).clamp(0, most) : 0;
 
 // The three channels with room between them, so that one multiplication does for all.
-fun wide(color: int): int => color & 0xFF00FF | (color & 0xFF00) << 24;
-fun narrow(x: int): int => x & 0xFF00FF | x >> 24 & 0xFF00;
+fn wide(color: int): int => color & 0xFF00FF | (color & 0xFF00) << 24;
+fn narrow(x: int): int => x & 0xFF00FF | x >> 24 & 0xFF00;
 // Puts `k` of 256 parts of a color, which is `wide`, over pixel `i`.
-fun mix(px: []u32, i: int, color: int, k: int, add: bool) {
+fn mix(px: []u32, i: int, color: int, k: int, add: bool) {
     let was = wide(px[i]);
     let new = color * k + 0x0080_0080_0080;
     px[i] = narrow(add ? full(was + (new >> 8 & 0xFF_00FF_00FF)) : was * (256 - k) + new >> 8);
 }
 // Each channel at most 255.
-fun full(x: int): int => x | (x >> 8 & 0x0001_0001_0001) * 255;
-// The same for pixels `l` to `r` of a row, which have to be in the picture.
-fun Pen.run(row: int, l: int, r: int, color: int, k: int) {
-    let at = row * slf.width;
-    let px = slf.pixels;
-    let add = slf.add;
-    if k > 255 && !add { px.fill(color, at + l, at + r); ret; }
-    let paint = wide(color);
-    lop |i| at + l..at + r { mix(px, i, paint, k, add); }
-}
+fn full(x: int): int => x | (x >> 8 & 0x0001_0001_0001) * 255;
 
 // ---- Whole numbers, without smoothing ----
 
-pub fun Pen.clear(color: int = 0) { slf.pixels.fill(color); }
-pub fun Pen.dot(x: int, y: int, color: int) {
-    if x >= 0 && x < slf.width && y >= 0 && y < slf.height { slf.run(y, x, x + 1, color, slf.weight()); }
-}
-pub fun Pen.box(x: int, y: int, w: int, h: int, color: int) {
-    let (l, r) = cut(x, w, slf.width);
-    let (top, end) = cut(y, h, slf.height);
-    let k = slf.weight();
-    lop |row| top..end { slf.run(row, l, r, color, k); }
-}
 // The part of `n` places from `at` on that is in `0..size`.
-fun cut(at: int, n: int, size: int): (int, int) {
+fn cut(at: int, n: int, size: int): (int, int) {
     let l = at.clamp(0, size);
     ret (l, l + (n.max(0) + at.min(0)).clamp(0, size - l));
 }
-// The outline of a box.
-pub fun Pen.frame(x: int, y: int, w: int, h: int, color: int) {
-    if w < 1 || h < 1 { ret; }
-    slf.box(x, y, w, 1, color);
-    slf.box(x, y +% 1, 1, h - 2, color);
-    if w > 1 { slf.box(x +% w -% 1, y +% 1, 1, h - 2, color); }
-    if h > 1 { slf.box(x, y +% h -% 1, w, 1, color); }
-}
-// With both ends, and the same in both directions.
-pub fun Pen.line(x0: int, y0: int, x1: int, y1: int, color: int) {
-    // Along and across: `a` goes on with each dot, `b` now and then.
-    let (a0, b0, a1, b1) = (far(x0), far(y0), far(x1), far(y1));
-    let steep = (b1 - b0).abs() > (a1 - a0).abs();
-    if steep { (a0, b0, a1, b1) = (b0, a0, b1, a1); }
-    if a0 > a1 { (a0, b0, a1, b1) = (a1, b1, a0, b0); }
-    let n = (a1 - a0) * 2;
-    let m = (b1 - b0).abs() * 2;
-    let step = b1 < b0 ? -1 : 1;
-    let from = a0.max(0);
-    let left = (from - a0) * m + (a1 - a0);
-    let b = b0;
-    if n > 0 { b += left ~/ n * step; left = left % n; }
-    lop |a| from..=a1.min((steep ? slf.height : slf.width) - 1) {
-        if steep { slf.dot(b, a, color); } el { slf.dot(a, b, color); }
-        left += m;
-        if left >= n { left -= n; b += step; }
-    }
-}
-fun far(x: int): int => x.clamp(-0x1000_0000, 0x1000_0000);
+fn far(x: int): int => x.clamp(-0x1000_0000, 0x1000_0000);
 
-// `w` times `h` pixels of another picture from `sx`, `sy` on, or all there are; without
-// those of the color `leave`.
-pub fun Pen.copy(from, x: int, y: int, sx: int = 0, sy: int = 0, w: int = Most, h: int = Most, leave: int = -1) {
-    let (l, r) = both(x, sx, w, slf.width, from.width);
-    let (top, end) = both(y, sy, h, slf.height, from.height);
-    if l == r { ret; }
-    let k = slf.weight();
-    let px = slf.pixels;
-    let add = slf.add;
-    lop |i| end - top {
-        // From below when it moves down, for it may be the same picture.
-        let row = y > sy ? end - 1 - i : top + i;
-        let at = row * slf.width;
-        let src = (row -% y +% sy) *% from.width -% x +% sx;
-        if k > 255 && !add && leave < 0 { px.copy(from.pixels, at + l, src + l, src + r); skp; }
-        lop |j| l..r {
-            let c = from.pixels[src + j];
-            if c != leave { mix(px, at + j, wide(c), k, add); }
-        }
-    }
-}
 // The places of a row or a column that are in both pictures.
-fun both(at: int, from: int, n: int, size: int, there: int): (int, int) {
+fn both(at: int, from: int, n: int, size: int, there: int): (int, int) {
     let (a, b) = cut(from, n, there);
     ret cut(at +% a -% from, b - a, size);
-}
-// A sprite, each of its pixels as a box of `scale` to each side; `flip` changes left and
-// right, `over` top and bottom.
-pub fun Pen.sprite(s, x: int, y: int, scale: int = 1, flip: bool = fls, over: bool = fls) {
-    let size = scale.clamp(0, Most);
-    lop |row| s.height {
-        let at = (over ? s.height - 1 - row : row) * s.width;
-        let i = 0;
-        lop i < s.width {
-            let from = i;
-            let c = s.pixels[at + i];
-            lop i < s.width && s.pixels[at + i] == c { i += 1; }
-            if c != Clear { slf.box(x +% (flip ? s.width - i : from) * size, y +% row * size, (i - from) * size, size, c); }
-        }
-    }
 }
 
 // ---- Smooth ----
 
-// What is thinner than a pixel is as wide as one, but more faint. In 256 parts.
-fun Pen.faint(w: num): num => slf.weight() * (1.0).min(w);
 // Puts a color over pixel `i` as far as `part` says, of 256.
-fun soft(px: []u32, i: int, color: int, part: num, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
-
-pub fun Pen.disc(x: num, y: num, r: num, color: int) {
-    let rim = r.max(0.5) + 0.5;
-    slf.round(x, y, rim, rim - 1, tru, color, slf.faint(r * 2), fun(q) => rim - Mat.sqrt(q));
-}
-// A circle with a line of width `w`, half of it on each side of `r`.
-pub fun Pen.ring(x: num, y: num, r: num, w: num, color: int) {
-    let half = w.max(1) / 2 + 0.5;
-    slf.round(x, y, r + half, r - half, fls, color, slf.faint(w), fun(q) => half - (Mat.sqrt(q) - r).abs());
-}
-// A light that fades from the middle to the edge.
-pub fun Pen.glow(x: num, y: num, r: num, color: int) {
-    let k = 1 / (r * r);
-    slf.round(x, y, r, 0, fls, color, slf.faint(r), fun(q) => (1 - q * k) * (1 - q * k));
-}
-// What is round. It ends at the distance `rim`; up to `flat` it is the same everywhere,
-// there or not as `solid` says. `part` takes the square of the distance.
-fun Pen.round(x: num, y: num, rim: num, flat: num, solid: bool, color: int, k: num, part) {
-    if !(rim > 0) { ret; }
-    let paint = wide(color);
-    let add = slf.add;
-    lop |row| whole(y - rim + 0.5, slf.height)..whole(y + rim + 0.5, slf.height) {
-        let q = (row + 0.5 - y) * (row + 0.5 - y);
-        // How far a circle of this size goes to each side here.
-        let reach = Mat.sqrt((rim * rim - q).max(0));
-        let same = Mat.sqrt((flat * flat.max(0) - q).max(0));
-        let from = whole(x - same + 0.5, slf.width);
-        let to = whole(x + same + 0.5, slf.width);
-        let i = whole(x - reach + 0.5, slf.width);
-        lop i < whole(x + reach + 0.5, slf.width) {
-            if i >= from && i < to {
-                if solid { slf.run(row, from, to, color, whole(k + 0.5, 256)); }
-                i = to;
-            } el {
-                let u = i + 0.5 - x;
-                soft(slf.pixels, row * slf.width + i, paint, part(u * u + q) * k, add);
-                i += 1;
-            }
-        }
-    }
-}
-
-// A line of any width with round ends.
-pub fun Pen.stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
-    if y1 < y0 { (x0, y0, x1, y1) = (x1, y1, x0, y0); }
-    let (dx, dy) = (x1 - x0, y1 - y0);
-    // Not 0, for both are divided by.
-    let square = (dx * dx + dy * dy).max(1e-9);
-    let down = dy.max(1e-9);
-    let half = w.max(1) / 2 + 0.5;
-    let reach = half * Mat.sqrt(square);
-    let k = slf.faint(w);
-    let paint = wide(color);
-    let add = slf.add;
-    lop |row| whole(y0 - half + 0.5, slf.height)..whole(y1 + half + 0.5, slf.height) {
-        let v = row + 0.5 - y0;
-        // Where the long sides cross this row, but not further than the ends.
-        let l = ((v * dx - reach) / down).max(dx.min(0) - half);
-        let r = ((v * dx + reach) / down).min(dx.max(0) + half);
-        lop |i| whole(x0 + l + 0.5, slf.width)..whole(x0 + r + 0.5, slf.width) {
-            let u = i + 0.5 - x0;
-            // The nearest place on the line, from 0 to 1, and how far it is.
-            let t = ((u * dx + v * dy) / square).clamp(0, 1);
-            let far = Mat.sqrt((u - t * dx) * (u - t * dx) + (v - t * dy) * (v - t * dy));
-            soft(slf.pixels, row * slf.width + i, paint, (half - far) * k, add);
-        }
-    }
-}
-
-// The area between points, given as x, y, x, y and so on. It is closed by itself.
-pub fun Pen.poly(points: []num, color: int) {
-    let top = Mat.inf;
-    let low = -Mat.inf;
-    // The point before, and the one at hand.
-    let (ax, ay, bx) = (0.0, 0.0, 0.0);
-    let sum = 0.0;
-    lop |v, i| points {
-        sum += v * 0;
-        if i & 1 == 0 { bx = v; skp; }
-        (ax, ay) = (bx, v);
-        top = top.min(v);
-        low = low.max(v);
-    }
-    // One of them is no number, or without an end.
-    if sum != 0 { ret; }
-    let line = slf.cuts ?? { let new = sheet(slf.width + 2, 1); slf.cuts = new; new };
-    let cuts = line.pixels;
-    let k = slf.weight();
-    lop |row| whole(top, slf.height)..whole(low + 1, slf.height) {
-        // Eight lines through each row. Where an edge crosses one, the area begins or
-        // ends, and that is noted in 256 parts of a pixel.
-        let i = Most;
-        let end = 0;
-        lop |v, j| points {
-            if j & 1 == 0 { bx = v; skp; }
-            if ay.min(v) < row + 1 && ay.max(v) > row {
-                let slope = (bx - ax) / (v - ay);
-                let way = ay < v ? 1 : -1;
-                lop |part| 8 {
-                    let y = row + part * 0.125 + 0.0625;
-                    if (ay <= y) == (v <= y) { skp; }
-                    let at = whole((ax + (y - ay) * slope) * 256, slf.width * 256);
-                    let x = at >> 8;
-                    cuts[x] += (256 - (at & 255)) * way;
-                    cuts[x + 1] += (at & 255) * way;
-                    i = i.min(x);
-                    end = end.max(x + 2);
-                }
-            }
-            (ax, ay) = (bx, v);
-        }
-        // Between two of them it is the same all the way. It is 0 again at the end.
-        let area = 0;
-        lop i < end {
-            let from = i;
-            area = i32.wrap(area + cuts[i]);
-            cuts[i] = 0;
-            i += 1;
-            lop i < end && cuts[i] == 0 { i += 1; }
-            if area != 0 { slf.run(row, from, i, color, area.abs().min(2048) * k >> 11); }
-        }
-    }
-}
+fn soft(px: []u32, i: int, color: int, part: num, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
 
 // ---- Text ----
 
@@ -335,49 +368,14 @@ con Font = [470]u8{
     0x00, 0x41, 0x36, 0x08, 0x00, 0x02, 0x01, 0x02, 0x04, 0x02,
 };
 
-// Letters of 5 times 7 dots, each dot a box of `size` to each side.
-pub fun Pen.text(x: int, y: int, s: str, color: int, size: int = 1) {
-    let k = size.clamp(0, Most);
-    lop |c, i| s {
-        if c <= ' ' || c > '~' { skp; }
-        lop |j| 40 {
-            if Font[(c - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 1 { slf.box(x +% (i * 6 + (j >> 3)) *% k, y +% (j & 7) * k, k, k, color); }
-        }
-    }
-}
 // How wide that is.
-pub fun text_width(s: str, size: int = 1): int => (s.len * 6 - 1).max(0) * size.clamp(0, Most);
+pub fn text_width(s: str, size: int = 1): int => (s.len * 6 - 1).max(0) * size.clamp(0, Most);
 
-// The same letters at the same places, but smooth and at any size: with lines from dot
-// to dot, `size` pixels from one to the next.
-pub fun Pen.write(x: num, y: num, s: str, color: int, size: num) {
-    if !(size > 0) { ret; }
-    let half = (size * 0.42).max(0.6) + 0.5;
-    let k = slf.weight();
-    let paint = wide(color);
-    let add = slf.add;
-    lop |c, i| s {
-        if c <= ' ' || c > '~' { skp; }
-        // From here on there is an empty dot on each side.
-        let left = x + (i * 6 - 0.5) * size;
-        let top = y - 0.5 * size;
-        lop |row| whole(top + 0.5, slf.height)..whole(top + 9 * size + 0.5, slf.height) {
-            let v = (row + 0.5 - top) / size;
-            let down = whole(v, 8);
-            lop |i| whole(left + 0.5, slf.width)..whole(left + 6 * size + 0.5, slf.width) {
-                let u = (i + 0.5 - left) / size;
-                let col = whole(u, 5);
-                let far = near(dots(c, col) >> down, dots(c, col + 1) >> down, u - col, v - down);
-                if far < 9 { soft(slf.pixels, row * slf.width + i, paint, (half - Mat.sqrt(far) * size) * k, add); }
-            }
-        }
-    }
-}
 // Column 1 to 5 of a letter, from the second bit on; the others are empty.
-fun dots(c: int, col: int): int => col > 0 && col < 6 ? Font[(c - '!') * 5 + col - 1] << 1 : 0;
+fn dots(c: int, col: int): int => col > 0 && col < 6 ? Font[(c - '!') * 5 + col - 1] << 1 : 0;
 // The square of how far the lines are from a place between four dots: the lowest two bits
 // of `l` and of `r`.
-fun near(l: int, r: int, u: num, v: num): num {
+fn near(l: int, r: int, u: num, v: num): num {
     let d = 9.0;
     lop |j| 4 {
         // One of them, the one below or above it, and those on the other side.
@@ -409,58 +407,58 @@ pub stu View {
     kept: []num,
     // The points of a `poly` where they come to be.
     points: []num,
-}
-pub fun view(pen: Pen): View => View { pen };
 
-// Keeps how it is for `pop`. One `pop` too many does nothing.
-pub fun View.push() {
-    slf.kept.push(slf.x);
-    slf.kept.push(slf.y);
-    slf.kept.push(slf.right);
-    slf.kept.push(slf.down);
-    slf.kept.push(slf.size);
+    // Keeps how it is for `pop`. One `pop` too many does nothing.
+    fn push() {
+        $kept.push($x);
+        $kept.push($y);
+        $kept.push($right);
+        $kept.push($down);
+        $kept.push($size);
+    }
+    fn pop() {
+        if $kept.len == 0 { ret; }
+        $size = $kept.pop();
+        $down = $kept.pop();
+        $right = $kept.pop();
+        $y = $kept.pop();
+        $x = $kept.pop();
+    }
+    fn at(x: num, y: num): (num, num) => ($x + x * $right - y * $down, $y + x * $down + y * $right),
+    fn move(x: num, y: num) { ($x, $y) = $at(x, y); }
+    // In radians, clockwise.
+    fn turn(by: num) {
+        let (s, c) = (Mat.fast_sin(by), Mat.fast_cos(by));
+        ($right, $down) = ($right * c - $down * s, $down * c + $right * s);
+    }
+    fn zoom(k: num) {
+        $right *= k;
+        $down *= k;
+        $size *= k.abs();
+    }
+    fn disc(x: num, y: num, r: num, color: int) { let (px, py) = $at(x, y); $pen.disc(px, py, r * $size, color); }
+    fn ring(x: num, y: num, r: num, w: num, color: int) { let (px, py) = $at(x, y); $pen.ring(px, py, r * $size, w * $size, color); }
+    fn glow(x: num, y: num, r: num, color: int) { let (px, py) = $at(x, y); $pen.glow(px, py, r * $size, color); }
+    fn stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
+        let (ax, ay) = $at(x0, y0);
+        let (bx, by) = $at(x1, y1);
+        $pen.stroke(ax, ay, bx, by, w * $size, color);
+    }
+    fn poly(points: []num, color: int) {
+        $points.clear();
+        lop |i| points.len ~/ 2 { $corner(points[i * 2], points[i * 2 + 1]); }
+        $pen.poly($points, color);
+    }
+    fn box(x: num, y: num, w: num, h: num, color: int) {
+        $points.clear();
+        $corner(x, y);
+        $corner(x + w, y);
+        $corner(x + w, y + h);
+        $corner(x, y + h);
+        $pen.poly($points, color);
+    }
+    fn corner(x: num, y: num) { let (px, py) = $at(x, y); $points.push(px); $points.push(py); }
+    // Letters stay upright.
+    fn write(x: num, y: num, s: str, color: int, size: num) { let (px, py) = $at(x, y); $pen.write(px, py, s, color, size * $size); }
 }
-pub fun View.pop() {
-    if slf.kept.len == 0 { ret; }
-    slf.size = slf.kept.pop();
-    slf.down = slf.kept.pop();
-    slf.right = slf.kept.pop();
-    slf.y = slf.kept.pop();
-    slf.x = slf.kept.pop();
-}
-fun View.at(x: num, y: num): (num, num) => (slf.x + x * slf.right - y * slf.down, slf.y + x * slf.down + y * slf.right);
-pub fun View.move(x: num, y: num) { (slf.x, slf.y) = slf.at(x, y); }
-// In radians, clockwise.
-pub fun View.turn(by: num) {
-    let (s, c) = (Mat.fast_sin(by), Mat.fast_cos(by));
-    (slf.right, slf.down) = (slf.right * c - slf.down * s, slf.down * c + slf.right * s);
-}
-pub fun View.zoom(k: num) {
-    slf.right *= k;
-    slf.down *= k;
-    slf.size *= k.abs();
-}
-pub fun View.disc(x: num, y: num, r: num, color: int) { let (px, py) = slf.at(x, y); slf.pen.disc(px, py, r * slf.size, color); }
-pub fun View.ring(x: num, y: num, r: num, w: num, color: int) { let (px, py) = slf.at(x, y); slf.pen.ring(px, py, r * slf.size, w * slf.size, color); }
-pub fun View.glow(x: num, y: num, r: num, color: int) { let (px, py) = slf.at(x, y); slf.pen.glow(px, py, r * slf.size, color); }
-pub fun View.stroke(x0: num, y0: num, x1: num, y1: num, w: num, color: int) {
-    let (ax, ay) = slf.at(x0, y0);
-    let (bx, by) = slf.at(x1, y1);
-    slf.pen.stroke(ax, ay, bx, by, w * slf.size, color);
-}
-pub fun View.poly(points: []num, color: int) {
-    slf.points.clear();
-    lop |i| points.len ~/ 2 { slf.corner(points[i * 2], points[i * 2 + 1]); }
-    slf.pen.poly(slf.points, color);
-}
-pub fun View.box(x: num, y: num, w: num, h: num, color: int) {
-    slf.points.clear();
-    slf.corner(x, y);
-    slf.corner(x + w, y);
-    slf.corner(x + w, y + h);
-    slf.corner(x, y + h);
-    slf.pen.poly(slf.points, color);
-}
-fun View.corner(x: num, y: num) { let (px, py) = slf.at(x, y); slf.points.push(px); slf.points.push(py); }
-// Letters stay upright.
-pub fun View.write(x: num, y: num, s: str, color: int, size: num) { let (px, py) = slf.at(x, y); slf.pen.write(px, py, s, color, size * slf.size); }
+pub fn view(pen: Pen): View => View { pen };

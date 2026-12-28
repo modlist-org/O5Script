@@ -31,20 +31,20 @@ stu Class {
     // The first 128 as bits.
     low: int, high: int,
 
-    add(a: int, b: int) { slf.r.push(a); slf.r.push(b); }
-    ready(): Class {
+    fn add(a: int, b: int) { $r.push(a); $r.push(b); }
+    fn ready(): Class {
         lop |c| 128 {
-            if !slf.look(c) { skp; }
-            if c < 64 { slf.low = slf.low | 1 << c; } el { slf.high = slf.high | 1 << c - 64; }
+            if !$look(c) { skp; }
+            if c < 64 { $low = $low | 1 << c; } el { $high = $high | 1 << c - 64; }
         }
         ret slf;
     }
-    in(c: int): bool {
-        lop |i| 0..slf.r.len by 2 { if c >= slf.r[i] && c <= slf.r[i + 1] { ret tru; } }
+    fn in(c: int): bool {
+        lop |i| 0..$r.len by 2 { if c >= $r[i] && c <= $r[i + 1] { ret tru; } }
         ret fls;
     }
-    look(c: int): bool => (slf.in(c) || slf.fold && (slf.in(Chr.lower(c)) || slf.in(Chr.upper(c)))) != slf.not,
-    has(c: int): bool => c < 128 ? (c < 64 ? slf.low >> c : slf.high >> c - 64) & 1 == 1 : slf.look(c)
+    fn look(c: int): bool => ($in(c) || $fold && ($in(Chr.lower(c)) || $in(Chr.upper(c)))) != $not,
+    fn has(c: int): bool => c < 128 ? (c < 64 ? $low >> c : $high >> c - 64) & 1 == 1 : $look(c)
 }
 
 stu Reader {
@@ -55,204 +55,204 @@ stu Reader {
     fold: bool, lines: bool, dot_all: bool,
     bad: str,
 
-    here(): int => slf.at < slf.s.len ? slf.s[slf.at] : -1,
-    eat(c: int): bool { if slf.here() != c { ret fls; } slf.at += 1; ret tru; }
-    fail(what: str): Node {
-        if slf.bad == "" { slf.bad = "{what} (character {(slf.at + 1).min(slf.s.len.max(1))} of the pattern)"; }
-        slf.at = slf.s.len;
+    fn here(): int => $at < $s.len ? $s[$at] : -1,
+    fn eat(c: int): bool { if $here() != c { ret fls; } $at += 1; ret tru; }
+    fn fail(what: str): Node {
+        if $bad == "" { $bad = "{what} (character {($at + 1).min($s.len.max(1))} of the pattern)"; }
+        $at = $s.len;
         ret Node.Empty;
     }
-    either(): Node {
+    fn either(): Node {
         // What `(?i)` turns on holds until the end of the group.
-        let fold = slf.fold;
-        let lines = slf.lines;
-        let dot_all = slf.dot_all;
-        let l = [slf.row()];
-        lop slf.eat('|') { l.push(slf.row()); }
-        slf.fold = fold;
-        slf.lines = lines;
-        slf.dot_all = dot_all;
+        let fold = $fold;
+        let lines = $lines;
+        let dot_all = $dot_all;
+        let l = [$row()];
+        lop $eat('|') { l.push($row()); }
+        $fold = fold;
+        $lines = lines;
+        $dot_all = dot_all;
         ret l.len == 1 ? l[0] : Node.Alt(l);
     }
-    row(): Node {
+    fn row(): Node {
         let l: []Node;
-        lop slf.at < slf.s.len && slf.here() != '|' && slf.here() != ')' { l.push(slf.times(slf.one())); }
+        lop $at < $s.len && $here() != '|' && $here() != ')' { l.push($times($one())); }
         ret l.len == 0 ? Node.Empty : l.len == 1 ? l[0] : Node.Cat(l);
     }
-    times(x: Node): Node {
+    fn times(x: Node): Node {
         let v = x;
         lop {
             let least = 0;
             let most = -1;
-            let from = slf.at;
-            jmp slf.here() {
-                '*' => { slf.at += 1; }
-                '+' => { slf.at += 1; least = 1; }
-                '?' => { slf.at += 1; most = 1; }
+            let from = $at;
+            jmp $here() {
+                '*' => { $at += 1; }
+                '+' => { $at += 1; least = 1; }
+                '?' => { $at += 1; most = 1; }
                 '{' => {
-                    slf.at += 1;
-                    let a = slf.number();
+                    $at += 1;
+                    let a = $number();
                     let b = a;
-                    if a >= 0 && slf.eat(',') { b = slf.number(); }
+                    if a >= 0 && $eat(',') { b = $number(); }
                     // Without a number it is an ordinary character.
-                    if a < 0 || !slf.eat('}') { slf.at = from; ret v; }
-                    if a > 1000 || b > 1000 { ret slf.fail("more than 1000 times"); }
-                    if b >= 0 && b < a { ret slf.fail("`\{{a},{b}\}` ends before it starts"); }
+                    if a < 0 || !$eat('}') { $at = from; ret v; }
+                    if a > 1000 || b > 1000 { ret $fail("more than 1000 times"); }
+                    if b >= 0 && b < a { ret $fail("`\{{a},{b}}` ends before it starts"); }
                     least = a;
                     most = b;
                 }
                 _ => { ret v; }
             }
-            v = Node.Repeat(v, least, most, slf.eat('?'));
-            if slf.here() == '*' || slf.here() == '+' || slf.here() == '?' { ret slf.fail("nothing to repeat"); }
+            v = Node.Repeat(v, least, most, $eat('?'));
+            if $here() == '*' || $here() == '+' || $here() == '?' { ret $fail("nothing to repeat"); }
         }
     }
-    number(): int {
+    fn number(): int {
         let n = -1;
-        lop Chr.is_digit(slf.here()) { n = (n.max(0) * 10 + slf.here() - '0').min(100000); slf.at += 1; }
+        lop Chr.is_digit($here()) { n = (n.max(0) * 10 + $here() - '0').min(100000); $at += 1; }
         ret n;
     }
-    one(): Node {
-        let c = slf.here();
-        slf.at += 1;
+    fn one(): Node {
+        let c = $here();
+        $at += 1;
         ret jmp c {
-            '(' => slf.group(),
-            '[' => slf.class(),
-            '.' => slf.dot_all ? Node.Any : slf.but(['\n', '\n']),
-            '^' => Node.Edge(slf.lines ? .LineStart : .Start),
-            '$' => Node.Edge(slf.lines ? .LineEnd : .End),
-            '*' | '+' | '?' => { slf.at -= 1; slf.fail("nothing to repeat") }
-            '\\' => slf.escape(),
-            _ => slf.char(c),
+            '(' => $group(),
+            '[' => $class(),
+            '.' => $dot_all ? Node.Any : $but(['\n', '\n']),
+            '^' => Node.Edge($lines ? .LineStart : .Start),
+            '$' => Node.Edge($lines ? .LineEnd : .End),
+            '*' | '+' | '?' => { $at -= 1; $fail("nothing to repeat") }
+            '\\' => $escape(),
+            _ => $char(c),
         };
     }
-    char(c: int): Node => slf.fold && Chr.lower(c) != Chr.upper(c) ? Node.Class(Class { r: [c, c], fold: tru }.ready()) : Node.Char(c),
-    but(r: []int): Node => Node.Class(Class { r: r, not: tru }.ready()),
-    group(): Node {
+    fn char(c: int): Node => $fold && Chr.lower(c) != Chr.upper(c) ? Node.Class(Class { r: [c, c], fold: tru }.ready()) : Node.Char(c),
+    fn but(r: []int): Node => Node.Class(Class { r: r, not: tru }.ready()),
+    fn group(): Node {
         let n = -1;
-        if slf.eat('?') {
-            let c = slf.here();
-            slf.at += 1;
-            if c == 'P' && slf.here() == '<' { slf.at += 1; c = '<'; }
+        if $eat('?') {
+            let c = $here();
+            $at += 1;
+            if c == 'P' && $here() == '<' { $at += 1; c = '<'; }
             jmp c {
                 ':' => {}
                 '<' => {
                     let name: []u8;
-                    lop Chr.is_word(slf.here()) { name.push(slf.here()); slf.at += 1; }
-                    if name.len == 0 || !slf.eat('>') { ret slf.fail("the name of this group is no word"); }
-                    if slf.names.has(str(name)) { ret slf.fail("there are two groups `{str(name)}`"); }
-                    n = slf.groups;
-                    slf.names[str(name)] = n;
+                    lop Chr.is_word($here()) { name.push($here()); $at += 1; }
+                    if name.len == 0 || !$eat('>') { ret $fail("the name of this group is no word"); }
+                    if $names.has(name.str()) { ret $fail("there are two groups `{name.str()}`"); }
+                    n = $groups;
+                    $names[name.str()] = n;
                 }
                 _ => {
-                    slf.at -= 1;
+                    $at -= 1;
                     let on = tru;
-                    let old = [slf.fold, slf.lines, slf.dot_all];
-                    lop slf.here() != ')' && slf.here() != ':' {
-                        jmp slf.here() {
-                            -1 => { ret slf.fail("a `(` is never closed"); }
-                            'i' => { slf.fold = on; }
-                            'm' => { slf.lines = on; }
-                            's' => { slf.dot_all = on; }
+                    let old = [$fold, $lines, $dot_all];
+                    lop $here() != ')' && $here() != ':' {
+                        jmp $here() {
+                            -1 => { ret $fail("a `(` is never closed"); }
+                            'i' => { $fold = on; }
+                            'm' => { $lines = on; }
+                            's' => { $dot_all = on; }
                             '-' => { on = fls; }
-                            _ => { ret slf.fail("this kind of group is not known"); }
+                            _ => { ret $fail("this kind of group is not known"); }
                         }
-                        slf.at += 1;
+                        $at += 1;
                     }
                     // `(?i)` alone holds for what follows.
-                    if slf.eat(')') { ret Node.Empty; }
-                    slf.at += 1;
-                    let x = slf.either();
-                    slf.fold = old[0];
-                    slf.lines = old[1];
-                    slf.dot_all = old[2];
-                    ret slf.eat(')') ? x : slf.fail("a `(` is never closed");
+                    if $eat(')') { ret Node.Empty; }
+                    $at += 1;
+                    let x = $either();
+                    $fold = old[0];
+                    $lines = old[1];
+                    $dot_all = old[2];
+                    ret $eat(')') ? x : $fail("a `(` is never closed");
                 }
             }
-        } el { n = slf.groups; }
-        if n > 0 { slf.groups += 1; }
-        let x = slf.either();
-        if !slf.eat(')') { ret slf.fail("a `(` is never closed"); }
+        } el { n = $groups; }
+        if n > 0 { $groups += 1; }
+        let x = $either();
+        if !$eat(')') { ret $fail("a `(` is never closed"); }
         ret n > 0 ? Node.Group(x, n) : x;
     }
     // The ranges of `\d` and the like; none when `c` is no such letter.
-    kind(c: int): []int => jmp c | 32 {
+    fn kind(c: int): []int => jmp c | 32 {
         'd' => ['0', '9'],
         'w' => ['a', 'z', 'A', 'Z', '0', '9', '_', '_'],
         's' => [' ', ' ', 9, 13],
         _ => [],
-    };
-    escape(): Node {
-        let c = slf.here();
-        let r = slf.kind(c);
-        if r.len > 0 { slf.at += 1; ret Node.Class(Class { r: r, not: Chr.is_upper(c) }.ready()); }
+    },
+    fn escape(): Node {
+        let c = $here();
+        let r = $kind(c);
+        if r.len > 0 { $at += 1; ret Node.Class(Class { r: r, not: Chr.is_upper(c) }.ready()); }
         jmp c {
-            'b' => { slf.at += 1; ret Node.Edge(.Word); }
-            'B' => { slf.at += 1; ret Node.Edge(.NoWord); }
-            'A' => { slf.at += 1; ret Node.Edge(.Start); }
-            'z' => { slf.at += 1; ret Node.Edge(.End); }
+            'b' => { $at += 1; ret Node.Edge(.Word); }
+            'B' => { $at += 1; ret Node.Edge(.NoWord); }
+            'A' => { $at += 1; ret Node.Edge(.Start); }
+            'z' => { $at += 1; ret Node.Edge(.End); }
             _ => {}
         }
-        let v = slf.sign();
-        ret v < 0 ? Node.Empty : slf.char(v);
+        let v = $sign();
+        ret v < 0 ? Node.Empty : $char(v);
     }
     // The character after a backslash, or -1 after a mistake.
-    sign(): int {
-        let c = slf.here();
-        slf.at += 1;
+    fn sign(): int {
+        let c = $here();
+        $at += 1;
         jmp c {
-            -1 => { slf.fail("nothing follows the `\\`"); ret -1; }
+            -1 => { $fail("nothing follows the `\\`"); ret -1; }
             'n' => { ret '\n'; }
             'r' => { ret '\r'; }
             't' => { ret '\t'; }
             'f' => { ret 12; }
             'v' => { ret 11; }
             'x' | 'u' => {
-                let long = slf.eat('{');
+                let long = $eat('{');
                 let n = 0;
                 let v = 0;
-                lop (long ? n < 6 : n < (c == 'x' ? 2 : 4)) && Chr.is_hex(slf.here()) {
-                    v = v * 16 + Chr.digit(slf.here())!;
-                    slf.at += 1;
+                lop (long ? n < 6 : n < (c == 'x' ? 2 : 4)) && Chr.is_hex($here()) {
+                    v = v * 16 + Chr.digit($here())!;
+                    $at += 1;
                     n += 1;
                 }
-                if n == 0 || long && !slf.eat('}') || v > 0x10FFFF { slf.fail("`\\{Chr.text(c)}` needs the number of a character"); ret -1; }
+                if n == 0 || long && !$eat('}') || v > 0x10FFFF { $fail("`\\{Chr.text(c)}` needs the number of a character"); ret -1; }
                 ret v;
             }
             _ => {}
         }
-        if Chr.is_letter(c) || Chr.is_digit(c) { slf.at -= 1; slf.fail("`\\{Chr.text(c)}` has no meaning here"); ret -1; }
+        if Chr.is_letter(c) || Chr.is_digit(c) { $at -= 1; $fail("`\\{Chr.text(c)}` has no meaning here"); ret -1; }
         ret c;
     }
-    class(): Node {
-        let to = Class { not: slf.eat('^'), fold: slf.fold };
+    fn class(): Node {
+        let to = Class { not: $eat('^'), fold: $fold };
         let first = tru;
         lop {
-            let c = slf.here();
-            if c < 0 { ret slf.fail("a `[` is never closed"); }
-            slf.at += 1;
+            let c = $here();
+            if c < 0 { ret $fail("a `[` is never closed"); }
+            $at += 1;
             if c == ']' && !first { out; }
             first = fls;
             if c == '\\' {
-                let r = slf.kind(slf.here());
+                let r = $kind($here());
                 if r.len > 0 {
-                    let not = Chr.is_upper(slf.here());
-                    slf.at += 1;
+                    let not = Chr.is_upper($here());
+                    $at += 1;
                     if not { r = others(r); }
                     lop |i| 0..r.len by 2 { to.add(r[i], r[i + 1]); }
                     skp;
                 }
-                c = slf.here() == 'b' ? 8 : -1;
-                if c == 8 { slf.at += 1; } el { c = slf.sign(); }
+                c = $here() == 'b' ? 8 : -1;
+                if c == 8 { $at += 1; } el { c = $sign(); }
                 if c < 0 { ret Node.Empty; }
             }
             let end = c;
-            if slf.here() == '-' && slf.at + 1 < slf.s.len && slf.s[slf.at + 1] != ']' {
-                slf.at += 1;
-                end = slf.here();
-                slf.at += 1;
-                if end == '\\' { end = slf.sign(); if end < 0 { ret Node.Empty; } }
-                if end < c { ret slf.fail("this range ends before it starts"); }
+            if $here() == '-' && $at + 1 < $s.len && $s[$at + 1] != ']' {
+                $at += 1;
+                end = $here();
+                $at += 1;
+                if end == '\\' { end = $sign(); if end < 0 { ret Node.Empty; } }
+                if end < c { ret $fail("this range ends before it starts"); }
             }
             to.add(c, end);
         }
@@ -260,9 +260,9 @@ stu Reader {
     }
 }
 // Everything between the ranges.
-fun others(r: []int): []int {
+fn others(r: []int): []int {
     let l = r.chunks(2);
-    l.sort_by(fun(a, b) => a[0] < b[0]);
+    l.sort_by(fn(a, b) => a[0] < b[0]);
     let to: []int;
     let from = 0;
     lop |x| l {
@@ -287,57 +287,57 @@ stu Maker {
     classes: []Class,
     big: bool,
 
-    put(op: Op, a: int, b: int): int {
-        if slf.steps.len > 50000 { slf.big = tru; ret 0; }
-        slf.steps.push(Step { op, a, b });
-        ret slf.steps.len - 1;
+    fn put(op: Op, a: int, b: int): int {
+        if $steps.len > 50000 { $big = tru; ret 0; }
+        $steps.push(Step { op, a, b });
+        ret $steps.len - 1;
     }
-    split(lazy: bool): int => slf.put(.Split, lazy ? -1 : slf.steps.len + 1, lazy ? slf.steps.len + 1 : -1),
+    fn split(lazy: bool): int => $put(.Split, lazy ? -1 : $steps.len + 1, lazy ? $steps.len + 1 : -1),
     // The way out of a split, which was not known before.
-    land(at: int) {
-        let s = slf.steps[at];
-        if s.a == -1 { s.a = slf.steps.len; } el { s.b = slf.steps.len; }
+    fn land(at: int) {
+        let s = $steps[at];
+        if s.a == -1 { s.a = $steps.len; } el { s.b = $steps.len; }
     }
-    make(n: Node) {
-        if slf.big { ret; }
+    fn make(n: Node) {
+        if $big { ret; }
         jmp n {
             .Empty => {}
-            .Char(c) => { slf.put(.Char, c, 0); }
-            .Any => { slf.put(.Any, 0, 0); }
-            .Class(c) => { slf.classes.push(c); slf.put(.Class, slf.classes.len - 1, 0); }
-            .Edge(k) => { slf.put(k, 0, 0); }
-            .Cat(l) => { lop |x| l { slf.make(x); } }
+            .Char(c) => { $put(.Char, c, 0); }
+            .Any => { $put(.Any, 0, 0); }
+            .Class(c) => { $classes.push(c); $put(.Class, $classes.len - 1, 0); }
+            .Edge(k) => { $put(k, 0, 0); }
+            .Cat(l) => { lop |x| l { $make(x); } }
             .Alt(l) => {
                 let ends: []int;
                 lop |x, i| l {
-                    if i == l.len - 1 { slf.make(x); skp; }
-                    let s = slf.split(fls);
-                    slf.make(x);
-                    ends.push(slf.put(.Go, 0, 0));
-                    slf.land(s);
+                    if i == l.len - 1 { $make(x); skp; }
+                    let s = $split(fls);
+                    $make(x);
+                    ends.push($put(.Go, 0, 0));
+                    $land(s);
                 }
-                lop |e| ends { slf.steps[e].a = slf.steps.len; }
+                lop |e| ends { $steps[e].a = $steps.len; }
             }
             .Group(x, i) => {
-                slf.put(.Save, i * 2, 0);
-                slf.make(x);
-                slf.put(.Save, i * 2 + 1, 0);
+                $put(.Save, i * 2, 0);
+                $make(x);
+                $put(.Save, i * 2 + 1, 0);
             }
             .Repeat(x, least, most, lazy) => {
-                let from = slf.steps.len;
-                lop least { from = slf.steps.len; slf.make(x); }
+                let from = $steps.len;
+                lop least { from = $steps.len; $make(x); }
                 if most < 0 {
-                    let skip = least == 0 ? slf.split(lazy) : -1;
-                    if least == 0 { from = slf.steps.len; slf.make(x); }
-                    let s = slf.split(lazy);
-                    if lazy { slf.steps[s].b = from; } el { slf.steps[s].a = from; }
-                    slf.land(s);
-                    if skip >= 0 { slf.land(skip); }
+                    let skip = least == 0 ? $split(lazy) : -1;
+                    if least == 0 { from = $steps.len; $make(x); }
+                    let s = $split(lazy);
+                    if lazy { $steps[s].b = from; } el { $steps[s].a = from; }
+                    $land(s);
+                    if skip >= 0 { $land(skip); }
                     ret;
                 }
                 let ends: []int;
-                lop most - least { if slf.big { out; } ends.push(slf.split(lazy)); slf.make(x); }
-                lop |s| ends { slf.land(s); }
+                lop most - least { if $big { out; } ends.push($split(lazy)); $make(x); }
+                lop |s| ends { $land(s); }
             }
         }
     }
@@ -346,7 +346,7 @@ stu Maker {
 // ---- Using it ----
 
 // A pattern that a program got from somewhere. Fails when it makes no sense.
-pub fun parse(pattern: str): !Regex {
+pub fn parse(pattern: str): !Regex {
     let r = Reader { s: pattern.chars() };
     let n = r.either();
     if r.bad == "" && r.at < r.s.len { r.fail("a `)` closes nothing"); }
@@ -354,18 +354,18 @@ pub fun parse(pattern: str): !Regex {
     m.make(Node.Group(n, 0));
     m.put(.Done, 0, 0);
     if r.bad == "" && m.big { r.bad = "the pattern is too large"; }
-    if r.bad != "" { ret bad(r.bad); }
+    if r.bad != "" { ret !"{r.bad}"; }
     let x = Regex { pattern, m.steps, m.classes, r.names, r.groups };
     x.start();
     ret x;
 }
 // A pattern that is part of the program; a mistake in it ends the program.
-pub fun new(pattern: str): Regex => parse(pattern) ?? |why| panic("the pattern `{pattern}`: {why}");
+pub fn new(pattern: str): Regex => parse(pattern) ?? |why| panic "the pattern `{pattern}`: {why}";
 // A pattern for exactly this text, whatever is in it.
-pub fun quote(s: str): str {
+pub fn quote(s: str): str {
     let to: []u8;
     lop |c| s { if Chr.is_sign(c) && c != '_' { to.push('\\'); } to.push(c); }
-    ret str(to);
+    ret to.str();
 }
 
 // A place that a pattern was found at.
@@ -377,24 +377,24 @@ pub stu Match {
     names: {str: int},
 
     // At which bytes it starts, and before which it ends.
-    start(): int => slf.at[0],
-    end(): int => slf.at[1],
-    text(): str => slf.from[slf.at[0]..slf.at[1]],
+    fn start(): int => $at[0],
+    fn end(): int => $at[1],
+    fn text(): str => $from[$at[0]..$at[1]],
     // What a group stands for: 1 is the first `(`, 0 everything. nul when the
     // group had no part in it.
-    group(i: int): ?str => i >= 0 && i * 2 < slf.at.len && slf.at[i * 2] >= 0 ? slf.from[slf.at[i * 2]..slf.at[i * 2 + 1]] : nul,
+    fn group(i: int): ?str => i >= 0 && i * 2 < $at.len && $at[i * 2] >= 0 ? $from[$at[i * 2]..$at[i * 2 + 1]] : nul,
     // The same for `(?<name>x)`.
-    name(n: str): ?str => slf.group(slf.names.get(n) ?? ret nul),
+    fn name(n: str): ?str => $group($names.get(n) ?? ret nul),
     // All groups but the whole.
-    groups(): []?str {
+    fn groups(): []?str {
         let to: []?str;
-        lop |i| 1..slf.at.len ~/ 2 { to.push(slf.group(i)); }
+        lop |i| 1..$at.len ~/ 2 { to.push($group(i)); }
         ret to;
     }
     // What is in front of it, and what follows.
-    before(): str => slf.from[..slf.at[0]],
-    after(): str => slf.from[slf.at[1]..],
-    show(): str => slf.text()
+    fn before(): str => $from[..$at[0]],
+    fn after(): str => $from[$at[1]..],
+    op show(): str => $text()
 }
 
 // The places in the pattern that the search is at, the best one first.
@@ -425,40 +425,40 @@ pub stu Regex {
     cur: []int,
     todo: []int,
 
-    show(): str => slf.pattern,
+    op show(): str => $pattern,
 
     // Prepares all this, once.
-    start() {
-        lop |p| [slf.now, slf.next] {
-            p.seen.resize(slf.steps.len, 0);
-            p.at.resize(slf.steps.len * slf.groups * 2, -1);
+    fn start() {
+        lop |p| [$now, $next] {
+            p.seen.resize($steps.len, 0);
+            p.at.resize($steps.len * $groups * 2, -1);
         }
-        slf.cur.resize(slf.groups * 2, -1);
+        $cur.resize($groups * 2, -1);
         let to: []u8;
-        lop |s| slf.steps {
+        lop |s| $steps {
             jmp s.op { .Char => Chr.put(to, s.a), .Save => {} _ => { out; } }
         }
-        slf.lead = str(to);
-        slf.fixed = slf.steps[1].op == .Start;
+        $lead = to.str();
+        $fixed = $steps[1].op == .Start;
         let bytes: []bool;
         bytes.resize(256, fls);
-        slf.round += 1;
-        if slf.reach(0, bytes) { slf.first = bytes; }
+        $round += 1;
+        if $reach(0, bytes) { $first = bytes; }
     }
     // Which bytes can come first from this step on. `fls` when none has to.
-    reach(from: int, to: []bool): bool {
+    fn reach(from: int, to: []bool): bool {
         let left = [from];
         lop left.len > 0 {
             let i = left.pop();
-            if slf.now.seen[i] == slf.round { skp; }
-            slf.now.seen[i] = slf.round;
-            let s = slf.steps[i];
+            if $now.seen[i] == $round { skp; }
+            $now.seen[i] = $round;
+            let s = $steps[i];
             jmp s.op {
                 .Done => { ret fls; }
                 .Char => { to[Chr.text(s.a)[0]] = tru; }
                 .Any => { lop |c| 256 { to[c] = tru; } }
                 .Class => {
-                    let c = slf.classes[s.a];
+                    let c = $classes[s.a];
                     lop |b| 128 { if c.has(b) { to[b] = tru; } }
                     // Anything beyond ASCII may be in it.
                     lop |b| 128..256 { to[b] = tru; }
@@ -472,25 +472,25 @@ pub stu Regex {
     }
 
     // Goes from step `from` to all that need a character, without one.
-    follow(p: Places, from: int, s: str, at: int, notes: int) {
-        slf.todo.push(from);
-        slf.todo.push(-1);
-        lop slf.todo.len > 0 {
-            let old = slf.todo.pop();
-            let i = slf.todo.pop();
+    fn follow(p: Places, from: int, s: str, at: int, notes: int) {
+        $todo.push(from);
+        $todo.push(-1);
+        lop $todo.len > 0 {
+            let old = $todo.pop();
+            let i = $todo.pop();
             // A note to put back what a group was before.
-            if i < 0 { slf.cur[-1 - i] = old - 2; skp; }
-            lop p.seen[i] != slf.round {
-                p.seen[i] = slf.round;
-                let x = slf.steps[i];
+            if i < 0 { $cur[-1 - i] = old - 2; skp; }
+            lop p.seen[i] != $round {
+                p.seen[i] = $round;
+                let x = $steps[i];
                 jmp x.op {
-                    .Split => { slf.todo.push(x.b); slf.todo.push(-1); i = x.a; }
+                    .Split => { $todo.push(x.b); $todo.push(-1); i = x.a; }
                     .Go => { i = x.a; }
                     .Save => {
                         if x.a < notes {
-                            slf.todo.push(-1 - x.a);
-                            slf.todo.push(slf.cur[x.a] + 2);
-                            slf.cur[x.a] = at;
+                            $todo.push(-1 - x.a);
+                            $todo.push($cur[x.a] + 2);
+                            $cur[x.a] = at;
                         }
                         i += 1;
                     }
@@ -502,7 +502,7 @@ pub stu Regex {
                     .NoWord => { if edge(s, at) { out; } i += 1; }
                     _ => {
                         p.l.push(i);
-                        lop |k| notes { p.at[i * notes + k] = slf.cur[k]; }
+                        lop |k| notes { p.at[i * notes + k] = $cur[k]; }
                         out;
                     }
                 }
@@ -512,40 +512,40 @@ pub stu Regex {
     // Where the first place at or after `from` is, as pairs for the groups.
     // With `whole` only one that begins at `from` and ends with the text. With
     // no `notes` nobody wants to know where, and the first hint is enough.
-    search(s: str, from: int, whole: bool, notes: int): ?[]int {
+    fn search(s: str, from: int, whole: bool, notes: int): ?[]int {
         let found: ?[]int;
         let at = from;
-        let now = slf.now;
-        let next = slf.next;
+        let now = $now;
+        let next = $next;
         now.l.clear();
-        slf.round += 1;
+        $round += 1;
         lop {
             if now.l.len == 0 {
-                if found != nul || slf.fixed && at > 0 || whole && at > from { out; }
+                if found != nul || $fixed && at > 0 || whole && at > from { out; }
                 if !whole {
                     // Nothing has begun: skip to where something can.
-                    if slf.lead != "" { at = s.find(slf.lead, at) ?? out; }
-                    lf slf.first.len > 0 {
-                        lop at < s.len && !slf.first[s[at]] { at += 1; }
+                    if $lead != "" { at = s.find($lead, at) ?? out; }
+                    lf $first.len > 0 {
+                        lop at < s.len && !$first[s[at]] { at += 1; }
                         if at == s.len { out; }
                     }
                 }
             }
             if found == nul && (!whole || at == from) {
-                slf.cur.fill(-1);
-                slf.follow(now, 0, s, at, notes);
+                $cur.fill(-1);
+                $follow(now, 0, s, at, notes);
             }
             let end = at >= s.len;
             let c = end ? -1 : s[at];
             let size = 1;
             if c >= 0x80 { c = Chr.at(s, at); size = Chr.size_at(s, at); }
-            slf.round += 1;
+            $round += 1;
             next.l.clear();
             lop |i| now.l {
-                let x = slf.steps[i];
+                let x = $steps[i];
                 let hit = jmp x.op {
                     .Char => c == x.a,
-                    .Class => !end && slf.classes[x.a].has(c),
+                    .Class => !end && $classes[x.a].has(c),
                     .Any => !end,
                     _ => {
                         if whole && !end { skp; }
@@ -555,8 +555,8 @@ pub stu Regex {
                     }
                 };
                 if !hit { skp; }
-                lop |k| notes { slf.cur[k] = now.at[i * notes + k]; }
-                slf.follow(next, i + 1, s, at + size, notes);
+                lop |k| notes { $cur[k] = now.at[i * notes + k]; }
+                $follow(next, i + 1, s, at + size, notes);
             }
             if end || found != nul && notes == 0 { out; }
             let old = now;
@@ -569,36 +569,36 @@ pub stu Regex {
 
     // Whether the pattern is somewhere in the text, and whether it is all of
     // it.
-    has(text: str): bool => slf.search(text, 0, fls, 0) != nul,
-    fits(text: str): bool => slf.search(text, 0, tru, 0) != nul,
+    fn has(text: str): bool => $search(text, 0, fls, 0) != nul,
+    fn fits(text: str): bool => $search(text, 0, tru, 0) != nul,
     // The first place, from byte `from` on, or nul.
-    find(text: str, from: int = 0): ?Match {
-        let at = slf.search(text, from, fls, slf.groups * 2) ?? ret nul;
-        ret Match { text, at, slf.names };
+    fn find(text: str, from: int = 0): ?Match {
+        let at = $search(text, from, fls, $groups * 2) ?? ret nul;
+        ret Match { text, at, $names };
     }
     // The match when the pattern is all of the text, or nul.
-    match(text: str): ?Match {
-        let at = slf.search(text, 0, tru, slf.groups * 2) ?? ret nul;
-        ret Match { text, at, slf.names };
+    fn match(text: str): ?Match {
+        let at = $search(text, 0, tru, $groups * 2) ?? ret nul;
+        ret Match { text, at, $names };
     }
     // All places, from left to right, none inside of another.
-    all(text: str): []Match {
+    fn all(text: str): []Match {
         let to: []Match;
         let at = 0;
         lop at <= text.len {
-            let m = slf.find(text, at) ?? out;
+            let m = $find(text, at) ?? out;
             to.push(m);
             at = m.end() > m.start() ? m.end() : past(text, m.end());
         }
         ret to;
     }
     // How many that are.
-    count(text: str): int => slf.all(text).len,
+    fn count(text: str): int => $all(text).len,
     // What is between the places.
-    split(text: str): []str {
+    fn split(text: str): []str {
         let to: []str;
         let from = 0;
-        lop |m| slf.all(text) {
+        lop |m| $all(text) {
             // Nothing at either end is no border.
             if m.end() == m.start() && (m.end() == 0 || m.end() == text.len) { skp; }
             to.push(text[from..m.start()]);
@@ -609,31 +609,31 @@ pub stu Regex {
     }
     // Puts `by` in all places. `$1` or `${name}` in it is a group, `$0` the
     // whole, `$$` a dollar.
-    replace(text: str, by: str): str {
+    fn replace(text: str, by: str): str {
         let plain = !by.has("$");
-        ret slf.replace_by(text, fun(m) => plain ? by : filled(by, m));
+        ret $replace_by(text, fn(m) => plain ? by : filled(by, m));
     }
     // Puts `f(m)` in the place of each match `m`.
-    replace_by(text: str, f: fun(Match): str): str {
+    fn replace_by(text: str, f: fn(Match): str): str {
         let to: []u8;
         let from = 0;
-        lop |m| slf.all(text) {
+        lop |m| $all(text) {
             to.append(text[from..m.start()]);
             to.append(f(m));
             from = m.end();
         }
-        ret from == 0 && to.len == 0 ? text : str(to) + text[from..];
+        ret from == 0 && to.len == 0 ? text : to.str() + text[from..];
     }
 }
 
 // The byte after the character at `at`.
-fun past(s: str, at: int): int {
+fn past(s: str, at: int): int {
     let i = at + 1;
     lop i < s.len && s[i] & 0xC0 == 0x80 { i += 1; }
     ret i;
 }
-fun edge(s: str, at: int): bool => (at > 0 && Chr.is_word(s[at - 1])) != (at < s.len && Chr.is_word(s[at]));
-fun filled(by: str, m: Match): str {
+fn edge(s: str, at: int): bool => (at > 0 && Chr.is_word(s[at - 1])) != (at < s.len && Chr.is_word(s[at]));
+fn filled(by: str, m: Match): str {
     let to: []u8;
     let i = 0;
     lop i < by.len {
@@ -650,5 +650,5 @@ fun filled(by: str, m: Match): str {
         if name == "" { to.push('$'); skp; }
         to.append((name.int() == nul ? m.name(name) : m.group(name.int()!)) ?? "");
     }
-    ret str(to);
+    ret to.str();
 }

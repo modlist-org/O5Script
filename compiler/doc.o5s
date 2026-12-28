@@ -17,7 +17,7 @@ con Tok = Lex.Tok;
 
 stu Word { n: str, text: str, try: str }
 con Words = [
-    Word { "asm", "A function written in assembly. The text uses Intel syntax and follows the C calling convention of the machine; x86-64 only for now.", `asm fun answer(): int => "mov eax, 42; ret";
+    Word { "asm", "A function written in assembly. The text uses Intel syntax and follows the C calling convention of the machine; x86-64 only for now.", `asm fn answer(): int => "mov eax, 42; ret";
 Io.out(answer());` },
     Word { "asr", "Fails unless what follows is true. Behind a comma stands why.", `asr age >= 0, "an age cannot be {age}";` },
     Word { "asy", "Starts a task and goes on at once; `wat` waits for what the task gives. `asy sta` is a global variable that every task has for itself.", `let page = asy load("a.txt");
@@ -31,22 +31,21 @@ con Most = 100;` },
 enm Sign { Plus = "+", Minus = "-" }
 enm Shape { Empty, Circle(r: num), Rect(w: num, h: num) }` },
     Word { "ext", "Something from outside: a function or value of the host, a function in C, a C file that belongs to this one, or a function from a C library with the C calling convention.", `ext "fast.c";
-ext fun fast_sum(list: []int): int;
-ext "c" fun strlen(s: str): int;
-ext "m" fun cos(x: num): num;
+ext fn fast_sum(list: []int): int;
+ext "c" fn strlen(s: str): int;
+ext "m" fn cos(x: num): num;
 ext player: str;` },
     Word { "fin", "Runs when the block around it is left, whichever way that happens. The last one runs first.", `let f = Fs.open(path)!;
 fin f.close();` },
     Word { "fls", "The `bool` that is not true.", `let done = fls;` },
-    Word { "fn", "A function; the same word as `fun`.", `fn area(w: num, h: num = 1): num => w * h;
+    Word { "fn", "A function. `=>` is short for a body that only gives a value. Without a name it is a value itself, which can use the variables around it.", `fn area(w: num, h: num = 1): num => w * h;
+fn Shape.is_empty(): bool { ret slf == .Empty; }
 let big = list.keep(fn(x) => x > 9);` },
-    Word { "fun", "A function. `=>` is short for a body that only gives a value. Without a name it is a value itself, which can use the variables around it.", `fun area(w: num, h: num = 1): num => w * h;
-fun Shape.is_empty(): bool { ret slf == .Empty; }
-let big = list.keep(fun(x) => x > 9);` },
+    Word { "fun", "A function; the same word as `fn`, from before.", `fun area(w: num, h: num = 1): num => w * h;` },
     Word { "if", "Runs a block when a condition is true; `lf` and `el` go on from there. With `|x|` it runs for the value of an optional, unless that is `nul`.", `if n == 0 { Io.out("none"); } lf n == 1 { Io.out("one"); } el { Io.out("many"); }
 if |home| Io.env("HOME") { Io.out(home); }` },
-    Word { "itf", "Says which methods a type must have. A value of it can be any struct or enum that has them, and a call finds out which while the program runs.", `itf Shape { area(): num, twice(): num => slf.area() * 2 }
-stu Square { a: num, area(): num => slf.a * slf.a }
+    Word { "itf", "Says which methods a type must have. A value of it can be any struct or enum that has them, and a call finds out which while the program runs.", `itf Shape { fn area(): num, fn twice(): num => $area() * 2 }
+stu Square { a: num, fn area(): num => $a * $a }
 let list: []Shape = [Square { 2 }];` },
     Word { "jmp", "Takes the first arm that fits a value. Together they have to cover every value; `_` is all the others.", `let area = jmp shape {
     .Circle(r) => 3.14 * r * r,
@@ -80,24 +79,24 @@ op Shape.==;` },
 }` },
     Word { "panic", "Ends the program with what follows as the reason, or only the task that does it. Nothing comes after it, so it can stand wherever a value is wanted.", `let port = Io.env("PORT") ?? panic "there is no PORT";` },
     Word { "pub", "Makes a declaration visible to the files that import this one. Methods always are.", `pub con Version = "1.0";
-pub fun greet(name: str): str => "Hello, {name}!";` },
-    Word { "ret", "Leaves the function, with a value if it gives one.", `fun first(list: []int): int {
+pub fn greet(name: str): str => "Hello, {name}!";` },
+    Word { "ret", "Leaves the function, with a value if it gives one.", `fn first(list: []int): int {
     if list.len == 0 { ret 0; }
     ret list[0];
 }` },
     Word { "skp", "Goes on with the next round of the loop around it, or of the one with a label.", `lop |x| list { if x < 0 { skp; } sum += x; }` },
     Word { "slf", "In a method, the value that it was called on, and its type. `$x` is short for `slf.x`.", `stu Point { x: num, y: num,
-    len(): num => Mat.hypot(slf.x, slf.y),
-    add(o: slf): slf => Point { slf.x + o.x, slf.y + o.y },
+    fn len(): num => Mat.hypot($x, $y),
+    op +(o: slf): slf => Point { $x + o.x, $y + o.y },
 }` },
     Word { "sta", "A variable that lives as long as the program: of the whole file, or in a function, where only its block can name it.", `sta hits = 0;
-fun hit(): int { sta last: num; last = Io.clock(); hits += 1; ret hits; }` },
-    Word { "stu", "A type with fields, which can have values to start with, and with methods.", `stu Player { name: str, lives: int = 3, alive(): bool => slf.lives > 0 }
+fn hit(): int { sta last: num; last = Io.clock(); hits += 1; ret hits; }` },
+    Word { "stu", "A type with fields, which can have values to start with, and with methods.", `stu Player { name: str, lives: int = 3, fn alive(): bool => $lives > 0 }
 let p = Player { name: "Ada" };` },
     Word { "tru", "The `bool` that is true.", `let done = tru;` },
-    Word { "try", "The value of a `?T` or `!T`. Without one, the function ends right there and gives the same `nul`, or the same reason.", `fun sum(a: str, b: str): ?int => try a.int() + try b.int();` },
+    Word { "try", "The value of a `?T` or `!T`. Without one, the function ends right there and gives the same `nul`, or the same reason.", `fn sum(a: str, b: str): ?int => try a.int() + try b.int();` },
     Word { "tst", "A test. `o5s test` runs those of a file, `o5s run` does not.", `tst "numbers add up" { asr 1 + 1 == 2; }` },
-    Word { "wat", "Waits for the end of a task and is what it gives. It also takes a list of tasks.", `let pages = wat urls.map(fun(u) => asy Web.get(u));` },
+    Word { "wat", "Waits for the end of a task and is what it gives. It also takes a list of tasks.", `let pages = wat urls.map(fn(u) => asy Web.get(u));` },
 ];
 
 // What belongs to the built-in types but is not in `std/core.o5s`.
@@ -107,22 +106,22 @@ con Given = "
 // How many bytes it has. `s[i]` is one of them as an `int`, `s[a..b]` a part.
 pub ext str.len: int;
 // The bytes as a list, a copy that can change.
-pub ext fun str.bytes(): []u8;
+pub ext fn str.bytes(): []u8;
 
 // ---- Lists and arrays ----
 
 // How many elements it has. `l[i]` is one of them, `l[a..b]` a new list.
 pub ext list.len: int;
 // Puts `x` at the end.
-pub ext fun list.push(x);
+pub ext fn list.push(x);
 // Takes the last element out and gives it. Fails when there is none.
-pub ext fun list.pop();
+pub ext fn list.pop();
 // Adds all elements of another list. A `[]u8` takes a `str` as well.
-pub ext fun list.append(other);
+pub ext fn list.append(other);
 // Makes the list `n` long. New places get `x`.
-pub ext fun list.resize(n: int, x);
+pub ext fn list.resize(n: int, x);
 // Takes out everything.
-pub ext fun list.clear();
+pub ext fn list.clear();
 
 // ---- Maps ----
 
@@ -130,30 +129,30 @@ pub ext fun list.clear();
 // `m[k] = v` puts it there.
 pub ext map.len: int;
 // The value at `k`, or `nul` without one.
-pub ext fun map.get(k);
+pub ext fn map.get(k);
 // Whether there is an entry for `k`.
-pub ext fun map.has(k): bool;
+pub ext fn map.has(k): bool;
 // Takes out the entry of `k`, and tells whether there was one.
-pub ext fun map.del(k): bool;
+pub ext fn map.del(k): bool;
 // Takes out everything.
-pub ext fun map.clear();
+pub ext fn map.clear();
 
 // ---- Structs and enums ----
 
 // The variant with the number `n`, as in `Color(5)`. Fails when there is none.
-pub ext fun enm(n: int): slf;
+pub ext fn enm(n: int): slf;
 // The variants of a plain enum: `Color.all()`.
-pub ext fun enm.all(): []slf;
+pub ext fn enm.all(): []slf;
 
 // ---- Conversions ----
 
 // A `num` without its fraction, a `bool` as 0 or 1, or the number of a plain
 // enum. Fails for a `num` that does not fit. For text there is `s.int()`.
-pub ext fun int(x): int;
+pub ext fn int(x): int;
 // An `int` as a `num`. For text there is `s.num()`.
-pub ext fun num(n: int): num;
+pub ext fn num(n: int): num;
 // Any value as text, a `[]u8` as the text in it.
-pub ext fun str(x): str;
+pub ext fn str(x): str;
 ";
 
 // ---- Reading a source ----
@@ -164,7 +163,7 @@ stu Item {
     n: str,
     // The type that it belongs to, or "".
     of: str,
-    // What begins it, `fun`, `fn` or `op`, when it is a method inside of its type.
+    // What begins it, `fn` or `op`, when it is a method inside of its type.
     word: str,
     // How it is declared, cut behind the commas: there a new line can begin.
     head: []str,
@@ -175,11 +174,11 @@ stu Item {
     link: str,
 
     // The same with the name of its type in front of a field or method.
-    line(): []str {
-        if slf.of == "" || slf.k == Tok.Ext || slf.k == Tok.Fun && slf.word == "" { ret slf.head; }
-        let to = slf.head[..];
+    fn line(): []str {
+        if $of == "" || $k == Tok.Ext || $k == Tok.Fun && $word == "" { ret $head; }
+        let to = $head[..];
         // The head of an operator has the `op` in it, and that of other methods no word.
-        to[0] = "{slf.word} {slf.of}.{slf.word == "op" ? to[0][2..].trim_start() : to[0]}".trim_start();
+        to[0] = "{$word} {$of}.{$word == "op" ? to[0][2..].trim_start() : to[0]}".trim_start();
         ret to;
     }
 }
@@ -209,71 +208,71 @@ stu Reader {
     // The last thing can have a comment behind it.
     tail: bool,
 
-    ahead(n: int): Tok => slf.at + n < slf.toks.len ? slf.toks[slf.at + n].k : Tok.Eof;
-    is(k: Tok): bool => slf.ahead(0) == k;
-    eat(k: Tok): bool {
-        if !slf.is(k) { ret fls; }
-        slf.at += 1;
+    fn ahead(n: int): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn is(k: Tok): bool => $ahead(0) == k,
+    fn eat(k: Tok): bool {
+        if !$is(k) { ret fls; }
+        $at += 1;
         ret tru;
     }
     // Every word can be the name of a member.
-    word(): str { slf.at += 1; ret slf.toks[slf.at - 1].s; }
+    fn word(): str { $at += 1; ret $toks[$at - 1].s; }
     // Goes behind the next token, and with a bracket behind its other half.
-    skip() {
+    fn skip() {
         let deep = 0;
-        lop !slf.is(Tok.Eof) {
-            jmp slf.ahead(0) {
+        lop !$is(Tok.Eof) {
+            jmp $ahead(0) {
                 .LParen | .LBrack | .LBrace | .StrBeg => { deep += 1; }
                 .RParen | .RBrack | .RBrace | .StrEnd => { deep -= 1; }
                 _ => {}
             }
-            slf.at += 1;
+            $at += 1;
             if deep <= 0 { ret; }
         }
     }
     // To the end of a value.
-    value() { lop !slf.is(Tok.Semi) && !slf.is(Tok.Comma) && !slf.is(Tok.RBrace) && !slf.is(Tok.Eof) { slf.skip(); } }
-    type() {
-        lop slf.is(Tok.Quest) || slf.is(Tok.LBrack) || slf.is(Tok.Bang) && slf.toks[slf.at + 1].pos == slf.toks[slf.at].end && Lex.is_res(slf.ahead(1)) { slf.skip(); }
-        let fun_ = slf.is(Tok.Fun);
-        slf.skip();
+    fn value() { lop !$is(Tok.Semi) && !$is(Tok.Comma) && !$is(Tok.RBrace) && !$is(Tok.Eof) { $skip(); } }
+    fn type() {
+        lop $is(Tok.Quest) || $is(Tok.LBrack) || $is(Tok.Bang) && $toks[$at + 1].pos == $toks[$at].end && Lex.is_res($ahead(1)) { $skip(); }
+        let fun_ = $is(Tok.Fun);
+        $skip();
         if fun_ {
-            slf.skip();
-            if slf.eat(Tok.Colon) { slf.type(); }
+            $skip();
+            if $eat(Tok.Colon) { $type(); }
             ret;
         }
-        if slf.eat(Tok.Dot) { slf.skip(); }
-        if slf.is(Tok.LBrack) { slf.skip(); }
+        if $eat(Tok.Dot) { $skip(); }
+        if $is(Tok.LBrack) { $skip(); }
     }
     // The tokens from `from` up to here as they are written, but on one line
     // and without comments.
-    text(from: int): []str {
+    fn text(from: int): []str {
         let to: []str;
         let line: []u8;
-        lop |i| from..slf.at {
-            let t = slf.toks[i];
+        lop |i| from..$at {
+            let t = $toks[i];
             if i > from {
-                let last = slf.toks[i - 1];
-                let gap = slf.src.text[last.end..t.pos];
+                let last = $toks[i - 1];
+                let gap = $src.text[last.end..t.pos];
                 if gap.has("\n") || gap.has("/") {
                     let ends = t.k == Tok.RParen || t.k == Tok.RBrack;
                     if last.k == Tok.Comma && (ends || t.k == Tok.RBrace) { line.pop(); }
                     gap = ends || last.k == Tok.LParen || last.k == Tok.LBrack ? "" : " ";
                 }
-                if last.k == Tok.Comma { to.push(str(line)); line.clear(); }
+                if last.k == Tok.Comma { to.push(line.str()); line.clear(); }
                 line.append(gap);
             }
-            line.append(slf.src.text[t.pos..t.end]);
+            line.append($src.text[t.pos..t.end]);
         }
-        to.push(str(line));
+        to.push(line.str());
         ret to;
     }
 
     // The comments between the last token and the next one.
-    notes(): []Note {
+    fn notes(): []Note {
         let to: []Note;
-        let from = slf.at == 0 ? 0 : slf.toks[slf.at - 1].end;
-        let lines = slf.src.text[from..slf.toks[slf.at].pos].split("\n");
+        let from = $at == 0 ? 0 : $toks[$at - 1].end;
+        let lines = $src.text[from..$toks[$at].pos].split("\n");
         let text: []str;
         let block = fls;
         lop |l, i| lines {
@@ -284,7 +283,7 @@ stu Reader {
                 if !own { if s.starts("//") { to.push(Note { Spot.Tail, s[2..].trim() }); } skp; }
                 if s == "" {
                     if i == lines.len - 1 { skp; }
-                    slf.apart = tru;
+                    $apart = tru;
                     if text.len > 0 { to.push(Note { Spot.Free, text.join("\n") }); text = []; }
                     skp;
                 }
@@ -306,18 +305,18 @@ stu Reader {
         ret to;
     }
     // Gives the comment for the next thing; the others find their place in `to`.
-    note(to: []Group): str {
+    fn note(to: []Group): str {
         let above = "";
-        lop |n| slf.notes() {
+        lop |n| $notes() {
             jmp n.at {
                 .Tail => {
-                    if !slf.tail { skp; }
+                    if !$tail { skp; }
                     let g = to.last();
                     if g.items.len > 1 { to.push(Group { note: n.text, items: [g.items.pop()] }); }
                     el { g.note = g.note == "" ? n.text : "{g.note}\n{n.text}"; }
-                    slf.apart = tru;
+                    $apart = tru;
                 }
-                .Title => { to.push(Group { title: n.text }); slf.apart = tru; }
+                .Title => { to.push(Group { title: n.text }); $apart = tru; }
                 .Free => { if to.len > 0 && to.last().title != "" { to.last().note = n.text; } }
                 .Above => { above = n.text; }
             }
@@ -325,133 +324,133 @@ stu Reader {
         ret above;
     }
     // `from`: the token that `x` begins with.
-    put(x: Item, from: int, note: str, to: []Group) {
+    fn put(x: Item, from: int, note: str, to: []Group) {
         let type = x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf;
-        if slf.apart || note != "" || type || to.len == 0 { to.push(Group { note: note, items: [x] }); } el { to.last().items.push(x); }
+        if $apart || note != "" || type || to.len == 0 { to.push(Group { note: note, items: [x] }); } el { to.last().items.push(x); }
         // Only what stands line by line below a comment shares it.
-        slf.apart = type || slf.src.text[slf.toks[from].pos..slf.toks[slf.at - 1].end].has("\n");
-        slf.tail = x.k != Tok.Fun && !type;
+        $apart = type || $src.text[$toks[from].pos..$toks[$at - 1].end].has("\n");
+        $tail = x.k != Tok.Fun && !type;
     }
 
     // The name of a method, or the sign of an operator.
-    called(): str {
+    fn called(): str {
         let n = "";
-        lop Lex.sign_len(slf.ahead(0), slf.ahead(1), slf.ahead(2)) { n += str(slf.ahead(0)); slf.at += 1; }
-        ret n == "" ? slf.word() : n;
+        lop Lex.sign_len($ahead(0), $ahead(1), $ahead(2)) { n += "{$ahead(0)}"; $at += 1; }
+        ret n == "" ? $word() : n;
     }
     // From the name on; what is shown begins with token `from`.
-    function(from: int): Item {
-        let n = slf.called();
+    fn function(from: int): Item {
+        let n = $called();
         let of = "";
-        if slf.eat(Tok.Dot) { of = n; n = slf.called(); }
+        if $eat(Tok.Dot) { of = n; n = $called(); }
         // `op ==` alone.
-        if !slf.is(Tok.LBrack) && !slf.is(Tok.LParen) { ret Item { k: Tok.Fun, n: n, of: of, head: slf.text(from) }; }
-        if slf.is(Tok.LBrack) { slf.skip(); }
-        slf.skip();
-        if slf.eat(Tok.Colon) { slf.type(); }
-        let head = slf.text(from);
-        if slf.is(Tok.LBrace) { slf.skip(); } el { slf.value(); }
+        if !$is(Tok.LBrack) && !$is(Tok.LParen) { ret Item { k: Tok.Fun, n: n, of: of, head: $text(from) }; }
+        if $is(Tok.LBrack) { $skip(); }
+        $skip();
+        if $eat(Tok.Colon) { $type(); }
+        let head = $text(from);
+        if $is(Tok.LBrace) { $skip(); } el { $value(); }
         ret Item { k: Tok.Fun, n: n, of: of, head: head };
     }
-    members(of: str, enm_: bool): []Group {
+    fn members(of: str, enm_: bool): []Group {
         let to: []Group;
-        slf.tail = fls;
+        $tail = fls;
         lop {
-            let note = slf.note(to);
-            if slf.is(Tok.RBrace) || slf.is(Tok.Eof) { ret to; }
-            let word = "fun";
-            if slf.is(Tok.Fun) && slf.ahead(1) != Tok.Colon { word = slf.word(); }
-            let from = slf.at;
-            let x = Item { k: Tok.Eof, n: slf.toks[from].s };
-            if !enm_ && Lex.is_op(slf.toks[from], slf.ahead(1), slf.ahead(2)) { slf.at += 1; x = slf.function(from); x.word = "op"; }
-            lf !enm_ && slf.ahead(1) != Tok.Colon { x = slf.function(from); x.word = word; }
-            el { slf.at += 1; slf.value(); x.head = slf.text(from); }
+            let note = $note(to);
+            if $is(Tok.RBrace) || $is(Tok.Eof) { ret to; }
+            let word = "fn";
+            if $is(Tok.Fun) && $ahead(1) != Tok.Colon { word = $word(); }
+            let from = $at;
+            let x = Item { k: Tok.Eof, n: $toks[from].s };
+            if !enm_ && Lex.is_op($toks[from], $ahead(1), $ahead(2)) { $at += 1; x = $function(from); x.word = "op"; }
+            lf !enm_ && $ahead(1) != Tok.Colon { x = $function(from); x.word = word; }
+            el { $at += 1; $value(); x.head = $text(from); }
             x.of = of;
-            slf.put(x, from, note, to);
-            if !slf.eat(Tok.Comma) { slf.eat(Tok.Semi); }
+            $put(x, from, note, to);
+            if !$eat(Tok.Comma) { $eat(Tok.Semi); }
         }
     }
     // The next declaration, or nul for a statement and what else says nothing.
-    item(p: Page): ?Item {
-        if slf.is(Tok.Asy) && slf.ahead(1) == Tok.Sta { slf.at += 1; }
-        let ext_ = slf.is(Tok.Ext) && slf.ahead(1) != Tok.Str;
-        if ext_ { slf.at += 1; }
-        let from = slf.at;
-        let k = slf.ahead(0);
+    fn item(p: Page): ?Item {
+        if $is(Tok.Asy) && $ahead(1) == Tok.Sta { $at += 1; }
+        let ext_ = $is(Tok.Ext) && $ahead(1) != Tok.Str;
+        if ext_ { $at += 1; }
+        let from = $at;
+        let k = $ahead(0);
         if ext_ && k != Tok.Fun {
-            let x = Item { k: Tok.Ext, n: slf.word() };
-            if slf.eat(Tok.Dot) { x.of = x.n; x.n = slf.word(); }
-            slf.value();
-            x.head = slf.text(from);
+            let x = Item { k: Tok.Ext, n: $word() };
+            if $eat(Tok.Dot) { x.of = x.n; x.n = $word(); }
+            $value();
+            x.head = $text(from);
             ret x;
         }
-        let named = slf.toks[from + 1].s != "" && slf.ahead(1) != Tok.Str;
+        let named = $toks[from + 1].s != "" && $ahead(1) != Tok.Str;
         jmp k {
-            .Fun => { if named { slf.at += 1; ret slf.function(from); } }
-            .Id => { if Lex.is_far_op(slf.toks[from], slf.ahead(1), slf.ahead(2)) { slf.at += 1; ret slf.function(from); } }
+            .Fun => { if named { $at += 1; ret $function(from); } }
+            .Id => { if Lex.is_far_op($toks[from], $ahead(1), $ahead(2)) { $at += 1; ret $function(from); } }
             .Stu | .Enm | .Itf => {
-                slf.at += 1;
-                let n = slf.word();
-                if slf.is(Tok.LBrack) { slf.skip(); }
-                let x = Item { k, n, head: slf.text(from) };
-                slf.at += 1;
-                x.parts = slf.members(n, k == Tok.Enm);
-                slf.at += 1;
-                if x.parts.all(fun(g) => g.note == "" && g.title == "" && g.items.all(fun(i) => i.k != Tok.Fun)) { x.whole = slf.text(from); }
+                $at += 1;
+                let n = $word();
+                if $is(Tok.LBrack) { $skip(); }
+                let x = Item { k, n, head: $text(from) };
+                $at += 1;
+                x.parts = $members(n, k == Tok.Enm);
+                $at += 1;
+                if x.parts.all(fn(g) => g.note == "" && g.title == "" && g.items.all(fn(i) => i.k != Tok.Fun)) { x.whole = $text(from); }
                 ret x;
             }
             .Con | .Sta => {
                 if named {
-                    slf.at += 1;
-                    let n = slf.word();
-                    slf.value();
-                    let x = Item { k, n, head: slf.text(from) };
-                    let v = slf.toks[from + 3];
+                    $at += 1;
+                    let n = $word();
+                    $value();
+                    let x = Item { k, n, head: $text(from) };
+                    let v = $toks[from + 3];
                     // `con Fs = @("std.fs")` and `con read = Io.read`.
-                    if slf.at == from + 7 && v.k == Tok.At { p.mods[n] = slf.toks[from + 5].s; }
-                    if slf.at == from + 6 && v.k == Tok.Id && slf.toks[from + 4].k == Tok.Dot { x.link = "{v.s}.{slf.toks[from + 5].s}"; }
+                    if $at == from + 7 && v.k == Tok.At { p.mods[n] = $toks[from + 5].s; }
+                    if $at == from + 6 && v.k == Tok.Id && $toks[from + 4].k == Tok.Dot { x.link = "{v.s}.{$toks[from + 5].s}"; }
                     ret x;
                 }
             }
             _ => {}
         }
-        lop !slf.is(Tok.Eof) && !slf.is(Tok.Semi) {
-            let block = slf.is(Tok.LBrace);
-            slf.skip();
+        lop !$is(Tok.Eof) && !$is(Tok.Semi) {
+            let block = $is(Tok.LBrace);
+            $skip();
             if block { out; }
         }
         ret nul;
     }
-    file(p: Page) {
+    fn file(p: Page) {
         // Methods of other types are only known in the file itself.
         let types: {str: bool};
-        lop |t, i| slf.toks { if t.k == Tok.Pub && i + 2 < slf.toks.len && (slf.toks[i + 1].k == Tok.Stu || slf.toks[i + 1].k == Tok.Enm || slf.toks[i + 1].k == Tok.Itf) { types[slf.toks[i + 2].s] = tru; } }
+        lop |t, i| $toks { if t.k == Tok.Pub && i + 2 < $toks.len && ($toks[i + 1].k == Tok.Stu || $toks[i + 1].k == Tok.Enm || $toks[i + 1].k == Tok.Itf) { types[$toks[i + 2].s] = tru; } }
         // The first comment is about the file, unless it is right above
         // something that it could be about.
-        let k = slf.is(Tok.Pub) ? slf.ahead(1) : slf.ahead(0);
-        let import = k == Tok.Con && (slf.ahead(3) == Tok.At || slf.ahead(4) == Tok.At);
-        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, .Id => Lex.is_far_op(slf.toks[slf.at], slf.ahead(1), slf.ahead(2)), _ => fls });
+        let k = $is(Tok.Pub) ? $ahead(1) : $ahead(0);
+        let import = k == Tok.Con && ($ahead(3) == Tok.At || $ahead(4) == Tok.At);
+        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, .Id => Lex.is_far_op($toks[$at], $ahead(1), $ahead(2)), _ => fls });
         let taken = fls;
-        lop |n| slf.notes() {
+        lop |n| $notes() {
             if n.at == .Title { out; }
             if n.at == .Free || !owned { p.note = n.text; taken = n.at == .Above; }
         }
         lop {
-            let start = slf.at;
-            let note = slf.note(p.groups);
-            if slf.is(Tok.Eof) { ret; }
-            let open = slf.eat(Tok.Pub);
-            let x = slf.item(p);
-            if x == nul || !(x!.of == "" ? open : p.n == "std.core" || types.has(x!.of)) { slf.apart = tru; slf.tail = fls; }
-            el { slf.put(x!, start, start == 0 && taken ? "" : note, p.groups); }
-            slf.eat(Tok.Semi);
+            let start = $at;
+            let note = $note(p.groups);
+            if $is(Tok.Eof) { ret; }
+            let open = $eat(Tok.Pub);
+            let x = $item(p);
+            if x == nul || !(x!.of == "" ? open : p.n == "std.core" || types.has(x!.of)) { $apart = tru; $tail = fls; }
+            el { $put(x!, start, start == 0 && taken ? "" : note, p.groups); }
+            $eat(Tok.Semi);
         }
     }
 }
 
 stu Job { path: str, text: str, page: ?Page }
-ext fun try_doc(f: fun(Job, ?str, ?str), j: Job, x: ?str, y: ?str): bool;
-fun do_read(j: Job, x: ?str, y: ?str) {
+ext fn try_doc(f: fn(Job, ?str, ?str), j: Job, x: ?str, y: ?str): bool;
+fn do_read(j: Job, x: ?str, y: ?str) {
     let src = Lex.Source { j.path, j.text };
     let std = j.path.starts("std");
     // What comes from outside may have mistakes.
@@ -461,7 +460,7 @@ fun do_read(j: Job, x: ?str, y: ?str) {
     j.page = p;
 }
 // Nul after a mistake, which is in `Lex.diags` then.
-fun read(path: str, text: str): ?Page {
+fn read(path: str, text: str): ?Page {
     let j = Job { path, text };
     Lex.diags = [];
     try_doc(do_read, j, nul, nul);
@@ -475,18 +474,18 @@ pub stu Docs {
     pages: {str: Page},
 
     // A module by its path, or nul when it cannot be read.
-    page(path: str): ?Page {
-        if |p| slf.pages.get(path) { ret p; }
-        ret slf.take(path, slf.std.get(path).map(fun(z) => Lib.text(z)) ?? Io.read(path) ?? ret nul);
+    fn page(path: str): ?Page {
+        if |p| $pages.get(path) { ret p; }
+        ret $take(path, $std.get(path).map(fn(z) => Lib.text(z)) ?? Io.read(path) ?? ret nul);
     }
     // The same for a text that is there already.
-    take(path: str, text: str): ?Page {
+    fn take(path: str, text: str): ?Page {
         let p = read(path, text) ?? ret nul;
-        slf.add(p);
+        $add(p);
         ret p;
     }
-    add(p: Page) {
-        slf.pages[p.n] = p;
+    fn add(p: Page) {
+        $pages[p.n] = p;
         if p.n == "std.core" { with_given(p, read("std.core", Given)!); }
         // Another name for something shows what that is.
         let to: []Group;
@@ -495,7 +494,7 @@ pub stu Docs {
             lop |own, i| g.items {
                 let x = own;
                 let note = i == 0 || to.last().note == g.note ? g.note : "";
-                if |(from, y)| slf.linked(p, own) {
+                if |(from, y)| $linked(p, own) {
                     x = y;
                     if i > 0 || note == "" { note = from.note; }
                 }
@@ -507,10 +506,10 @@ pub stu Docs {
     }
     // Where `x` comes from if it is only another name, and what it is there
     // under the new one.
-    linked(p: Page, x: Item): ?(Group, Item) {
+    fn linked(p: Page, x: Item): ?(Group, Item) {
         let (mod, n) = x.link.split_once(".") ?? ret nul;
         let path = p.mods.get(mod) ?? ret nul;
-        lop |g| (slf.page(slf.place(p.n, path)) ?? ret nul).groups {
+        lop |g| ($page($place(p.n, path)) ?? ret nul).groups {
             lop |y| g.items {
                 if y.n != n || y.of != "" { skp; }
                 let to = Item { k: y.k, n: x.n, head: y.head[..], parts: y.parts, whole: y.whole[..] };
@@ -521,23 +520,23 @@ pub stu Docs {
         ret nul;
     }
     // What the file `from` means by a path.
-    place(from: str, path: str): str => slf.std.has(path) ? path : Pth.clean(Pth.join(Pth.dir(from), path));
+    fn place(from: str, path: str): str => $std.has(path) ? path : Pth.clean(Pth.join(Pth.dir(from), path)),
     // The file `main` and all that it imports.
-    program(main: str): []Page {
+    fn program(main: str): []Page {
         let to: []Page;
         let paths = [main];
         lop |path| paths {
-            let p = slf.page(path) ?? skp;
+            let p = $page(path) ?? skp;
             to.push(p);
-            lop |_, m| p.mods { let x = slf.place(path, m); if !slf.std.has(x) && !paths.has(x) { paths.push(x); } }
+            lop |_, m| p.mods { let x = $place(path, m); if !$std.has(x) && !paths.has(x) { paths.push(x); } }
         }
         ret to;
     }
 }
 // Puts those of `more` first in the sections of the same name.
-fun with_given(p: Page, more: Page) {
+fn with_given(p: Page, more: Page) {
     let to: []Group;
-    let titles = more.groups.map(fun(g) => g.title);
+    let titles = more.groups.map(fn(g) => g.title);
     lop |g| p.groups {
         to.push(g);
         if g.title == "" { skp; }
@@ -556,15 +555,15 @@ stu Hit { path: str, page: Page, group: ?Group, item: ?Item,
     // What stands in front of the group.
     before: ?Group,
     // Whether it is worth a page of its own.
-    large(): bool { let x = slf.item ?? ret tru; ret x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf; }
+    fn large(): bool { let x = $item ?? ret tru; ret x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf; }
 }
-fun hits(p: Page): []Hit {
+fn hits(p: Page): []Hit {
     let to = [Hit { p.base, p }];
     lop |g, i| p.groups {
         lop |x| g.items {
             // The types of `std/core.o5s`.
             let of = "{p.base}.{x.of}";
-            if p.n == "std.core" && x.of != "" && !to.any(fun(h) => h.path == of) { to.push(Hit { of, p }); }
+            if p.n == "std.core" && x.of != "" && !to.any(fn(h) => h.path == of) { to.push(Hit { of, p }); }
             to.push(Hit { "{x.of == "" ? p.base : of}.{x.n}", p, g, x, i > 0 ? p.groups[i - 1] : nul });
             lop |m, k| x.parts { lop |y| m.items { to.push(Hit { "{p.base}.{x.n}.{y.n}", p, m, y, k > 0 ? x.parts[k - 1] : nul }); } }
         }
@@ -575,13 +574,13 @@ fun hits(p: Page): []Hit {
 // ---- On the screen ----
 
 // How wide lines may be. Pipes get the same everywhere.
-fun cols(): int => Ui.rich ? Ui.cols() - 2 : 80;
+fn cols(): int => Ui.rich ? Ui.cols() - 2 : 80;
 
 // A comment as paragraphs. Lines that are further to the right are code.
-fun prose(note: str, by: int, to: []str) {
+fn prose(note: str, by: int, to: []str) {
     let pad = " ".times(by);
     let par: []str;
-    let flush = fun() {
+    let flush = fn() {
         if par.len == 0 { ret; }
         // Colours come last: `wrap` would take them apart, and a pager forgets
         // them at the end of a line.
@@ -607,13 +606,13 @@ fun prose(note: str, by: int, to: []str) {
     }
     flush();
 }
-fun list.map_with(f) {
+fn list.map_with(f) {
     let to = [];
     lop |x, i| slf { to.push(f(x, i)); }
     ret to;
 }
 // A head in as many lines as it needs, up to five.
-fun lines(head: []str, w: int): []str {
+fn lines(head: []str, w: int): []str {
     let to: []str;
     let line = "";
     lop |s| head {
@@ -621,11 +620,11 @@ fun lines(head: []str, w: int): []str {
     }
     to.push(line);
     if to.len > 5 { to.cut(5); to.push("    …"); }
-    ret to.map(fun(l) => Txt.short(l, w));
+    ret to.map(fn(l) => Txt.short(l, w));
 }
-fun is_short(x: Item, w: int): bool => x.whole.len > 0 && Ui.width(x.whole.join("")) <= w;
+fn is_short(x: Item, w: int): bool => x.whole.len > 0 && Ui.width(x.whole.join("")) <= w;
 // `lone`: it stands without the type that it belongs to.
-fun draw(g: Group, by: int, lone: bool, to: []str) {
+fn draw(g: Group, by: int, lone: bool, to: []str) {
     let pad = " ".times(by);
     if g.title != "" {
         to.push("{pad}{Ui.faint("──")} {Ui.bold(g.title)}");
@@ -645,24 +644,24 @@ fun draw(g: Group, by: int, lone: bool, to: []str) {
     }
 }
 // With an empty line in front of each, and no title that nothing follows.
-fun groups(list: []Group, by: int, to: []str) {
+fn groups(list: []Group, by: int, to: []str) {
     lop |g, i| list {
         if g.title != "" && (i + 1 == list.len || list[i + 1].title != "") { skp; }
         to.push("");
         draw(g, by, fls, to);
     }
 }
-fun title(p: Page): str {
+fn title(p: Page): str {
     let get = p.n == "std.core" ? "always there" : p.n.starts("std.") ? "con {p.n[4..].capital()} = @(\"{p.n}\");" : "";
     ret "  {Ui.shine("◆ {p.n}")}{get == "" ? "" : "  {Ui.dim(get)}"}";
 }
-fun whole(p: Page, to: []str) {
+fn whole(p: Page, to: []str) {
     to.append(["", title(p)]);
     if p.note != "" { to.push(""); prose(p.note, 2, to); }
     groups(p.groups, 2, to);
 }
 // The first sentence of a comment.
-fun brief(note: str): str {
+fn brief(note: str): str {
     let text = note.split("\n\n")[0].replace("\n", " ");
     let code = fls;
     lop |c, i| text {
@@ -671,46 +670,46 @@ fun brief(note: str): str {
     }
     ret text.strip_end(":");
 }
-fun rows(pages: []Page, to: []str) {
-    let w = pages.map(fun(p) => Ui.width(p.n)).max() + 2;
+fn rows(pages: []Page, to: []str) {
+    let w = pages.map(fn(p) => Ui.width(p.n)).max() + 2;
     lop |p| pages {
         let text = brief(p.note);
         // Names say something too.
-        if text == "" { text = p.groups.flat_map(fun(g) => g.items.map(fun(x) => x.n)).join(", "); }
+        if text == "" { text = p.groups.flat_map(fn(g) => g.items.map(fn(x) => x.n)).join(", "); }
         to.push("    {Ui.pad(Ui.accent(p.n), w)} {Ui.prose(Txt.short(text, cols() - w - 5))}".trim_end());
     }
 }
 
 // Everything that there is. `main`: the program here, or "".
-pub fun overview(d: Docs, main: str): str {
+pub fn overview(d: Docs, main: str): str {
     let to = [""];
     if main != "" {
         let list = d.program(main);
         if list.len > 0 { to.push("  {Ui.bold("This program")}"); rows(list, to); to.push(""); }
     }
     to.push("  {Ui.bold("Standard library")}");
-    rows(d.std.keys().map(fun(k) => d.page(k)!), to);
+    rows(d.std.keys().map(fn(k) => d.page(k)!), to);
     to.append(["", "  {Ui.bold("Keywords")}"]);
-    lop |l| Txt.wrap(Words.map(fun(w) => w.n).join(" "), cols() - 4).split("\n") { to.push("    {l}"); }
+    lop |l| Txt.wrap(Words.map(fn(w) => w.n).join(" "), cols() - 4).split("\n") { to.push("    {l}"); }
     to.append(["", "  {Ui.dim("`o5s doc std.fs` shows a module, `o5s doc split` everything of that name".replace("`", ""))}", "", ""]);
     ret to.join("\n");
 }
-pub fun page(p: Page): str { let to: []str; whole(p, to); to.append(["", ""]); ret to.join("\n"); }
+pub fn page(p: Page): str { let to: []str; whole(p, to); to.append(["", ""]); ret to.join("\n"); }
 
 // What has this name, or these last parts of a name: "std.fs.read", "fs.read"
 // or "read". Without any it gives the name that was probably meant, or "".
-pub fun find(d: Docs, main: str, name: str): (str, str) {
+pub fn find(d: Docs, main: str, name: str): (str, str) {
     let q = name.split("(")[0].strip_start(".");
     let all: []Hit;
     lop |k, _| d.std { all.append(hits(d.page(k)!)); }
     if main != "" { lop |p| d.program(main) { all.append(hits(p)); } }
-    let list = all.keep(fun(h) => h.path == q || h.path.ends(".{q}"));
-    let word = Words.first_by(fun(w) => w.n == q);
+    let list = all.keep(fn(h) => h.path == q || h.path.ends(".{q}"));
+    let word = Words.first_by(fn(w) => w.n == q);
     // `Io.out` is how a program calls it.
-    if list.len == 0 && word == nul { let low = q.lower(); list = all.keep(fun(h) => { let p = h.path.lower(); p == low || p.ends(".{low}") }); }
+    if list.len == 0 && word == nul { let low = q.lower(); list = all.keep(fn(h) => { let p = h.path.lower(); p == low || p.ends(".{low}") }); }
     if list.len == 0 && word == nul {
         let n = q.split(".").len;
-        let names = Words.map(fun(w) => w.n);
+        let names = Words.map(fn(w) => w.n);
         lop |h| all { let p = h.path.split("."); names.push(p.drop(p.len - n).join(".")); }
         ret ("", Txt.nearest(q, names) ?? "");
     }
@@ -722,16 +721,16 @@ pub fun find(d: Docs, main: str, name: str): (str, str) {
         lop |l| w.try.split("\n") { to.push("      {Diag.highlight(l)}"); }
     }
     // Next to a whole page, the others are only named.
-    let large = list.keep(fun(h) => h.large());
+    let large = list.keep(fn(h) => h.large());
     let seen: []Group;
     let last: ?Page;
     lop |h| large.len > 0 ? large : list {
         if h.group == nul && h.path == h.page.base { whole(h.page, to); skp; }
-        if h.page != last { to.append(["", title(h.page)]); last = h.page; }
+        if h.page !== last { to.append(["", title(h.page)]); last = h.page; }
         if |g| h.group {
-            if g.note != "" && seen.any(fun(x) => x == g) { skp; }
+            if g.note != "" && seen.any(fn(x) => x === g) { skp; }
             // "The same with ..." needs what comes before it.
-            if |b| h.before { if g.note.starts("The same") && !seen.any(fun(x) => x == b) { to.push(""); draw(b, 2, tru, to); } }
+            if |b| h.before { if g.note.starts("The same") && !seen.any(fn(x) => x === b) { to.push(""); draw(b, 2, tru, to); } }
             seen.push(g);
             to.push("");
             // Without a comment the others say nothing about this one.
@@ -741,9 +740,9 @@ pub fun find(d: Docs, main: str, name: str): (str, str) {
         // type that the compiler knows.
         if !h.large() { skp; }
         let n = h.path[h.page.base.len + 1..];
-        groups(h.page.groups.map(fun(g) => Group { g.title, g.title == "" ? g.note : "", g.items.keep(fun(x) => x.of == n || h.item == nul && x.of == "" && x.n == n) }).keep(fun(g) => g.title != "" || g.items.len > 0), 2, to);
+        groups(h.page.groups.map(fn(g) => Group { g.title, g.title == "" ? g.note : "", g.items.keep(fn(x) => x.of == n || h.item == nul && x.of == "" && x.n == n) }).keep(fn(g) => g.title != "" || g.items.len > 0), 2, to);
     }
-    let more = large.len == 0 ? [] : list.keep(fun(h) => !h.large() && h.path != "std.core.{q}").map(fun(h) => h.path.strip_start("std.core."));
+    let more = large.len == 0 ? [] : list.keep(fn(h) => !h.large() && h.path != "std.core.{q}").map(fn(h) => h.path.strip_start("std.core."));
     if more.len > 0 {
         to.push("");
         lop |l, i| Txt.wrap(more.join(", "), cols() - 8).split("\n") { to.push("  {Ui.dim(i == 0 ? "also  {l}" : "      {l}")}"); }
@@ -753,7 +752,7 @@ pub fun find(d: Docs, main: str, name: str): (str, str) {
 }
 
 // Prints it, through a pager when it is longer than the screen.
-pub fun print(text: str) {
+pub fn print(text: str) {
     let pager = "";
     if Ui.rich && Ter.is_tty() && text.count("\n") >= Ter.size().rows {
         let there = Os.name() == "windows" ? "where less > NUL 2>&1" : "command -v less > /dev/null";
@@ -773,18 +772,18 @@ pub fun print(text: str) {
 // ---- Markdown ----
 
 // A comment as Markdown: code gets a fence, and a `<` is no tag.
-fun marked(note: str): str {
+fn marked(note: str): str {
     let to: []str;
     let code: []str;
     lop |l| "{note}\n.".split("\n") {
         if l.starts("  ") || code.len > 0 && l == "" { code.push(l); skp; }
         if code.len > 0 { to.append(["```", Txt.dedent(code.join("\n").trim_end()), "```", ""]); code.clear(); }
-        to.push(l.split("`").map_with(fun(s, i) => i % 2 == 0 ? s.replace("<", "\\<") : s).join("`"));
+        to.push(l.split("`").map_with(fn(s, i) => i % 2 == 0 ? s.replace("<", "\\<") : s).join("`"));
     }
     to.pop();
     ret to.join("\n").trim_end();
 }
-fun source(x: Item, to: []str) {
+fn source(x: Item, to: []str) {
     if x.parts.len == 0 || is_short(x, 80) { to.append(lines(x.whole.len > 0 ? x.whole : x.head, 100)); ret; }
     to.push("{x.head.join("")} \{");
     lop |g, i| x.parts {
@@ -793,18 +792,18 @@ fun source(x: Item, to: []str) {
         if g.note != "" { lop |l| g.note.split("\n") { to.push("    // {l}".trim_end()); } }
         lop |y| g.items { lop |l| lines(y.head, 96) { to.push("    {l}"); } to.push("{to.pop()},"); }
     }
-    to.push("\}");
+    to.push("}");
 }
-pub fun markdown(p: Page): str {
+pub fn markdown(p: Page): str {
     let to = ["# {p.base}"];
     if p.note != "" { to.append(["", marked(p.note)]); }
-    let deep = p.groups.any(fun(g) => g.title != "") ? "###" : "##";
+    let deep = p.groups.any(fn(g) => g.title != "") ? "###" : "##";
     lop |g, i| p.groups {
         if g.title != "" {
             if i + 1 == p.groups.len || p.groups[i + 1].title != "" { skp; }
             to.append(["", "## {g.title}"]);
         } el {
-            to.append(["", "{deep} {g.items.map(fun(x) => x.of == "" ? x.n : "{x.of}.{x.n}").join(", ")}", "", "```o5s"]);
+            to.append(["", "{deep} {g.items.map(fn(x) => x.of == "" ? x.n : "{x.of}.{x.n}").join(", ")}", "", "```o5s"]);
             lop |x| g.items { source(x, to); }
             to.push("```");
         }

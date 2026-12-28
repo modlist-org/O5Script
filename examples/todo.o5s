@@ -20,67 +20,67 @@ con Txt = @("std.txt");
 stu Task { id: int, text: str, tags: []str, due: ?str, done: bool }
 stu Flags { due: ?str, tag: []str, all: bool, rest: []str }
 
-fun fail(why: str): ! {
+fn fail(why: str): ! {
     Io.err("{Ter.style("1;31", "error:")} {why}");
     Io.exit(1);
 }
-fun load(path: str): []Task {
+fn load(path: str): []Task {
     if !Fs.exists(path) { ret []; }
     let text = Fs.read(path) ?? |why| fail(why);
     ret Jsn.read(text) ?? |why| fail("`{path}`: {why}");
 }
 
 // "today", "tomorrow", the name of a day or 2026-12-31, as the last of these.
-fun day(text: str, today: Tim.Date): ?str {
+fn day(text: str, today: Tim.Date): ?str {
     let word = text.lower();
     if word == "today" { ret today.text("%Y-%m-%d"); }
     if word == "tomorrow" { ret today.add_days(1).text("%Y-%m-%d"); }
-    if |i| Tim.Days.find_by(fun(d) => word.len > 1 && d.lower().starts(word)) {
+    if |i| Tim.Days.find_by(fn(d) => word.len > 1 && d.lower().starts(word)) {
         // The next one, never today.
         ret today.add_days((i + 1 - today.weekday() - 1).mod(7) + 1).text("%Y-%m-%d");
     }
-    ret Tim.parse(text).map(fun(d) => d.text("%Y-%m-%d"));
+    ret Tim.parse(text).map(fn(d) => d.text("%Y-%m-%d"));
 }
 // How a day is shown: near ones by their name, and red once they are over.
-fun when(due: str, today: Tim.Date): str {
+fn when(due: str, today: Tim.Date): str {
     let d = Tim.parse(due) ?? ret due;
     let n = int((Tim.date(d.year, d.month, d.day).time() - Tim.date(today.year, today.month, today.day).time()) / Tim.day);
     let text = n == 0 ? "today" : n == 1 ? "tomorrow" : n > 1 && n < 7 ? d.text("%A") : due;
     ret n < 0 ? Ter.red(text) : n < 2 ? Ter.yellow(text) : Ter.dim(text);
 }
-fun row(t: Task, today: Tim.Date): []str => [
+fn row(t: Task, today: Tim.Date): []str => [
     " {t.id}",
     t.done ? Ter.green("✓") : "·",
     t.done ? Ter.dim(t.text) : t.text,
     t.due == nul || t.done ? "" : when(t.due!, today),
-    t.tags.map(fun(s) => Ter.cyan("#" + s)).join(" "),
+    t.tags.map(fn(s) => Ter.cyan("#" + s)).join(" "),
 ];
 // What is due first comes first, and what is done last.
-fun order(list: []Task) {
-    list.sort_on(fun(t) => (t.done ? "1" : "0") + (t.due ?? "9999"));
+fn order(list: []Task) {
+    list.sort_on(fn(t) => (t.done ? "1" : "0") + (t.due ?? "9999"));
 }
 
 // Changes the list as the command says.
-fun apply(list: []Task, f: Flags, today: Tim.Date): !() {
+fn apply(list: []Task, f: Flags, today: Tim.Date): !() {
     let words = f.rest[1..];
     if f.rest[0] == "add" {
-        if words.len == 0 { ret bad("what is there to do? `add buy tea`"); }
+        if words.len == 0 { ret !"what is there to do? `add buy tea`"; }
         let due: ?str;
-        if |text| f.due { due = day(text, today) ?? ret bad("`{text}` is no day; try tomorrow, friday or 2026-12-31"); }
-        list.push(Task { list.fold(0, fun(n, t) => n.max(t.id)) + 1, words.join(" "), f.tag, due });
+        if |text| f.due { due = day(text, today) ?? ret !"`{text}` is no day; try tomorrow, friday or 2026-12-31"; }
+        list.push(Task { list.fold(0, fn(n, t) => n.max(t.id)) + 1, words.join(" "), f.tag, due });
         ret;
     }
-    if words.len == 0 { ret bad("which one? `{f.rest[0]} 1`"); }
+    if words.len == 0 { ret !"which one? `{f.rest[0]} 1`"; }
     // Everything is looked at first, so that a mistake changes nothing.
     let ids: []int;
     lop |w| words {
-        let id = w.int() ?? ret bad("`{w}` is no number of a task");
-        if !list.any(fun(t) => t.id == id) { ret bad("there is no task {id}"); }
+        let id = w.int() ?? ret !"`{w}` is no number of a task";
+        if !list.any(fn(t) => t.id == id) { ret !"there is no task {id}"; }
         ids.push(id);
     }
     jmp f.rest[0] {
         "done" | "undo" => { lop |t| list { if ids.has(t.id) { t.done = f.rest[0] == "done"; } } }
-        "rm" => { list.remove_by(fun(t) => ids.has(t.id)); }
+        "rm" => { list.remove_by(fn(t) => ids.has(t.id)); }
         _ => {}
     }
 }
@@ -105,9 +105,9 @@ if f.rest.len > 0 {
     Fs.replace(path, Jsn.pretty(list) + "\n") ?? |why| fail(why);
 }
 order(list);
-let shown = list.keep(fun(t) => (f.all || !t.done) && (f.rest.len > 0 || f.tag.all(fun(s) => t.tags.has(s))));
-if shown.len > 0 { Io.out(Txt.table(shown.map(fun(t) => row(t, today)))); }
-let open = list.count(fun(t) => !t.done);
+let shown = list.keep(fn(t) => (f.all || !t.done) && (f.rest.len > 0 || f.tag.all(fn(s) => t.tags.has(s))));
+if shown.len > 0 { Io.out(Txt.table(shown.map(fn(t) => row(t, today)))); }
+let open = list.count(fn(t) => !t.done);
 Io.out(Ter.dim(open == 0 ? " nothing to do" : " {open} to do, {list.len - open} done"));
 
 con Friday = Tim.date(2026, 12, 25);
@@ -126,7 +126,7 @@ tst "adding, doing and removing" {
     asr list[0].text == "buy tea" && list[0].due == "2026-12-26" && list[1].id == 2;
     apply(list, Flags { rest: ["done", "1"] }, Friday)!;
     order(list);
-    asr list.map(fun(t) => t.id).same([2, 1]);
+    asr list.map(fn(t) => t.id).same([2, 1]);
     apply(list, Flags { rest: ["rm", "1", "2"] }, Friday)!;
     asr list.len == 0;
 }

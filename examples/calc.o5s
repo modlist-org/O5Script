@@ -12,17 +12,17 @@ con Mat = @("std.mat");
 con Ter = @("std.ter");
 con Txt = @("std.txt");
 
-con Funs: {str: fun(num): num} = {
-    "sqrt": fun(x) => Mat.sqrt(x),
-    "sin": fun(x) => Mat.sin(x),
-    "cos": fun(x) => Mat.cos(x),
-    "tan": fun(x) => Mat.tan(x),
-    "ln": fun(x) => Mat.log(x),
-    "log": fun(x) => Mat.log10(x),
-    "exp": fun(x) => Mat.exp(x),
-    "abs": fun(x) => x.abs(),
-    "round": fun(x) => Mat.round(x),
-    "floor": fun(x) => Mat.floor(x),
+con Funs: {str: fn(num): num} = {
+    "sqrt": fn(x) => Mat.sqrt(x),
+    "sin": fn(x) => Mat.sin(x),
+    "cos": fn(x) => Mat.cos(x),
+    "tan": fn(x) => Mat.tan(x),
+    "ln": fn(x) => Mat.log(x),
+    "log": fn(x) => Mat.log10(x),
+    "exp": fn(x) => Mat.exp(x),
+    "abs": fn(x) => x.abs(),
+    "round": fn(x) => Mat.round(x),
+    "floor": fn(x) => Mat.floor(x),
 };
 
 enm Token { Num(v: num), Name(s: str), Sign(c: int), End }
@@ -36,11 +36,11 @@ enm Tree {
 // What came out, or what is wrong and at which byte.
 enm Result[T] { Ok(v: T), Bad(why: str, at: int) }
 
-fun is_digit(c: int): bool => c >= '0' && c <= '9' || c == '.';
-fun is_letter(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
+fn is_digit(c: int): bool => c >= '0' && c <= '9' || c == '.';
+fn is_letter(c: int): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
 
 // The tokens of a formula, each with its place.
-fun tokens(s: str): Result[[](Token, int)] {
+fn tokens(s: str): Result[[](Token, int)] {
     let to: [](Token, int);
     let i = 0;
     lop i < s.len {
@@ -82,62 +82,62 @@ stu Parser {
     why: str,
     at: int,
 
-    fail(why: str): Tree {
-        if slf.why == "" { slf.why = why; slf.at = slf.list[slf.i].1; }
+    fn fail(why: str): Tree {
+        if $why == "" { $why = why; $at = $list[$i].1; }
         ret .Num(0);
     }
-    eat(c: int): bool {
-        let hit = jmp slf.list[slf.i].0 { .Sign(s) => s == c, _ => fls };
-        if hit { slf.i += 1; }
+    fn eat(c: int): bool {
+        let hit = jmp $list[$i].0 { .Sign(s) => s == c, _ => fls };
+        if hit { $i += 1; }
         ret hit;
     }
     // The first of these signs that comes next, or 0.
-    any(signs: []int): int => signs.first_by(fun(c) => slf.eat(c)) ?? 0,
+    fn any(signs: []int): int => signs.first_by(fn(c) => $eat(c)) ?? 0,
 
-    sum(): Tree {
-        let a = slf.product();
+    fn sum(): Tree {
+        let a = $product();
         lop {
-            let op = slf.any(['+', '-']);
+            let op = $any(['+', '-']);
             if op == 0 { ret a; }
-            a = .Pair(op, a, slf.product());
+            a = .Pair(op, a, $product());
         }
     }
-    product(): Tree {
-        let a = slf.signed();
+    fn product(): Tree {
+        let a = $signed();
         lop {
-            let op = slf.any(['*', '/', '%']);
+            let op = $any(['*', '/', '%']);
             if op == 0 { ret a; }
-            a = .Pair(op, a, slf.signed());
+            a = .Pair(op, a, $signed());
         }
     }
     // -2 ^ 2 is -4, and 2 ^ -1 is 0.5.
-    signed(): Tree => slf.eat('-') ? .Neg(slf.signed()) : slf.power(),
+    fn signed(): Tree => $eat('-') ? .Neg($signed()) : $power(),
     // From right to left: 2 ^ 3 ^ 2 is 2 ^ 9.
-    power(): Tree {
-        let a = slf.value();
-        ret slf.eat('^') ? .Pair('^', a, slf.signed()) : a;
+    fn power(): Tree {
+        let a = $value();
+        ret $eat('^') ? .Pair('^', a, $signed()) : a;
     }
-    value(): Tree {
-        let (t, at) = slf.list[slf.i];
+    fn value(): Tree {
+        let (t, at) = $list[$i];
         jmp t {
-            .Num(v) => { slf.i += 1; ret .Num(v); }
+            .Num(v) => { $i += 1; ret .Num(v); }
             .Name(s) => {
-                slf.i += 1;
-                if !slf.eat('(') { ret .Name(s, at); }
-                let x = slf.sum();
-                ret slf.eat(')') ? .Call(s, x, at) : slf.fail("a `)` is missing");
+                $i += 1;
+                if !$eat('(') { ret .Name(s, at); }
+                let x = $sum();
+                ret $eat(')') ? .Call(s, x, at) : $fail("a `)` is missing");
             }
             .Sign(c) => {
-                if !slf.eat('(') { ret slf.fail("a number is missing"); }
-                let x = slf.sum();
-                ret slf.eat(')') ? x : slf.fail("a `)` is missing");
+                if !$eat('(') { ret $fail("a number is missing"); }
+                let x = $sum();
+                ret $eat(')') ? x : $fail("a `)` is missing");
             }
-            .End => { ret slf.fail("a number is missing"); }
+            .End => { ret $fail("a number is missing"); }
         }
     }
 }
 
-fun solve(t: Tree, vars: {str: num}): Result[num] => jmp t {
+fn solve(t: Tree, vars: {str: num}): Result[num] => jmp t {
     .Num(v) => .Ok(v),
     .Name(s, at) => {
         if |v| vars.get(s) { ret .Ok(v); }
@@ -155,13 +155,13 @@ fun solve(t: Tree, vars: {str: num}): Result[num] => jmp t {
         .Ok(jmp op { '+' => x + y, '-' => x - y, '*' => x * y, '/' => x / y, '%' => x % y, _ => Mat.pow(x, y) })
     }
 };
-fun unknown(name: str, all: []str, at: int): Result[num] {
+fn unknown(name: str, all: []str, at: int): Result[num] {
     let near = Txt.nearest(name, all);
     ret .Bad("there is no `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}", at);
 }
 
 // Works out one line. `x = ...` also keeps the result in `vars`.
-fun calc(s: str, vars: {str: num}): Result[num] {
+fn calc(s: str, vars: {str: num}): Result[num] {
     let list = jmp tokens(s) { .Ok(l) => l, .Bad(why, at) => ret .Bad(why, at) };
     let p = Parser { list };
     let into = "ans";
@@ -178,7 +178,7 @@ fun calc(s: str, vars: {str: num}): Result[num] {
 
 // Shows the answer to a line, or a mistake below its place, which is `indent`
 // columns further to the right.
-fun answer(s: str, vars: {str: num}, indent: int): bool {
+fn answer(s: str, vars: {str: num}, indent: int): bool {
     jmp calc(s, vars) {
         .Ok(v) => { Io.out(v); ret tru; }
         .Bad(why, at) => { Io.err("{" ".times(indent + Txt.width(s[..at]))}{Ter.red("^")} {why}"); ret fls; }
@@ -203,7 +203,7 @@ if args.len > 0 {
 }
 
 // For tests: the result as text, or the mistake with its place.
-fun shown(s: str): str => jmp calc(s, { "pi": Mat.pi, "x": 4 }) { .Ok(v) => "{v}", .Bad(why, at) => "{at}: {why}" };
+fn shown(s: str): str => jmp calc(s, { "pi": Mat.pi, "x": 4 }) { .Ok(v) => "{v}", .Bad(why, at) => "{at}: {why}" };
 tst "what binds tighter" {
     asr shown("1 + 2 * 3") == "7";
     asr shown("(1 + 2) * 3") == "9";

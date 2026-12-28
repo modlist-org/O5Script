@@ -31,9 +31,9 @@ enm Event {
 }
 
 // Only this task has the list of guests, so nobody has to take turns.
-fun room(events: Tsk.Chan[Event]) {
+fn room(events: Tsk.Chan[Event]) {
     let guests: {str: Tsk.Chan[str]};
-    let tell = fun(text: str) {
+    let tell = fn(text: str) {
         // Who does not read misses lines, instead of holding up the others.
         lop |_, to| guests { to.offer(text); }
     };
@@ -41,7 +41,7 @@ fun room(events: Tsk.Chan[Event]) {
         mem {
             jmp e {
                 .Join(name, to, answer) => {
-                    let free = !guests.keys().any(fun(n) => n.alike(name));
+                    let free = !guests.keys().any(fn(n) => n.alike(name));
                     if free {
                         tell("* {name} is here");
                         guests[name] = to;
@@ -59,10 +59,10 @@ fun room(events: Tsk.Chan[Event]) {
     }
 }
 // What is left of a line when it cannot do anything to a terminal.
-fun clean(s: str): str => str(s.bytes().keep(fun(c) => c >= ' ' && c != 127)).trim();
-fun is_name(s: str): bool => s != "" && s.char_count() <= LongestName && s.words().len == 1 && !s.starts("*") && !s.has(":");
+fn clean(s: str): str => s.bytes().keep(fn(c) => c >= ' ' && c != 127).str().trim();
+fn is_name(s: str): bool => s != "" && s.char_count() <= LongestName && s.words().len == 1 && !s.starts("*") && !s.has(":");
 
-fun guest(c: Net.Conn, events: Tsk.Chan[Event]): !() {
+fn guest(c: Net.Conn, events: Tsk.Chan[Event]): !() {
     fin c.close();
     // Who says nothing at all does not get to stay.
     c.limit(30);
@@ -88,7 +88,7 @@ fun guest(c: Net.Conn, events: Tsk.Chan[Event]): !() {
         }
     }
 }
-fun serve(s: Net.Server) {
+fn serve(s: Net.Server) {
     let events = Tsk.chan[Event](Waiting);
     asy room(events);
     lop {
@@ -99,7 +99,7 @@ fun serve(s: Net.Server) {
 
 // ---- The client ----
 
-fun join(name: str, host: str) {
+fn join(name: str, host: str) {
     let c = Net.dial(host, Port, 10) ?? |why| {
         Io.err("no chat at {why}; `o5s chat.o5s serve` starts one");
         Io.exit(1);
@@ -126,7 +126,7 @@ fun join(name: str, host: str) {
     c.done();
     wat reader;
 }
-fun show(line: str) {
+fn show(line: str) {
     if line.starts("* ") { Io.out(Ter.dim(line)); ret; }
     let (name, text) = line.split_once(": ") ?? ("", line);
     Io.out("{Ter.cyan(name)}: {text}");
@@ -147,7 +147,7 @@ if args[0] == "serve" {
 }
 
 // The next line that a guest gets, for tests.
-fun hears(c: Net.Conn): str { c.limit(5); ret c.line() ?? "nothing: {c.bad}"; }
+fn hears(c: Net.Conn): str { c.limit(5); ret c.line() ?? "nothing: {c.bad}"; }
 tst "two guests hear each other" {
     let s = Net.listen("localhost", 0)!;
     let running = asy serve(s);

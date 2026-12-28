@@ -21,24 +21,24 @@ stu State {
 // ---- /proc ----
 
 // The time that passed and the part of it with work, for each `cpu` line.
-fun times(stat: str): [](int, int) => stat.lines().keep(fun(l) => l.starts("cpu")).map(fun(l) {
-    let n = l.words().drop(1).take(8).map(fun(w) => w.int() ?? 0);
+fn times(stat: str): [](int, int) => stat.lines().keep(fn(l) => l.starts("cpu")).map(fn(l) {
+    let n = l.words().drop(1).take(8).map(fn(w) => w.int() ?? 0);
     ret (n.sum(), n.sum() - n[3] - n[4]);
 });
-fun memory(info: str): {str: int} {
+fn memory(info: str): {str: int} {
     let to: {str: int};
     lop |l| info.lines() { if |(name, n)| l.split_once(":") { to[name] = (n.words()[0].int() ?? 0) * 1024; } }
     ret to;
 }
 // A line of /proc/<pid>/stat: `12 (name) S 1 ...`. The name may have spaces and
 // parentheses in it.
-fun process(stat: str): ?Proc {
+fn process(stat: str): ?Proc {
     let (front, back) = stat.rsplit_once(") ") ?? ret nul;
     let (pid, name) = front.split_once(" (") ?? ret nul;
-    let n = back.words().map(fun(w) => w.int() ?? 0);
+    let n = back.words().map(fn(w) => w.int() ?? 0);
     ret Proc { pid.int() ?? ret nul, name, n[17], n[21] * 4096, n[11] + n[12] };
 }
-fun watch(to: Tsk.Chan[State]) {
+fn watch(to: Tsk.Chan[State]) {
     let old: [](int, int);
     let ticks: {int: int};
     lop {
@@ -67,9 +67,9 @@ fun watch(to: Tsk.Chan[State]) {
 
 // ---- The picture ----
 
-fun percent(x: num): str => "{x * 100:4.0}%";
+fn percent(x: num): str => "{x * 100:4.0}%";
 
-fun cpu(a: Tui.Area, past: [][]num) {
+fn cpu(a: Tui.Area, past: [][]num) {
     let n = past.len - 1;
     let inside = a.box("cpu", Tui.rgb(0x556D59));
     let across = ((n + inside.h - 1) ~/ inside.h.max(1)).clamp(1, (inside.w ~/ 28).max(1));
@@ -88,8 +88,8 @@ fun cpu(a: Tui.Area, past: [][]num) {
         }
     }
 }
-fun ram(a: Tui.Area, m: {str: int}, past: []num) {
-    let get = fun(name: str): int => m.get(name) ?? 0;
+fn ram(a: Tui.Area, m: {str: int}, past: []num) {
+    let get = fn(name: str): int => m.get(name) ?? 0;
     let all = get("MemTotal");
     let parts = a.box("mem", Tui.rgb(0x6C6C4B)).rows([9, 0]);
     let y = 0;
@@ -107,7 +107,7 @@ fun ram(a: Tui.Area, m: {str: int}, past: []num) {
     }
     parts[1].graph(past, 1, [0x592B26, 0xD9626D, 0xFF4769]);
 }
-fun table(a: Tui.Area, procs: []Proc, at: int, order: str, find: Tui.Input, typing: bool): int {
+fn table(a: Tui.Area, procs: []Proc, at: int, order: str, find: Tui.Input, typing: bool): int {
     let title = "proc {procs.len} by {order}{find.text != "" && !typing ? ", with {find.text}" : ""}";
     let list = a.box(title, Tui.rgb(0x805252));
     if typing {
@@ -116,12 +116,12 @@ fun table(a: Tui.Area, procs: []Proc, at: int, order: str, find: Tui.Input, typi
         parts[0].cols([2, 0])[1].input(find);
         list = parts[1];
     }
-    let rows = procs.map(fun(p) => ["{p.pid:7}", p.name, "{p.threads:7}", "{Txt.size(p.mem):>9}", "{p.cpu * 100:6.1}"]);
+    let rows = procs.map(fn(p) => ["{p.pid:7}", p.name, "{p.threads:7}", "{Txt.size(p.mem):>9}", "{p.cpu * 100:6.1}"]);
     ret list.table(["{"pid":>7}", "program", "{"threads":>7}", "{"memory":>9}", "{"cpu%":>6}"], [8, 0, 8, 10, 6], rows, at, Tui.on(Tui.rgb(0x5A2D2D)) | Tui.Bold);
 }
 
-fun main() {
-    let s = Tui.open(0.1, mouse: tru) ?? panic("this needs a terminal");
+fn main() {
+    let s = Tui.open(0.1, mouse: tru) ?? panic "this needs a terminal";
     fin s.close();
     let news = Tsk.chan[State](1);
     let task = asy watch(news);
@@ -142,8 +142,8 @@ fun main() {
                 lop |x, i| state.busy { past[i].push(x); if past[i].len > 1000 { past[i].remove(0); } }
                 used.push(1 - (state.mem.get("MemAvailable") ?? 0) / (state.mem.get("MemTotal") ?? 1));
             }
-            let procs = state.procs.keep(fun(p) => p.name.lower().has(find.text.lower()));
-            jmp order { "cpu" => procs.sort_on(fun(p) => -p.cpu), "memory" => procs.sort_on(fun(p) => -p.mem), "name" => procs.sort_on(fun(p) => p.name.lower()), _ => {} }
+            let procs = state.procs.keep(fn(p) => p.name.lower().has(find.text.lower()));
+            jmp order { "cpu" => procs.sort_on(fn(p) => -p.cpu), "memory" => procs.sort_on(fn(p) => -p.mem), "name" => procs.sort_on(fn(p) => p.name.lower()), _ => {} }
             let parts = s.area().rows([0.4, 0]);
             let below = parts[1].cols([0.35, 0]);
             if typing && key != "" {

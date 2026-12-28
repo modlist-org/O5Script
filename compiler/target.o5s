@@ -12,8 +12,8 @@ con Fn = Hir.Fn;
 
 // By the name and the flags of `cc`; without anything about it there this machine. The
 // names are those of `Os.name` and `Os.cpu`.
-pub fun of(cc: str): Check.Target {
-    let any = fun(s: str, list: []str): bool => list.any(fun(x) => s.has(x));
+pub fn of(cc: str): Check.Target {
+    let any = fn(s: str, list: []str): bool => list.any(fn(x) => s.has(x));
     let os = any(cc, ["wasm"]) ? "wasi" : any(cc, ["windows", "mingw"]) ? "windows" : any(cc, ["macos", "darwin", "apple"]) ? "macos" : any(cc, ["linux"]) ? "linux" : Os.name();
     // Not in the directory that it is in.
     let words = cc.split(" ");
@@ -23,13 +23,13 @@ pub fun of(cc: str): Check.Target {
     ret Check.Target { os, cpu };
 }
 // Whether its programs are ELF files, and what the name of one ends with.
-pub fun elf(t: Check.Target): bool => t.os == "linux" || t.os == "unix";
-pub fun ending(t: Check.Target, lib: bool): str => t.os == "wasi" ? ".wasm" : t.os == "windows" ? (lib ? ".dll" : ".exe") : lib ? ".so" : "";
+pub fn elf(t: Check.Target): bool => t.os == "linux" || t.os == "unix";
+pub fn ending(t: Check.Target, lib: bool): str => t.os == "wasi" ? ".wasm" : t.os == "windows" ? (lib ? ".dll" : ".exe") : lib ? ".so" : "";
 // Where `--bare` has what stands in for a system.
-pub fun bares(t: Check.Target): bool => t.cpu == "x86-64" && (t.os == "linux" || t.os == "windows") || t.os == "wasi";
+pub fn bares(t: Check.Target): bool => t.cpu == "x86-64" && (t.os == "linux" || t.os == "windows") || t.os == "wasi";
 // Whether a program without a C library can have functions of the library `lib`: a page
 // has any that somebody gives it, and Windows its own.
-pub fun lends(os: str, lib: str): bool => os != "linux" && lib != "c" && lib != "m";
+pub fn lends(os: str, lib: str): bool => os != "linux" && lib != "c" && lib != "m";
 
 // ---- The C compiler ----
 
@@ -48,16 +48,16 @@ LONG(0) LONG(0) LONG(0) LONG(0) LONG(0)
 \".idata$4\" = ABSOLUTE(. - __image_base__); KEEP(SORT(*)(.idata$4))
 \".idata$5\" = ABSOLUTE(. - __image_base__); KEEP(SORT(*)(.idata$5))
 \".idata$6\" = ABSOLUTE(. - __image_base__); KEEP(SORT(*)(.idata$6)) KEEP(SORT(*)(.idata$7))
-\}
-.data BLOCK(__section_alignment__) : \{ *(.data .data$* .data.*) \}
-.bss BLOCK(__section_alignment__) : \{ *(.bss .bss$* .bss.* COMMON) \}
-/DISCARD/ : \{ *(.pdata* .xdata* .reloc .drectve .debug* .comment* .eh_frame* .note* .gnu*) \}
-\}
+}
+.data BLOCK(__section_alignment__) : \{ *(.data .data$* .data.*) }
+.bss BLOCK(__section_alignment__) : \{ *(.bss .bss$* .bss.* COMMON) }
+/DISCARD/ : \{ *(.pdata* .xdata* .reloc .drectve .debug* .comment* .eh_frame* .note* .gnu*) }
+}
 ";
 
 // Two steps: zig has no headers of a system for who wants none of its library. What `src`
 // becomes first is `obj`, and `how` says how to optimize, and where its own files are.
-pub fun compile(t: Check.Target, cc: str, src: str, obj: str, how: str): str {
+pub fn compile(t: Check.Target, cc: str, src: str, obj: str, how: str): str {
     // GCC for Windows would put what begins with zeros into the file.
     let data = t.os == "windows" && !cc.has("zig") ? " -fno-data-sections" : "";
     ret "{cc} {Tight}{data} {how} -c -o {Os.quote(obj)} {Os.quote(src)}";
@@ -66,7 +66,7 @@ pub fun compile(t: Check.Target, cc: str, src: str, obj: str, how: str): str {
 // one after the other. The last way is one that every compiler knows. `c` is the text of
 // the program, `temp` gives a file for what is needed on the way, and `libs` are the
 // libraries of the program itself.
-pub fun ways(t: Check.Target, cc: str, c: str, obj: str, to: str, temp: fun(str): str, libs: str, debug: bool): [][]str {
+pub fn ways(t: Check.Target, cc: str, c: str, obj: str, to: str, temp: fn(str): str, libs: str, debug: bool): [][]str {
     let (win, zig, exe) = (t.os == "windows", cc.has("zig"), Os.quote(to));
     let rest = "-Wl,--gc-sections {win ? "-static -Wl,-e,_start -Wl,--stack=8388608 -Wl,--subsystem,console" : "-Wl,-z,stack-size=1048576"} -o {exe} {Os.quote(obj)}{win ? "{libs} -lkernel32" : ""}{win && !zig ? " -lgcc" : ""}";
     let plain = "{cc} -nostdlib {rest}{debug ? "" : " -s"}";
@@ -91,7 +91,7 @@ pub fun ways(t: Check.Target, cc: str, c: str, obj: str, to: str, temp: fun(str)
 // The functions of Windows that `c` can call: names like `ReadFile` in front of a bracket,
 // or in quotes when they are declared as those of a library.
 // One that Windows does not have does no harm there.
-fun imports(c: str): []str {
+fn imports(c: str): []str {
     let to: {str: bool} = {};
     let from = 0;
     lop |i| c.len {
@@ -102,27 +102,27 @@ fun imports(c: str): []str {
 }
 // Whether Windows can load `exe`: where its table of functions is has to be inside of it.
 // Not every linker takes the script above in the same way.
-pub fun sound(t: Check.Target, exe: str): bool {
+pub fn sound(t: Check.Target, exe: str): bool {
     if t.os != "windows" { ret tru; }
     let s = Io.read(exe) ?? ret fls;
-    let at = fun(i: int): int => i + 4 > s.len ? 0 : int(s[i]) | int(s[i + 1]) << 8 | int(s[i + 2]) << 16 | int(s[i + 3]) << 24;
+    let at = fn(i: int): int => i + 4 > s.len ? 0 : int(s[i]) | int(s[i + 1]) << 8 | int(s[i + 2]) << 16 | int(s[i + 3]) << 24;
     let head = at(0x3C) + 24;
     ret at(head + 120) > 0 && at(head + 120) < at(head + 56);
 }
 
 // What sys.c needs to know about a system, for a program without a C library.
-pub fun headers(os: str): str => jmp os {
+pub fn headers(os: str): str => jmp os {
     "windows" => ["winsock2", "ws2tcpip", "mswsock", "windows", "stdio", "io", "direct", "time", "wchar", "fcntl", "sys/stat"],
     "wasi" => ["errno", "fcntl", "sys/stat", "sys/ioctl", "dirent", "limits", "poll", "stdio", "stdlib", "string", "time", "unistd"],
     _ => [],
-}.map(fun(n) => "#include <{n}.h>\n").join("") + (os == "windows" ? "#undef near\n#undef far\n" : "");
+}.map(fn(n) => "#include <{n}.h>\n").join("") + (os == "windows" ? "#undef near\n#undef far\n" : "");
 
 // ---- A page ----
 
 // What the page and the program give each other: numbers as they are, where an `int` has
 // all of its 64 bits, a text as the address of its bytes, and a list as that of its
 // elements. nul for what neither of them can use of the other. `out_`: the page gets it.
-fun outside(t: Type, out_: bool): ?str => jmp t.k {
+fn outside(t: Type, out_: bool): ?str => jmp t.k {
     .Int => "i64",
     .U64 => "u64",
     .Small(bits, neg) => neg ? "int32_t" : "uint32_t",
@@ -135,32 +135,32 @@ fun outside(t: Type, out_: bool): ?str => jmp t.k {
     _ => nul,
 };
 // `x` from the page as the program has it. A small number may come with any 32 bits.
-pub fun inside(t: Type, x: str): str => jmp t.k {
+pub fn inside(t: Type, x: str): str => jmp t.k {
     .Str => "o5_given({x})",
     .Small(bits, neg) => "({neg ? "" : "u"}int{bits}_t){x}",
     .Bool => "({x} != 0)",
     _ => x,
 };
 // A function of the page.
-pub fun taken(f: Fn): str {
-    let ps = f.ps.map(fun(v) => outside(v.ty, tru) ?? "void *").join(", ");
+pub fn taken(f: Fn): str {
+    let ps = f.ps.map(fn(v) => outside(v.ty, tru) ?? "void *").join(", ");
     ret "O5_FROM({quote(f.cabi)}, {quote(f.n)}) {outside(f.ret_, fls) ?? "void"} o5c_{f.id}({ps == "" ? "void" : ps});\n";
 }
-fun quote(s: str): str => "\"{s.bytes().map(fun(c) => c < 32 || c > 126 || c == '"' || c == '\\' ? "\\{c >> 6}{c >> 3 & 7}{c & 7}" : c.char()).join("")}\"";
+fn quote(s: str): str => "\"{s.bytes().map(fn(c) => c < 32 || c > 126 || c == '"' || c == '\\' ? "\\{c >> 6}{c >> 3 & 7}{c & 7}" : c.char()).join("")}\"";
 
 // Whether a page can call `f`.
-pub fun open(f: Fn): bool => outside(f.ret_, tru) != nul && f.ps.all(fun(v) => outside(v.ty, fls) != nul);
+pub fn open(f: Fn): bool => outside(f.ret_, tru) != nul && f.ps.all(fn(v) => outside(v.ty, fls) != nul);
 // What it finds in every program, so that no function can be called like that.
 pub con Taken = ["memory", "_start", "o5_text"];
-pub fun opens(p: Hir.Program): bool => p.exports.any(open);
+pub fn opens(p: Hir.Program): bool => p.exports.any(open);
 // Whether the program is there for a page and wants nothing of a system itself: `has` are
 // the functions of the runtime that it calls.
 con System = ["o5_write", "o5_write_err", "o5_read_line", "o5_read_all", "o5_read_file", "o5_write_file", "o5_append_file", "o5_remove", "o5_arg", "o5_arg_count", "o5_env", "o5_exit", "o5_clock"];
-pub fun alone(p: Hir.Program, has: []str): bool => (opens(p) || p.fns.any(fun(f) => f.cabi != "")) && !has.any(fun(n) => System.has(n) || n.starts("sys_"));
+pub fn alone(p: Hir.Program, has: []str): bool => (opens(p) || p.fns.any(fn(f) => f.cabi != "")) && !has.any(fn(n) => System.has(n) || n.starts("sys_"));
 // The functions that a page calls. What one has made is gone when the next one begins,
 // unless a global has it. A text for one of them is made before that, so it counts as a
 // part of the call.
-pub fun doors(p: Hir.Program): str {
+pub fn doors(p: Hir.Program): str {
     let to = "
 // 0 before the start, 1 when nothing runs, 2 while something does, and 3 when there are
 // texts for what will run next.
@@ -168,30 +168,30 @@ static int o5_state;
 static void o5_come_in(void) \{
 if (!o5_state) o5_trap(C, 0, \"`_start` has to be called first\");
 if (o5_state == 2) o5_trap(C, 0, \"the program was called while it runs, or after a failure\");
-if (o5_state == 1) \{ o5_mem_end(C, 0, 0); o5_mem_begin(C); \}
+if (o5_state == 1) \{ o5_mem_end(C, 0, 0); o5_mem_begin(C); }
 o5_state = 2;
-\}
+}
 __attribute__((export_name(\"_start\"))) void _start(void) \{
 if (o5_state) return;
 o5_state = 2;
 o5_enter();
 o5_state = 1;
-\}
+}
 ";
     let list = p.exports.keep(open);
-    if list.any(fun(f) => f.ps.any(fun(v) => v.ty == Hir.Str)) || p.fns.any(fun(f) => f.cabi != "" && f.ret_ == Hir.Str) {
+    if list.any(fn(f) => f.ps.any(fn(v) => v.ty === Hir.Str)) || p.fns.any(fn(f) => f.cabi != "" && f.ret_ === Hir.Str) {
         to += "__attribute__((export_name(\"o5_text\"))) void *o5_text(uint32_t n) \{
-if (o5_state != 2) \{ o5_come_in(); o5_state = 3; \}
+if (o5_state != 2) \{ o5_come_in(); o5_state = 3; }
 return (u8 *)o5_str_new(C, n) + 8;
-\}
+}
 ";
     }
     lop |f| list {
-        let ps = f.ps.map(fun(v) => "{outside(v.ty, fls)!} v{v.id}").join(", ");
-        let call = "f{f.id}({f.ps.map(fun(v) => inside(v.ty, "v{v.id}")).join(", ")})";
+        let ps = f.ps.map(fn(v) => "{outside(v.ty, fls)!} v{v.id}").join(", ");
+        let call = "f{f.id}({f.ps.map(fn(v) => inside(v.ty, "v{v.id}")).join(", ")})";
         let r = outside(f.ret_, tru)!;
         let val = jmp f.ret_.k { .Str => "(u8 *){call} + 8", .List => "((O5List *){call})->d", _ => call };
-        to += "__attribute__((export_name({quote(f.n)}))) {r} o5d_{f.id}({ps == "" ? "void" : ps}) \{\no5_come_in();\n{f.ret_ == Hir.Void ? call : "{r} r = {val}"};\no5_flush(C);\no5_state = 1;\n{f.ret_ == Hir.Void ? "" : "return r;\n"}\}\n";
+        to += "__attribute__((export_name({quote(f.n)}))) {r} o5d_{f.id}({ps == "" ? "void" : ps}) \{\no5_come_in();\n{f.ret_ === Hir.Void ? call : "{r} r = {val}"};\no5_flush(C);\no5_state = 1;\n{f.ret_ === Hir.Void ? "" : "return r;\n"}}\n";
     }
     ret to;
 }

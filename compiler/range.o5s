@@ -39,17 +39,17 @@ pub con InsU = 16;
 pub con Always = 32;
 pub con Never = 64;
 
-fun none(s: Span): bool => s.lo > s.hi;
-fun join(a: Span, b: Span): Span => Span { a.lo.min(b.lo), a.hi.max(b.hi) };
-fun meet(a: Span, b: Span): Span => Span { a.lo.max(b.lo), a.hi.min(b.hi) };
-fun within(a: Span, b: Span): bool => none(a) || a.lo >= b.lo && a.hi <= b.hi;
-fun of(t: Type): Span => jmp t.k { .Small => Span { Hir.lo(t), Hir.hi(t) }, _ => Full };
-pub fun low(s: Span): int => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
-fun ins(a: Span, b: Span): int => (low(a) & low(b)) << 2;
-ext fun o5_num_bits(x: num): int;
-fun bits(x: num): Span { let b = o5_num_bits(x); ret x == x ? Span { b, b } : Full; }
+fn none(s: Span): bool => s.lo > s.hi;
+fn join(a: Span, b: Span): Span => Span { a.lo.min(b.lo), a.hi.max(b.hi) };
+fn meet(a: Span, b: Span): Span => Span { a.lo.max(b.lo), a.hi.min(b.hi) };
+fn within(a: Span, b: Span): bool => none(a) || a.lo >= b.lo && a.hi <= b.hi;
+fn of(t: Type): Span => jmp t.k { .Small => Span { Hir.lo(t), Hir.hi(t) }, _ => Full };
+pub fn low(s: Span): int => none(s) ? 0 : (s.lo >= -0x80000000 && s.hi <= 0x7FFFFFFF ? Low : 0) | (s.lo >= 0 && s.hi <= 0xFFFFFFFF ? LowU : 0);
+fn ins(a: Span, b: Span): int => (low(a) & low(b)) << 2;
+ext fn o5_num_bits(x: num): int;
+fn bits(x: num): Span { let b = o5_num_bits(x); ret x == x ? Span { b, b } : Full; }
 // The next step of a bound that keeps moving, so that it comes to rest soon.
-fun widen(was: Span, now: Span, step: int): Span {
+fn widen(was: Span, now: Span, step: int): Span {
     let lo = was.lo.min(now.lo);
     let hi = was.hi.max(now.hi);
     if none(was) || step < 2 || within(now, was) { ret Span { lo, hi }; }
@@ -66,16 +66,16 @@ fun widen(was: Span, now: Span, step: int): Span {
 stu Move { v: int, by: Span }
 con Lost = Move { -1, Full };
 con Zero = Span { 0, 0 };
-fun further(a: Span, b: Span): Span => Span { a.lo == Least || b.lo == Least ? Least : plus(a.lo, b.lo), a.hi == Most || b.hi == Most ? Most : plus(a.hi, b.hi) };
-fun back(s: Span): Span => Span { s.hi == Most ? Least : minus(0, s.hi), minus(0, s.lo) };
-fun either(a: Move, b: Move): Move => a.v == b.v && a.v >= 0 ? Move { a.v, join(a.by, b.by) } : Lost;
+fn further(a: Span, b: Span): Span => Span { a.lo == Least || b.lo == Least ? Least : plus(a.lo, b.lo), a.hi == Most || b.hi == Most ? Most : plus(a.hi, b.hi) };
+fn back(s: Span): Span => Span { s.hi == Most ? Least : minus(0, s.hi), minus(0, s.lo) };
+fn either(a: Move, b: Move): Move => a.v == b.v && a.v >= 0 ? Move { a.v, join(a.by, b.by) } : Lost;
 // A variable that is only ever set to itself and something more or less, in a loop.
 // `ways`: 1 up, 2 down.
 stu Counter { v: Var, ways: int }
-fun sign(h: HE): int => jmp h.k { .Int(v) => v > 0 ? 1 : v < 0 ? 2 : 0, _ => 3 };
+fn sign(h: HE): int => jmp h.k { .Int(v) => v > 0 ? 1 : v < 0 ? 2 : 0, _ => 3 };
 // Which ways `v` goes when it becomes `h`; -1 when that is something else.
-fun ways(v: Var, h: HE): int => jmp h.k {
-    .Var(w) => w == v ? 0 : -1,
+fn ways(v: Var, h: HE): int => jmp h.k {
+    .Var(w) => w === v ? 0 : -1,
     .Bin(op, l, r) => {
         if op != Tok.Plus && op != Tok.PlusW && op != Tok.Minus && op != Tok.MinusW { ret -1; }
         let less = op == Tok.Minus || op == Tok.MinusW;
@@ -88,10 +88,10 @@ fun ways(v: Var, h: HE): int => jmp h.k {
     .If(c, a, b) => { let (x, y) = (ways(v, a), b == nul ? -1 : ways(v, b!)); x < 0 || y < 0 ? -1 : x | y }
     _ => -1,
 };
-fun counters(h: HE, to: {int: Counter}) {
+fn counters(h: HE, to: {int: Counter}) {
     jmp h.k {
         .Set(v, e) => {
-            if v.k == Hir.VarKind.Local && Hir.whole(v.ty) && v.ty != Hir.U64 {
+            if v.k == Hir.VarKind.Local && Hir.whole(v.ty) && v.ty !== Hir.U64 {
                 let way = ways(v, e);
                 let was = to.get(v.id);
                 to[v.id] = Counter { v, way < 0 || was != nul && was!.ways < 0 ? -1 : way | (was == nul ? 0 : was!.ways) };
@@ -106,17 +106,17 @@ fun counters(h: HE, to: {int: Counter}) {
 
 // Whether one of the last results was too large for an `int`; it stays at the end then.
 sta over = fls;
-fun plus(a: int, b: int): int {
+fn plus(a: int, b: int): int {
     let s = a +% b;
     if (a < 0) == (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
     ret s;
 }
-fun minus(a: int, b: int): int {
+fn minus(a: int, b: int): int {
     let s = a -% b;
     if (a < 0) != (b < 0) && (s < 0) != (a < 0) { over = tru; ret a < 0 ? Least : Most; }
     ret s;
 }
-fun times(a: int, b: int): int {
+fn times(a: int, b: int): int {
     if a == 0 || b == 0 { ret 0; }
     let p = a *% b;
     // The least number by -1 comes out as itself.
@@ -124,10 +124,10 @@ fun times(a: int, b: int): int {
     over = tru;
     ret (a < 0) != (b < 0) ? Least : Most;
 }
-fun size(s: Span): int => s.lo == Least ? Most : s.hi.max(-s.lo);
+fn size(s: Span): int => s.lo == Least ? Most : s.hi.max(-s.lo);
 // The least 2^k - 1 that is not below `v`, which is not below 0.
-fun ones(v: int): int { let k = 1; lop k < 63 && v >> k > 0 { k += 1; } ret Most >> 63 - k; }
-fun products(a: Span, b: Span): Span {
+fn ones(v: int): int { let k = 1; lop k < 63 && v >> k > 0 { k += 1; } ret Most >> 63 - k; }
+fn products(a: Span, b: Span): Span {
     let p = times(a.lo, b.lo);
     let q = times(a.lo, b.hi);
     let r = times(a.hi, b.lo);
@@ -135,7 +135,7 @@ fun products(a: Span, b: Span): Span {
     ret Span { p.min(q).min(r).min(s), p.max(q).max(r).max(s) };
 }
 // What `a op b` can be, and whether it never fails. `wide`: for a `u64`.
-fun calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
+fn calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
     if op == Tok.Amp {
         // Nothing below 0 on one side is enough.
         if a.lo >= 0 { ret (Span { 0, b.lo >= 0 ? a.hi.min(b.hi) : a.hi }, tru); }
@@ -186,11 +186,11 @@ fun calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
         _ => { ret (Full, fls); }
     }
 }
-fun compares(op: Tok): bool => jmp op { .Lt | .Le | .Gt | .Ge | .EqEq | .BangEq => tru, _ => fls };
-fun opposite(op: Tok): Tok => jmp op { .Lt => Tok.Ge, .Le => Tok.Gt, .Gt => Tok.Le, .Ge => Tok.Lt, .EqEq => Tok.BangEq, _ => Tok.EqEq };
-fun mirror(op: Tok): Tok => jmp op { .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => op };
+fn compares(op: Tok): bool => jmp op { .Lt | .Le | .Gt | .Ge | .EqEq | .BangEq => tru, _ => fls };
+fn opposite(op: Tok): Tok => jmp op { .Lt => Tok.Ge, .Le => Tok.Gt, .Gt => Tok.Le, .Ge => Tok.Lt, .EqEq => Tok.BangEq, _ => Tok.EqEq };
+fn mirror(op: Tok): Tok => jmp op { .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => op };
 // Those of `a` for which there is one in `b` so that `a op b`.
-fun limit(op: Tok, a: Span, b: Span): Span => jmp op {
+fn limit(op: Tok, a: Span, b: Span): Span => jmp op {
     .Lt => b.hi == Least ? None : Span { a.lo, a.hi.min(b.hi -% 1) },
     .Le => Span { a.lo, a.hi.min(b.hi) },
     .Gt => b.lo == Most ? None : Span { a.lo.max(b.lo +% 1), a.hi },
@@ -208,21 +208,21 @@ stu Env {
     dead: bool,
     moves: []Move,
     under: []Under,
-    copy(): Env => Env { slf.at[0..], slf.dead, slf.moves[0..], slf.under[0..] },
+    fn copy(): Env => Env { $at[0..], $dead, $moves[0..], $under[0..] },
     // Of two that say the same about one more or one less, the stronger stays.
-    add(v: int, k: int, o: int) {
+    fn add(v: int, k: int, o: int) {
         if !near(k) { ret; }
-        lop |x, i| slf.under { if x.v == v && x.o == o { if k > x.k { slf.under[i] = Under { v, k, o }; } ret; } }
-        if slf.under.len < 24 { slf.under.push(Under { v, k, o }); }
+        lop |x, i| $under { if x.v == v && x.o == o { if k > x.k { $under[i] = Under { v, k, o }; } ret; } }
+        if $under.len < 24 { $under.push(Under { v, k, o }); }
     }
-    below(v: int, k: int, o: int): bool => slf.under.any(fun(x) => x.v == v && x.o == o && x.k >= k),
+    fn below(v: int, k: int, o: int): bool => $under.any(fn(x) => x.v == v && x.o == o && x.k >= k),
 }
 // `v + k` is less than the length of `o`: both are places, see there, and `v` can be `Nought`
 // for a number alone.
 stu Under { v: int, k: int, o: int }
 // Further away than any length that counts.
 con Near = 1 << 32;
-fun near(k: int): bool => k > -Near && k < Near;
+fn near(k: int): bool => k > -Near && k < Near;
 con Nought = 0;
 // A variable, or a field of what is in one (`base`). `far`: others can change it, too.
 stu Place { v: int, base: int, field: int, far: bool, list: bool }
@@ -230,7 +230,7 @@ stu Place { v: int, base: int, field: int, far: bool, list: bool }
 stu Term { at: int, k: int, len: bool }
 con Dead = Env { [], tru };
 // Of two that are the same object, neither may change.
-fun merge(a: Env, b: Env): Env {
+fn merge(a: Env, b: Env): Env {
     if a.dead { ret b; }
     if b.dead { ret a; }
     let to: []Span;
@@ -246,8 +246,8 @@ fun merge(a: Env, b: Env): Env {
 // How far each variable gets in all rounds of a loop, from what it starts with and how a round
 // ends. One that moves by at least `k` in each and never passes some end says how often
 // that can be.
-fun rounds(start: []Span, end: Env): []Span {
-    let far = fun(i: int): ?Span { let m = end.moves.get(i) ?? ret nul; ret m.v == i ? m.by : nul; };
+fn rounds(start: []Span, end: Env): []Span {
+    let far = fn(i: int): ?Span { let m = end.moves.get(i) ?? ret nul; ret m.v == i ? m.by : nul; };
     let most = end.dead ? 0 : Most;
     lop |s, i| start {
         let by = far(i) ?? skp;
@@ -257,7 +257,7 @@ fun rounds(start: []Span, end: Env): []Span {
         // A longer way than there is room for says nothing.
         if !over { most = most.min(way.max(0) ~/ (by.lo > 0 ? by.lo : minus(0, by.hi))); }
     }
-    ret [0..start.len].map(fun(i) {
+    ret [0..start.len].map(fn(i) {
         let by = end.dead ? Zero : far(i) ?? Full;
         ret Span { by.lo >= 0 ? 0 : most == Most ? Least : times(most, by.lo), by.hi <= 0 ? 0 : most == Most ? Most : times(most, by.hi) };
     });
@@ -315,75 +315,75 @@ pub stu Ranges {
 
     // ---- Facts ----
 
-    fact(s: Span): Fact => Fact { at: s, first: s },
-    grow(x: Fact, s: Span) {
-        if slf.tries > 0 || within(s, x.first) { ret; }
-        let mine = x.parts.get_or_set(slf.f, Added { 0, None });
-        if mine.turn != slf.turns { mine.turn = slf.turns; mine.at = s; if slf.last { slf.rough.push(x); } } el { mine.at = join(mine.at, s); }
-        if slf.last || within(s, x.at) { ret; }
+    fn fact(s: Span): Fact => Fact { at: s, first: s },
+    fn grow(x: Fact, s: Span) {
+        if $tries > 0 || within(s, x.first) { ret; }
+        let mine = x.parts.get_or_set($f, Added { 0, None });
+        if mine.turn != $turns { mine.turn = $turns; mine.at = s; if $last { $rough.push(x); } } el { mine.at = join(mine.at, s); }
+        if $last || within(s, x.at) { ret; }
         let to = widen(x.at, s, x.steps);
-        if !within(to, join(x.at, s)) { slf.rough.push(x); }
+        if !within(to, join(x.at, s)) { $rough.push(x); }
         x.at = to;
         x.steps += 1;
-        lop |id| x.who { slf.again(id); }
+        lop |id| x.who { $again(id); }
     }
-    read(x: Fact): Span { x.who[slf.f] = tru; ret x.at; }
-    again(id: int) { if !slf.waits.has(id) { slf.waits[id] = tru; slf.todo.push(id); } }
-    of_var(v: Var): Fact => slf.vars.get(v.id) ?? {
+    fn read(x: Fact): Span { x.who[$f] = tru; ret x.at; }
+    fn again(id: int) { if !$waits.has(id) { $waits[id] = tru; $todo.push(id); } }
+    fn of_var(v: Var): Fact => $vars.get(v.id) ?? {
         // Somebody might look at one before the program gets to where it starts.
-        let x = slf.fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
-        slf.vars[v.id] = x;
+        let x = $fact(v.k == Hir.VarKind.Input ? of(v.ty) : v.k == Hir.VarKind.Global && !v.con_ ? Span { 0, 0 } : None);
+        $vars[v.id] = x;
         x
-    };
-    of_fn(f: Fn): Fact => slf.gives.get_or_set(f.id, slf.fact(f.body == nul ? of(f.ret_) : None)),
+    },
+    fn of_fn(f: Fn): Fact => $gives.get_or_set(f.id, $fact(f.body == nul ? of(f.ret_) : None)),
     // Field `f` of a struct, or of variant `v`.
-    part(t: Type, v: int, f: int, ty: Type): Fact => slf.parts.get_or_set(t.id << 24 | v + 1 << 12 | f, slf.fact(slf.loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
+    fn part(t: Type, v: int, f: int, ty: Type): Fact => $parts.get_or_set(t.id << 24 | v + 1 << 12 | f, $fact($loose.has(t.id) || f > 4095 || v > 4000 ? of(ty) : None)),
 
     // What a variable, a field or a function is known to have, for the C type of it.
-    var_(v: Var): Span => jmp v.k { .Local => slf.held.get(v.id) ?? slf.of_var(v).at, _ => slf.of_var(v).at },
-    field(t: Type, v: int, f: int, ty: Type): Span => slf.part(t, v, f, ty).at,
-    gives_(f: Fn): Span => slf.open.has(f.id) ? Full : slf.of_fn(f).at,
+    fn var_(v: Var): Span => jmp v.k { .Local => $held.get(v.id) ?? $of_var(v).at, _ => $of_var(v).at },
+    fn field(t: Type, v: int, f: int, ty: Type): Span => $part(t, v, f, ty).at,
+    fn gives_(f: Fn): Span => $open.has(f.id) ? Full : $of_fn(f).at,
 
     // ---- Variables ----
 
-    get(v: Var): Span {
+    fn get(v: Var): Span {
         if v.k == Hir.VarKind.Local {
-            let i = slf.slots.get(v.id) ?? -1;
-            ret i >= 0 && i < slf.env.at.len ? meet(slf.env.at[i], of(v.ty)) : of(v.ty);
+            let i = $slots.get(v.id) ?? -1;
+            ret i >= 0 && i < $env.at.len ? meet($env.at[i], of(v.ty)) : of(v.ty);
         }
-        ret slf.read(slf.of_var(v));
+        ret $read($of_var(v));
     }
-    put(v: Var, s: Span) {
+    fn put(v: Var, s: Span) {
         // Each has a place of its own, or two rounds of a loop could mean different ones.
-        let i = slf.slots.get_or_set(v.id, slf.slots.len);
-        lop slf.env.at.len <= i { slf.env.at.push(Full); }
-        slf.env.at[i] = s;
-        lop slf.had.len <= i { slf.had.push(None); }
-        slf.had[i] = join(slf.had[i], s);
-        if slf.loops == 0 { ret; }
-        lop slf.env.moves.len <= i { slf.env.moves.push(Lost); }
-        slf.env.moves[i] = slf.from;
+        let i = $slots.get_or_set(v.id, $slots.len);
+        lop $env.at.len <= i { $env.at.push(Full); }
+        $env.at[i] = s;
+        lop $had.len <= i { $had.push(None); }
+        $had[i] = join($had[i], s);
+        if $loops == 0 { ret; }
+        lop $env.moves.len <= i { $env.moves.push(Lost); }
+        $env.moves[i] = $from;
     }
     // `h`, that has been worked out in `env`, is one of these.
-    learn(env: Env, h: HE, s: Span) {
+    fn learn(env: Env, h: HE, s: Span) {
         if env.dead { ret; }
         jmp h.k {
             .Var(v) => {
-                let i = slf.slots.get(v.id) ?? ret;
+                let i = $slots.get(v.id) ?? ret;
                 if v.k != Hir.VarKind.Local || i >= env.at.len { ret; }
-                let now = h.ty == Hir.U64 && s.lo >= 0 && env.at[i].lo < 0 ? s : meet(env.at[i], s);
+                let now = h.ty === Hir.U64 && s.lo >= 0 && env.at[i].lo < 0 ? s : meet(env.at[i], s);
                 if none(now) { env.dead = tru; ret; }
                 env.at[i] = now;
             }
             .Bin(op, l, r) => {
                 let c = jmp r.k { .Int(c) => c, _ => ret };
-                if l.ty == Hir.U64 { ret; }
+                if l.ty === Hir.U64 { ret; }
                 // An end that was cut off says nothing.
-                if op == Tok.Plus { slf.learn(env, l, Span { minus(s.lo, c), s.hi == Most ? Most : minus(s.hi, c) }); }
-                if op == Tok.Minus { slf.learn(env, l, Span { s.lo == Least ? Least : plus(s.lo, c), plus(s.hi, c) }); }
+                if op == Tok.Plus { $learn(env, l, Span { minus(s.lo, c), s.hi == Most ? Most : minus(s.hi, c) }); }
+                if op == Tok.Minus { $learn(env, l, Span { s.lo == Least ? Least : plus(s.lo, c), plus(s.hi, c) }); }
             }
-            .ToInt(e) => { if Hir.whole(e.ty) && s.lo >= 0 { slf.learn(env, e, s); } }
-            .Fit(e) => { if e.ty != Hir.U64 || s.lo >= 0 { slf.learn(env, e, s); } }
+            .ToInt(e) => { if Hir.whole(e.ty) && s.lo >= 0 { $learn(env, e, s); } }
+            .Fit(e) => { if e.ty !== Hir.U64 || s.lo >= 0 { $learn(env, e, s); } }
             _ => {}
         }
     }
@@ -391,34 +391,34 @@ pub stu Ranges {
     // ---- What is less than a length ----
 
     // The number of the place that `h` reads, or -1.
-    place(h: HE): int => jmp h.k { .Var(v) => slf.place_of(v), .Field(o, f) => slf.field_of(o, f, h.ty), _ => -1 },
-    place_of(v: Var): int => v.env != nul || v.k == Hir.VarKind.Input || slf.breaks && v.k != Hir.VarKind.Local ? -1 : slf.spot(v.id, Place { v.id, -1, -1, v.k != Hir.VarKind.Local, slf.is_list(v.ty) }),
-    field_of(o: HE, f: int, t: Type): int {
-        let base = slf.place(o);
-        if base < 0 || slf.breaks || f > 4095 { ret -1; }
+    fn place(h: HE): int => jmp h.k { .Var(v) => $place_of(v), .Field(o, f) => $field_of(o, f, h.ty), _ => -1 },
+    fn place_of(v: Var): int => v.env != nul || v.k == Hir.VarKind.Input || $breaks && v.k != Hir.VarKind.Local ? -1 : $spot(v.id, Place { v.id, -1, -1, v.k != Hir.VarKind.Local, $is_list(v.ty) }),
+    fn field_of(o: HE, f: int, t: Type): int {
+        let base = $place(o);
+        if base < 0 || $breaks || f > 4095 { ret -1; }
         let field = o.ty.id << 12 | f;
-        ret slf.spot(1 << 62 | base << 36 | field, Place { slf.places[base].v, base, field, tru, slf.is_list(t) });
+        ret $spot(1 << 62 | base << 36 | field, Place { $places[base].v, base, field, tru, $is_list(t) });
     }
-    is_list(t: Type): bool => jmp t.k { .List => tru, _ => fls },
-    spot(key: int, p: Place): int => slf.spots.get(key) ?? {
-        if slf.places.len == 0 { slf.places.push(Place { -1, -1, -1 }); }
-        slf.places.push(p);
-        slf.spots[key] = slf.places.len - 1;
-        slf.places.len - 1
+    fn is_list(t: Type): bool => jmp t.k { .List => tru, _ => fls },
+    fn spot(key: int, p: Place): int => $spots.get(key) ?? {
+        if $places.len == 0 { $places.push(Place { -1, -1, -1 }); }
+        $places.push(p);
+        $spots[key] = $places.len - 1;
+        $places.len - 1
     },
-    term(h: HE): ?Term {
-        if h.ty == Hir.U64 { ret nul; }
+    fn term(h: HE): ?Term {
+        if h.ty === Hir.U64 { ret nul; }
         jmp h.k {
             .Int(v) => { ret Term { Nought, v }; }
-            .Var | .Field => { let at = slf.place(h); ret at < 0 || !Hir.whole(h.ty) ? nul : Term { at, 0 }; }
-            .Len(o) => { let at = slf.place(o); ret at < 0 ? nul : Term { at, 0, tru }; }
-            .ToInt(e) => { ret Hir.whole(e.ty) ? slf.term(e) : nul; }
-            .Fit(e) => { ret slf.term(e); }
+            .Var | .Field => { let at = $place(h); ret at < 0 || !Hir.whole(h.ty) ? nul : Term { at, 0 }; }
+            .Len(o) => { let at = $place(o); ret at < 0 ? nul : Term { at, 0, tru }; }
+            .ToInt(e) => { ret Hir.whole(e.ty) ? $term(e) : nul; }
+            .Fit(e) => { ret $term(e); }
             .Bin(op, l, r) => {
                 let less = op == Tok.Minus || op == Tok.MinusW;
                 if !less && op != Tok.Plus && op != Tok.PlusW || (op == Tok.PlusW || op == Tok.MinusW) && (h.note & Sure == 0 || Hir.small(h.ty)) { ret nul; }
                 let c = jmp r.k { .Int(v) => v, _ => ret nul };
-                let to = slf.term(l) ?? ret nul;
+                let to = $term(l) ?? ret nul;
                 if !near(c) || !near(to.k) { ret nul; }
                 ret Term { to.at, less ? to.k - c : to.k + c, to.len };
             }
@@ -426,47 +426,47 @@ pub stu Ranges {
         }
     }
     // `l`, or one more when `one`, is at most `r`.
-    most(env: Env, l: HE, r: HE, one: int) {
-        let a = slf.term(l) ?? ret;
-        let b = slf.term(r) ?? ret;
+    fn most(env: Env, l: HE, r: HE, one: int) {
+        let a = $term(l) ?? ret;
+        let b = $term(r) ?? ret;
         if a.len || env.dead || !near(a.k) || !near(b.k) { ret; }
         let k = a.k + one - b.k;
         if b.len { env.add(a.at, k - 1, b.at); ret; }
         if b.at == Nought { ret; }
         lop |x| env.under[..] { if x.v == b.at { env.add(a.at, k + x.k, x.o); } }
     }
-    ordered(env: Env, op: Tok, l: HE, r: HE) {
+    fn ordered(env: Env, op: Tok, l: HE, r: HE) {
         jmp op {
-            .Lt => slf.most(env, l, r, 1),
-            .Le => slf.most(env, l, r, 0),
-            .Gt => slf.most(env, r, l, 1),
-            .Ge => slf.most(env, r, l, 0),
-            .EqEq => { slf.most(env, l, r, 0); slf.most(env, r, l, 0); }
+            .Lt => $most(env, l, r, 1),
+            .Le => $most(env, l, r, 0),
+            .Gt => $most(env, r, l, 1),
+            .Ge => $most(env, r, l, 0),
+            .EqEq => { $most(env, l, r, 0); $most(env, r, l, 0); }
             _ => {}
         }
     }
     // The place `at`, a variable or a field, becomes `e`.
-    moved(at: int, v: int, field: int, e: HE) {
+    fn moved(at: int, v: int, field: int, e: HE) {
         let add: []Under;
-        let note = fun(e: HE) {
-            let t = slf.term(e) ?? ret;
+        let note = fn(e: HE) {
+            let t = $term(e) ?? ret;
             if !near(t.k) { ret; }
             if t.len { add.push(Under { at, -t.k - 1, t.at }); ret; }
-            lop |x| slf.env.under { if x.v == t.at { add.push(Under { at, x.k - t.k, x.o }); } }
+            lop |x| $env.under { if x.v == t.at { add.push(Under { at, x.k - t.k, x.o }); } }
         };
         if at > 0 && Hir.whole(e.ty) {
             note(e);
             jmp e.k { .Call(f, args) if f.n == "int.min" && !Hir.fx(args[1]) => { note(args[0]); note(args[1]); } _ => {} }
         }
-        if slf.env.under.len > 0 {
-            slf.env.under = slf.env.under.keep(fun(x) => !slf.within_(x.v, v, field) && !slf.within_(x.o, v, field));
+        if $env.under.len > 0 {
+            $env.under = $env.under.keep(fn(x) => !$within_(x.v, v, field) && !$within_(x.o, v, field));
         }
-        lop |x| add { if !slf.within_(x.o, v, field) { slf.env.add(x.v, x.k, x.o); } }
+        lop |x| add { if !$within_(x.o, v, field) { $env.add(x.v, x.k, x.o); } }
     }
     // Whether a place is the variable `v`, or read through it or through the field.
-    within_(at: int, v: int, field: int): bool {
+    fn within_(at: int, v: int, field: int): bool {
         lop at > 0 {
-            let p = slf.places[at];
+            let p = $places[at];
             if v >= 0 && p.v == v || field >= 0 && p.field == field { ret tru; }
             at = p.base;
         }
@@ -474,37 +474,37 @@ pub stu Ranges {
     }
     // Something else has run that can change all but the variables of this function, or
     // only make lists shorter.
-    shaken(all: bool) {
-        if slf.env.under.len == 0 { ret; }
-        slf.env.under = slf.env.under.keep(fun(x) => !slf.places[x.o].list && (!all || !slf.places[x.o].far && (x.v == Nought || !slf.places[x.v].far)));
+    fn shaken(all: bool) {
+        if $env.under.len == 0 { ret; }
+        $env.under = $env.under.keep(fn(x) => !$places[x.o].list && (!all || !$places[x.o].far && (x.v == Nought || !$places[x.v].far)));
     }
     // The place of `o`, of which `i` is an index that is checked, or -1.
-    counted(o: HE, i: HE): int {
+    fn counted(o: HE, i: HE): int {
         let (yes, list) = jmp o.ty.k { .Str => (tru, fls), .List => (tru, tru), _ => (fls, fls) };
-        ret !yes || list && slf.breaks || Hir.fx(i) ? -1 : slf.place(o);
+        ret !yes || list && $breaks || Hir.fx(i) ? -1 : $place(o);
     }
     // Whether an index with this span is known to be there.
-    there(o: HE, i: HE, s: Span): bool {
-        if slf.env.under.len == 0 || s.lo < 0 { ret fls; }
-        let at = slf.counted(o, i);
+    fn there(o: HE, i: HE, s: Span): bool {
+        if $env.under.len == 0 || s.lo < 0 { ret fls; }
+        let at = $counted(o, i);
         if at < 0 { ret fls; }
-        if slf.env.below(Nought, s.hi, at) { ret tru; }
-        let t = slf.term(i) ?? ret fls;
-        ret !t.len && slf.env.below(t.at, t.k, at);
+        if $env.below(Nought, s.hi, at) { ret tru; }
+        let t = $term(i) ?? ret fls;
+        ret !t.len && $env.below(t.at, t.k, at);
     }
 
     // The runtime makes one of these, a `?T` as a struct, so what is in it can be anything.
-    made(t: Type) { jmp t.k { .Stu(d) => { lop |f, i| d.fields { slf.grow(slf.part(t, -1, i, f.ty), of(f.ty)); } } _ => {} } }
+    fn made(t: Type) { jmp t.k { .Stu(d) => { lop |f, i| d.fields { $grow($part(t, -1, i, f.ty), of(f.ty)); } } _ => {} } }
     // What these give here. Everybody calls them, so what holds for all calls says nothing.
-    common(f: Fn, a: []Span): ?Span {
+    fn common(f: Fn, a: []Span): ?Span {
         if f.ext_ && f.cabi == "" && f.asm_ == nul {
             ret jmp f.n {
-                "o5_find" => Span { -1, slf.far },
+                "o5_find" => Span { -1, $far },
                 "o5_ones" | "o5_lead" | "o5_trail" => Span { 0, 64 },
                 _ => nul,
             };
         }
-        if slf.p.srcs.get(Hir.file_of(f.pos))?.path != "std.core" { ret nul; }
+        if $p.srcs.get(Hir.file_of(f.pos))?.path != "std.core" { ret nul; }
         ret jmp f.n {
             "int.min" => Span { a[0].lo.min(a[1].lo), a[0].hi.min(a[1].hi) },
             "int.max" => Span { a[0].lo.max(a[1].lo), a[0].hi.max(a[1].hi) },
@@ -517,50 +517,50 @@ pub stu Ranges {
     // ---- Conditions ----
 
     // What is known where `h` is true, and where it is not.
-    cond(h: HE): (Env, Env) {
-        if slf.env.dead { ret (Dead, Dead); }
+    fn cond(h: HE): (Env, Env) {
+        if $env.dead { ret (Dead, Dead); }
         jmp h.k {
-            .Bool(v) => { ret v ? (slf.env, Dead) : (Dead, slf.env); }
-            .Not(e) => { let (yes, no) = slf.cond(e); ret (no, yes); }
+            .Bool(v) => { ret v ? ($env, Dead) : (Dead, $env); }
+            .Not(e) => { let (yes, no) = $cond(e); ret (no, yes); }
             .And(l, r) => {
-                let (yes, no) = slf.cond(l);
-                slf.env = yes;
-                let (both, no2) = slf.cond(r);
+                let (yes, no) = $cond(l);
+                $env = yes;
+                let (both, no2) = $cond(r);
                 ret (both, merge(no, no2));
             }
             .Or(l, r) => {
-                let (yes, no) = slf.cond(l);
-                slf.env = no;
-                let (yes2, none) = slf.cond(r);
+                let (yes, no) = $cond(l);
+                $env = no;
+                let (yes2, none) = $cond(r);
                 ret (merge(yes, yes2), none);
             }
-            .Bin(op, l, r) => { if compares(op) && Hir.whole(l.ty) { ret slf.compare(h, op, l, r); } }
-            .Seq(sts, val) => { if |v| val { slf.all(sts); ret slf.cond(v); } }
+            .Bin(op, l, r) => { if compares(op) && Hir.whole(l.ty) { ret $compare(h, op, l, r); } }
+            .Seq(sts, val) => { if |v| val { $all(sts); ret $cond(v); } }
             _ => {}
         }
-        slf.go(h);
-        ret (slf.env, slf.env.copy());
+        $go(h);
+        ret ($env, $env.copy());
     }
-    compare(h: HE, op: Tok, l: HE, r: HE): (Env, Env) {
-        let a = slf.go(l);
-        let b = slf.go(r);
-        if slf.env.dead { ret (Dead, Dead); }
-        let large = l.ty == Hir.U64 && (a.lo < 0 || b.lo < 0);
-        let yes = slf.env;
+    fn compare(h: HE, op: Tok, l: HE, r: HE): (Env, Env) {
+        let a = $go(l);
+        let b = $go(r);
+        if $env.dead { ret (Dead, Dead); }
+        let large = l.ty === Hir.U64 && (a.lo < 0 || b.lo < 0);
+        let yes = $env;
         let no = yes.copy();
         h.note = ins(a, b);
         if large {
             // Below or equal to one that is not so large.
             let to = jmp op { .Lt | .Le | .EqEq => yes, _ => no };
-            let how = to == yes ? op : opposite(op);
-            if b.lo >= 0 && !Hir.fx(r) { slf.learn(to, l, limit(how, Span { 0, Most }, b)); }
+            let how = to === yes ? op : opposite(op);
+            if b.lo >= 0 && !Hir.fx(r) { $learn(to, l, limit(how, Span { 0, Most }, b)); }
             ret (yes, no);
         }
-        slf.both(yes, op, l, r, a, b);
-        slf.both(no, opposite(op), l, r, a, b);
+        $both(yes, op, l, r, a, b);
+        $both(no, opposite(op), l, r, a, b);
         if !Hir.fx(r) {
-            slf.ordered(yes, op, l, r);
-            slf.ordered(no, opposite(op), l, r);
+            $ordered(yes, op, l, r);
+            $ordered(no, opposite(op), l, r);
         }
         // `yes` or `no` is empty already when a variable has nothing left.
         if none(limit(op, a, b)) { yes.dead = tru; }
@@ -568,89 +568,89 @@ pub stu Ranges {
         if yes.dead { h.note |= Never; } lf no.dead { h.note |= Always; }
         ret (yes, no);
     }
-    both(env: Env, op: Tok, l: HE, r: HE, a: Span, b: Span) {
+    fn both(env: Env, op: Tok, l: HE, r: HE, a: Span, b: Span) {
         // What runs on the right can have changed what was read on the left.
-        if !Hir.fx(r) { slf.learn(env, l, limit(op, a, b)); }
-        slf.learn(env, r, limit(mirror(op), b, a));
+        if !Hir.fx(r) { $learn(env, l, limit(op, a, b)); }
+        $learn(env, r, limit(mirror(op), b, a));
     }
 
     // ---- Values and statements ----
 
-    all(hs: []HE) { lop |h| hs { slf.go(h); } }
+    fn all(hs: []HE) { lop |h| hs { $go(h); } }
     // Notes what the parts of a new object are.
-    fill(t: Type, v: int, vals: []HE) {
+    fn fill(t: Type, v: int, vals: []HE) {
         let got: []Span;
-        lop |x| vals { got.push(slf.go(x)); }
-        if slf.env.dead { ret; }
-        lop |x, i| vals { slf.grow(slf.part(t, v, i, x.ty), Hir.whole(x.ty) ? got[i] : slf.same(x)); }
+        lop |x| vals { got.push($go(x)); }
+        if $env.dead { ret; }
+        lop |x, i| vals { $grow($part(t, v, i, x.ty), Hir.whole(x.ty) ? got[i] : $same(x)); }
     }
     // For a field that holds something else only one question counts: is it the same
     // everywhere? So a `num` and a `bool` stand here for their bits, and all that is not
     // known yet is `Full`.
-    same(x: HE): Span => jmp x.k {
+    fn same(x: HE): Span => jmp x.k {
         .Num(v) => bits(v),
         .Bool(v) => Span { int(v), int(v) },
         .ToNum(e) => jmp e.k { .Int(v) => bits(v), _ => Full },
-        .Field(o, f) => slf.read(slf.part(o.ty, -1, f, x.ty)),
+        .Field(o, f) => $read($part(o.ty, -1, f, x.ty)),
         _ => Full,
-    };
-    index(h: HE, o: HE, i: HE, s: Span) {
-        if slf.env.dead { ret; }
-        h.note = low(s) & (Low | LowU) | (slf.there(o, i, s) ? Sure : 0);
+    },
+    fn index(h: HE, o: HE, i: HE, s: Span) {
+        if $env.dead { ret; }
+        h.note = low(s) & (Low | LowU) | ($there(o, i, s) ? Sure : 0);
         // It has been checked by then.
-        let at = slf.counted(o, i);
-        if |t| at < 0 ? nul : slf.term(i) { if !t.len && near(t.k) { slf.env.add(t.at, t.k, at); } }
-        slf.learn(slf.env, i, Span { 0, slf.far - 1 });
+        let at = $counted(o, i);
+        if |t| at < 0 ? nul : $term(i) { if !t.len && near(t.k) { $env.add(t.at, t.k, at); } }
+        $learn($env, i, Span { 0, $far - 1 });
     }
     // Runs `h` in a copy of `env`, and gives its value.
-    branch(env: Env, h: HE): Span { slf.env = env; ret slf.go(h); }
+    fn branch(env: Env, h: HE): Span { $env = env; ret $go(h); }
 
     // What `h` can be, for a whole number.
-    go(h: HE): Span {
-        if slf.env.dead { ret None; }
-        let s = slf.value(h);
+    fn go(h: HE): Span {
+        if $env.dead { ret None; }
+        let s = $value(h);
         // Those say it themselves.
-        jmp h.k { .Var | .Bin | .ToInt | .Fit | .If | .Switch | .Seq => {} _ => { slf.from = Lost; } }
-        if h.ty == Hir.U64 { slf.from = Lost; }
+        jmp h.k { .Var | .Bin | .ToInt | .Fit | .If | .Switch | .Seq => {} _ => { $from = Lost; } }
+        if h.ty === Hir.U64 { $from = Lost; }
         // Nothing has such a value so far, so the program does not get here.
-        if none(s) { slf.env = Dead; }
-        ret h.ty == Hir.U64 && s.lo < 0 ? Full : s;
+        if none(s) { $env = Dead; }
+        ret h.ty === Hir.U64 && s.lo < 0 ? Full : s;
     }
-    value(h: HE): Span {
+    fn value(h: HE): Span {
         let t = h.ty;
         jmp h.k {
-            .Int(v) => { ret t == Hir.U64 && v < 0 ? Full : Span { v, v }; }
+            .Int(v) => { ret t === Hir.U64 && v < 0 ? Full : Span { v, v }; }
             .Var(v) => {
-                slf.from = Lost;
+                $from = Lost;
                 if !Hir.whole(v.ty) { ret Full; }
-                if slf.loops > 0 && v.k == Hir.VarKind.Local && v.ty != Hir.U64 { slf.from = slf.env.moves.get(slf.slots.get(v.id) ?? -1) ?? Lost; }
-                ret slf.get(v);
+                if $loops > 0 && v.k == Hir.VarKind.Local && v.ty !== Hir.U64 { $from = $env.moves.get($slots.get(v.id) ?? -1) ?? Lost; }
+                ret $get(v);
             }
             .And | .Or | .Not => {
-                let (yes, no) = slf.cond(h);
-                slf.env = merge(yes, no);
+                let (yes, no) = $cond(h);
+                $env = merge(yes, no);
                 ret Full;
             }
             .Bin(op, l, r) => {
-                if !Hir.whole(l.ty) { slf.go(l); slf.go(r); slf.from = Lost; ret of(t); }
+                if !Hir.whole(l.ty) { $go(l); $go(r); $from = Lost; ret of(t); }
                 if compares(op) {
-                    let (yes, no) = slf.cond(h);
-                    slf.env = merge(yes, no);
-                    slf.from = Lost;
+                    let (yes, no) = $cond(h);
+                    $env = merge(yes, no);
+                    $from = Lost;
                     ret Full;
                 }
-                let a = slf.go(l);
-                let x = slf.from;
-                let b = slf.go(r);
-                let y = slf.from;
-                slf.from = Lost;
-                if slf.env.dead { ret None; }
-                let (s, sure) = calc(op, a, b, l.ty == Hir.U64);
+                let a = $go(l);
+                let x = $from;
+                let b = $go(r);
+                let y = $from;
+                $from = Lost;
+                if $env.dead { ret None; }
+                let (s, sure) = calc(op, a, b, l.ty === Hir.U64);
                 if x.v >= 0 || y.v >= 0 {
                     // With a check it is also right when it goes on.
                     let adds = op == Tok.Plus || op == Tok.PlusW && sure;
                     let less = op == Tok.Minus || op == Tok.MinusW && sure;
-                    if l.ty == Hir.U64 {} lf x.v >= 0 && (adds || less) { slf.from = Move { x.v, further(x.by, less ? back(b) : b) }; } lf adds { slf.from = Move { y.v, further(y.by, a) }; }
+                    if l.ty === Hir.U64 {} lf x.v >= 0 && (adds || less) { $from = Move { x.v, further(x.by, less ? back(b) : b) }; } lf adds { $from = Move { y.v, further(y.by, a) }; }
                 }
                 let two = ins(a, b);
                 let k = jmp op {
@@ -666,25 +666,25 @@ pub stu Ranges {
                 ret Hir.small(t) ? meet(s, of(t)) : s;
             }
             .Neg(e) => {
-                let a = slf.go(e);
-                if slf.env.dead || !Hir.whole(t) { ret Full; }
+                let a = $go(e);
+                if $env.dead || !Hir.whole(t) { ret Full; }
                 over = fls;
                 let s = Span { minus(0, a.hi), minus(0, a.lo) };
                 h.note = over ? 0 : Sure | low(s);
                 ret s;
             }
             .BitNot(e) => {
-                let a = slf.go(e);
-                if slf.env.dead || t == Hir.U64 { ret Full; }
+                let a = $go(e);
+                if $env.dead || t === Hir.U64 { ret Full; }
                 let s = Span { ~a.hi, ~a.lo };
                 h.note = low(s);
                 ret s;
             }
-            .ToNum(e) => { let a = slf.go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
-            .ToF32(e) => { let a = slf.go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
+            .ToNum(e) => { let a = $go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
+            .ToF32(e) => { let a = $go(e); h.note = Hir.whole(e.ty) ? low(a) : 0; ret Full; }
             .ToInt(e) => {
-                let a = slf.go(e);
-                if Hir.whole(e.ty) { ret (e.ty == Hir.U64) != (t == Hir.U64) && a.lo < 0 ? Full : a; }
+                let a = $go(e);
+                if Hir.whole(e.ty) { ret (e.ty === Hir.U64) != (t === Hir.U64) && a.lo < 0 ? Full : a; }
                 ret jmp e.ty.k {
                     .Bool => Span { 0, 1 },
                     .Enm(d) => {
@@ -692,102 +692,102 @@ pub stu Ranges {
                         lop |v| d.vars { s = join(s, Span { v.val, v.val }); }
                         s
                     }
-                    _ => { slf.from = Lost; Full }
+                    _ => { $from = Lost; Full }
                 };
             }
             .Fit(e, lo, hi, ty) => {
-                let a = slf.go(e);
-                if slf.env.dead { ret None; }
+                let a = $go(e);
+                if $env.dead { ret None; }
                 let want = Span { lo, hi };
-                let sure = within(a, want) && (e.ty != Hir.U64 || a.lo >= 0);
+                let sure = within(a, want) && (e.ty !== Hir.U64 || a.lo >= 0);
                 h.note = (sure ? Sure : 0) | low(a) << 2;
-                if !sure { slf.learn(slf.env, e, want); }
+                if !sure { $learn($env, e, want); }
                 ret meet(a, want);
             }
             .Let(v, e) => {
-                let s = slf.go(e);
-                if slf.env.dead { ret Full; }
+                let s = $go(e);
+                if $env.dead { ret Full; }
                 // Another name for the same object, as in `lop |x, i| list { list[i] = x; }`.
-                if !Hir.whole(v.ty) && !v.assigned { jmp e.k { .Var(o) if o.k == Hir.VarKind.Local && !o.assigned && o.env == nul => { slf.spots[v.id] = slf.place(e); ret Full; } _ => {} } }
-                slf.moved(slf.place_of(v), v.id, -1, e);
+                if !Hir.whole(v.ty) && !v.assigned { jmp e.k { .Var(o) if o.k == Hir.VarKind.Local && !o.assigned && o.env == nul => { $spots[v.id] = $place(e); ret Full; } _ => {} } }
+                $moved($place_of(v), v.id, -1, e);
                 if !Hir.whole(v.ty) { ret Full; }
-                slf.put(v, s);
+                $put(v, s);
                 ret Full;
             }
             .Set(v, e) => {
-                let s = slf.go(e);
-                if slf.env.dead { ret Full; }
-                slf.moved(slf.place_of(v), v.id, -1, e);
+                let s = $go(e);
+                if $env.dead { ret Full; }
+                $moved($place_of(v), v.id, -1, e);
                 if !Hir.whole(v.ty) { ret Full; }
-                if v.k == Hir.VarKind.Local { slf.put(v, s); } el { slf.grow(slf.of_var(v), s); }
+                if v.k == Hir.VarKind.Local { $put(v, s); } el { $grow($of_var(v), s); }
                 ret Full;
             }
             .SetField(o, f, e) => {
-                slf.go(o);
-                let s = slf.go(e);
-                if slf.env.dead { ret Full; }
-                slf.grow(slf.part(o.ty, -1, f, e.ty), Hir.whole(e.ty) ? s : slf.same(e));
-                slf.moved(slf.field_of(o, f, e.ty), -1, o.ty.id << 12 | f, e);
+                $go(o);
+                let s = $go(e);
+                if $env.dead { ret Full; }
+                $grow($part(o.ty, -1, f, e.ty), Hir.whole(e.ty) ? s : $same(e));
+                $moved($field_of(o, f, e.ty), -1, o.ty.id << 12 | f, e);
                 ret Full;
             }
             .Field(o, f) => {
-                slf.go(o);
-                if slf.env.dead || !Hir.whole(t) { ret Full; }
-                ret slf.read(slf.part(o.ty, -1, f, t));
+                $go(o);
+                if $env.dead || !Hir.whole(t) { ret Full; }
+                ret $read($part(o.ty, -1, f, t));
             }
             .Unwrap(e, check) => {
-                slf.go(e);
-                if slf.env.dead || !Hir.whole(t) || !jmp e.ty.k { .Stu => tru, _ => fls } { ret Full; }
-                ret slf.read(slf.part(e.ty, -1, 1, t));
+                $go(e);
+                if $env.dead || !Hir.whole(t) || !jmp e.ty.k { .Stu => tru, _ => fls } { ret Full; }
+                ret $read($part(e.ty, -1, 1, t));
             }
             .Payload(e, v, f) => {
-                slf.go(e);
-                if slf.env.dead || !Hir.whole(t) { ret Full; }
-                ret slf.read(slf.part(e.ty, v, f, t));
+                $go(e);
+                if $env.dead || !Hir.whole(t) { ret Full; }
+                ret $read($part(e.ty, v, f, t));
             }
-            .New(vals) => { slf.fill(t, -1, vals); ret Full; }
-            .NewVariant(v, vals) => { slf.fill(t, v, vals); ret Full; }
-            .Len(o) => { slf.go(o); ret Span { 0, slf.far }; }
-            .Tag(e) => { slf.go(e); ret Span { 0, jmp e.ty.k { .Enm(d) => d.vars.len, _ => Most } }; }
+            .New(vals) => { $fill(t, -1, vals); ret Full; }
+            .NewVariant(v, vals) => { $fill(t, v, vals); ret Full; }
+            .Len(o) => { $go(o); ret Span { 0, $far }; }
+            .Tag(e) => { $go(e); ret Span { 0, jmp e.ty.k { .Enm(d) => d.vars.len, _ => Most } }; }
             .Index(o, i) => {
-                slf.go(o);
-                slf.index(h, o, i, slf.go(i));
+                $go(o);
+                $index(h, o, i, $go(i));
                 ret jmp o.ty.k { .Str => Span { 0, 255 }, .List(e) => of(e), .Array(_, e) => of(e), _ => of(t) };
             }
             .SetIndex(o, i, e) => {
-                slf.go(o);
-                let s = slf.go(i);
-                slf.go(e);
-                if !Hir.fx(e) { slf.index(h, o, i, s); } lf !slf.env.dead { h.note = low(s); }
+                $go(o);
+                let s = $go(i);
+                $go(e);
+                if !Hir.fx(e) { $index(h, o, i, s); } lf !$env.dead { h.note = low(s); }
                 ret Full;
             }
             .Check(i, n) => {
-                let a = slf.go(i);
-                if slf.env.dead { ret None; }
+                let a = $go(i);
+                if $env.dead { ret None; }
                 let want = Span { 0, n - 1 };
                 h.note = (within(a, want) ? Sure : 0) | low(a) << 2;
-                slf.learn(slf.env, i, want);
+                $learn($env, i, want);
                 ret meet(a, want);
             }
             .Call(f, args) => {
                 let got: []Span;
-                lop |x| args { got.push(slf.go(x)); }
-                if slf.env.dead { ret None; }
+                lop |x| args { got.push($go(x)); }
+                if $env.dead { ret None; }
                 if f.body != nul {
-                    lop |v, i| f.ps { if Hir.whole(v.ty) { slf.grow(slf.of_var(v), got[i]); } }
-                    if !slf.seen.has(f.id) { slf.again(f.id); }
+                    lop |v, i| f.ps { if Hir.whole(v.ty) { $grow($of_var(v), got[i]); } }
+                    if !$seen.has(f.id) { $again(f.id); }
                 }
-                if f.ret_ == Hir.Never { slf.env = Dead; ret None; }
-                if |s| slf.common(f, got) { ret s; }
-                slf.shaken(tru);
-                ret Hir.whole(f.ret_) ? slf.read(slf.of_fn(f)) : Full;
+                if f.ret_ === Hir.Never { $env = Dead; ret None; }
+                if |s| $common(f, got) { ret s; }
+                $shaken(tru);
+                ret Hir.whole(f.ret_) ? $read($of_fn(f)) : Full;
             }
             .Op(op, args) => {
                 let got: []Span;
-                lop |x| args { got.push(slf.go(x)); }
-                if slf.env.dead { ret None; }
+                lop |x| args { got.push($go(x)); }
+                if $env.dead { ret None; }
                 jmp op {
-                    .Pop | .Clear | .Resize => { slf.shaken(fls); ret of(t); }
+                    .Pop | .Clear | .Resize => { $shaken(fls); ret of(t); }
                     .Steps => {
                         // `a..b by k`
                         let (a, b, k) = (got[0], got[1], got[2]);
@@ -795,136 +795,136 @@ pub stu Ranges {
                         let n = plus(k.lo > 0 ? minus(b.hi, a.lo) ~/ k.lo : size(Span { minus(b.lo, a.hi), minus(b.hi, a.lo) }), 1);
                         ret Span { 0, over ? Most : n.max(0) };
                     }
-                    .MapNext => { ret Span { -1, slf.far }; }
+                    .MapNext => { ret Span { -1, $far }; }
                     .MapHas | .MapDel => { ret Span { 0, 1 }; }
-                    .MapGet | .MapPeek => { slf.made(t); ret of(t); }
+                    .MapGet | .MapPeek => { $made(t); ret of(t); }
                     _ => { ret of(t); }
                 }
             }
             .Seq(sts, val) => {
-                slf.all(sts);
-                if val == nul { slf.from = Lost; ret Full; }
-                ret slf.go(val!);
+                $all(sts);
+                if val == nul { $from = Lost; ret Full; }
+                ret $go(val!);
             }
             .If(c, a, b) => {
-                let (yes, no) = slf.cond(c);
-                let x = slf.branch(yes, a);
-                let end = slf.env;
-                let from = slf.from;
+                let (yes, no) = $cond(c);
+                let x = $branch(yes, a);
+                let end = $env;
+                let from = $from;
                 let y = None;
-                slf.env = no;
-                if |e| b { y = slf.go(e); }
-                if end.dead { x = None; } lf !slf.env.dead { slf.from = either(from, slf.from); } el { slf.from = from; }
-                if slf.env.dead { y = None; }
-                slf.env = merge(end, slf.env);
+                $env = no;
+                if |e| b { y = $go(e); }
+                if end.dead { x = None; } lf !$env.dead { $from = either(from, $from); } el { $from = from; }
+                if $env.dead { y = None; }
+                $env = merge(end, $env);
                 let s = join(x, y);
                 h.note = low(s);
                 ret Hir.whole(t) ? s : Full;
             }
             .Switch(e, arms, other) => {
-                let a = slf.go(e);
-                if slf.env.dead { ret None; }
-                let from = slf.env;
+                let a = $go(e);
+                if $env.dead { ret None; }
+                let from = $env;
                 let end = Dead;
                 let s = None;
                 let on = Hir.whole(e.ty);
                 let moves: ?Move = nul;
-                let ends = fun(m: ?Move): ?Move => slf.env.dead ? m : m == nul ? slf.from : either(m!, slf.from);
+                let ends = fn(m: ?Move): ?Move => $env.dead ? m : m == nul ? $from : either(m!, $from);
                 lop |arm| arms {
                     let part = None;
                     lop |v| arm.vals { part = join(part, on ? meet(a, v) : v); }
-                    if on && none(part) && e.ty != Hir.U64 { skp; }
+                    if on && none(part) && e.ty !== Hir.U64 { skp; }
                     let env = from.copy();
-                    if on && e.ty != Hir.U64 { slf.learn(env, e, part); }
-                    let x = slf.branch(env, arm.body);
-                    if !slf.env.dead { s = join(s, x); }
+                    if on && e.ty !== Hir.U64 { $learn(env, e, part); }
+                    let x = $branch(env, arm.body);
+                    if !$env.dead { s = join(s, x); }
                     moves = ends(moves);
-                    end = merge(end, slf.env);
+                    end = merge(end, $env);
                 }
                 if |o| other {
-                    let x = slf.branch(from.copy(), o);
-                    if !slf.env.dead { s = join(s, x); }
+                    let x = $branch(from.copy(), o);
+                    if !$env.dead { s = join(s, x); }
                     moves = ends(moves);
-                    end = merge(end, slf.env);
+                    end = merge(end, $env);
                 }
-                slf.env = end;
-                slf.from = moves ?? Lost;
+                $env = end;
+                $from = moves ?? Lost;
                 h.note = low(s) | (on ? low(a) << 2 : 0);
                 ret Hir.whole(t) ? s : Full;
             }
-            .Loop(id, c, body, step) => { slf.loop(id, c, body, step); ret Full; }
-            .Out(id) => { slf.outs[id] = merge(slf.outs[id], slf.env); slf.env = Dead; ret None; }
-            .Skp(id) => { slf.skps[id] = merge(slf.skps[id], slf.env); slf.env = Dead; ret None; }
+            .Loop(id, c, body, step) => { $loop(id, c, body, step); ret Full; }
+            .Out(id) => { $outs[id] = merge($outs[id], $env); $env = Dead; ret None; }
+            .Skp(id) => { $skps[id] = merge($skps[id], $env); $env = Dead; ret None; }
             .Ret(e) => {
                 if |x| e {
-                    let s = slf.go(x);
-                    if !slf.env.dead && Hir.whole(x.ty) && slf.f >= 0 { slf.grow(slf.of_fn(slf.fns[slf.f]), s); }
+                    let s = $go(x);
+                    if !$env.dead && Hir.whole(x.ty) && $f >= 0 { $grow($of_fn($fns[$f]), s); }
                 }
-                slf.env = Dead;
+                $env = Dead;
                 ret None;
             }
-            .Trap(msg) => { slf.go(msg); slf.env = Dead; ret None; }
-            .Mem(body) => { ret slf.go(body); }
+            .Trap(msg) => { $go(msg); $env = Dead; ret None; }
+            .Mem(body) => { ret $go(body); }
             _ => {
-                slf.all(Hir.kids(h));
-                if t == Hir.Never { slf.env = Dead; ret None; }
-                if Hir.fx(h) { slf.shaken(tru); }
+                $all(Hir.kids(h));
+                if t === Hir.Never { $env = Dead; ret None; }
+                if Hir.fx(h) { $shaken(tru); }
                 ret of(t);
             }
         }
     }
-    loop(id: int, c: ?HE, body: HE, step: ?HE) {
-        let start = slf.env;
+    fn loop(id: int, c: ?HE, body: HE, step: ?HE) {
+        let start = $env;
         let head = start;
-        let known = slf.counts.get(id) ?? {
+        let known = $counts.get(id) ?? {
             let all: {int: Counter};
             counters(body, all);
             if |x| c { counters(x, all); }
             if |x| step { counters(x, all); }
-            let list = all.vals().keep(fun(x) => x.ways > 0);
-            slf.counts[id] = list;
+            let list = all.vals().keep(fn(x) => x.ways > 0);
+            $counts[id] = list;
             list
         };
         // What an outer loop has found out about this one before.
-        if |old| slf.heads.get(id) { head = merge(start, old); } el {
+        if |old| $heads.get(id) { head = merge(start, old); } el {
             // A counter gets to its end in one step, and what is less is seen there.
             head = start.copy();
             lop |x| known {
-                let i = slf.slots.get(x.v.id) ?? skp;
+                let i = $slots.get(x.v.id) ?? skp;
                 if i < head.at.len { head.at[i] = Span { x.ways & 2 == 0 ? head.at[i].lo : Least, x.ways & 1 == 0 ? head.at[i].hi : Most }; }
             }
         }
-        let had = slf.had[..];
+        let had = $had[..];
         let under = head.under;
         let gets: []Span;
         let n = 0;
         let less = 0;
         // The first round only looks for how it ends. When `head` does not change from one to
         // the next that holds for each round of the program.
-        let first = !slf.heads.has(id);
-        slf.loops += 1;
+        let first = !$heads.has(id);
+        $loops += 1;
         lop {
-            slf.had = had[..];
-            slf.env = Env { head.at[..], fls, [0..head.at.len].map(fun(i) => Move { i, Zero }), under[..] };
-            slf.outs[id] = Dead;
-            slf.skps[id] = Dead;
-            if first { slf.tries += 1; }
+            $had = had[..];
+            $env = Env { head.at[..], fls, [0..head.at.len].map(fn(i) => Move { i, Zero }), under[..] };
+            $outs[id] = Dead;
+            $skps[id] = Dead;
+            if first { $tries += 1; }
             if |x| c {
-                let (yes, no) = slf.cond(x);
-                slf.outs[id] = no;
-                slf.env = yes;
+                let (yes, no) = $cond(x);
+                $outs[id] = no;
+                $env = yes;
             }
-            slf.go(body);
-            slf.env = merge(slf.env, slf.skps[id]);
-            if |x| step { slf.go(x); }
-            if first { slf.tries -= 1; }
-            let end = slf.env;
+            $go(body);
+            $env = merge($env, $skps[id]);
+            if |x| step { $go(x); }
+            if first { $tries -= 1; }
+            let end = $env;
             gets = rounds(start.at, end);
             let next: []Span;
             let more = fls;
             let lower = fls;
             // What is not so at the end of each round was not at the start of all.
-            let kept = end.dead ? under : under.keep(fun(x) => end.below(x.v, x.k, x.o));
+            let kept = end.dead ? under : under.keep(fn(x) => end.below(x.v, x.k, x.o));
             let fewer = kept.len < under.len;
             under = kept;
             lop |s, i| head.at {
@@ -946,112 +946,112 @@ pub stu Ranges {
             if more && n > 0 { lop |s, i| head.at { if within(next[i], s) { next[i] = s; } } }
             head = Env { next, fls, [], under };
             n += 1;
-            let tried = first && slf.tries == 0;
+            let tried = first && $tries == 0;
             first = fls;
             if more || fewer { skp; }
             if lower { less += 1; }
             if !tried && (!lower || less > 2) { out; }
         }
-        slf.loops -= 1;
-        slf.heads[id] = head;
-        let end = slf.outs[id];
+        $loops -= 1;
+        $heads[id] = head;
+        let end = $outs[id];
         // As the loop around it sees that.
         let moves: []Move;
-        if slf.loops > 0 && !end.dead {
+        if $loops > 0 && !end.dead {
             lop |m| end.moves {
                 let was = m.v < 0 ? Lost : start.moves.get(m.v) ?? Lost;
                 moves.push(was.v < 0 ? Lost : Move { was.v, further(was.by, further(gets[m.v], m.by)) });
             }
         }
-        slf.env = end.dead ? end : Env { end.at, fls, moves, end.under };
+        $env = end.dead ? end : Env { end.at, fls, moves, end.under };
     }
 
     // ---- The whole of it ----
 
     // Everything in a value of this type may come from C code.
-    loosen(t: Type) {
-        if slf.loose.has(t.id) { ret; }
-        slf.loose[t.id] = tru;
+    fn loosen(t: Type) {
+        if $loose.has(t.id) { ret; }
+        $loose[t.id] = tru;
         jmp t.k {
-            .List(e) => slf.loosen(e),
-            .Array(n, e) => slf.loosen(e),
-            .Opt(e) => slf.loosen(e),
-            .Map(k, v) => { slf.loosen(k); slf.loosen(v); }
-            .Stu(d) => { lop |f| d.fields { slf.loosen(f.ty); } }
-            .Enm(d) => { lop |v| d.vars { lop |f| v.fields { slf.loosen(f.ty); } } }
+            .List(e) => $loosen(e),
+            .Array(n, e) => $loosen(e),
+            .Opt(e) => $loosen(e),
+            .Map(k, v) => { $loosen(k); $loosen(v); }
+            .Stu(d) => { lop |f| d.fields { $loosen(f.ty); } }
+            .Enm(d) => { lop |v| d.vars { lop |f| v.fields { $loosen(f.ty); } } }
             _ => {}
         }
     }
-    opens(f: Fn) {
-        slf.open[f.id] = tru;
-        lop |v| f.ps { slf.vars[v.id] = slf.fact(of(v.ty)); }
-        slf.again(f.id);
+    fn opens(f: Fn) {
+        $open[f.id] = tru;
+        lop |v| f.ps { $vars[v.id] = $fact(of(v.ty)); }
+        $again(f.id);
     }
-    turn(id: int) {
-        slf.turns += 1;
-        slf.waits.del(id);
-        slf.seen[id] = tru;
-        slf.f = id;
-        slf.slots = {};
-        slf.heads = {};
-        slf.outs = {};
-        slf.skps = {};
-        slf.env = Env { [], fls };
-        slf.had = [];
-        if id < 0 { lop |h| slf.p.init { slf.go(h); slf.env = Env { [], fls }; } } el {
-            let f = slf.fns[id];
+    fn turn(id: int) {
+        $turns += 1;
+        $waits.del(id);
+        $seen[id] = tru;
+        $f = id;
+        $slots = {};
+        $heads = {};
+        $outs = {};
+        $skps = {};
+        $env = Env { [], fls };
+        $had = [];
+        if id < 0 { lop |h| $p.init { $go(h); $env = Env { [], fls }; } } el {
+            let f = $fns[id];
             lop |v| f.ps {
                 if !Hir.whole(v.ty) { skp; }
-                let s = slf.read(slf.of_var(v));
+                let s = $read($of_var(v));
                 if none(s) { ret; }
-                slf.put(v, s);
+                $put(v, s);
             }
-            slf.go(f.body!);
+            $go(f.body!);
         }
-        lop |v, i| slf.slots { if i < slf.had.len { slf.held[v] = slf.had[i]; } }
+        lop |v, i| $slots { if i < $had.len { $held[v] = $had[i]; } }
     }
-    run(lib: bool) {
-        let p = slf.p;
-        slf.breaks = p.fns.any(fun(f) => f.ext_ && f.n == "mcu_on");
+    fn run(lib: bool) {
+        let p = $p;
+        $breaks = p.fns.any(fn(f) => f.ext_ && f.n == "mcu_on");
         lop |f| p.fns {
-            slf.fns[f.id] = f;
-            if f.ref { slf.opens(f); }
-            if f.body == nul { slf.loosen(f.ret_); lop |v| f.ps { slf.loosen(v.ty); } }
+            $fns[f.id] = f;
+            if f.ref { $opens(f); }
+            if f.body == nul { $loosen(f.ret_); lop |v| f.ps { $loosen(v.ty); } }
         }
-        slf.fns[p.main.id] = p.main;
-        lop |t| p.tests { slf.again(t.f.id); }
-        if lib { lop |f| p.exports { slf.opens(f); } }
-        slf.again(p.main.id);
+        $fns[p.main.id] = p.main;
+        lop |t| p.tests { $again(t.f.id); }
+        if lib { lop |f| p.exports { $opens(f); } }
+        $again(p.main.id);
         // The globals come first, so they are done first.
-        slf.again(-1);
-        lop slf.todo.len > 0 {
-            let id = slf.todo.pop();
-            mem { slf.turn(id); }
+        $again(-1);
+        lop $todo.len > 0 {
+            let id = $todo.pop();
+            mem { $turn(id); }
         }
-        slf.last = tru;
-        slf.less();
+        $last = tru;
+        $less();
         // Those that count on each other could go on for long.
-        lop slf.seen.len * 2 + 50 {
-            if slf.todo.len == 0 { out; }
-            let id = slf.todo.pop();
-            mem { slf.turn(id); slf.less(); }
+        lop $seen.len * 2 + 50 {
+            if $todo.len == 0 { out; }
+            let id = $todo.pop();
+            mem { $turn(id); $less(); }
         }
     }
-    less() {
-        lop |x| slf.rough {
+    fn less() {
+        lop |x| $rough {
             let all = x.first;
             lop |id, p| x.parts { all = join(all, p.at); }
             all = meet(all, x.at);
             if within(x.at, all) { skp; }
             x.at = all;
-            lop |id| x.who { slf.again(id); }
+            lop |id| x.who { $again(id); }
         }
-        slf.rough.clear();
+        $rough.clear();
     }
 }
 
 // `far`: the largest number of elements that memory has room for.
-pub fun look(p: Hir.Program, far: int, lib: bool): Ranges {
+pub fn look(p: Hir.Program, far: int, lib: bool): Ranges {
     let r = Ranges { p: p, far: far, env: Dead };
     r.run(lib);
     ret r;
@@ -1061,13 +1061,13 @@ pub fun look(p: Hir.Program, far: int, lib: bool): Ranges {
 // but a few values: `part(a, b, deep - 1)` when `deep` is from 0 to 5. No call of one comes
 // deeper than there are values, and what those take of the stack is not worth a look: of
 // that there is always more than ten times as much left.
-pub fun shallow(p: Hir.Program, r: Ranges): {int: bool} {
+pub fn shallow(p: Hir.Program, r: Ranges): {int: bool} {
     let to: {int: bool};
     lop |f| p.fns {
         let x = Hir.facts(f);
         if f.ref || !x.again { skp; }
         let most = (1 << 15) ~/ x.frame;
-        if [0..f.ps.len].any(fun(i) => {
+        if [0..f.ps.len].any(fn(i) => {
             let v = f.ps[i];
             let s = r.var_(v);
             Hir.whole(v.ty) && !v.assigned && s.lo <= s.hi && s.lo > -(1 << 40) && s.hi < 1 << 40 && s.hi - s.lo < most && (steps(f.body!, f, i, tru) || steps(f.body!, f, i, fls))
@@ -1077,11 +1077,11 @@ pub fun shallow(p: Hir.Program, r: Ranges): {int: bool} {
 }
 // Whether each call of `f` in `h` gets the parameter `i` of the function around it with
 // something taken away, or added.
-fun steps(h: HE, f: Fn, i: int, down: bool): bool => jmp h.k {
-    .Call(g, args) => g != f || step(args[i], f.ps[i], down),
+fn steps(h: HE, f: Fn, i: int, down: bool): bool => jmp h.k {
+    .Call(g, args) => g !== f || step(args[i], f.ps[i], down),
     _ => tru,
-} && Hir.kids(h).all(fun(k) => steps(k, f, i, down));
-fun step(h: HE, v: Var, down: bool): bool => jmp h.k {
+} && Hir.kids(h).all(fn(k) => steps(k, f, i, down));
+fn step(h: HE, v: Var, down: bool): bool => jmp h.k {
     .Fit(e) => step(e, v, down),
     .Bin(op, l, r) => {
         let by = jmp r.k { .Int(n) => op == Tok.Minus ? -n : op == Tok.Plus ? n : 0, _ => 0 };

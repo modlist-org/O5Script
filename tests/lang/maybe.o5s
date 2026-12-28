@@ -7,16 +7,17 @@ stu At { x: int, y: num }
 stu Big { a: num, b: num, c: num, d: num, e: num, f: num, g: num, h: num }
 stu Box { n: ?int, at: ?At, c: ?Color, name: ?str }
 enm Msg { Set(n: ?int, why: str), Off(b: ?bool) }
-itf Finds { find(n: int): ?int }
-stu Even { by: int }
-fun Even.find(n: int): ?int => n % 2 == 0 ? n * slf.by : nul;
+itf Finds { fn find(n: int): ?int }
+stu Even { by: int,
+    fn find(n: int): ?int => n % 2 == 0 ? n * $by : nul,
+}
 
-fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
-fun early(n: int) { if n < 0 { ret nul; } if n == 0 { ret 7; } ret n * 2; }
-fun at(n: int): ?At => n > 0 ? At { n, n * 0.5 } : nul;
-fun big(n: int): ?Big => n > 0 ? Big { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, n * 1.0 } : nul;
-fun same[T](x: ?T): ?T => x;
-fun both(a: int, b: int): ?int => try half(a) + try half(b);
+fn half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fn early(n: int) { if n < 0 { ret nul; } if n == 0 { ret 7; } ret n * 2; }
+fn at(n: int): ?At => n > 0 ? At { n, n * 0.5 } : nul;
+fn big(n: int): ?Big => n > 0 ? Big { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, n * 1.0 } : nul;
+fn same[T](x: ?T): ?T => x;
+fn both(a: int, b: int): ?int => try half(a) + try half(b);
 sta last: ?int;
 sta seen: ?num = 2.5;
 
@@ -43,7 +44,7 @@ tst "places" {
     list.push(half(8));
     list.push(half(9));
     list[0] = nul;
-    asr list.len == 5 && "{list}" == "[nul, nul, 3, 4, nul]" && list.map(fun(x) => x ?? 0).sum() == 7;
+    asr list.len == 5 && "{list}" == "[nul, nul, 3, 4, nul]" && list.map(fn(x) => x ?? 0).sum() == 7;
     let few = [2]?num{ 1.5, nul };
     few[1] = few[0]! * 2;
     asr few[0] == 1.5 && few[1] == 3.0;
@@ -54,8 +55,8 @@ tst "places" {
     let nums = { 1: 0.5 };
     let ats = { 1: At { 4, 1.0 } };
     asr plain.get("a") == 1 && plain.get("b") == nul && nums.get(1) == 0.5 && nums.get(2) == nul && ats.get(1)!.x == 4 && ats.get(0) == nul;
-    asr jmp Msg.Set(half(2), "x") { .Set(|n|, why) => n, .Set => -1, .Off => -2 } == 1;
-    asr jmp Msg.Off(fls) { .Off(|b|) => b ? 1 : 2, _ => 3 } == 2;
+    asr jmp Msg.Set(half(2), "x") { .Set(nul) => -1, .Set(n, why) => n, .Off => -2 } == 1;
+    asr jmp Msg.Off(fls) { .Off(nul) | .Set => 3, .Off(b) => b ? 1 : 2 } == 2;
     let (p, q) = (half(2), half(3));
     asr p == 1 && q == nul;
     asr "3.5".num() == 3.5 && "x".num() == nul && "12".int() == 12 && "1x".int() == nul;
@@ -68,11 +69,11 @@ tst "what stays" {
     asr last == nul;
     let n: ?int = 1;
     n = (n ?? 0) + 4;
-    asr n == 5 && [1, 2].map(fun(x) => x + (n ?? 0)).same([6, 7]);
+    asr n == 5 && [1, 2].map(fn(x) => x + (n ?? 0)).same([6, 7]);
     let keep = half(20);
-    let get = fun() => keep;
+    let get = fn() => keep;
     asr get() == 10;
-    let f: fun(int): ?int = half;
+    let f: fn(int): ?int = half;
     asr f(6) == 3 && f(5) == nul;
     let who: Finds = Even { 3 };
     asr who.find(2) == 6 && who.find(1) == nul;
@@ -95,25 +96,25 @@ tst "tasks" {
     asr wat t == 6;
 }
 // `!T` has a reference in it: it has to get out of a `mem` with what it refers to.
-fun word(n: int): !str => n > 0 ? "x".times(n) : bad("no {n}");
-fun inner(n: int): !str {
+fn word(n: int): !str => n > 0 ? "x".times(n) : !"no {n}";
+fn inner(n: int): !str {
     mem {
         let s = "a".times(n);
-        if n > 3 { ret bad("too {s}"); }
+        if n > 3 { ret !"too {s}"; }
         ret s + "!";
     }
 }
-fun through(n: int): ![]int {
+fn through(n: int): ![]int {
     let s = try inner(n);
     let to = [s.len];
     mem { to.push((try word(n - 1)).len); }
     ret to;
 }
-fun pair(n: int): !At { if n < 0 { ret bad("below"); } ret At { n, 1.5 }; }
-fun check(n: int): !() { if n > 1 { ret bad("above {n}"); } }
-fun either(n: int): !?int { if n < 0 { ret bad("neg"); } ret half(n); }
-fun sure(n: int): !bool => n == 0 ? bad("{n}?") : n == 1;
-fun one[T](x: !T, y: T): T => x ?? y;
+fn pair(n: int): !At { if n < 0 { ret !"below"; } ret At { n, 1.5 }; }
+fn check(n: int): !() { if n > 1 { ret !"above {n}"; } }
+fn either(n: int): !?int { if n < 0 { ret !"neg"; } ret half(n); }
+fn sure(n: int): !bool => n == 0 ? !"{n}?" : n == 1;
+fn one[T](x: !T, y: T): T => x ?? y;
 tst "results and mem" {
     asr inner(2)! == "aa!" && inner(5).why() == "too aaaaa";
     asr through(3)!.same([4, 2]) && through(1).why() == "no 0" && through(4).why() == "too aaaa";
@@ -142,11 +143,11 @@ tst "results and mem" {
     asr list[0]! && list[1].why() == "0?" && !list[2]! && sure(1)! && sure(0).why() == "0?";
 }
 sta before = 0;
-fun note(): int { before += 1; ret before; }
-fun above(n: int): ?int { if n > 3 { ret n; } nul }
-fun first_above(l: []int, n: int): ?int { lop |x| l { if x > n { ret x; } } nul }
-fun handed(o: ?int): ?int { let v = try o; if v > 3 { ret v; } nul }
-fun quiet(): ?int => { note(); nul };
+fn note(): int { before += 1; ret before; }
+fn above(n: int): ?int { if n > 3 { ret n; } nul }
+fn first_above(l: []int, n: int): ?int { lop |x| l { if x > n { ret x; } } nul }
+fn handed(o: ?int): ?int { let v = try o; if v > 3 { ret v; } nul }
+fn quiet(): ?int => { note(); nul };
 tst "what a block does before its `nul`" {
     asr above(5) == 5 && above(1) == nul;
     asr first_above([1, 7, 9], 3) == 7 && first_above([1], 3) == nul;
@@ -172,9 +173,9 @@ tst "what a block does before its `nul`" {
     asr !was && seven == nul;
 }
 sta held: ?int = 7;
-fun swap(o: ?int): ?int { let was = held; held = o; ret was; }
-fun some(s: str): ?str => s;
-fun drop(n: int): int { held = nul; ret n; }
+fn swap(o: ?int): ?int { let was = held; held = o; ret was; }
+fn some(s: str): ?str => s;
+fn drop(n: int): int { held = nul; ret n; }
 tst "the left side of a comparison keeps its value" {
     let c: ?int = 7;
     asr c == { c = nul; 7 };

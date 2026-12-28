@@ -16,7 +16,7 @@ void o5_embed_unquiet(uint32_t was);
 // Also on a computer nothing of its system is used.
 #undef _WIN32
 #define UNUSED __attribute__((unused))
-// For `asm fun`.
+// For `asm fn`.
 #ifdef __arm__
 #define O5_SYNTAX ".syntax unified\n"
 #else

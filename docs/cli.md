@@ -49,7 +49,7 @@ from the standard input; `o5s check -` does the same.
 | `--native` | Goes through the C compiler: slower to start, faster to run |
 
 Programs that bring C files with `ext "file.c";`, C ABI functions with
-`ext "lib" fun` or assembly functions with `asm fun` always take the way of
+`ext "lib" fn` or assembly functions with `asm fn` always take the way of
 `--native`.
 
 As many tasks compute at the same time as there are processors. The variable
@@ -121,7 +121,7 @@ For Windows such a program takes everything from `kernel32.dll`, which is always
 and has 2 KB at least. Text goes to the console and comes from there in Unicode,
 whatever language Windows is set to. Files that are open for longer (`Fs.open`,
 `Fs.create`, `Fs.extend`), `Fs.link_to` and `Tim.local` are refused there; a window,
-sound and `ext "user32" fun` and the like are not. For a page or another host of WebAssembly see
+sound and `ext "user32" fn` and the like are not. For a page or another host of WebAssembly see
 [there](webassembly.md#without-a-c-library).
 
 ```sh
@@ -230,7 +230,7 @@ std.core list.map  # 12.4%
 
 The functions in it are made fast, all others small. Names that are no longer in the program
 do nothing, so an old file is never a mistake; only new functions are small until the
-next profile. `--profile` cannot look into programs with `asm fun` or C files. For these,
+next profile. `--profile` cannot look into programs with `asm fn` or C files. For these,
 write the list by hand. The C files themselves stay as fast as they are. With `--small`
 the runtime is small as well, and only the functions in the list are fast.
 
@@ -248,7 +248,7 @@ runtime error
 ```
 
 Nothing else is different: every index, every sum and every `!` is still checked, and what was
-printed before still comes out. Of `panic("no level {n}")` in the program itself the text stays, as in
+printed before still comes out. Of `panic "no level {n}"` in the program itself the text stays, as in
 `runtime error: no level 7`; those in the standard library, and the text behind an `asr`, are
 messages about a check, and go. To find out where a program fails, build it once more without
 the flag.
@@ -396,7 +396,7 @@ It reads comments like this:
 
 // The area of a rectangle. A comment belongs to what is right below it, and also
 // to single lines that follow without a gap.
-pub fun area(w: num, h: num): num => w * h;
+pub fn area(w: num, h: num): num => w * h;
 
 pub stu Box {
     w: num, // or behind a field
@@ -494,9 +494,9 @@ it does not fit:
   error expected `num`, but this is `str`
      ╭─ shapes.o5s:3:13
    1 │ con Io = @("std.io");
-   2 │ fun area(w: num, h: num): num => w * h;
-     │          ┯
-     │          ╰─ `w` of `area` has the type `num`
+   2 │ fn area(w: num, h: num): num => w * h;
+     │         ┯
+     │         ╰─ `w` of `area` has the type `num`
    3 │ Io.out(area("two", 3));
      │             ━━┯━━
      │               ╰─ `s.num()` reads a number from text
@@ -514,9 +514,9 @@ source below it. The other place follows as a `note`:
 shapes.o5s:3:13: error: expected `num`, but this is `str`; `s.num()` reads a number from text
     Io.out(area("two", 3));
                 ^
-shapes.o5s:2:10: note: `w` of `area` has the type `num`
-    fun area(w: num, h: num): num => w * h;
-             ^
+shapes.o5s:2:9: note: `w` of `area` has the type `num`
+    fn area(w: num, h: num): num => w * h;
+            ^
 ```
 
 `NO_COLOR` and `--color never` take the colours away and leave the form;

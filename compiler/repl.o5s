@@ -11,8 +11,8 @@ con Ui = @("ui.o5s");
 con Diag = @("diag.o5s");
 con Exec = @("exec.o5s");
 
-ext fun sys_tty(fd: int): bool;
-ext fun sys_key(ms: int): int;
+ext fn sys_tty(fd: int): bool;
+ext fn sys_key(ms: int): int;
 
 // ---- Typing a line ----
 
@@ -29,198 +29,198 @@ stu Editor {
     // On which row of the text the cursor was drawn.
     row: int,
 
-    str(): str {
+    fn str(): str {
         let to: []u8;
-        lop |c| slf.text { to.append(Ui.glyph(c)); }
-        ret str(to);
+        lop |c| $text { to.append(Ui.glyph(c)); }
+        ret to.str();
     }
-    set(s: str) { slf.text = s.chars(); slf.at = slf.text.len; }
-    put(c: int) {
+    fn set(s: str) { $text = s.chars(); $at = $text.len; }
+    fn put(c: int) {
         // A `}` that starts a line belongs further left.
-        if c == '}' && slf.at == slf.text.len {
+        if c == '}' && $at == $text.len {
             let n = 0;
-            lop n < 4 && slf.at - n > 0 && slf.text[slf.at - n - 1] == ' ' { n += 1; }
-            let i = slf.at;
-            lop i > 0 && slf.text[i - 1] == ' ' { i -= 1; }
-            if n == 4 && i > 0 && slf.text[i - 1] == '\n' { slf.text.cut(slf.at - 4); slf.at -= 4; }
+            lop n < 4 && $at - n > 0 && $text[$at - n - 1] == ' ' { n += 1; }
+            let i = $at;
+            lop i > 0 && $text[i - 1] == ' ' { i -= 1; }
+            if n == 4 && i > 0 && $text[i - 1] == '\n' { $text.cut($at - 4); $at -= 4; }
         }
-        slf.text.insert(slf.at, c);
-        slf.at += 1;
+        $text.insert($at, c);
+        $at += 1;
     }
-    show(s: str) { Io.put(s); }
+    fn show(s: str) { Io.put(s); }
 
     // Draws the text again over what is there.
-    draw() {
-        let lines = slf.str().split("\n");
+    fn draw() {
+        let lines = $str().split("\n");
         let to: []u8;
-        if slf.row > 0 { to.append("\x1b[{slf.row}A"); }
+        if $row > 0 { to.append("\x1b[{$row}A"); }
         to.append("\r\x1b[J");
         lop |l, i| lines {
             if i > 0 { to.append("\r\n"); }
-            to.append(i == 0 ? slf.prompt : Ui.dim("   · "));
+            to.append(i == 0 ? $prompt : Ui.dim("   · "));
             to.append(Diag.highlight(l));
         }
         // The cursor's line and column.
         let row = 0;
         let col: []u8;
-        lop |i| slf.at { if slf.text[i] == '\n' { row += 1; col = []; } el { col.append(Ui.glyph(slf.text[i])); } }
+        lop |i| $at { if $text[i] == '\n' { row += 1; col = []; } el { col.append(Ui.glyph($text[i])); } }
         let up = lines.len - 1 - row;
         if up > 0 { to.append("\x1b[{up}A"); }
-        to.append("\r\x1b[{5 + Ui.width(str(col))}C");
-        slf.row = row;
-        slf.show(str(to));
+        to.append("\r\x1b[{5 + Ui.width(col.str())}C");
+        $row = row;
+        $show(to.str());
     }
-    leave() {
-        let down = slf.str().split("\n").len - 1 - slf.row;
-        if down > 0 { slf.show("\x1b[{down}B"); }
-        slf.show("\r\n");
-        slf.row = 0;
+    fn leave() {
+        let down = $str().split("\n").len - 1 - $row;
+        if down > 0 { $show("\x1b[{down}B"); }
+        $show("\r\n");
+        $row = 0;
     }
 
     // The end of the word that is being typed.
-    complete() {
-        let from = slf.at;
-        lop from > 0 && Lex.is_word(slf.text[from - 1]) { from -= 1; }
+    fn complete() {
+        let from = $at;
+        lop from > 0 && Lex.is_word($text[from - 1]) { from -= 1; }
         let word: []u8;
-        lop |i| from..slf.at { word.append(Ui.glyph(slf.text[i])); }
-        let start = str(word);
+        lop |i| from..$at { word.append(Ui.glyph($text[i])); }
+        let start = word.str();
         // Nobody knows yet what the members of the type around it are.
-        if from > 0 && slf.text[from - 1] == '$' { ret; }
+        if from > 0 && $text[from - 1] == '$' { ret; }
         let list: []str;
-        if from > 1 && slf.text[from - 1] == '.' {
+        if from > 1 && $text[from - 1] == '.' {
             let to = from - 1;
             let begin = to;
-            lop begin > 0 && Lex.is_word(slf.text[begin - 1]) { begin -= 1; }
+            lop begin > 0 && Lex.is_word($text[begin - 1]) { begin -= 1; }
             let owner: []u8;
-            lop |i| begin..to { owner.append(Ui.glyph(slf.text[i])); }
-            list = Check.members(slf.c, str(owner));
+            lop |i| begin..to { owner.append(Ui.glyph($text[i])); }
+            list = Check.members($c, owner.str());
         } el {
-            list = Check.names(slf.c);
-            list.append(["let", "fn", "fun", "op", "stu", "enm", "con", "lop", "jmp", "ret", "panic", "tru", "fls", "nul"]);
+            list = Check.names($c);
+            list.append(["let", "fn", "fn", "op", "stu", "enm", "con", "lop", "jmp", "ret", "panic", "tru", "fls", "nul"]);
         }
         list = list.keep_start(start);
         if list.len == 0 { ret; }
         // As far as all of them agree.
         let same = list[0];
         lop |s| list { lop !s.starts(same) { same = same[0..same.len - 1]; } }
-        if same.len > start.len { lop |c| same[start.len..].chars() { slf.put(c); } ret; }
+        if same.len > start.len { lop |c| same[start.len..].chars() { $put(c); } ret; }
         if list.len > 1 {
             list.sort();
-            slf.leave();
-            slf.show("    {Ui.dim(list.join("  "))}\r\n");
+            $leave();
+            $show("    {Ui.dim(list.join("  "))}\r\n");
         }
     }
-    word_left() {
-        lop slf.at > 0 && !Lex.is_word(slf.text[slf.at - 1]) { slf.at -= 1; }
-        lop slf.at > 0 && Lex.is_word(slf.text[slf.at - 1]) { slf.at -= 1; }
+    fn word_left() {
+        lop $at > 0 && !Lex.is_word($text[$at - 1]) { $at -= 1; }
+        lop $at > 0 && Lex.is_word($text[$at - 1]) { $at -= 1; }
     }
-    word_right() {
-        lop slf.at < slf.text.len && !Lex.is_word(slf.text[slf.at]) { slf.at += 1; }
-        lop slf.at < slf.text.len && Lex.is_word(slf.text[slf.at]) { slf.at += 1; }
+    fn word_right() {
+        lop $at < $text.len && !Lex.is_word($text[$at]) { $at += 1; }
+        lop $at < $text.len && Lex.is_word($text[$at]) { $at += 1; }
     }
     // Up and down go through the text first, then through earlier lines.
-    move(by: int) {
+    fn move(by: int) {
         let col = 0;
-        lop slf.at - col > 0 && slf.text[slf.at - col - 1] != '\n' { col += 1; }
-        let line = slf.at - col;
+        lop $at - col > 0 && $text[$at - col - 1] != '\n' { col += 1; }
+        let line = $at - col;
         if by < 0 && line > 0 {
             let from = line - 1;
-            lop from > 0 && slf.text[from - 1] != '\n' { from -= 1; }
-            slf.at = from + col.min(line - 1 - from);
+            lop from > 0 && $text[from - 1] != '\n' { from -= 1; }
+            $at = from + col.min(line - 1 - from);
             ret;
         }
-        let end = slf.at;
-        lop end < slf.text.len && slf.text[end] != '\n' { end += 1; }
-        if by > 0 && end < slf.text.len {
+        let end = $at;
+        lop end < $text.len && $text[end] != '\n' { end += 1; }
+        if by > 0 && end < $text.len {
             let stop = end + 1;
-            lop stop < slf.text.len && slf.text[stop] != '\n' { stop += 1; }
-            slf.at = (end + 1 + col).min(stop);
+            lop stop < $text.len && $text[stop] != '\n' { stop += 1; }
+            $at = (end + 1 + col).min(stop);
             ret;
         }
-        let to = slf.pick + by;
-        if to < 0 || to > slf.past.len { ret; }
-        if slf.pick == slf.past.len { slf.draft = slf.str(); }
-        slf.pick = to;
-        slf.set(to == slf.past.len ? slf.draft : slf.past[to]);
+        let to = $pick + by;
+        if to < 0 || to > $past.len { ret; }
+        if $pick == $past.len { $draft = $str(); }
+        $pick = to;
+        $set(to == $past.len ? $draft : $past[to]);
     }
 
     // The next line, or nul when the user leaves.
-    read(): ?str {
-        slf.text = [];
-        slf.at = 0;
-        slf.pick = slf.past.len;
+    fn read(): ?str {
+        $text = [];
+        $at = 0;
+        $pick = $past.len;
         Ter.raw(tru);
-        slf.draw();
+        $draw();
         lop {
             let k = sys_key(-1);
             jmp k {
                 -1 => { Ter.raw(fls); ret nul; }
                 '\r' | '\n' => {
-                    if slf.at == slf.text.len && whole(slf.str()) { slf.leave(); Ter.raw(fls); ret slf.str(); }
-                    slf.put('\n');
+                    if $at == $text.len && whole($str()) { $leave(); Ter.raw(fls); ret $str(); }
+                    $put('\n');
                     // Continue as deep as the brackets are open.
-                    lop open(slf.str()).max(0) * 4 { slf.put(' '); }
+                    lop open($str()).max(0) * 4 { $put(' '); }
                 }
                 // Control and a letter.
-                1 => { slf.at = 0; }
-                2 => { if slf.at > 0 { slf.at -= 1; } }
-                3 => { slf.at = slf.text.len; slf.draw(); slf.leave(); slf.text = []; slf.at = 0; }
-                4 => { if slf.text.len == 0 { slf.show("\r\n"); Ter.raw(fls); ret nul; } if slf.at < slf.text.len { slf.text.remove(slf.at); } }
-                5 => { slf.at = slf.text.len; }
-                6 => { if slf.at < slf.text.len { slf.at += 1; } }
-                9 => slf.complete(),
-                11 => slf.text.cut(slf.at),
-                12 => { slf.show("\x1b[2J\x1b[H"); slf.row = 0; }
-                21 => { slf.text = slf.text[slf.at..]; slf.at = 0; }
-                23 => { let to = slf.at; slf.word_left(); lop to - slf.at { slf.text.remove(slf.at); } }
-                8 | 127 => { if slf.at > 0 { slf.at -= 1; slf.text.remove(slf.at); } }
-                27 => slf.escape(),
+                1 => { $at = 0; }
+                2 => { if $at > 0 { $at -= 1; } }
+                3 => { $at = $text.len; $draw(); $leave(); $text = []; $at = 0; }
+                4 => { if $text.len == 0 { $show("\r\n"); Ter.raw(fls); ret nul; } if $at < $text.len { $text.remove($at); } }
+                5 => { $at = $text.len; }
+                6 => { if $at < $text.len { $at += 1; } }
+                9 => $complete(),
+                11 => $text.cut($at),
+                12 => { $show("\x1b[2J\x1b[H"); $row = 0; }
+                21 => { $text = $text[$at..]; $at = 0; }
+                23 => { let to = $at; $word_left(); lop to - $at { $text.remove($at); } }
+                8 | 127 => { if $at > 0 { $at -= 1; $text.remove($at); } }
+                27 => $escape(),
                 0..31 => {}
                 _ => {
                     // The other bytes of a character come right behind.
                     let more = k < 0x80 ? 0 : k < 0xE0 ? 1 : k < 0xF0 ? 2 : 3;
                     let v = more == 0 ? k : k & 0x3F >> more;
                     lop more { v = v << 6 | sys_key(-1) & 0x3F; }
-                    slf.put(v);
+                    $put(v);
                 }
             }
             // Pasted text is drawn once, at its end.
-            slf.draw();
+            $draw();
         }
     }
-    escape() {
+    fn escape() {
         let k = sys_key(30);
-        if k == 'b' { slf.word_left(); ret; }
-        if k == 'f' { slf.word_right(); ret; }
+        if k == 'b' { $word_left(); ret; }
+        if k == 'f' { $word_right(); ret; }
         if k != '[' && k != 'O' { ret; }
         let code = "";
         let c = sys_key(30);
         lop c >= '0' && c <= '9' || c == ';' { code += Ui.glyph(c); c = sys_key(30); }
         let ctrl = code.has(";5") || code.has(";3");
         jmp c {
-            'A' => slf.move(-1),
-            'B' => slf.move(1),
-            'C' => { if ctrl { slf.word_right(); } lf slf.at < slf.text.len { slf.at += 1; } }
-            'D' => { if ctrl { slf.word_left(); } lf slf.at > 0 { slf.at -= 1; } }
-            'H' => { slf.at = 0; }
-            'F' => { slf.at = slf.text.len; }
+            'A' => $move(-1),
+            'B' => $move(1),
+            'C' => { if ctrl { $word_right(); } lf $at < $text.len { $at += 1; } }
+            'D' => { if ctrl { $word_left(); } lf $at > 0 { $at -= 1; } }
+            'H' => { $at = 0; }
+            'F' => { $at = $text.len; }
             '~' => {
-                if code == "3" && slf.at < slf.text.len { slf.text.remove(slf.at); }
-                if code == "1" { slf.at = 0; }
-                if code == "4" { slf.at = slf.text.len; }
+                if code == "3" && $at < $text.len { $text.remove($at); }
+                if code == "1" { $at = 0; }
+                if code == "4" { $at = $text.len; }
             }
             _ => {}
         }
     }
 }
-fun list.keep_start(start: str): []str {
+fn list.keep_start(start: str): []str {
     let to: []str;
     lop |s| slf { if s.starts(start) && !to.has(s) { to.push(s); } }
     ret to;
 }
 
 // How many brackets are open at the end; strings and comments do not count.
-fun open(s: str): int {
+fn open(s: str): int {
     let n = 0;
     let i = 0;
     lop i < s.len {
@@ -242,7 +242,7 @@ fun open(s: str): int {
     }
     ret n;
 }
-fun whole(s: str): bool => open(s) <= 0;
+fn whole(s: str): bool => open(s) <= 0;
 
 // ---- Running it ----
 
@@ -255,37 +255,37 @@ stu Repl {
     time: bool,
 
     // One line. True when it was fine.
-    enter(text: str): bool {
+    fn enter(text: str): bool {
         let t = Io.clock();
-        let p = Check.enter(slf.c, text) ?? {
+        let p = Check.enter($c, text) ?? {
             // The last `;` may be left out.
             let first = Lex.diags[0];
-            if Lex.diags.len == 1 && first.what.starts("expected `;`") && first.at >= text.trim().len { ret slf.enter("{text.trim()};"); }
+            if Lex.diags.len == 1 && first.what.starts("expected `;`") && first.at >= text.trim().len { ret $enter("{text.trim()};"); }
             Diag.show(Lex.diags, fls);
             if Ui.rich { Io.err(""); }
             ret fls;
         };
         if !Exec.jits(p) { Io.err("this calls C code; put it in a file and use `o5s run`"); ret fls; }
         Opt.run(p);
-        let im = Jit.emit(p, Jit.Opts { win: Exec.windows(), tasks: tru, slots: slf.slots, rts: slf.rts, types: slf.types });
-        slf.types = im.types;
-        if !Exec.add(slf.h, im, p) { Io.err("there is no room for more code; `:reset` starts over"); ret fls; }
-        let l = Exec.Loaded { slf.h, im, p };
+        let im = Jit.emit(p, Jit.Opts { win: Exec.windows(), tasks: tru, slots: $slots, rts: $rts, types: $types });
+        $types = im.types;
+        if !Exec.add($h, im, p) { Io.err("there is no room for more code; `:reset` starts over"); ret fls; }
+        let l = Exec.Loaded { $h, im, p };
         let mid = Io.clock();
         let ok = Exec.go(l, im.init) && Exec.go(l, im.main);
         if !ok { Exec.crashed(l); if Ui.rich { Io.err(""); } ret fls; }
-        Check.keep(slf.c);
-        if slf.time { Io.err("  {Ui.dim("checked and compiled in {Ui.time(mid - t)}, ran for {Ui.time(Io.clock() - mid)}")}"); }
+        Check.keep($c);
+        if $time { Io.err("  {Ui.dim("checked and compiled in {Ui.time(mid - t)}, ran for {Ui.time(Io.clock() - mid)}")}"); }
         ret tru;
     }
 }
-fun fresh(): Repl {
+fn fresh(): Repl {
     let r = Repl { c: Check.session(Lib.library()), h: Exec.open(1 << 28) };
     r.enter("con Io = @(\"std.io\"); con Mat = @(\"std.mat\");");
     ret r;
 }
 
-fun help() {
+fn help() {
     let rows = [
         [":type x", "the type of an expression, without running it"],
         [":vars", "everything declared so far"],
@@ -299,7 +299,7 @@ fun help() {
 }
 
 // `banner` is the name and version.
-pub fun start(banner: str) {
+pub fn start(banner: str) {
     Ui.to(1);
     let r = fresh();
     if !sys_tty(0) {
@@ -337,7 +337,7 @@ pub fun start(banner: str) {
         }
     }
     if home != "" {
-        let list = e.past[(e.past.len - 1000).max(0)..].map(fun(x) => x.replace("\n", "\x1f"));
+        let list = e.past[(e.past.len - 1000).max(0)..].map(fn(x) => x.replace("\n", "\x1f"));
         Io.write(log, list.join("\n") + "\n") ?? {};
     }
 }

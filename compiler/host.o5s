@@ -13,23 +13,23 @@ con Type = Hir.Type;
 
 ext "../include/o5script.h";
 ext "host.c";
-ext fun h_note(h: int, line: int, col: int, what: str, warn: bool);
+ext fn h_note(h: int, line: int, col: int, what: str, warn: bool);
 // `list` is 0 for functions of the script and 1 for those of the host. Both
 // get their parameters one by one.
-ext fun h_fun(h: int, list: int, name: str, type: int);
-ext fun h_param(h: int, list: int, type: int);
-ext fun h_input(h: int, name: str, type: int);
-ext fun h_uses(h: int, f: int, input: int);
-ext fun h_code(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, unwind: int, first: int): bool;
+ext fn h_fun(h: int, list: int, name: str, type: int);
+ext fn h_param(h: int, list: int, type: int);
+ext fn h_input(h: int, name: str, type: int);
+ext fn h_uses(h: int, f: int, input: int);
+ext fn h_code(h: int, code: []u8, data: []u8, names: []str, relocs: []int, types: []int, unwind: int, first: int): bool;
 // Code offsets of the functions, data offsets of the inputs and of all
 // references, and where return addresses belong in the source.
-ext fun h_places(h: int, init: int, funs: []int, inputs: []int, roots: []int, sites: []int);
+ext fn h_places(h: int, init: int, funs: []int, inputs: []int, roots: []int, sites: []int);
 
 // As in o5script.h.
-fun type_no(t: Type): int => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
-fun fits(t: Type): bool => Check.plain(t) || t == Hir.Void || t == Hir.Never;
+fn type_no(t: Type): int => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
+fn fits(t: Type): bool => Check.plain(t) || t === Hir.Void || t === Hir.Never;
 
-pub fun compile(h: int, name: str, text: str): bool {
+pub fn compile(h: int, name: str, text: str): bool {
     let p = Check.check_in_host(name, text, Lib.library());
     if p != nul { outside(p!); }
     let at = 0;
@@ -62,12 +62,12 @@ pub fun compile(h: int, name: str, text: str): bool {
     if ok { make(h, p!); }
     ret ok;
 }
-fun tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, what, warn); }
+fn tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, what, warn); }
 
-fun make(h: int, p: Hir.Program) {
-    let inputs = p.globals.keep(fun(v) => v.k == Hir.VarKind.Input);
+fn make(h: int, p: Hir.Program) {
+    let inputs = p.globals.keep(fn(v) => v.k == Hir.VarKind.Input);
     lop |v| inputs { h_input(h, v.n, type_no(v.ty)); }
-    let list = [p.exports, p.fns.keep(fun(f) => f.host)];
+    let list = [p.exports, p.fns.keep(fn(f) => f.host)];
     lop |fs, k| list {
         lop |f, i| fs {
             h_fun(h, k, k == 0 && i == 0 ? "" : f.n, type_no(f.ret_));
@@ -89,12 +89,12 @@ fun make(h: int, p: Hir.Program) {
     let im = Jit.emit(p, Jit.Opts { win: Exec.windows(), fuel: tru, embedded: tru });
     let sites: []int;
     lop |i| 0..im.sites.len by 2 { sites.push(im.sites[i]); sites.push(Hir.place(p, im.sites[i + 1]) & 0xFFFFFFFF); }
-    if !h_code(h, im.code, im.data, im.names, im.relocs, im.types, im.unwind, im.init) { panic("the system gives no memory for code"); }
+    if !h_code(h, im.code, im.data, im.names, im.relocs, im.types, im.unwind, im.init) { panic "the system gives no memory for code"; }
     h_places(h, im.init, im.exports, im.inputs, im.roots, sites);
 }
 
 // Collects the ids of the inputs and functions that running `x` may touch.
-fun reads(p: Hir.Program, x: HE, to: {int: bool}) {
+fn reads(p: Hir.Program, x: HE, to: {int: bool}) {
     jmp x.k {
         .Var(v) => { if v.k == Hir.VarKind.Input { to[v.id] = tru; } }
         .Call(f, args) => through(p, f, to),
@@ -104,7 +104,7 @@ fun reads(p: Hir.Program, x: HE, to: {int: bool}) {
     }
     lop |k| Hir.kids(x) { reads(p, k, to); }
 }
-fun through(p: Hir.Program, f: Fn, to: {int: bool}) {
+fn through(p: Hir.Program, f: Fn, to: {int: bool}) {
     if to.has(f.id) { ret; }
     to[f.id] = tru;
     if |b| f.body { reads(p, b, to); }
@@ -112,9 +112,17 @@ fun through(p: Hir.Program, f: Fn, to: {int: bool}) {
 
 // ---- What a host does not allow ----
 
-stu Walk { p: Hir.Program, bad: {int: bool} }
+stu Walk { p: Hir.Program, bad: {int: bool},
+    fn calls(h: HE, say: bool): bool {
+        let f: ?Fn = jmp h.k { .Call(f, args) => f, .FunRef(f) => f, _ => nul };
+        let found = f != nul && $bad[f!.id];
+        if found && say { Lex.note($p.srcs[Hir.file_of(h.pos)], h.pos & 0xFFFFFFFF, "`{f!.n}` reaches outside of the script, which a host does not allow", fls); }
+        lop |k| Hir.kids(h) { if $calls(k, say) { found = tru; } }
+        ret found;
+    }
+}
 // Finds calls that reach files, the console or the process.
-fun outside(p: Hir.Program) {
+fn outside(p: Hir.Program) {
     let w = Walk { p: p };
     lop |f| p.fns { w.bad[f.id] = f.ext_ && !f.host && Exec.outside(f.n); }
     let more = tru;
@@ -126,11 +134,4 @@ fun outside(p: Hir.Program) {
     }
     lop |f| p.fns { if f.body != nul && !p.srcs[f.pos >> 32].path.starts("std.") { w.calls(f.body!, tru); } }
     lop |x| p.init { w.calls(x, tru); }
-}
-fun Walk.calls(h: HE, say: bool): bool {
-    let f: ?Fn = jmp h.k { .Call(f, args) => f, .FunRef(f) => f, _ => nul };
-    let found = f != nul && slf.bad[f!.id];
-    if found && say { Lex.note(slf.p.srcs[Hir.file_of(h.pos)], h.pos & 0xFFFFFFFF, "`{f!.n}` reaches outside of the script, which a host does not allow", fls); }
-    lop |k| Hir.kids(h) { if slf.calls(k, say) { found = tru; } }
-    ret found;
 }

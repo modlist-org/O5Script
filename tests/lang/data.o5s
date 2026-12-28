@@ -16,12 +16,12 @@ tst "text" {
     asr "\xFFa".chars().same([0xFFFD, 'a']);
     let bytes = s.bytes();
     bytes[0] = 'j';
-    asr str(bytes) == "jello" && s == "hello";
+    asr bytes.str() == "jello" && s == "hello";
 }
 
 tst "bytes as text" {
     let l: []u8 = [79, 53];
-    asr l.str() == "O5" && l.str() == str(l) && "é😀\0".bytes().str() == "é😀\0";
+    asr l.str() == "O5" && l.str() == l.str() && "é😀\0".bytes().str() == "é😀\0";
     l.append("한");
     let s = l.str();
     l[0] = 'o';
@@ -55,9 +55,9 @@ tst "lists" {
     asr xs.len == 4 && xs.pop() == 5 && xs.sum() == 6 && xs.max() == 3 && xs.min() == 1;
     xs.sort();
     asr "{xs}" == "[1, 2, 3]";
-    asr xs.map(fun(x) => x * 0.5).same([0.5, 1.0, 1.5]);
-    asr xs.keep(fun(x) => x != 2).same([1, 3]);
-    asr xs.fold(10, fun(a, x) => a + x) == 16;
+    asr xs.map(fn(x) => x * 0.5).same([0.5, 1.0, 1.5]);
+    asr xs.keep(fn(x) => x != 2).same([1, 3]);
+    asr xs.fold(10, fn(a, x) => a + x) == 16;
     asr xs.has(2) && !xs.has(7) && xs.find(3) == 2;
     xs.insert(1, 9);
     asr xs.same([1, 9, 2, 3]) && xs.remove(1) == 9 && xs.same([1, 2, 3]);
@@ -102,7 +102,7 @@ tst "a list that never gets anything" {
     let xs = [];
     xs.sort();
     lop |x, i| xs { asr i > x; }
-    asr xs.map(fun(x) => x + 1).same([]) && xs.reversed().len == 0;
+    asr xs.map(fn(x) => x + 1).same([]) && xs.reversed().len == 0;
     let m = {};
     lop |k, v| m { asr k == v; }
     asr m.keys().len == 0;
@@ -116,7 +116,7 @@ tst "sorting is stable and handles long lists" {
     lop |i| 1..xs.len { asr xs[i - 1] <= xs[i]; }
     asr xs.sum() == sum;
     let pairs = ["b1", "a1", "b2", "a2", "a3"];
-    pairs.sort_by(fun(a, b) => a[0] < b[0]);
+    pairs.sort_by(fn(a, b) => a[0] < b[0]);
     asr pairs.join(" ") == "a1 a2 a3 b1 b2";
 }
 
@@ -169,7 +169,7 @@ tst "maps" {
     asr squares.len == 334 && squares.has(9) && !squares.has(16);
     let count: {str: int};
     lop |w| "a b a c b a".split(" ") { count[w] = (count.get(w) ?? 0) + 1; }
-    asr "{count}" == "\{a: 3, b: 2, c: 1\}";
+    asr "{count}" == "\{a: 3, b: 2, c: 1}";
     m.clear();
     asr m.len == 0 && !m.has("one");
 }
@@ -178,12 +178,12 @@ stu Vec {
     x: num,
     y: num = 1,
 
-    len2(): num => slf.x * slf.x + slf.y * slf.y,
-    add(o: Vec): Vec => Vec { slf.x + o.x, slf.y + o.y },
-    grow(k: num): slf { slf.x *= k; slf.y *= k; ret slf; }
-    unit(): slf => Vec { x: 1, y: 0 },
+    fn len2(): num => $x * $x + $y * $y,
+    fn add(o: Vec): Vec => Vec { $x + o.x, $y + o.y },
+    fn grow(k: num): slf { $x *= k; $y *= k; ret slf; }
+    fn unit(): slf => Vec { x: 1, y: 0 },
+    fn dot(o: Vec): num => $x * o.x + $y * o.y,
 }
-fun Vec.dot(o: Vec): num => slf.x * o.x + slf.y * o.y;
 
 stu Node { val: int, next: ?Node }
 stu Player { name: str, pos: Vec, items: []str, best: ?int }
@@ -194,17 +194,17 @@ tst "structs" {
     asr v.add(Vec { x: 1 }).y == 5.0;
     asr v.grow(2).grow(0.5).x == 3.0;
     asr Vec.unit().x == 1.0;
-    asr "{v}" == "Vec \{ x: 3, y: 4 \}";
+    asr "{v}" == "Vec \{ x: 3, y: 4 }";
     let w = v;
     w.x = 9;
-    asr v.x == 9.0 && v == w;
+    asr v.x == 9.0 && v === w;
     let c = |v|;
     c.x = 1;
-    asr v.x == 9.0 && c != v;
+    asr v.x == 9.0 && c !== v;
     let p = Player { name: "a" };
     p.items.push("sword");
     p.pos.x += 2;
-    asr "{p}" == "Player \{ name: a, pos: Vec \{ x: 2, y: 1 \}, items: [sword], best: nul \}";
+    asr "{p}" == "Player \{ name: a, pos: Vec \{ x: 2, y: 1 }, items: [sword], best: nul }";
 }
 
 tst "linked lists and deep copies" {
@@ -220,7 +220,7 @@ tst "linked lists and deep copies" {
     let a = Node { val: 1 };
     a.next = a;
     let b = |a|;
-    asr b != a && b.next! == b;
+    asr b !== a && b.next! === b;
 }
 
 // None of these ever changes, but their copies do, right here or somewhere else.
@@ -228,8 +228,8 @@ con Prime = [2, 3, 5];
 con Start = Player { name: "start", items: ["map"] };
 sta trio = [3]int{ 1, 2, 3 };
 sta hues = [Color.Green, Color.Blue];
-fun more(l: []int): []int { let c = |l|; c.push(7); ret c; }
-fun last(l: [3]int): int { l[2] += 1; ret l[2]; }
+fn more(l: []int): []int { let c = |l|; c.push(7); ret c; }
+fn last(l: [3]int): int { l[2] += 1; ret l[2]; }
 tst "copies of constants can change" {
     let l = |Prime|;
     l.push(11);
@@ -249,7 +249,7 @@ tst "copies of constants can change" {
 }
 
 sta world = Player { name: "world", items: ["x"] };
-fun touch() { world.pos.x += 1; world.items.push("y"); }
+fn touch() { world.pos.x += 1; world.items.push("y"); }
 tst "a global struct keeps what is done to it" {
     touch();
     touch();
@@ -259,13 +259,13 @@ tst "a global struct keeps what is done to it" {
 enm Color { Red, Green = 5, Blue }
 enm Op { Add = "+", Sub = "-" }
 enm Shape { Dot, Circle(r: num), Rect(w: num, h: num), Group(of: []Shape) }
-fun Shape.area(): num => jmp slf {
+fn Shape.area(): num => jmp slf {
     .Dot => 0,
     .Circle(r) => 3 * r * r,
     .Rect(w, h) => w * h,
     .Group(list) => { let sum = 0; lop |s| list { sum += s.area(); } sum }
 };
-fun name(c: Color): str => jmp c { .Red => "r", .Green | .Blue => "gb" };
+fn name(c: Color): str => jmp c { .Red => "r", .Green | .Blue => "gb" };
 tst "enums" {
     asr int(Color.Blue) == 6 && "{Color.Green}" == "Green" && Color(5) == Color.Green;
     asr name(Color.Red) + name(.Blue) == "rgb";
@@ -282,9 +282,9 @@ tst "sum types" {
     asr Shape.Dot == .Dot && s != .Dot;
 }
 
-fun half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
-fun quarter(n: int): ?int { let h = half(n) ?? ret nul; ret half(h); }
-fun label(s: ?str): str { if |x| s { ret "<{x}>"; } ret "none"; }
+fn half(n: int): ?int => n % 2 == 0 ? n ~/ 2 : nul;
+fn quarter(n: int): ?int { let h = half(n) ?? ret nul; ret half(h); }
+fn label(s: ?str): str { if |x| s { ret "<{x}>"; } ret "none"; }
 tst "optionals" {
     asr half(4)! == 2 && half(3) == nul && (half(3) ?? 9) == 9;
     asr quarter(8) == 2 && quarter(6) == nul;
@@ -305,18 +305,18 @@ tst "optionals" {
 // Never assigned to, so the compiler passes these as values.
 stu P2 {
     x: num, y: num,
-    add(o: P2): P2 => P2 { slf.x + o.x, slf.y + o.y },
+    fn add(o: P2): P2 => P2 { $x + o.x, $y + o.y },
 }
 stu Seg { a: P2, b: P2, color: Color }
 stu Holder { name: str, seg: Seg, at: ?P2, tag: str }
 enm Hit { Miss, At(p: P2, by: str) }
 sta origin = P2 { 1, 2 };
-fun hit(p: P2, r: num): Hit => p.x < r ? Hit.At(p, "x{r}") : Hit.Miss;
+fn hit(p: P2, r: num): Hit => p.x < r ? Hit.At(p, "x{r}") : Hit.Miss;
 tst "small structs that never change" {
     let list: []P2;
     lop |i| 100 { list.push(P2 { i, i * 2 }.add(origin)); }
     asr list.len == 100 && list[99].x == 100.0 && list[99].y == 200.0;
-    asr list.fold(P2 { 0, 0 }, fun(a, p) => a.add(p)).y == 10100.0;
+    asr list.fold(P2 { 0, 0 }, fn(a, p) => a.add(p)).y == 10100.0;
     let m: {str: P2};
     m["a"] = P2 { 1, 1 };
     m["a"] = m["a"].add(m.get("b") ?? P2 { 5, 5 });
@@ -327,7 +327,7 @@ tst "small structs that never change" {
     h.seg = Seg { h.at!, h.at!, .Red };
     let c = |h|;
     c.tag = "u";
-    asr "{c.at}{c.seg.b}" == "P2 \{ x: 1, y: 2 \}P2 \{ x: 1, y: 2 \}" && h.tag == "t";
+    asr "{c.at}{c.seg.b}" == "P2 \{ x: 1, y: 2 }P2 \{ x: 1, y: 2 }" && h.tag == "t";
     let a = [3]P2{ origin };
     a[1] = a[1].add(a[2]);
     asr a[0].x == 1.0 && a[1].y == 4.0;
@@ -368,18 +368,18 @@ tst "the length of a row" {
     asr x[asked - 1].len == 3 && asked == 2;
 }
 sta asked = 0;
-fun rows(): [2][3]int { asked += 1; let x: [2][3]int; ret x; }
+fn rows(): [2][3]int { asked += 1; let x: [2][3]int; ret x; }
 
 enm Grade { Low, Mid = 5, High = 3 }
-stu Release { n: int, cmp(o: Release): int => slf.n - o.n }
-fun least[T](a: T, b: T): T => a < b ? a : b;
+stu Release { n: int, op cmp(o: Release): int => $n - o.n }
+fn least[T](a: T, b: T): T => a < b ? a : b;
 tst "tuples and enums have an order" {
     asr (1, "b") > (1, "a") && (1, "a") < (2, "") && (1, 2) <= (1, 2) && (1, 2) >= (1, 2) && !((1, 2) < (1, 2));
     asr ((1, 2), 3) > ((1, 1), 9) && (1.5, 0) < (1.5, 1) && (Release { 2 }, 0) < (Release { 3 }, -1);
-    asr [(2, "x"), (1, "y"), (1, "b")].sorted().map(fun((n, s)) => "{n}{s}").join(" ") == "1b 1y 2x";
+    asr [(2, "x"), (1, "y"), (1, "b")].sorted().map(fn((n, s)) => "{n}{s}").join(" ") == "1b 1y 2x";
     asr [(2, "x"), (1, "y")].max() == (2, "x") && least((1, 2), (1, 1)) == (1, 1);
     let words = "pear fig apple kiwi".words();
-    words.sort_on(fun(w) => (w.len, w));
+    words.sort_on(fn(w) => (w.len, w));
     asr words.join(" ") == "fig kiwi pear apple";
     // By number, not by place.
     asr Grade.Mid > .High && .Low < Grade.High && [Grade.Mid, .Low, .High].sorted().same([Grade.Low, .High, .Mid]);
@@ -387,5 +387,5 @@ tst "tuples and enums have an order" {
 }
 tst "characters as text" {
     asr 'a'.char() == "a" && 'é'.char() + '한'.char() + '😀'.char() == "é한😀" && "hey"[1].char() == "e";
-    asr "né".chars().reversed().map(fun(c) => c.char()).join("") == "én";
+    asr "né".chars().reversed().map(fn(c) => c.char()).join("") == "én";
 }
