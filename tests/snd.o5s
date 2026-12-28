@@ -7,7 +7,7 @@ con Bin = @("std.bin");
 con Mat = @("std.mat");
 con Tsk = @("std.tsk");
 
-let o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
+sta o5s = Os.quote(Fs.full(Io.args().get(0) ?? "bin/o5s")!);
 let dir = Fs.temp_dir("o5s-snd")!;
 fin Fs.remove_all(dir)!;
 sta failed = 0;
@@ -62,6 +62,67 @@ fun play(dir: str, at: str, way: str, how: str): str {
 let work: []Tsk.Task[str];
 lop |way, i| ways { lop |how| ["plays", "leaves", "sleeps"] { let at = "{dir}/{i}{how}"; work.push(asy play(dir, at, way, how)); } }
 lop |s| wat work { must(s == "", s); }
+// A small program has only the waves that it names, and what else it calls. Each of these is
+// heard as it is without `--small`, wherever the name of a wave comes from.
+let parts = [
+    `Snd.tone(440, 440, 0.1);`,
+    `Snd.tone(440, 440, 0.1, 0.2, "triangle");`,
+    `Snd.tone(440, 440, 0.1, 0.2, "no wave");`,
+    `Snd.tone(440, 110, 0.1, 0.2, "square"); Snd.tone(90, 800, 0.05, 0.3, "saw");`,
+    `Snd.tone(Io.args().len + 440, 440, 0.1, 0.2, Io.args().len == 0 ? "noise" : "saw");`,
+    `con w = "square"; Snd.play("a b:0.5 c5 -", 1200, 0.2, w);`,
+    `Snd.play("a b:0.5 c5 -", 1200, 0.2, "saw", tru); Snd.tone(99, 99, 0.1);`,
+    `let w = "saw"; if Io.args().len == 0 { w = "square"; } Snd.tone(440, 440, 0.1, 0.2, w);`,
+    `sta w = "saw"; fun beep() { Snd.tone(440, 440, 0.1, 0.2, w); } fun turn() { w = "square"; } turn(); beep();`,
+    `fun beep(w: str = "saw") { Snd.tone(440, 440, 0.1, 0.2, w); } beep(); beep("triangle");`,
+    `fun beep(n: int, w: str) { if n > 0 { beep(n - 1, w == "saw" ? "square" : w); } el { Snd.tone(440, 440, 0.1, 0.2, w); } } beep(2, "saw");`,
+    `fun beep(w: str) { Snd.tone(440, 440, 0.1, 0.2, w); } let l: []fun(str) = [beep, fun(w: str) {}]; l[0]("square"); beep("saw");`,
+    `let f = Snd.tone; f(440, 440, 0.1, 0.2, "saw");`,
+    `lop |f| [Snd.tone] { f(440, 440, 0.1, 0.2, "saw"); }`,
+    `let w = "saw"; let f = fun() { Snd.tone(440, 440, 0.1, 0.2, w); }; w = "square"; f();`,
+    `lop |w| ["saw", "square"] { Snd.tone(440, 440, 0.1, 0.2, w); }`,
+    `stu S { w: str, beep(w: str) { Snd.tone(440, 440, 0.1, 0.2, w); } } let s = S { w: "saw" }; s.w = "square"; s.beep(s.w);`,
+    `itf B { beep(w: str), } stu X { n: int, beep(w: str) { Snd.tone(440, 440, 0.1, 0.2, w); } } let l: []B = [X { n: 1 }]; l[0].beep("square"); X { n: 2 }.beep("saw");`,
+    `enm K { Hi(w: str), Lo } let k = Io.args().len > 0 ? K.Lo : K.Hi("square"); jmp k { .Hi(w) => { Snd.tone(440, 440, 0.1, 0.2, w); } _ => {} }`,
+    `fun two(): (str, int) => ("square", 1); let (w, n) = two(); Snd.tone(440, 440, 0.1, 0.2, w);`,
+    `fun later(w: str): fun() => fun() { Snd.tone(440, 440, 0.1, 0.2, w); }; later("saw")(); later("triangle")();`,
+    `let o: ?str = Io.args().get(0); let w = "squ"; w += "are"; Snd.tone(440, 440, 0.1, 0.2, o ?? w);`,
+    `Snd.tone(440, 440, 0.1, 0.2, jmp Io.args().len { 0 => "saw", 1 => "square", _ => Io.args()[0] });`,
+    `let w: str; if Io.args().len > 0 { w = "saw"; } Snd.tone(440, 440, 0.1, 0.2, w);`,
+    `let t = "a b"; t += ":0.5 c5"; Snd.play(t, 1200); t = "";`,
+    `Snd.play(Io.args().len == 0 ? "a5 -:0.3 b" : "c", 1200, loop: tru); Snd.samples([0.1, 0.2], loop: tru); Snd.samples([0.3]); Snd.mix(2500); Snd.stop(); Snd.mix(300); Snd.play("e", 1200, 0.1);`,
+    `let all: [][]int; Snd.play("a b c d", 3000, 0.2, "square", tru); lop |i| 8 { all.push([]); all[i].resize(300000, i); Snd.mix(1000); }`,
+    `Snd.samples([0..900].map(fun(i) => i / 900 - 0.5), 0.5, 1.5, tru);`,
+    `let id = Snd.tone(440, 440, Mat.inf); Snd.volume(0.5); Snd.mix(999); Io.out("{id} {Snd.playing(id)}"); Snd.stop(id); Io.out(Snd.playing());`,
+    `Io.out("{Snd.tone(440, 440, 0.01)} {Snd.tone(1, 1, 0)} {Snd.tone(440, 440, 0.01)}"); Snd.mix(500); Io.out(Snd.tone(440, 440, 0.01));`,
+    `lop |x| [Mat.nan, -Mat.inf, -1.0, 0.0, 1e-300, 1e300, Mat.inf] { Snd.tone(x, 440, 0.01); Snd.tone(440, x, 0.01); Snd.tone(440, 440, x); Snd.tone(440, 440, 0.01, x); }`,
+];
+fun mixed(dir: str, i: int, text: str): str {
+    Io.write("{dir}/mix{i}.o5s", `con Io = @("std.io");
+con Mat = @("std.mat");
+con Snd = @("std.snd");
+` + text + `
+lop |x| Snd.mix(3000) { Io.out(x); }
+`)!;
+    let run = fun(flags: str) => Os.sh("cd {dir} && {o5s} build mix{i}.o5s {flags} -o mix{i} > mix{i}.log 2>&1 || cat mix{i}.log; ./mix{i} 2>&1; rm -f mix{i}");
+    let (a, b) = (run(""), run("--bare --small"));
+    let (x, y) = (a.out.lines(), b.out.lines());
+    if !a.ok() || !b.ok() || x.len < 3000 || x.len != y.len { ret "{text}\ngives {b.out[..b.out.len.min(300)]}"; }
+    // An edge of a wave may come one sample later.
+    let off = 0.0;
+    let loud = 0.0;
+    lop |s, i| x {
+        if i < x.len - 3000 { if s != y[i] { ret "{text}\nsays {y[i]} instead of {s}"; } skp; }
+        off += Mat.abs(s.num()! - y[i].num()!);
+        loud += Mat.abs(s.num()!);
+    }
+    ret loud == 0 || off > loud * 0.01 ? "{text}\nis {off} off, of {loud}" : "";
+}
+if Os.cpu() == "x86-64" {
+    let work: []Tsk.Task[str];
+    lop |text, i| parts { work.push(asy mixed(dir, i, text)); }
+    lop |s| wat work { must(s == "", s); }
+}
 // A window calls what the runtime has for that with each frame, and knows nothing of sound.
 Io.write("{dir}/window.c", "static void frame(O5 *c) \{ if (o5_each_frame) o5_each_frame(c); \}\n")!;
 Io.write("{dir}/window.o5s", `con Snd = @("std.snd");
