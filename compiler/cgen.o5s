@@ -25,6 +25,8 @@ con Fn = Hir.Fn;
 con Takes = "3331222336321440344332150533333312022130433366332323345550031421666666663211223211221221232233312";
 fun takes(n: int): int => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
 // Statements, and the expression that is left after them.
+// More bytes than that are no part of a program.
+con Most = 1 << 26;
 stu Piece { code: []u8, x: str }
 stu LoopG { id: int, mems: int }
 // The words of a large constant, and what goes in there when the program runs:
@@ -215,6 +217,9 @@ stu Gen {
     placed: {int: bool},
     // Whether somebody looks at what stands in front of an array.
     heads: bool,
+    // The functions that run only once, and whether that at work is one, see `once`.
+    singles: {int: bool},
+    single: bool,
     // The functions that can get back to themselves, see `Hir.deep`, and those of them that
     // are enough to see how deep it goes.
     deep: {int: bool},
@@ -339,6 +344,7 @@ stu Gen {
     // run since the last one that could take memory, the two share the look for enough
     // of it: the first one asks for both.
     heap(n: str, make: str, how: str, size: int) {
+        if slf.once() { slf.w("static _Alignas(8) u8 {n}_[{size}];\nvoid *{n} = {n}_;\n"); ret; }
         if slf.far() != "" { slf.w("void *{n} = o5_{make}_new(C, {how});\n"); ret; }
         let mine = size + 8;
         if slf.room >= 0 {
@@ -353,6 +359,43 @@ stu Gen {
         slf.taken = mine;
         slf.o.append("{mine:08x});\n");
     }
+    // Whether the code here runs once at most, so that what it makes can lie beside the program.
+    once(): bool => slf.single && slf.loops.len == 0 && slf.mems.len == 0,
+    // A list of `count` elements made like that, all zeros. The word in front of those is for
+    // a list that grows, which looks there for the end of the heap.
+    placed_list(n: str, e: Type, count: int) {
+        if count == 0 { slf.w("static O5List {n}_;\n"); }
+        el { slf.w("static struct \{ u64 h; _Alignas(8) {slf.ectype(e)} d[{count}]; \} {n}d;\nstatic O5List {n}_ = \{{n}d.d, {count}, {count}\};\n"); }
+        slf.w("void *{n} = &{n}_;\n");
+    }
+    // A new array, all zeros.
+    array(t: Type, e: Type, count: int): str {
+        let size = count * slf.esize(e);
+        if !slf.once() || size > Most { ret slf.temp(t, "o5_array(C, {slf.eclass(e)}, {size})"); }
+        let n = slf.tmp();
+        slf.w("static _Alignas(8) {slf.ectype(e)} {n}_[{count}];\nvoid *{n} = {n}_;\n");
+        ret n;
+    }
+    // `let l: []u32; l.resize(n, 0);` at once.
+    sized(a: HE, b: HE): bool {
+        let v = jmp a.k { .Let(v, e) => jmp e.k { .Empty => v, _ => ret fls }, _ => ret fls };
+        let args = jmp b.k { .Op(op, args) if op == Rt.Resize => args, _ => ret fls };
+        let e = jmp v.ty.k { .List(e) => e, _ => ret fls };
+        let same = jmp args[0].k { .Var(x) => x.id == v.id, _ => fls };
+        let n = slf.sure(args[1]) ?? ret fls;
+        if !same || !zero(args[2]) || slf.ref(e) || n < 1 || n * slf.esize(e) > Most { ret fls; }
+        let t = slf.tmp();
+        slf.placed_list(t, e, n);
+        slf.w("{slf.vtype(v)} v{v.id} = {t};\n");
+        ret tru;
+    }
+    // What a whole number is in every run, if that is known.
+    sure(h: HE): ?int => jmp h.k {
+        .Int(v) => v,
+        .Var(v) => { let s = slf.rg.var_(v); s.lo == s.hi && Hir.whole(v.ty) ? s.lo : nul }
+        .Bin(op, l, r) if op == Tok.Star => { let (a, b) = (slf.sure(l) ?? ret nul, slf.sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
+        _ => nul,
+    };
     tmp(): str { slf.ids += 1; ret "t{slf.ids}"; }
     // Puts `x` in a C variable.
     temp(t: Type, x: str): str {
@@ -852,7 +895,7 @@ stu Gen {
                     .Map(k, v) => { ret "o5_map(C, {slf.map_kind(k, v)})"; }
                     _ => {
                         let n = slf.tmp();
-                        slf.heap(n, "list", "T_RAW, 0, 0", 24);
+                        if slf.once() { slf.placed_list(n, elem(t), 0); } el { slf.heap(n, "list", "T_RAW, 0, 0", 24); }
                         ret n;
                     }
                 }
@@ -924,7 +967,7 @@ stu Gen {
                 let n = slf.tmp();
                 let size = 8 * words(fs).max(1);
                 slf.heap(n, "alloc", "{slf.obj(fs, 0)}, {size}", size);
-                lop |x, i| a { if fs[i].gone { skp; } slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                lop |x, i| a { if fs[i].gone || slf.once() && zero(vals[i]) { skp; } slf.w("(({s} *){n})->f{i} = {x};\n"); }
                 ret n;
             }
             .NewVariant(v, vals) => {
@@ -946,7 +989,7 @@ stu Gen {
                 let e = elem(t);
                 let n = slf.tmp();
                 let size = (items.len * slf.esize(e) + 7) ~/ 8 * 8;
-                slf.heap(n, "list", "{slf.eclass(e)}, {items.len}, {size}", 24 + (size == 0 ? 0 : 8 + size));
+                if slf.once() { slf.placed_list(n, e, items.len); } el { slf.heap(n, "list", "{slf.eclass(e)}, {items.len}, {size}", 24 + (size == 0 ? 0 : 8 + size)); }
                 lop |x, i| items { let v = i < a.len ? a[i] : slf.ex(x); slf.w("(({slf.ectype(e)} *)((O5List *){n})->d)[{i}].v = {v};\n"); }
                 ret n;
             }
@@ -954,13 +997,13 @@ stu Gen {
                 if |x| slf.table(h) { ret x; }
                 let a = slf.few(items);
                 let e = elem(t);
-                let n = slf.temp(t, "o5_array(C, {slf.eclass(e)}, {items.len * slf.esize(e)})");
+                let n = slf.array(t, e, items.len);
                 slf.items(n, e, items, a);
                 ret n;
             }
             .Fill(count, e) => {
                 let et = elem(t);
-                let n = slf.temp(t, "o5_array(C, {slf.eclass(et)}, {count * slf.esize(et)})");
+                let n = slf.array(t, et, count);
                 slf.fill(n, et, count, e);
                 ret n;
             }
@@ -1406,7 +1449,12 @@ stu Gen {
                 el { slf.w("(({slf.ectype(t)} *){a[0]})[{a[1]}].v = {a[2]};\n"); }
             }
             .Seq(sts, val) => {
-                lop |s| sts { slf.st(s); }
+                let i = 0;
+                lop i < sts.len {
+                    if i + 1 < sts.len && slf.once() && slf.sized(sts[i], sts[i + 1]) { i += 2; skp; }
+                    slf.st(sts[i]);
+                    i += 1;
+                }
                 if |v| val { slf.st(v); }
             }
             .If(c, a, b) => {
@@ -1530,6 +1578,7 @@ stu Gen {
         slf.notes = nul;
         slf.void_ = f.ret_ == Hir.Void;
         slf.again = Hir.facts(f).again;
+        slf.single = slf.singles.has(f.id);
         // A test is called whatever its author likes, and a closure has no name at all.
         let file = Hir.file_of(f.pos);
         let place = file < slf.p.srcs.len ? ", {slf.p.srcs[file].path}:{slf.p.srcs[file].line(f.pos & 0xFFFFFFFF)}" : "";
@@ -1542,6 +1591,25 @@ stu Gen {
     }
 }
 
+// The functions that run only once: those with one call, in another such function, and there
+// not in a loop.
+fun singles(p: Hir.Program): {int: bool} {
+    let calls: {int: int};
+    each(p, fun(h) { jmp h.k { .Call(f) => { calls.add(f.id, 1); } _ => {} } });
+    let to = {p.main.id: tru};
+    let left = [p.main.body!];
+    left.append(p.init);
+    lop left.len > 0 {
+        let h = left.pop();
+        jmp h.k {
+            .Loop | .Mem => { skp; }
+            .Call(f) => { if |b| f.body { if calls[f.id] == 1 && !f.ref { to[f.id] = tru; left.push(b); } } }
+            _ => {}
+        }
+        left.append(Hir.kids(h));
+    }
+    ret to;
+}
 // Whether anything that runs could come to `n`, by what names what in the C code. That does
 // not show functions that are values.
 fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
@@ -1565,11 +1633,22 @@ fun gets(p: Hir.Program, defs: {str: Cread.Def}, n: str): bool {
 // without a C library runs on, when that is no chip. `hot`: see hot.o5s. `terse`: see `Gen`.
 // `small`: that `--small` is given.
 pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "", firm: str = "", os: str = "linux", hot: []str = [], terse: bool = fls, small: bool = fls): str {
+    Keys.run(p);
+    if bare && chip == "" && !lib {
+        // Only worth it if there is no heap at all then: an object that lies beside the program
+        // takes a few bytes more to get to than one in a register.
+        let text = write(p, rt, lib, bare, chip, firm, os, hot, terse, small, tru);
+        if text.starts(No_heap) { ret text; }
+    }
+    ret write(p, rt, lib, bare, chip, firm, os, hot, terse, small, fls);
+}
+con No_heap = "#define O5_NO_HEAP\n";
+// `once`: what is made only once lies beside the program, see `Gen.once`.
+fun write(p: Hir.Program, rt: str, lib: bool, bare: bool, chip: str, firm: str, os: str, hot: []str, terse: bool, small: bool, once: bool): str {
     let page = bare && os == "wasi";
     // What a page calls, and gives memory back between two calls.
     let opens = page && Target.opens(p);
     if firm != "" || opens { p.uses_mem = tru; }
-    Keys.run(p);
     Flat.run(p);
     if bare && chip == "" && !lib && !p.tasks && p.cs.len == 0 { Dead.run(p, opens); }
     if chip != "" { Reach.rounds(p); }
@@ -1626,8 +1705,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
         g.heads = p.cs.len > 0;
         let sets: {int: int};
         each(p, fun(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } .Op(op) => { if op == Rt.Copy { g.heads = tru; } } _ => {} } });
-        // More than that is no part of a program.
-        let room = 1 << 26;
+        let room = Most;
         lop |h| p.init {
             let (v, e) = jmp h.k { .Set(v, e) => (v, e), _ => skp };
             // Of an array of arrays these are the numbers in all of its rows.
@@ -1645,12 +1723,14 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
             protos.append("\};\n");
         }
     }
+    if once && g.alone && !g.heads && !p.uses_mem && !lib && !opens && p.tests.len == 0 { g.singles = singles(p); }
     lop |f| p.fns { g.fun_(f); }
     g.fun_(p.main);
     g.void_ = tru;
     g.notes = nul;
     let c = g.tasks ? "c" : "";
     g.w("static void o5_init({g.tasks ? "O5 *c" : "void"}) \{\n");
+    g.single = g.singles.has(p.main.id);
     g.about("o5_init");
     lop |h| p.init {
         let v = jmp h.k { .Set(v, e) => v.id, _ => -1 };
@@ -1751,7 +1831,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     }
     let text = str(all);
     // Nothing makes an object if it cannot get to the code for when the heap is full.
-    if bare && chip == "" && !g.tasks && !opens && p.cs.len == 0 && !gets(p, Cread.read(text), "o5_more") { ret "#define O5_NO_HEAP\n{text}"; }
+    if bare && chip == "" && !g.tasks && !opens && p.cs.len == 0 && !gets(p, Cread.read(text), "o5_more") { ret No_heap + text; }
     ret text;
 }
 
