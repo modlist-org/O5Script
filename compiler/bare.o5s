@@ -213,3 +213,50 @@ pub stu Ways {
         ret n;
     }
 }
+
+// The waves that a program names for its tones and tunes, one bit for each as snd.c counts
+// them, or all when there is a name that only shows while it runs. 0: it makes neither.
+// `opens`: a page may call what the program exports.
+pub fun waves(p: Hir.Program, opens: bool): int {
+    let w = Waves { };
+    lop |f| p.fns { w.look(f.body ?? skp); }
+    lop |t| p.tests { w.look(t.f.body ?? skp); }
+    lop |h| p.init { w.look(h); }
+    w.look(p.main.body!);
+    if opens { lop |f| p.exports { lop |v| f.ps { w.gets[v.id] = []; } } }
+    ret w.names.fold(0, fun(all, h) => all | w.of(h));
+}
+stu Waves {
+    names: []HE,
+    // All that a variable or a parameter ever gets, by its id.
+    gets: {int: []HE},
+    seen: {int: bool},
+
+    look(h: HE) {
+        jmp h.k {
+            .Let(v, e) | .Set(v, e) => { slf.gets.get_or_set(v.id, []).push(e); }
+            .Call(f, args) => {
+                if f.ext_ && f.n == "snd_tone" { slf.names.push(args[4]); }
+                if f.ext_ && f.n == "snd_play" { slf.names.push(args[3]); }
+                // One that is also a value gets what nobody can tell.
+                lop |a, i| args { if !f.ref && i < f.ps.len { slf.gets.get_or_set(f.ps[i].id, []).push(a); } }
+            }
+            _ => {}
+        }
+        lop |k| Hir.kids(h) { slf.look(k); }
+    }
+    of(h: HE): int => jmp h.k {
+        // The second letter is another one in each of the names, and anything else is a sine.
+        .Str(s) => s.len < 2 ? 1 : jmp s[1] { 'q' => 2, 'r' => 4, 'a' => 8, 'o' => 16, _ => 1 },
+        .Var(v) => {
+            if slf.seen.has(v.id) { ret 0; }
+            slf.seen[v.id] = tru;
+            let all = slf.gets.get(v.id) ?? [];
+            all.len == 0 ? 31 : all.fold(0, fun(sum, e) => sum | slf.of(e))
+        }
+        .If(_, a, b) => b == nul ? 31 : slf.of(a) | slf.of(b!),
+        .Seq(_, val) => val == nul ? 31 : slf.of(val!),
+        .Switch(_, arms, other) => arms.fold(other == nul ? 0 : slf.of(other!), fun(all, a) => all | slf.of(a.body)),
+        _ => h.ty == Hir.Never ? 0 : 31,
+    };
+}

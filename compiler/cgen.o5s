@@ -63,6 +63,15 @@ fun passed_on(f: Hir.Fn, args: []HE): ?HE {
     }
     ret HE { b.ty, b.pos, Hir.HK.Call(to, [HE { text.ty, args[0].pos, Hir.HK.Fmt(parts) }]) };
 }
+// `Snd.tone(...)` and others that only hand on what they get: the runtime gets it at once, and
+// sees which of it is known.
+fun handed_on(f: Hir.Fn, args: []HE): ?HE {
+    let b = jmp f.body?.k ?? ret nul { .Ret(e) => e ?? ret nul, _ => ret nul };
+    let (g, xs) = jmp b.k { .Call(g, xs) => (g, xs), _ => ret nul };
+    if !g.ext_ || !g.n.starts("snd_") || xs.len != args.len || f.ps.len != args.len { ret nul; }
+    lop |x, i| xs { if jmp x.k { .Var(v) => v != f.ps[i], _ => tru } { ret nul; } }
+    ret HE { b.ty, b.pos, Hir.HK.Call(g, args) };
+}
 fun elem(t: Type): Type => jmp t.k {
     .List(e) => e,
     .Array(n, e) => jmp e.k { .Array => elem(e), _ => e },
@@ -988,7 +997,7 @@ stu Gen {
             .IsNul(e) => { ret "!{slf.ex(e)}"; }
             .Call(f, list) => {
                 if |x| passed_on(f, list) { ret slf.ex(x); }
-                if |x| slf.bare ? slf.asked(f, list) : nul { ret slf.ex(x); }
+                if |x| slf.bare ? slf.asked(f, list) ?? handed_on(f, list) : nul { ret slf.ex(x); }
                 // What a system call has no use for need not be there.
                 if slf.bare && f.ext_ && f.n == "o5_syscall" {
                     let most = jmp list[0].k { .Int(n) => takes(n), _ => 6 };
@@ -1681,6 +1690,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if terse { all.append("#define O5_TERSE\n"); }
     if g.heads && g.placed.len > 0 { all.append("#define O5_PLACED o5_placed\nstatic int o5_placed(const void *p);\n"); }
     if bare { lop |n| has { all.append("#define O5_HAS_{n}\n"); } }
+    if bare && calls("snd_") { all.append("#define O5_WAVES {Bare.waves(p, opens)}\n"); }
     if bare && chip == "" {
         let ways = Bare.ways(p);
         // One that writes only once needs no room to collect text in.
