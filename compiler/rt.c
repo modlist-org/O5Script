@@ -339,7 +339,12 @@ UNUSED static void *o5_zeros(up n, up size) { void *p = o5_space(0, n * size); r
 static void (*o5_put_back)(void);
 // What goes on beside the program while it shows its pictures, as the sound does. A
 // window calls it for each of them, see screen.c.
+#if defined O5_HAS_snd_tone || defined O5_HAS_snd_play || defined O5_HAS_snd_samples
+static void snd_update(O5 *c);
+#define o5_each_frame snd_update
+#else
 static void (*o5_each_frame)(O5 *c);
+#endif
 
 // The number of the file with a place, and the line in it.
 COLD UNUSED static int o5_file(const uint32_t *lines, uint32_t pos, int *line) {

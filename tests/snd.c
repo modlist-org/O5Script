@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
     if (poll(&p, 1, 20000) < 1) return fail("no program");
     if (*argv[2] == 's') { sleep(20); return 0; }
     fd = accept(all, 0, 0);
-    int owed = 0, got = 0;
+    int owed = 0, got = 0, size = 4;
     for (uint32_t h[5];;) {
         p = (struct pollfd){fd, POLLIN};
         // It plays a little, and then it wants as much again.
@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
         uint32_t n = ntohl(h[0]), tag;
         if (n > sizeof b || !take(b, n)) return fail("half of a message");
         if (h[1] == 0) {
-            if (h[2] || h[3] || h[4] || n % 4) return fail("samples for another place");
+            if (h[2] || h[3] || h[4] || n % size) return fail("samples for another place");
             fwrite(b, 1, n, out);
             owed += n;
             got += n;
@@ -80,8 +80,13 @@ int main(int argc, char **argv) {
             if (n != 20 || strcmp((char *)b + 10, "tO5Script")) return fail("another name");
             SAY(2, tag);
         } else {
-            static const char want[] = "a\5\1\0\0\xAC\x44m\1\0L\xFF\xFF\xFF\xFFNL\xFF\xFF\xFF\xFF" "0L\0\0\x22\x74L\0\0\0\4L\xFF\xFF\xFF\xFFL\0\0\0\0v\1\0\1\0";
-            if (b[4] != 3 || n != 65 || memcmp(b + 17, want, sizeof want)) return fail("another stream");
+            // `float`s, or whole numbers of 16 bits from a small program.
+            static const char want[2][49] = {
+                "a\5\1\0\0\xAC\x44m\1\0L\xFF\xFF\xFF\xFFNL\xFF\xFF\xFF\xFF" "0L\0\0\x22\x74L\0\0\0\4L\xFF\xFF\xFF\xFFL\0\0\0\0v\1\0\1\0",
+                "a\3\1\0\0\xAC\x44m\1\0L\xFF\xFF\xFF\xFFNL\xFF\xFF\xFF\xFF" "0L\0\0\x11\x3AL\0\0\0\2L\xFF\xFF\xFF\xFFL\0\0\0\0v\1\0\1\0",
+            };
+            if (b[4] != 3 || n != 65 || memcmp(b + 17, want[0], 48) && memcmp(b + 17, want[1], 48)) return fail("another stream");
+            size = b[18] == 3 ? 2 : 4;
             SAY(2, tag, 0, 5, 8820);
         }
     }

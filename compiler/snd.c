@@ -1,5 +1,6 @@
 // What std.snd needs: the voices, which are mixed here, and for each system a part that
-// brings them to the speakers. A program gets this file only if it makes a sound.
+// brings them to the speakers. A program gets this file only if it makes a sound, and one
+// without a C library only those parts of it that it uses.
 //
 // Nothing here fails and nothing waits. Without a sound server the voices go on by the
 // clock, and nobody hears them.
@@ -8,111 +9,277 @@
 
 enum { SND_RATE = 44100, SND_VOICES = 32, SND_MOST = SND_RATE / 2 };
 
+// ---- What a program uses ----
+
+#if !defined O5_BARE || defined O5_HAS_snd_play
+#define SND_TUNES
+#endif
+#if !defined O5_BARE || defined O5_HAS_snd_samples
+#define SND_LISTS
+#endif
+#if !defined O5_BARE || defined O5_HAS_snd_stop
+#define SND_STOPS
+#endif
+#if !defined O5_BARE || defined O5_HAS_snd_playing
+#define SND_ASKS
+#endif
+// The waves of tones and tunes, one bit for each. The compiler knows which ones a program
+// names, see `waves` in bare.o5s; 0 if it makes neither.
+enum { SND_SINE = 1, SND_SQUARE = 2, SND_TRIANGLE = 4, SND_SAW = 8, SND_NOISE = 16 };
+#if !defined O5_BARE || defined O5_HAS_snd_volume
+#define SND_LOUDER
+#endif
+#ifndef O5_WAVES
+#define O5_WAVES 31
+#endif
+// Whether the wave of `v` is this one, and what says so: the second letter is another one in
+// each of the names. Nobody has to look when there is only one.
+#if O5_WAVES & (O5_WAVES - 1)
+#define SND_KINDS
+#define SND_IS(v, kind, letter) (O5_WAVES & (kind) && (v)->wave == (letter))
+#define SND_KIND(name) (((O5Str *)(name))->n > 1 ? ((O5Str *)(name))->b[1] : 0)
+#define SND_WAVE(v, letter) (v)->wave = (letter)
+#else
+#define SND_IS(v, kind, letter) (O5_WAVES == (kind))
+#define SND_KIND(name) 0
+#define SND_WAVE(v, letter) (void)(letter)
+#endif
+
+// As small as possible: the old floating point unit has a sine and short instructions, and
+// numbers of 16 bits are kept within their bounds by one that takes no constant.
+#if defined O5_BARE && defined __OPTIMIZE_SIZE__ && defined __x86_64__ && !defined __clang__
+#define SND_TIGHT
+#define SND_FPU __attribute__((target("fpmath=387")))
+typedef float SndReal;
+typedef int32_t SndBits;
+#else
+#define SND_FPU
+typedef double SndReal;
+typedef i64 SndBits;
+#endif
+// The bits of a number, which as a whole number is shorter to hand over.
+#define SND_BITS(x) (((union { SndReal x_; SndBits bits; }){(x)}).bits)
+#if defined SND_TIGHT && !defined O5_HAS_snd_take
+typedef int16_t SndSample;
+enum { SND_ONE = 32767 };
+#else
+typedef float SndSample;
+enum { SND_ONE = 1 };
+#endif
+
+// How far `at` goes in one turn of the wave.
+#if defined SND_TIGHT && O5_WAVES == 1
+#define SND_TURN (2 * 3.14159265358979323846)
+#else
+#define SND_TURN 2
+#endif
+
+// ---- Everything that is known ----
+
+enum {
+    // For how many samples a sound comes in and goes out, so that it does not crack: 5 ms.
+    SND_SOFT = 220,
+    // How often silence goes out behind the last sound, since some servers only play what
+    // fills a whole block, and a mark for a sound that no server has been asked for yet.
+    SND_TAIL = 16, SND_NEW = 64,
+};
+// How many samples something goes on for. Notes and lists end between two of them.
+#if defined SND_TUNES || defined SND_LISTS
+typedef double SndLeft;
+#define SND_OWN(v) ((v)->own != 0)
+#else
+typedef i64 SndLeft;
+#define SND_OWN(v) 0
+#endif
+#ifdef SND_STOPS
+#define SND_OUT(v) (v)->out
+#else
+#define SND_OUT(v) 0
+#endif
+// One that has nothing left and nothing of its own is free.
+typedef struct SndVoice {
+    SndLeft left;
+    // The place in the wave or in the list.
+    double at;
+    // How loud it is for each sample that is left, and what each adds to `at`: `by`, and
+    // `bend` for each that is left.
+    SndReal fall, by, bend;
+    // How far it has come in, up to SND_SOFT.
+    int in;
+#if O5_WAVES & 16
+    SndReal noise;
+#endif
+#ifdef SND_KINDS
+    u8 wave;
+#endif
+#ifdef SND_STOPS
+    // It only goes out any more.
+    u8 out;
+#endif
+#if defined SND_STOPS || defined SND_ASKS
+    // What the program calls it by.
+    i64 id;
+#endif
+#if defined SND_TUNES || defined SND_LISTS
+    // Its own copy of the notes or the list, and whether that begins again at its end.
+    void *own;
+    i64 loop;
+#endif
+#ifdef SND_LISTS
+    // How long the list is. 0: it is none.
+    i64 n;
+#endif
+#ifdef SND_TUNES
+    const char *next;
+    double beat, volume;
+    int octave;
+#endif
+} SndVoice;
+typedef struct {
+    // The server, or 0 without one.
+    i64 on;
+    // How many samples it has asked for and not got.
+    int owed;
+    // When `snd_update` was called last, in samples, how long it takes from one time to the
+    // next, and the same as far as it matters.
+    uint32_t last;
+    int gap, slow;
+    // When there was something to do last.
+    uint32_t heard;
+    // How often something goes out, at least.
+    int left;
+    SndVoice voices[SND_VOICES];
+    // Behind the last voice that was ever used.
+    SndVoice *end;
+    i64 ids;
+    // How much is taken off from all that is heard, and how much shall be.
+    double less, lower;
+    int busy;
+} Snd;
+static Snd snd_all;
+// `a` is where all of that is. With its address in a register the instructions are shorter.
+#ifdef SND_TIGHT
+#define SND_ALL(a) Snd *a = &snd_all; __asm__("" : "+r"(a))
+#define SND_KEEP(x) __asm__("" : "+r"(x))
+#define SND_AGAIN(x) __asm__("" : "+m"(x))
+// `x` times a whole number that is in memory.
+#define SND_TIMES(x, n) ({ double x_ = (x); __asm__("fimull %1" : "+t"(x_) : "m"(n)); x_; })
+#define SND_END(a) ((a)->voices + SND_VOICES)
+#else
+#define SND_ALL(a) Snd *a = &snd_all
+#define SND_KEEP(x) (void)0
+#define SND_AGAIN(x) (void)0
+#define SND_TIMES(x, n) ((x) * (n))
+#define SND_END(a) (a)->end
+#endif
+// What goes out, with room in front for what a system wants to say about it.
+#if defined O5_BARE && !defined O5_HAS_sys_set_env
+enum { SND_GIVEN = 1, SND_ROOM = 1 << 17 };
+#else
+enum { SND_GIVEN = 0, SND_ROOM = SND_MOST };
+#endif
+static struct { uint32_t head[5]; SndSample s[SND_ROOM]; } snd_out;
+static int snd_least(int a, int b) { return a < b ? a : b; }
+
 // ---- The way to the speakers ----
 
-// Each of them has these four, and all count in samples, which are `float`s:
-//     snd_open()       begins, or leaves `snd_on` at 0
-//     snd_wanted()     how many more there is room for, so that `SND_AHEAD` are ready
-//     snd_send(n)      takes the first `n` of `snd_out`
-//     snd_close()      ends, and sets `snd_on` to 0
-// What goes out, with room in front for what a system wants to say about it.
-static struct { uint32_t head[5]; float s[SND_MOST]; } snd_out;
-static int snd_on;
-
+// Each of them has these four, which give 0 when there is nobody any more, and all count
+// in samples:
+//     snd_open(a)      begins, and sets `on`
+//     snd_hear(a)      sets `owed`, so that SND_AHEAD samples are ready
+//     snd_send(a, n)   takes the first `n` of `snd_out`
+//     snd_close(a)     ends
 #ifdef __linux__
 // PulseAudio, or PipeWire in its place, by its socket and in version 8 of its protocol.
 // All numbers there have the highest byte first.
 #ifdef O5_BARE
-#define snd_socket(kind) (int)o5_call(41, 1, kind, 0, 0)
-#define snd_connect(to) o5_call(42, snd_on, (i64)(to), sizeof *(to), 0)
-#define snd_put(p, n) o5_kernel(44, snd_on, (i64)(p), n, 0x4000, 0, 0)
-#define snd_get(fd, p, n) o5_call(SYS_READ, fd, (i64)(p), n, 0)
-#define snd_file(path) (int)o5_call(SYS_OPENAT, -100, (i64)(path), 0, 0)
-#define snd_shut(fd) o5_call(SYS_CLOSE, fd, 0, 0, 0)
+#define snd_socket(kind) o5_kernel3(41, 1, kind, 0)
+#define snd_connect(fd, to, n) o5_kernel3(42, fd, (i64)(to), n)
+#define snd_put(fd, p, n) o5_kernel(44, fd, (i64)(p), n, 0x4000, 0, 0)
+#define snd_look(fd, p, n) o5_kernel(45, fd, (i64)(p), n, 2, 0, 0)
+#define snd_get(fd, p, n) o5_kernel3(SYS_READ, fd, (i64)(p), n)
+#define snd_file(path) o5_kernel3(2, (i64)(path), 0, 0)
+#define snd_shut(fd) o5_kernel1(SYS_CLOSE, fd)
 #else
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#define snd_socket(kind) socket(1, kind, 0)
-#define snd_connect(to) connect(snd_on, (void *)(to), sizeof *(to))
+#define snd_socket(kind) socket(1, kind | SOCK_CLOEXEC, 0)
+#define snd_connect(fd, to, n) connect(fd, (void *)(to), n)
 // Without a signal when nobody is there any more, which would end the program.
-#define snd_put(p, n) send(snd_on, p, n, MSG_NOSIGNAL)
+#define snd_put(fd, p, n) send(fd, p, n, MSG_NOSIGNAL)
+// The same bytes come again with the next call.
+#define snd_look(fd, p, n) recv(fd, p, n, MSG_PEEK)
 #define snd_get(fd, p, n) read(fd, p, n)
 #define snd_file(path) open(path, O_RDONLY | O_CLOEXEC)
 #define snd_shut(fd) close(fd)
 #endif
 // 50 ms, as it says below.
 enum { SND_AHEAD = SND_RATE / 20 };
-// What the server has asked for and not got.
-static int snd_owed;
-static void snd_close(void) { snd_shut(snd_on); snd_on = 0; }
-// Puts `dir` and `name` together, if there is room for both.
-static int snd_path(char *to, u64 room, const char *dir, const char *name) {
-    if (!dir) return 0;
-    u64 n = strlen(dir), m = strlen(name) + 1;
-    if (n + m > room) return 0;
-    memcpy(to, dir, n);
-    memcpy(to + n, name, m);
-    return 1;
+INL void snd_close(Snd *a) { snd_shut(a->on); }
+// Puts what the environment has as `name` and `rest` together. No path is longer than 4096,
+// and one that is cut off there leads nowhere. What Linux gives a program is no longer than
+// 128 KB, and there is room for that.
+static void snd_path(char *to, const char *name, const char *rest) {
+    const char *s = getenv(name), *end = to + 4096;
+    if (s) while (*s && (SND_GIVEN || to < end)) *to++ = *s++;
+    while ((*to++ = *rest++)) {}
 }
-static void snd_open(void) {
-    // Who we are, in front of a key of 256 bytes. The zero at the end of a C text belongs
-    // to both of these.
+INL int snd_open(Snd *a) {
+    // Who we are, in front of a key of 256 bytes.
     static const char hello[] = "\0\0\1\x14\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\x08" "L\0\0\0\0" "L\0\0\0\x08" "x\0\0\1";
-    // A name, and a stream of `float`s: of no special size at most, 8820 bytes of it ready,
-    // and after silence it goes on as soon as there is anything. With 0 there the server
-    // would not wait, and what comes later would lie in the past.
+    // A name, and a stream of samples: of no special size at most, 50 ms of it ready, and
+    // after silence it goes on as soon as there is anything. With 0 there the server would
+    // not wait, and what comes later would lie in the past.
     static const char stream[] =
         "\0\0\0\x14\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\x09" "L\0\0\0\1" "tO5Script\0"
-        "\0\0\0\x41\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\3" "L\0\0\0\2" "tsound\0" "a\5\1\0\0\xAC\x44" "m\1\0" "L\xFF\xFF\xFF\xFF" "N"
-        "L\xFF\xFF\xFF\xFF" "0" "L\0\0\x22\x74" "L\0\0\0\4" "L\xFF\xFF\xFF\xFF" "L\0\0\0\0" "v\1\0\1\0";
-    static struct { uint16_t family; char path[108]; } to;
+        "\0\0\0\x41\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0" "L\0\0\0\3" "L\0\0\0\2" "tsound\0"
+#if defined SND_TIGHT && !defined O5_HAS_snd_take
+        "a\3\1\0\0\xAC\x44" "m\1\0" "L\xFF\xFF\xFF\xFF" "N" "L\xFF\xFF\xFF\xFF" "0" "L\0\0\x11\x3A" "L\0\0\0\2"
+#else
+        "a\5\1\0\0\xAC\x44" "m\1\0" "L\xFF\xFF\xFF\xFF" "N" "L\xFF\xFF\xFF\xFF" "0" "L\0\0\x22\x74" "L\0\0\0\4"
+#endif
+        "L\xFF\xFF\xFF\xFF" "L\0\0\0\0" "v\1\0\1\0";
     char *b = (char *)snd_out.s;
-    enum { KEY = sizeof hello, REST = KEY + 256, ALL = REST + sizeof stream };
-    to.family = 1;
-    if (!snd_path(to.path, sizeof to.path, getenv("XDG_RUNTIME_DIR"), "/pulse/native")) return;
+    SND_KEEP(b);
+    // One that never waits. What fails here has the next one fail as well.
+    i64 fd = a->on = snd_socket(1 | 04000);
+    a->owed = 0;
+    *(uint16_t *)b = 1;
+    snd_path(b + 2, "XDG_RUNTIME_DIR", "/pulse/native");
+    snd_connect(fd, b, 110);
     // Only a server of somebody else looks at the key.
-    int key = snd_path(b, sizeof snd_out.s, getenv("HOME"), "/.config/pulse/cookie") ? snd_file(b) : -1;
-    if (key >= 0) { snd_get(key, b + KEY, 256); snd_shut(key); }
-    memcpy(b, hello, KEY);
-    memcpy(b + REST, stream, sizeof stream);
-    snd_owed = 0;
-    // One that never waits, and that no other program gets.
-    snd_on = snd_socket(1 | 04000 | 02000000);
-    if (snd_on < 0 || snd_connect(&to) < 0 || snd_put(b, ALL) != ALL) snd_close();
+    snd_path(b, "HOME", "/.config/pulse/cookie");
+    i64 key = snd_file(b);
+    snd_get(key, b, 256);
+    snd_shut(key);
+    // The zero at the end of a C text belongs to both of these.
+    snd_put(fd, hello, sizeof hello);
+    snd_put(fd, b, 256);
+    return snd_put(fd, stream, sizeof stream) == sizeof stream;
 }
-static int snd_wanted(void) {
-    // A message has 20 bytes, of which the first 4 say how many follow. None that it
-    // sends to us has more than 255.
-    static u8 m[20 + 255];
-    static uint32_t have;
-    for (i64 r;;) {
-        uint32_t all = have < 20 ? 20 : 20 + m[3];
-        if (have < all) {
-            r = snd_get(snd_on, m + have, all - have);
-            if (!r) snd_close();
-            if (r <= 0) break;
-            have += r;
-            continue;
-        }
-        // Each number has a letter in front. Only the two that ask for samples are that
-        // long, and how many bytes it wants comes last in both.
-        if (m[3] == 20 || m[3] == 25) {
-            uint32_t n;
-            memcpy(&n, m + all - 4, 4);
-            snd_owed += __builtin_bswap32(n) / 4;
-        }
-        have = 0;
+INL int snd_hear(Snd *a) {
+    u8 *m = (u8 *)snd_out.s;
+    SND_KEEP(m);
+    for (;;) {
+        // A message has 20 bytes, of which the first 4 say how many follow. None that it
+        // sends to us has more than 255, and one that is not complete stays where it is.
+        i64 r = snd_look(a->on, m, 999);
+        int n = 20 + m[3];
+        if (r < n) return r != 0;
+        snd_get(a->on, m, n);
+        // How many bytes it wants comes last in all messages that ask for some. In others
+        // there is a number that is too small to matter.
+        uint32_t x;
+        memcpy(&x, m + n - 4, 4);
+        a->owed += __builtin_bswap32(x) / sizeof(SndSample);
     }
-    if (!snd_on) have = 0;
-    return snd_owed;
 }
-static void snd_send(int n) {
-    i64 all = sizeof snd_out.head + n * 4;
+INL int snd_send(Snd *a, int n) {
+    int size = n * sizeof(SndSample), all = size + sizeof snd_out.head;
     // The rest of it is 0: the first stream, and right behind what came before.
-    snd_out.head[0] = __builtin_bswap32(n * 4);
-    snd_owed -= n;
-    if (snd_put(&snd_out, all) != all) snd_close();
+    snd_out.head[0] = __builtin_bswap32(size);
+    return snd_put(a->on, &snd_out, all) == all;
 }
 #elif defined _WIN32
 // `waveOut`. Its library is only loaded when there is something to hear, so that no program
@@ -123,93 +290,68 @@ typedef unsigned (WINAPI *SndCall)(void *, SndBlock *, unsigned);
 // It is less even than others, so this has to be more: 80 ms.
 enum { SND_AHEAD = SND_RATE / 100 * 8, SND_BLOCK = 512, SND_BLOCKS = 128 };
 static SndBlock snd_blocks[SND_BLOCKS];
-static float snd_room[SND_BLOCKS][SND_BLOCK];
+static SndSample snd_room[SND_BLOCKS][SND_BLOCK];
 static void *snd_to;
 static SndCall snd_ready, snd_write;
-static void snd_open(void) {
+static int snd_open(Snd *a) {
     HMODULE lib = LoadLibraryA("winmm.dll");
     unsigned (WINAPI *open)(void **, unsigned, const SndFormat *, uintptr_t, uintptr_t, uint32_t) = lib ? (void *)GetProcAddress(lib, "waveOutOpen") : 0;
-    if (!open) return;
+    if (!open) return 0;
     snd_ready = (SndCall)(void *)GetProcAddress(lib, "waveOutPrepareHeader");
     snd_write = (SndCall)(void *)GetProcAddress(lib, "waveOutWrite");
-    // One channel of `float`s, to whatever the user listens to.
-    static const SndFormat how = {3, 1, SND_RATE, SND_RATE * 4, 4, 32, 0};
-    snd_on = snd_ready && snd_write && !open(&snd_to, -1, &how, 0, 0, 0);
+    // One channel, to whatever the user listens to: whole numbers are 1, and `float`s 3.
+    enum { SIZE = sizeof(SndSample) };
+    static const SndFormat how = {SIZE == 2 ? 1 : 3, 1, SND_RATE, SND_RATE * SIZE, SIZE, SIZE * 8, 0};
+    a->on = snd_ready && snd_write && !open(&snd_to, -1, &how, 0, 0, 0);
+    return a->on;
 }
 // What it has got and not played yet: 16 is the mark for that.
 static int snd_waits(const SndBlock *b) { return b->flags & 16; }
-static int snd_wanted(void) {
-    int n = SND_AHEAD;
-    for (int i = 0; i < SND_BLOCKS; i++) if (snd_waits(&snd_blocks[i])) n -= snd_blocks[i].size / 4;
-    return n;
+static int snd_hear(Snd *a) {
+    a->owed = SND_AHEAD;
+    for (int i = 0; i < SND_BLOCKS; i++) if (snd_waits(&snd_blocks[i])) a->owed -= snd_blocks[i].size / sizeof(SndSample);
+    return 1;
 }
-static void snd_send(int n) {
-    const float *from = snd_out.s;
+static int snd_send(Snd *a, int n) {
+    (void)a;
+    int good = 1;
+    const SndSample *from = snd_out.s;
     for (int i = 0; n > 0 && i < SND_BLOCKS; i++) {
         SndBlock *b = &snd_blocks[i];
         if (snd_waits(b)) continue;
         int size = n < SND_BLOCK ? n : SND_BLOCK;
-        memcpy(snd_room[i], from, size * 4);
+        memcpy(snd_room[i], from, size * sizeof *from);
         from += size;
         n -= size;
         // The mark for being ready stays, and is good for the whole block.
         if (!b->data) { b->data = snd_room[i]; b->size = sizeof snd_room[i]; snd_ready(snd_to, b, sizeof *b); }
-        b->size = size * 4;
-        if (snd_write(snd_to, b, sizeof *b)) snd_on = 0;
+        b->size = size * sizeof *from;
+        if (snd_write(snd_to, b, sizeof *b)) good = 0;
     }
+    return good;
 }
 // What waits there may still be read, so nothing is taken away.
-static void snd_close(void) { snd_on = 0; }
+static void snd_close(Snd *a) { (void)a; }
 #elif defined __wasi__ && defined WIN_KEYS
 // A page, which has a window as well: see page.html. It plays what it gets behind all that
 // came before, and says how much of that nobody has heard yet.
 __attribute__((import_module("env"), import_name("o5_sound"))) int snd_page(const float *from, int n);
 enum { SND_AHEAD = SND_RATE / 20 };
-static void snd_open(void) { snd_on = 1; }
-static int snd_wanted(void) { return SND_AHEAD - snd_page(0, 0); }
-static void snd_send(int n) { snd_page(snd_out.s, n); }
-static void snd_close(void) { snd_on = 0; }
+static int snd_open(Snd *a) { a->on = 1; return 1; }
+static int snd_hear(Snd *a) { a->owed = SND_AHEAD - snd_page(0, 0); return 1; }
+static int snd_send(Snd *a, int n) { (void)a; snd_page(snd_out.s, n); return 1; }
+static void snd_close(Snd *a) { (void)a; }
 #else
 // Silence.
 enum { SND_AHEAD = SND_RATE / 20 };
-static void snd_open(void) {}
-static int snd_wanted(void) { return 0; }
-static void snd_send(int n) { (void)n; }
-static void snd_close(void) { snd_on = 0; }
+static int snd_open(Snd *a) { (void)a; return 0; }
+static int snd_hear(Snd *a) { (void)a; return 0; }
+static int snd_send(Snd *a, int n) { (void)a; (void)n; return 0; }
+static void snd_close(Snd *a) { (void)a; }
 #endif
 
-// ---- Mixing sound ----
+// ---- Tunes and lists ----
 
-typedef struct SndVoice {
-    // What the program calls it by. 0: nobody uses it, -1: it only fades out.
-    i64 id;
-    // How many samples the tone or the note still has.
-    double left;
-    // How loud it is and how much of that each sample takes away; and the same for how
-    // far it has come in or gone out, from 0 to 1.
-    double loud, fall, in, step;
-    // The next sample of it; and what comes when `left` is over, 0 if nothing does.
-    double (*sound)(struct SndVoice *);
-    int (*more)(struct SndVoice *);
-    // The place in the wave, from -1 to 1, what each sample adds to it, and to that.
-    double at, by, bend, noise;
-    u8 wave, octave;
-    // Samples or a tune: its own copy, and what of it is next.
-    i64 loop, n;
-    void *own;
-    const char *next;
-    double beat, volume;
-} SndVoice;
-static SndVoice snd_voices[SND_VOICES];
-// How many samples it goes on for, at least. Behind the last sound comes a little silence,
-// since some servers only play what fills a whole block.
-static i64 snd_left;
-// How much is taken off from all that is heard, and how much shall be.
-static double snd_less, snd_lower;
-// Whether there is a sound that no server has been asked for yet: 1, and 2 if there was
-// silence before it.
-static int snd_new;
-static int snd_busy;
 #if defined O5_BARE && !defined o5_hold
 #define o5_hold(lock) (void)0
 #define o5_let_go(lock) (void)0
@@ -218,145 +360,35 @@ static int snd_busy;
 #ifdef O5_GROWS
 // The heap has become larger, and all copies are `by` bytes further on.
 UNUSED static void snd_moved(up by) {
-    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++)
-        if (v->id && v->own) { v->own = (u8 *)v->own + by; if (v->next) v->next += by; }
+#if defined SND_TUNES || defined SND_LISTS
+    for (SndVoice *v = snd_all.voices; v < snd_all.voices + SND_VOICES; v++)
+        if (v->own) {
+            v->own = (u8 *)v->own + by;
+#ifdef SND_TUNES
+            if (v->next) v->next += by;
+#endif
+        }
+#endif
 }
 #endif
 
-static double snd_least(double a, double b) { return a < b ? a : b; }
 // Between `lo` and `hi`, also what is no number.
 static double snd_fit(double x, double lo, double hi) { return x > lo ? x < hi ? x : hi : lo; }
 
-// Puts the next `n` samples of all voices together.
-static void snd_mix(float *to, i64 n) {
-    memset(to, 0, n * 4);
-    snd_left -= n;
-    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++)
-        for (i64 i = 0; v->id && i < n; i++) {
-            v->in = snd_fit(v->in + v->step, 0, 1);
-            if (v->in <= 0) v->left = 0;
-            if (v->left <= 0 && !(v->more && v->more(v))) { v->id = 0; break; }
-            to[i] += v->sound(v) * v->loud * v->in;
-            v->loud -= v->fall;
-            v->left -= 1;
-            snd_left = SND_RATE / 7;
-        }
-    // A jump in the volume would be heard.
-    for (i64 i = 0; i < n; i++) {
-        snd_less += (snd_lower - snd_less) * .002;
-        to[i] = snd_fit(to[i] * (1 - snd_less), -1, 1);
-    }
-}
-
-// ---- Tones, tunes and samples ----
-
-UNUSED static void snd_update(O5 *c) {
-    // When this was called last, and how long it takes from one time to the next.
-    static double last, gap, slow, heard, owed;
-    o5_hold(&snd_busy);
-    double now = o5_clock(c), was = gap;
-    gap = now - last;
-    last = now;
-    // One that comes late is nothing yet, but after two of them more has to be ready.
-    was = snd_least(gap, was);
-    slow *= .98;
-    if (was > slow) slow = was;
-    if (snd_left <= 0) owed = 0;
-    else {
-        if (snd_new && !snd_on) {
-            // It looks for the server there.
-            o5_hold(&o5_in_env);
-            snd_open();
-            o5_let_go(&o5_in_env);
-            heard = now;
-        }
-        int n = 0;
-        if (snd_on) {
-            n = snd_wanted() + (int)snd_fit(slow * 2 * SND_RATE - SND_AHEAD, 0, SND_MOST - SND_AHEAD);
-            if (n > 0) heard = now;
-            // It sleeps, or its speakers are gone.
-            if (now - heard > 2) snd_close();
-        }
-        if (!snd_on && snd_new < 2) { owed = snd_least(owed + gap * SND_RATE, SND_MOST); n = owed; owed -= n; }
-        snd_new = 0;
-        if (n > SND_MOST) n = SND_MOST;
-        if (n > 0) {
-            snd_mix(snd_out.s, n);
-            if (snd_on) snd_send(n);
-        }
-    }
-    o5_let_go(&snd_busy);
-}
-// A voice that nobody uses, or 0 if so many are too much to be heard anyway.
-static SndVoice *snd_voice(double seconds, double volume) {
-    static i64 ids;
-    if (!(seconds > 0)) return 0;
-    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++)
-        if (!v->id) {
-            memset(v, 0, sizeof *v);
-            v->id = ++ids;
-            v->left = seconds * SND_RATE;
-            v->loud = v->volume = snd_fit(volume, 0, 1);
-            // 5 ms, so that it does not begin with a crack.
-            v->step = 1. / 220;
-            if (snd_left <= 0) snd_left = 1, snd_new = 2; else snd_new |= 1;
-            o5_each_frame = snd_update;
-            return v;
-        }
-    return 0;
-}
-static double snd_pitch(double hz) { return snd_fit(hz, 0, SND_RATE) * 2 / SND_RATE; }
-static double snd_wave(SndVoice *v) {
-    double x = v->at, high = __builtin_fabs(x), s;
-    switch (v->wave) {
-    case 'q': s = x < 0 ? 1 : -1; break;
-    case 'r': s = 2 * high - 1; break;
-    case 'a': s = x; break;
-    case 'o': s = v->noise; break;
-    // Two parabolas, and then nearly what a sine is.
-    default: s = 4 * x * (1 - high); s *= .775 + .225 * __builtin_fabs(s);
-    }
-    v->at += v->by;
-    v->by += v->bend;
-    if (v->at >= 1) {
-        static uint32_t any;
-        v->at -= 2;
-        any = any * 1664525 + 1013904223;
-        v->noise = (int)any * 0x1p-31;
-    }
-    return s;
-}
-// The second letter is another one in each of the names.
-static u8 snd_kind(void *wave) { O5Str *s = wave; return s->n > 1 ? s->b[1] : 0; }
-UNUSED static i64 snd_tone(O5 *c, double from, double to, double seconds, double volume, void *wave) {
-    (void)c;
-    o5_hold(&snd_busy);
-    SndVoice *v = snd_voice(seconds, volume);
-    if (v) {
-        v->sound = snd_wave;
-        v->wave = snd_kind(wave);
-        v->by = snd_pitch(from);
-        v->bend = (snd_pitch(to) - v->by) / v->left;
-        v->fall = v->loud / v->left;
-    }
-    i64 id = v ? v->id : 0;
-    o5_let_go(&snd_busy);
-    return id;
-}
-
-// The next note of a tune: a letter with `#` or `b`, the octave if it is another one than
-// before, and behind a `:` for how many beats. Anything else is a rest.
+#ifdef SND_TUNES
+// The next note of a tune, or 0 at its end: a letter with `#` or `b`, the octave if it is
+// another one than before, and behind a `:` for how many beats. Anything else is a rest.
 static int snd_note(SndVoice *v) {
     const char *s = v->next;
     for (int again = 0; ; again = 1) {
         while (*s && ((u8)*s <= ' ' || *s == '|')) s++;
-        if (*s && v->id > 0) break;
-        if (again || !v->loop || v->id < 0) { free(v->own); return 0; }
+        if (*s) break;
+        if (again || !v->loop) return 0;
         s = v->own;
         v->octave = 4;
     }
     uint32_t k = (*s | 32) - 'a';
-    v->loud = 0;
+    double loud = 0;
     if (k < 7) {
         // How far above a `c` each of them is.
         int up = "\11\13\0\2\4\5\7"[k];
@@ -364,8 +396,10 @@ static int snd_note(SndVoice *v) {
         if (*s == '#') up++, s++; else if (*s == 'b') up--, s++;
         if ((u8)(*s - '0') < 10) v->octave = *s++ - '0';
         // From the `c` in octave 0.
-        for (v->by = 16.351597831287414 * 2 / SND_RATE, up += v->octave * 12; up > 0; up--) v->by *= 1.0594630943592953;
-        v->loud = v->volume;
+        double by = 16.351597831287414 * SND_TURN / SND_RATE;
+        for (up += v->octave * 12; up > 0; up--) by *= 1.0594630943592953;
+        v->by = by;
+        loud = v->volume;
     }
     double beats = 0, part = 0;
     for (; (u8)*s > ' ' && *s != ':'; s++) {}
@@ -375,97 +409,325 @@ static int snd_note(SndVoice *v) {
     }
     if (part) beats /= part;
     v->next = s;
-    double n = snd_fit((beats ? beats : 1) * v->beat, SND_RATE / 1000, 1e15);
-    v->left += n;
-    v->fall = v->loud / n;
-    v->at = v->in = 0;
+    v->left += snd_fit((beats ? beats : 1) * v->beat, SND_RATE / 1000, 1e15);
+    v->fall = loud / v->left;
+    v->at = 0;
+    v->in = -1;
     return 1;
 }
-UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void *wave, i64 loop) {
-    (void)c;
-    O5Str *s = tune;
-    // This can fail, so it comes before the lock.
-    char *own = memcpy(o5_space(0, s->n + 1), s->b, s->n + 1);
-    o5_hold(&snd_busy);
-    SndVoice *v = snd_voice(1, volume);
-    if (!v) free(own);
-    else {
-        v->next = v->own = own;
-        v->sound = snd_wave;
-        v->more = snd_note;
-        v->wave = snd_kind(wave);
-        v->octave = 4;
-        v->loop = loop;
-        v->left = 0;
-        v->beat = SND_RATE * 60 / (tempo > 0 ? tempo : 120);
+#endif
+#if defined SND_TUNES || defined SND_LISTS
+// What comes when nothing is left of a voice: 0 if it is over.
+static int snd_more(SndVoice *v) {
+    int more = 0;
+    if (!v->own) return 0;
+#ifdef SND_LISTS
+    if (v->n && v->loop && !SND_OUT(v)) {
+        v->at = 0;
+        v->left += v->n / v->by;
+        more = 1;
     }
-    i64 id = v ? v->id : 0;
-    o5_let_go(&snd_busy);
-    return id;
+#endif
+#ifdef SND_TUNES
+    if (v->next && !SND_OUT(v)) more = snd_note(v);
+#endif
+    if (!more) {
+        free(v->own);
+        v->own = 0;
+    }
+    return more;
 }
+#else
+#define snd_more(v) 0
+#endif
 
-static double snd_sample(SndVoice *v) {
+// ---- Mixing sound ----
+
+// The next of a wave, as loud as it is by now.
+INL SND_FPU double snd_wave(SndVoice *v) {
+    double x = v->at, y;
+    v->at += v->by + v->bend * v->left;
+#if defined SND_TIGHT && O5_WAVES == 1
+    __asm__("fsin" : "=t"(y) : "0"(x));
+#else
+    double high = __builtin_fabs(x);
+    if (SND_IS(v, SND_SQUARE, 'q')) y = x < 0 ? 1 : -1;
+    else if (SND_IS(v, SND_TRIANGLE, 'r')) y = 2 * high - 1;
+    else if (SND_IS(v, SND_SAW, 'a')) y = x;
+#if O5_WAVES & 16
+    else if (SND_IS(v, SND_NOISE, 'o')) y = v->noise;
+#endif
+    // Two parabolas, and then nearly what a sine is.
+    else { y = 4 * x * (1 - high); y *= .775 + .225 * __builtin_fabs(y); }
+    if (v->at >= 1) {
+        v->at -= 2;
+#if O5_WAVES & 16
+        static uint32_t any;
+        any = any * 1664525 + 1013904223;
+        v->noise = (int)any * 0x1p-31;
+#endif
+    }
+#endif
+    return y * v->fall * v->left;
+}
+#ifdef SND_LISTS
+// The next of a list, which has its volume already.
+INL SND_FPU double snd_sample(SndVoice *v) {
     i64 i = v->at;
     v->at += v->by;
     return ((double *)v->own)[i < v->n ? i : v->n - 1];
 }
-static int snd_again(SndVoice *v) {
-    if (!v->loop || v->id < 0) { free(v->own); return 0; }
-    v->at = 0;
-    v->left += v->n / v->by;
-    return 1;
-}
-UNUSED static i64 snd_samples(O5 *c, void *list, double volume, double speed, i64 loop) {
-    (void)c;
-    O5List *l = list;
-    if (!l->n || !(speed > 0)) return 0;
-    void *own = memcpy(o5_space(0, l->n * 8), l->d, l->n * 8);
-    o5_hold(&snd_busy);
-    SndVoice *v = snd_voice(1, volume);
-    if (!v) free(own);
-    else {
-        v->n = l->n;
-        v->own = own;
-        v->sound = snd_sample;
-        v->more = snd_again;
-        v->loop = loop;
-        v->by = snd_least(speed, 1000);
-        v->left = v->n / v->by;
-        v->in = 1;
-        v->step = 0;
-    }
-    i64 id = v ? v->id : 0;
-    o5_let_go(&snd_busy);
-    return id;
+#define SND_NEXT(v) (!O5_WAVES || (v)->n ? snd_sample(v) : snd_wave(v))
+#else
+#define SND_NEXT(v) snd_wave(v)
+#endif
+// Puts the next `n` samples of all voices together, at least one.
+static SND_FPU void snd_mix(SndSample *to, i64 n) {
+    SND_ALL(a);
+#ifdef SND_LOUDER
+    double less = a->less;
+#endif
+    do {
+        double s = 0;
+        SndVoice *v = a->voices;
+        do {
+            if (SND_OUT(v) && --v->in <= 0) v->left = 0;
+            if (v->left <= 0 && !snd_more(v)) continue;
+            SND_AGAIN(v->left);
+            if (!SND_OUT(v) && v->in != SND_SOFT) v->in++;
+            s += SND_TIMES(SND_NEXT(v), v->in);
+            v->left--;
+            a->left = SND_TAIL;
+        } while (++v < SND_END(a));
+#ifdef SND_LOUDER
+        // A jump in the volume would be heard.
+        less += (a->lower - less) * .002;
+        s *= 1 - less;
+#endif
+#if defined SND_TIGHT && !defined O5_HAS_snd_take
+        typedef int V __attribute__((vector_size(16)));
+        int i;
+        __asm__("fistpl %0" : "=m"(i) : "t"(s) : "st");
+        V x = {i};
+        *(int *)to++ = ((V)__builtin_ia32_packssdw128(x, x))[0];
+#else
+        *to++ = s > -1 ? s < 1 ? s : 1 : -1;
+#endif
+        SND_KEEP(to);
+    } while (--n > 0);
+#ifdef SND_LOUDER
+    a->less = less;
+#endif
 }
 
+// One round of all that goes on: 0 if there is nobody any more who plays it. `more` has to
+// be ready than SND_AHEAD.
+INL int snd_round(Snd *a, uint32_t now, int gap, int more) {
+    if (a->on) {
+        if (!snd_hear(a)) return 0;
+    } else {
+        a->heard = now;
+        a->owed += gap;
+        if (a->left > SND_TAIL) {
+#ifdef SND_ASKS
+            // Before it there was silence, and that does not count.
+            if (a->left == SND_NEW) a->owed = 0;
+#endif
+            a->left = SND_TAIL;
+            // It looks for the server there.
+            o5_hold(&o5_in_env);
+            int good = snd_open(a);
+            o5_let_go(&o5_in_env);
+            return good;
+        }
+    }
+    int n = snd_least((more > 0 ? more : 0) + a->owed, SND_MOST);
+    // It sleeps, or its speakers are gone.
+    if (n <= 0) return (int)(now - a->heard) < 2 * SND_RATE;
+    a->heard = now;
+    a->owed -= n;
+    a->left--;
+    snd_mix(snd_out.s, n);
+    return !a->on || snd_send(a, n);
+}
+
+// ---- What a program calls ----
+
+UNUSED static void snd_update(O5 *c) {
+    SND_ALL(a);
+    o5_hold(&snd_all.busy);
+    uint32_t now = (i64)(o5_clock(c) * SND_RATE);
+    int was = a->gap, gap = now - a->last;
+    a->last = now;
+    a->gap = gap;
+    // One that comes late is nothing yet, but after two of them more has to be ready.
+    was = snd_least(snd_least(gap, was), SND_MOST / 2);
+    int slow = a->slow - 100;
+    a->slow = slow = slow > was ? slow : was;
+    if (a->left && !snd_round(a, now, gap, slow * 2 - SND_AHEAD)) {
+        snd_close(a);
+        a->on = 0;
+    }
+    o5_let_go(&snd_all.busy);
+}
+// A voice that nobody uses, or 0 if so many are too much to be heard anyway.
+INL SndVoice *snd_voice(Snd *a) {
+    SndVoice *v = a->voices;
+    while (v->left > 0 || SND_OWN(v)) if (++v == a->voices + SND_VOICES) return 0;
+#ifndef SND_TIGHT
+    if (a->end <= v) a->end = v + 1;
+#endif
+#ifndef o5_each_frame
+    o5_each_frame = snd_update;
+#endif
+#if defined SND_TUNES || defined SND_LISTS
+    memset(v, 0, sizeof *v);
+#else
+    v->at = v->in = 0;
+#ifdef SND_STOPS
+    v->out = 0;
+#endif
+#endif
+    a->left |= SND_NEW;
+#if defined SND_STOPS || defined SND_ASKS
+    v->id = ++a->ids;
+#endif
+    return v;
+}
+// What the program calls it by. Nobody looks for one if none is stopped and none asked for.
+INL i64 snd_id(Snd *a, SndVoice *v) {
+    if (!v) return 0;
+#if defined SND_STOPS || defined SND_ASKS
+    (void)a;
+    return v->id;
+#else
+    return v - a->voices + 1;
+#endif
+}
+static double snd_pitch(double hz) { return snd_fit(hz, 0, SND_RATE) * SND_TURN / SND_RATE; }
+// `fall`, `by` and `bend` as whole numbers with the same bits, see SND_BITS.
+static i64 snd_begin(i64 left, SndBits fall, SndBits by, SndBits bend, int wave) {
+    SND_ALL(a);
+    o5_hold(&snd_all.busy);
+    SndVoice *v = snd_voice(a);
+    if (v) {
+        v->left = left;
+        memcpy(&v->fall, &fall, sizeof fall);
+        memcpy(&v->by, &by, sizeof by);
+        memcpy(&v->bend, &bend, sizeof bend);
+        SND_WAVE(v, wave);
+    }
+    i64 id = snd_id(a, v);
+    o5_let_go(&snd_all.busy);
+    return id;
+}
+INL i64 snd_slide(double from, double to, double seconds, double volume, void *wave) {
+    // One without an end goes on for longer than anybody lives, and that slowly it slides.
+    double left = snd_fit(seconds * SND_RATE, 0, 1e15);
+    if (left <= 0) return 0;
+    return snd_begin(left, SND_BITS(snd_fit(volume, 0, 1) * SND_ONE / SND_SOFT / left), SND_BITS(snd_pitch(to)),
+        SND_BITS((snd_pitch(from) - snd_pitch(to)) / left), SND_KIND(wave));
+}
+UNUSED static i64 snd_any_tone(double from, double to, double seconds, double volume, void *wave) { return snd_slide(from, to, seconds, volume, wave); }
+UNUSED INL i64 snd_tone(O5 *c, double from, double to, double seconds, double volume, void *wave) {
+    (void)c;
+#ifdef SND_TIGHT
+    // The C compiler works out what it can, and then only a few whole numbers are left.
+    if (__builtin_constant_p(from + to + seconds + volume)) return snd_slide(from, to, seconds, volume, wave);
+#endif
+    return snd_any_tone(from, to, seconds, volume, wave);
+}
+#ifdef SND_TUNES
+UNUSED static i64 snd_play(O5 *c, void *tune, double tempo, double volume, void *wave, i64 loop) {
+    (void)c;
+    SND_ALL(a);
+    O5Str *s = tune;
+    // This can fail, so it comes before the lock.
+    char *own = memcpy(o5_space(0, s->n + 1), s->b, s->n + 1);
+    o5_hold(&snd_all.busy);
+    SndVoice *v = snd_voice(a);
+    if (!v) free(own);
+    else {
+        v->next = v->own = own;
+        v->octave = 4;
+        v->loop = loop;
+        v->volume = snd_fit(volume, 0, 1) * SND_ONE / SND_SOFT;
+        v->beat = SND_RATE * 60 / (tempo > 0 ? tempo : 120);
+        SND_WAVE(v, SND_KIND(wave));
+    }
+    i64 id = snd_id(a, v);
+    o5_let_go(&snd_all.busy);
+    return id;
+}
+#endif
+#ifdef SND_LISTS
+UNUSED static i64 snd_samples(O5 *c, void *list, double volume, double speed, i64 loop) {
+    (void)c;
+    SND_ALL(a);
+    O5List *l = list;
+    if (!l->n || !(speed > 0)) return 0;
+    double *own = o5_space(0, l->n * 8), *from = l->d;
+    volume = snd_fit(volume, 0, 1) * SND_ONE / SND_SOFT;
+    for (i64 i = 0; i < l->n; i++) own[i] = from[i] * volume;
+    o5_hold(&snd_all.busy);
+    SndVoice *v = snd_voice(a);
+    if (!v) free(own);
+    else {
+        v->own = own;
+        v->n = l->n;
+        v->loop = loop;
+        v->by = snd_fit(speed, 0, 1000);
+        v->left = v->n / v->by;
+        v->in = SND_SOFT;
+    }
+    i64 id = snd_id(a, v);
+    o5_let_go(&snd_all.busy);
+    return id;
+}
+#endif
+
+#ifdef SND_STOPS
 // Ends one sound, or all with 0, but not from one sample to the next.
 UNUSED static void snd_stop(O5 *c, i64 id) {
     (void)c;
-    o5_hold(&snd_busy);
-    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++)
-        if (v->id > 0 && (!id || v->id == id)) { v->id = -1; v->step = -1. / 220; }
-    o5_let_go(&snd_busy);
+    SND_ALL(a);
+    o5_hold(&snd_all.busy);
+    for (SndVoice *v = a->voices; v < SND_END(a); v++)
+        if (!id || v->id == id) { v->id = 0; v->out = 1; }
+    o5_let_go(&snd_all.busy);
 }
+#endif
+#ifdef SND_ASKS
 // Whether one sound goes on, or any with 0; with -1 also while the end of one may still
 // be on its way to the speakers.
 UNUSED static i64 snd_playing(O5 *c, i64 id) {
     (void)c;
-    if (id < 0) return snd_left > 0;
-    o5_hold(&snd_busy);
+    SND_ALL(a);
+    if (id < 0) return a->left > 0;
+    o5_hold(&snd_all.busy);
     i64 any = 0;
-    for (SndVoice *v = snd_voices; v < snd_voices + SND_VOICES; v++) any |= v->id > 0 && (!id || v->id == id);
-    o5_let_go(&snd_busy);
+    for (SndVoice *v = a->voices; v < SND_END(a); v++)
+        any |= (v->left > 0 || SND_OWN(v)) && v->id && (!id || v->id == id);
+    o5_let_go(&snd_all.busy);
     return any;
 }
-UNUSED static void snd_volume(O5 *c, double x) { (void)c; snd_lower = 1 - snd_fit(x, 0, 1); }
+#endif
+#ifdef SND_LOUDER
+UNUSED static void snd_volume(O5 *c, double x) { (void)c; snd_all.lower = 1 - snd_fit(x, 0, 1); }
+#endif
+#if !defined O5_BARE || defined O5_HAS_snd_take
 // The next samples for a list of `f32`, instead of for the speakers.
 UNUSED static void snd_take(O5 *c, void *list) {
     (void)c;
+    SND_ALL(a);
     O5List *l = list;
-    o5_hold(&snd_busy);
-    snd_mix(l->d, l->n);
-    o5_let_go(&snd_busy);
+    o5_hold(&snd_all.busy);
+    int left = a->left;
+    if (l->n) snd_mix(l->d, l->n);
+    // A server still has to be asked.
+    if (left > SND_TAIL) a->left = left;
+    o5_let_go(&snd_all.busy);
 }
+#endif
 
 #endif
