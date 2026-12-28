@@ -10,6 +10,7 @@ con Range = @("range.o5s");
 con Target = @("target.o5s");
 con Bare = @("bare.o5s");
 con Cread = @("cread.o5s");
+con Dead = @("dead.o5s");
 con Asm = @("asm.o5s");
 con Keys = @("keys.o5s");
 con Tok = @("lex.o5s").Tok;
@@ -101,7 +102,7 @@ fun each(p: Hir.Program, f: fun(HE)) {
 }
 fun maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
 // How much a struct has inside, in 64-bit words.
-fun words(fs: []Hir.FieldT): int => fs.sum_by(fun(f) => Hir.val_words(f.ty).max(1));
+fun words(fs: []Hir.FieldT): int => fs.sum_by(Hir.room);
 // Whether a line of C goes on to the next without anything that may take memory.
 con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
 fun quiet(s: str): bool {
@@ -419,7 +420,7 @@ stu Gen {
     // Those of the struct or the variant `v` of the type `t`.
     fields(t: Type, v: int, fs: []Hir.FieldT): str {
         let o: []u8;
-        lop |f, i| fs { let c = slf.ftype(t, v, i, f.ty); o.append("{["iw", "uw", "float", "void *"].has(c) ? "O5_WORD " : ""}{c} f{i}; "); }
+        lop |f, i| fs { if f.gone { skp; } let c = slf.ftype(t, v, i, f.ty); o.append("{["iw", "uw", "float", "void *"].has(c) ? "O5_WORD " : ""}{c} f{i}; "); }
         ret str(o);
     }
     ftype(t: Type, v: int, f: int, ty: Type): str => slf.kept(ty, slf.rg.field(t, v, f, ty)),
@@ -436,8 +437,8 @@ stu Gen {
         let bits = 0;
         let n = at;
         lop |f| fs {
-            if slf.ref(f.ty) { bits |= 1 << n; }
-            n += Hir.val_words(f.ty).max(1);
+            if slf.ref(f.ty) && !f.gone { bits |= 1 << n; }
+            n += Hir.room(f);
         }
         ret slf.rt(n, bits);
     }
@@ -447,7 +448,7 @@ stu Gen {
         if slf.first(n) {
             jmp t.k {
                 .Stu(d) => {
-                    let fs = d.fields.len == 0 ? "i64 none; " : slf.fields(t, -1, d.fields);
+                    let fs = d.fields.all(fun(f) => f.gone) ? "i64 none; " : slf.fields(t, -1, d.fields);
                     slf.head.append("typedef struct \{ {fs}\} {n}; // {d.n}\n");
                 }
                 _ => {}
@@ -601,18 +602,18 @@ stu Gen {
                 let fs = jmp t.k { .Stu(d) => d.fields, _ => [] };
                 let to = at;
                 if Hir.val_words(t) == 0 {
-                    to = slf.object(k, slf.obj(fs, 0), slf.words(fs).max(1));
+                    to = slf.object(k, slf.obj(fs, 0), words(fs).max(1));
                     k.cells[at] = slf.inside(to);
                 }
-                slf.lay_all(k, to, t, -1, vals);
+                slf.lay_all(k, to, t, -1, vals, fs);
             }
             .NewVariant(v, vals) => {
                 if vals.len == 0 { k.cells[at] = "\{.p = {slf.single(t, v)}\}"; ret; }
                 let fs = jmp t.k { .Enm(d) => d.vars[v].fields, _ => [] };
-                let to = slf.object(k, slf.obj(fs, 1), slf.words(fs) + 1);
+                let to = slf.object(k, slf.obj(fs, 1), words(fs) + 1);
                 k.cells[at] = slf.inside(to);
                 k.cells[to] = "{v}";
-                slf.lay_all(k, to + 1, t, v, vals);
+                slf.lay_all(k, to + 1, t, v, vals, fs);
             }
             .List(items) => {
                 let to = slf.object(k, "T_LIST", 3);
@@ -629,16 +630,11 @@ stu Gen {
             _ => { slf.hole(k, c == "" ? slf.ctype(t) : c, at * 8, h); }
         }
     }
-    words(fs: []Hir.FieldT): int {
-        let n = 0;
-        lop |f| fs { n += Hir.val_words(f.ty).max(1); }
-        ret n;
-    }
-    lay_all(k: Table, at: int, t: Type, v: int, vals: []HE) {
+    lay_all(k: Table, at: int, t: Type, v: int, vals: []HE, fs: []Hir.FieldT) {
         let to = at;
         lop |x, i| vals {
-            slf.lay(k, to, x, slf.ftype(t, v, i, x.ty));
-            to += Hir.val_words(x.ty).max(1);
+            if !fs[i].gone { slf.lay(k, to, x, slf.ftype(t, v, i, x.ty)); }
+            to += Hir.room(fs[i]);
         }
     }
     // One word, with an object of its own for what takes more, or for any value.
@@ -928,7 +924,7 @@ stu Gen {
                 let n = slf.tmp();
                 let size = 8 * words(fs).max(1);
                 slf.heap(n, "alloc", "{slf.obj(fs, 0)}, {size}", size);
-                lop |x, i| a { slf.w("(({s} *){n})->f{i} = {x};\n"); }
+                lop |x, i| a { if fs[i].gone { skp; } slf.w("(({s} *){n})->f{i} = {x};\n"); }
                 ret n;
             }
             .NewVariant(v, vals) => {
@@ -1575,6 +1571,7 @@ pub fun emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = "
     if firm != "" || opens { p.uses_mem = tru; }
     Keys.run(p);
     Flat.run(p);
+    if bare && chip == "" && !lib && !p.tasks && p.cs.len == 0 { Dead.run(p, opens); }
     if chip != "" { Reach.rounds(p); }
     let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
     let sure = Range.shallow(p, g.rg);

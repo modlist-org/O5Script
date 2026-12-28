@@ -19,7 +19,8 @@ pub enm TyKind {
     Item(d: Ast.FunD),
 }
 
-pub stu FieldT { n: str, ty: Type, init: ?Ast.Ex }
+// `gone`: nobody looks at it, and it takes no room, see dead.o5s.
+pub stu FieldT { n: str, ty: Type, init: ?Ast.Ex, gone: bool }
 // `mut`: some field is assigned or two objects are compared somewhere, so it
 // matters which object a variable refers to.
 // `lit`: a function that uses variables from around it. The fields are copies
@@ -349,6 +350,9 @@ pub fun val_words(t: Type): int => jmp t.k {
     _ => 0,
 };
 
+// How many words a field takes in its object.
+pub fun room(f: FieldT): int => f.gone ? 0 : val_words(f.ty).max(1);
+
 // The type of the function that is number `at` of a value of the type `t`.
 pub fun code_type(t: Type, at: int): Type => jmp t.k { .Itf(d) => d.funs[at], _ => t };
 
@@ -431,7 +435,7 @@ pub fun fx(h: HE): bool {
     if h.fx == 0 {
         let any = jmp h.k {
             .Set | .SetField | .SetIndex | .Call | .CallRef | .Loop | .Out | .Skp | .Ret | .Mem | .Trap => tru,
-            .Op(op) => jmp op { .Push | .Pop | .Append | .Clear | .Resize | .Fill | .Over | .MapSet | .MapDel | .MapClear => tru, _ => fls },
+            .Op(op) => changes(op),
             _ => fls,
         };
         if !any { lop |k| kids(h) { if fx(k) { any = tru; out; } } }
@@ -439,22 +443,22 @@ pub fun fx(h: HE): bool {
     }
     ret h.fx == 2;
 }
+pub fun changes(op: Rt): bool => jmp op { .Push | .Pop | .Append | .Clear | .Resize | .Fill | .Over | .MapSet | .MapDel | .MapClear => tru, _ => fls };
 // Whether evaluating `h`, which has no `fx`, can end in a failure.
-pub fun fails(h: HE): bool {
-    let any = jmp h.k {
-        .Bin(op, l, r) => h.note & 1 == 0 && whole(l.ty) && jmp op { .Plus | .Minus | .Star | .IDiv | .Percent => tru, _ => fls },
-        .Neg(e) => h.ty == Int && h.note & 1 == 0,
-        .ToInt(e) => real(e.ty),
-        .Fit => h.note & 1 == 0,
-        .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },
-        .Slice => tru,
-        .Check => h.note & 1 == 0,
-        .Unwrap(e, check) => check,
-        .Op(op) => jmp op { .Pop | .MapAt | .ToEnum | .Steps => tru, _ => fls },
-        _ => fls,
-    };
-    ret any || kids(h).any(fun(k) => fails(k));
-}
+pub fun fails(h: HE): bool => may_fail(h) || kids(h).any(fun(k) => fails(k));
+// The same for `h` by itself.
+pub fun may_fail(h: HE): bool => jmp h.k {
+    .Bin(op, l, r) => h.note & 1 == 0 && whole(l.ty) && jmp op { .Plus | .Minus | .Star | .IDiv | .Percent => tru, _ => fls },
+    .Neg(e) => h.ty == Int && h.note & 1 == 0,
+    .ToInt(e) => real(e.ty),
+    .Fit => h.note & 1 == 0,
+    .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },
+    .Slice => tru,
+    .Check => h.note & 1 == 0,
+    .Unwrap(e, check) => check,
+    .Op(op) => jmp op { .Pop | .MapAt | .ToEnum | .Steps => tru, _ => fls },
+    _ => fls,
+};
 // Gives the same value whenever it is looked at.
 pub fun fixed(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .FunRef => tru,

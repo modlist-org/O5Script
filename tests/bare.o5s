@@ -331,6 +331,43 @@ lop |(t, n, want)| [
     ("mov r10, 36\nmov eax, 44\nsyscall\nret", 4, "r10 r11 rax rcx rdi rdx rsi / r10 r11 rax rcx"),
     ("xor eax, eax\nsyscall\ntest rax, rax\nmov [rdi], rax\n1: mov eax, 0x3\nsyscall\nret", 2, "r11 rax rcx rdi rsi / r11 rax rcx"),
 ] { if regs(t, n) != want { bad("`{t}` has the registers {regs(t, n)}"); } }
+// Fields and variables that nobody reads are gone, and nothing with them that can be seen: calls
+// that say something, checks that fail, copies, what a region hands out.
+both("unread", `con Io = @("std.io");
+stu Box { n: int, l: []int, name: str, seen: int, last: num, sum: int, next: ?Box, both: int }
+sta made = 0;
+sta noted: []int;
+sta told: int;
+fun loud(n: int): int { Io.out("loud {n}"); ret n; }
+fun calm(n: int): int => n > 3 ? n : 3;
+fun fresh(n: int): Box { made += 1; ret Box { n, [n], "box {n}", loud(n), 0.5, 0, nul, calm(n) }; }
+fun Box.add(x: int): int { slf.sum += x; slf.seen = loud(x); slf.last = x * 0.5; slf.l.push(x); slf.both = calm(x); ret x; }
+let k = Io.args().len;
+let a = fresh(1 + k);
+let b = fresh(2);
+a.next = b;
+b.add(5);
+if k > 5 { a.seen = 3; b.last = 1.0; } el { told = 4; a.both = 7; }
+lop |i| 3 { a.last += i; told += i; }
+let kept: []int;
+let gone: []int;
+mem { let l = [1, 2, k]; gone = l; kept = [l[1], l[2]]; a.name = "new {k}"; }
+noted.push(3);
+let c = |a|;
+c.n = 9;
+c.l.push(4);
+let d: ?Box = nul;
+if k == 7 { d = a; }
+let e = jmp k { 0 => { a.seen = 1; 5 } _ => { told = 1; 6 } };
+Io.out("{a.n} {a.l} {b.l} {c.n} {c.l} {kept} {a.next!.n} {e} {d == nul}");
+let list = [1, 2, 3];
+let _last = list[k + 2];
+let more = fun() { b.sum += 1; b.last = 3.0; };
+more();
+told = list[k + 3];
+Io.out("never");
+`, ["PROGRAM", "PROGRAM a", "PROGRAM a b c d e f"]);
+
 // Functions that keep nothing lie where the program is, and do what those on the heap do.
 both("functions", `con Io = @("std.io");
 stu Act { n: int, f: fun(int): int }

@@ -122,6 +122,9 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   100 bytes each.
 - **`Sys.call` instead of an `asm fun` for a system call.** Of a number that stands in the program
   the compiler knows how many arguments the system looks at, and leaves out the rest.
+- **Fields may stay that only some programs need.** With `--bare` one that nobody reads takes no
+  room, and what is worked out only for it is not there: `win.fps` and the mouse of a window cost
+  something once a program asks for them.
 - **Few arguments for functions that are called in many places.** Each call has to put all of
   them in place. What stays the same for many calls belongs into a field.
 - **Make things while starting instead of storing them:** a level from a number, noise, a
