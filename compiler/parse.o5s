@@ -81,6 +81,12 @@ pub con Fill_x = "[x]";
 // What `?.` has found.
 pub con There = "?.";
 
+// The operator that others would call by this name.
+fn sign_of(n: str): str => jmp n {
+    "add" => "+", "sub" | "neg" => "-", "mul" => "*", "div" => "/", "rem" => "%", "same" => "==", "at" => "[]", "set" => "[]=",
+    _ => "",
+};
+
 stu Parser {
     src: Source,
     toks: []Token,
@@ -100,6 +106,8 @@ stu Parser {
     depth: int,
     // How high the tree for the current expression is so far.
     height: int,
+    // Methods that stand outside of their type.
+    far: []FunD,
 
     fn adv() {
         $at += 1;
@@ -120,10 +128,21 @@ stu Parser {
         let at = k == Tok.Semi && $at > 0 ? $toks[$at - 1].end : $t.pos;
         $fail(at, "expected `{k}` but found {$found()}{$abroad()}");
     }
-    // A word of another language right here, or in front of it.
+    // A word of another language right here, in front of it, or in front of the parameters
+    // that end here.
     fn abroad(): str {
         lop |t| [$t, $toks[($at - 1).max(0)]] {
             if t.k == Tok.Id { if |x| Lex.here(t.s) { ret "; `{t.s}` is `{x}` here"; } }
+        }
+        // `fun(x: int): int => x`
+        let i = $at;
+        lop i > 0 && $toks[i].k != Tok.Semi {
+            i -= 1;
+            let t = $toks[i];
+            if t.k != Tok.Id || $toks[i + 1].k != Tok.LParen || Lex.here(t.s) != "fn" { skp; }
+            let end = $after_pair(i + 1 - $at);
+            let body = jmp $ahead(end) { .Arrow | .Colon => tru, .LBrace => end == 0, _ => fls };
+            if end >= 0 && body { ret "; `{t.s}` is `fn` here"; }
         }
         ret "";
     }
@@ -133,7 +152,7 @@ stu Parser {
     }
     fn found(): str => jmp $t.k {
         .Eof | .StrEnd => "{$t.k}",
-        .Id | .Int | .Num | .Label | .Fun => "`{$src.text[$t.pos..$t.end]}`",
+        .Id | .Int | .Num | .Label => "`{$src.text[$t.pos..$t.end]}`",
         .Str | .StrBeg | .StrMid => "a string",
         _ => "`{$t.k}`",
     },
@@ -289,7 +308,7 @@ stu Parser {
             $higher();
             let pos = $t.pos;
             $adv();
-            let why = op == Tok.QQ && $is(Tok.Pipe) && Lex.is_why($ahead(1), $ahead(2), $ahead(3), $no_new) ? $caught(1) : [];
+            let why = op == Tok.QQ && $is(Tok.Pipe) ? $reason() : [];
             // `a ?? b ?? c` tries them in order.
             let r = $binary(op == Tok.QQ ? lv : lv + 1);
             if why.len > 0 { l = $ex(pos, ExK.Else(l, why[0], r)); skp; }
@@ -299,6 +318,17 @@ stu Parser {
         }
         ret l;
     }
+    // `|why|` behind a `??`, which is never a copy.
+    fn reason(): []Param {
+        let pos = $t.pos;
+        let n = $ahead(1) == Tok.Id && $ahead(2) == Tok.Pipe ? $toks[$at + 1].s : "";
+        let list = n == "" ? [] : $caught(1);
+        // A copy has nothing behind it, or something that goes on with it.
+        let copy = $ends_value() || level($t.k) > 0 && !$is(Tok.Minus) && !$is(Tok.Pipe) || $is(Tok.Dot) && $t.pos == $toks[$at - 1].end;
+        if $is(Tok.LBrace) && $no_new { let k = $ahead($after_pair(0)); copy = k != Tok.LBrace && level(k) == 0; }
+        if n == "" || copy { $fail(pos, "the bars behind `??` name the reason why it failed; a copy there needs parentheses: `?? (|{n == "" ? "x" : n}|)`"); }
+        ret list;
+    }
     fn unary(): Ex {
         let pos = $t.pos;
         let op = $t.k;
@@ -307,8 +337,11 @@ stu Parser {
                 if op == Tok.Bang && $toks[$at + 1].pos == $t.end && ($ahead(1) == Tok.Str || $ahead(1) == Tok.StrBeg) {
                     $adv();
                     let e = $primary();
-                    // `!"aeiou".has(c)` asks the text for something.
-                    ret $is(Tok.Dot) ? $ex(pos, ExK.Un(op, $postfix(e))) : $ex(pos, ExK.Bad(e));
+                    if $is(Tok.Dot) || $is(Tok.LBrack) {
+                        let more = $is(Tok.LBrack) ? "[...]" : ".{$toks[$at + 1].s}{$ahead(2) == Tok.LParen ? "(...)" : ""}";
+                        $fail(pos, "`!` takes only the text behind it, for a failure; what is not true needs parentheses: `!(\"...\"{more})`");
+                    }
+                    ret $ex(pos, ExK.Bad(e));
                 }
                 $deeper();
                 $adv();
@@ -392,7 +425,12 @@ stu Parser {
         lop tru {
             let pos = $t.pos;
             jmp $t.k {
-                .Dot => { $adv(); e = $ex(pos, ExK.Dot(e, $member())); }
+                .Dot => {
+                    $adv();
+                    let n = $member();
+                    if jmp e.k { .Name(x) => x == "slf", _ => fls } { $fail(e.pos, "`slf.{n}` is written `${n}`"); }
+                    e = $ex(pos, ExK.Dot(e, n));
+                }
                 .LParen => { e = $ex(e.pos, ExK.Call(e, $args())); }
                 .Bang => { $adv(); e = $ex(pos, ExK.Unwrap(e)); }
                 .Quest => {
@@ -467,7 +505,12 @@ stu Parser {
         let pos = t.pos;
         jmp t.k {
             .Int => { $adv(); ret $ex(pos, t.of == "" ? ExK.Int(t.i) : ExK.Sized(t.i, t.f, t.of, fls)); }
-            .Num => { $adv(); ret $ex(pos, t.of == "" ? ExK.Num(t.f) : ExK.Sized(t.i, t.f, t.of, fls)); }
+            .Num => {
+                let s = $src.text[pos..t.end];
+                if s[0] == '.' || s.ends(".") { $fail(pos, "a number has a digit on both sides of its dot: `{s[0] == '.' ? "0{s}" : "{s}0"}`"); }
+                $adv();
+                ret $ex(pos, t.of == "" ? ExK.Num(t.f) : ExK.Sized(t.i, t.f, t.of, fls));
+            }
             .Str => { $adv(); ret $ex(pos, ExK.Str(t.s)); }
             .Tru => { $adv(); ret $ex(pos, ExK.Bool(tru)); }
             .Fls => { $adv(); ret $ex(pos, ExK.Bool(fls)); }
@@ -522,16 +565,14 @@ stu Parser {
             .Panic => {
                 $adv();
                 if $ends_value() { $fail(pos, "`panic` needs a reason: `panic \"why\";`"); }
-                // As a call it ends with its parentheses: `x ?? panic("none") == 1` compares `x`.
-                let call = $is(Tok.LParen) && $t.pos == t.end;
-                ret $ex(pos, ExK.Panic(call ? $binary(5) : $expr()));
+                ret $ex(pos, ExK.Panic($expr()));
             }
             .Out => { $adv(); ret $ex(pos, ExK.Out($label())); }
             .Skp => { $adv(); ret $ex(pos, ExK.Skp($label())); }
             _ => {
                 let twice = fn(k: Tok, a: int, b: int) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
                 if twice(Tok.Plus, $at - 1, $at) || twice(Tok.Plus, $at, $at + 1) || twice(Tok.Minus, $at - 2, $at - 1) { $fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
-                $fail(pos, "expected an expression but found {$found()}");
+                $fail(pos, "expected an expression but found {$found()}{$abroad()}");
             }
         }
     }
@@ -787,9 +828,8 @@ stu Parser {
         if $is(Tok.Id) && $t.s == "_" { $adv(); ret Pat { pos, PatK.Any }; }
         if $eat(Tok.Nul) { ret Pat { pos, PatK.Nul }; }
         if $eat(Tok.Pipe) {
-            let n = $name();
-            $need(Tok.Pipe);
-            ret Pat { pos, PatK.Some(n) };
+            let n = $is(Tok.Id) ? $t.s : "x";
+            $fail(pos, "a pattern has no bars; behind the arm for `nul` a name is what there is: `nul => ..., {n} => ...`");
         }
         // A constant has a capital letter, or something goes on behind its name.
         if $is(Tok.Id) && !($t.s[0] >= 'A' && $t.s[0] <= 'Z') {
@@ -1009,7 +1049,8 @@ stu Parser {
     }
     // From the parameter list on.
     // `virt` is that of FunD, for one that may be without a body.
-    fn fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls): FunD {
+    // `inside`: it stands in the braces of its type.
+    fn fun_rest(pos: int, recv: str, n: str, pub_: bool, ext_: bool, virt: int = 0, op: bool = fls, inside: bool = fls): FunD {
         let saved = $slf_;
         $slf_ = fls;
         $gives = fls;
@@ -1027,7 +1068,7 @@ stu Parser {
         if ext_ { $need(Tok.Semi); }
         lf $eat(Tok.Arrow) {
             d.arrow = $expr();
-            if recv == "" || !$is(Tok.RBrace) { if !$eat(Tok.Comma) { $need(Tok.Semi); } }
+            if inside { $ends_member(); } el { $need(Tok.Semi); }
         } lf $is(Tok.LBrace) { d.body = $block(); }
         lf virt > 0 && ($is(Tok.Comma) || $is(Tok.RBrace)) {
             lop |p| d.ps { if p.ty == nul { $fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
@@ -1035,7 +1076,10 @@ stu Parser {
             d.virt = virt;
             $slf_ = tru;
         }
-        el { $fail($t.pos, "expected a body, `\{ }` or `=> value;`, but found {$found()}"); }
+        el {
+            if virt > 0 && $is(Tok.Semi) { $ends_member(); }
+            $fail($t.pos, "expected a body, `\{ }` or `=> value{inside ? "," : ";"}`, but found {$found()}{$abroad()}");
+        }
         spread_all(d);
         // What an operator does, it does with a value.
         d.slf_ = $slf_ || op;
@@ -1043,6 +1087,20 @@ stu Parser {
         $slf_ = saved;
         $has_fun(d);
         ret d;
+    }
+    // What has to follow a method without a block, in the braces of its type.
+    fn ends_member() {
+        if $is(Tok.Semi) { $fail($t.pos, "a method in the braces of its type ends like a field, with `,` and not with `;`"); }
+        if !$is(Tok.Comma) && !$is(Tok.RBrace) { $need(Tok.Comma); }
+    }
+    // Whether a method begins here, in the braces of its type; goes behind its `fn`.
+    fn begins_method(): bool {
+        if $ahead(1) != Tok.Colon && $eat(Tok.Fun) { ret tru; }
+        if $ahead(1) != Tok.LParen && $ahead(1) != Tok.LBrack { ret fls; }
+        let pos = $t.pos;
+        let n = $member();
+        let sign = Ast.Named.has(n) ? n : sign_of(n);
+        $fail(pos, "a method begins with `fn`: `fn {n}(...)`{sign == "" ? "" : "; one that the language uses is `op {sign}(...)`"}");
     }
     fn has_fun(d: FunD) {
         $m.funs.push(d);
@@ -1066,7 +1124,7 @@ stu Parser {
             ret sign;
         }
         if t.k == Tok.Id && Ast.Named.has(t.s) { $adv(); ret t.s; }
-        let sign = jmp t.s { "add" => "+", "sub" | "neg" => "-", "mul" => "*", "div" => "/", "rem" => "%", "same" => "==", "at" => "[]", "set" => "[]=", _ => "" };
+        let sign = sign_of(t.s);
         if sign != "" { $fail(t.pos, "an operator is written as it is used: `op {sign}`"); }
         $fail(t.pos, "expected an operator but found {$found()}; {jmp t.k {
             .BangEq => "`!=` uses `op ==`",
@@ -1091,10 +1149,10 @@ stu Parser {
     // `op +(o: V): V => ...`, from the sign on. `inside`: it stands in its type.
     fn op_(pos: int, recv: str, inside: bool, virt: int = 0): FunD {
         let n = $op_name();
-        if n != "op ==" || $is(Tok.LParen) { ret $fun_rest(pos, recv, n, tru, fls, virt, tru); }
+        if n != "op ==" || $is(Tok.LParen) { ret $fun_rest(pos, recv, n, tru, fls, virt, tru, inside); }
         // Without a body it compares all fields.
         if virt > 0 { $fail(pos, "an `itf` says what it asks for: `op ==(o: slf): bool`"); }
-        if !inside { $need(Tok.Semi); } lf !$eat(Tok.Semi) && !$is(Tok.RBrace) && !$is(Tok.Comma) { $need(Tok.Comma); }
+        if inside { $ends_member(); } el { $need(Tok.Semi); }
         let ask = $ex(pos, ExK.Call($ex(pos, ExK.Dot($ex(pos, ExK.Name("slf")), Ast.Fields)), [$ex(pos, ExK.Name("o"))]));
         let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: tru, op: tru, slf_: tru, ps: [Param { pos: pos, n: "o", ty: TyEx { pos, TyK.Slf } }], ret_: TyEx { pos, TyK.Name("", "bool", []) }, arrow: ask };
         $has_fun(d);
@@ -1128,10 +1186,10 @@ stu Parser {
                 $eat(Tok.Comma);
                 skp;
             }
-            if $ahead(1) != Tok.Colon && $eat(Tok.Fun) || $ahead(1) == Tok.LParen || $ahead(1) == Tok.LBrack {
+            if $begins_method() {
                 pos = $t.pos;
                 let n = $member();
-                d.funs.push($fun_rest(pos, d.n, n, tru, fls));
+                d.funs.push($fun_rest(pos, d.n, n, tru, fls, inside: tru));
                 $eat(Tok.Comma);
                 skp;
             }
@@ -1152,11 +1210,10 @@ stu Parser {
         $need(Tok.LBrace);
         lop !$is(Tok.RBrace) {
             let op = $op_ahead();
-            if op { $adv(); } lf $ahead(1) != Tok.LParen { $eat(Tok.Fun); }
+            if op { $adv(); } lf !$begins_method() && $ahead(1) == Tok.Colon { $fail($t.pos, "an `itf` only has methods; one can give the field: `fn {$t.s}(): ...`"); }
             let pos = $t.pos;
             let n = op ? "" : $member();
-            if $is(Tok.Colon) && !op { $fail(pos, "an `itf` only has methods; one can give the field: `{n}(): ...`"); }
-            let f = op ? $op_(pos, d.n, tru, d.funs.len + 1) : $fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1);
+            let f = op ? $op_(pos, d.n, tru, d.funs.len + 1) : $fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1, inside: tru);
             if f.virt > 0 { d.funs.push(f); }
             if !$eat(Tok.Comma) && f.virt > 0 { out; }
         }
@@ -1206,7 +1263,7 @@ stu Parser {
         if $eat(Tok.Colon) { d.ty = $type(); }
         if !ext_ && $eat(Tok.Eq) { d.init = $expr(); }
         if con_ && d.init == nul { $fail($t.pos, "a `con` needs a value"); }
-        if d.ty == nul && d.init == nul { $fail(d.pos, "`{d.n}` needs a type or a value"); }
+        if d.ty == nul && d.init == nul { $fail(d.pos, "`{d.n}` needs a type or a value{$abroad()}"); }
         $need(Tok.Semi);
         ret d;
     }
@@ -1228,6 +1285,12 @@ stu Parser {
             if $at == start && !$is(Tok.Eof) { $adv(); }
             lop !$is(Tok.Eof) && !$fresh() { $adv(); }
         }
+        lop |f| $far {
+            let d = jmp $m.decls.get(f.recv) ?? skp { .Stu(d) => d, _ => skp };
+            let what = Ast.sign(f) ? f.n : "{f.op ? "op" : "fn"} {f.n}";
+            Lex.note($src, f.pos, "`{d.n}` is declared in this file, so `{what}` goes inside of `stu {d.n} \{ }`", fls, Lex.Spot { $src, d.pos, "`{d.n}` is declared here" });
+            failed = tru;
+        }
         if failed && !lax { o5_fail(""); }
     }
     fn fresh(): bool {
@@ -1244,7 +1307,7 @@ stu Parser {
                     $adv();
                     let pos = $t.pos;
                     let n = $member();
-                    if $eat(Tok.Dot) { $fun_rest(pos, n, $member(), tru, fls); }
+                    if $eat(Tok.Dot) { $far.push($fun_rest(pos, n, $member(), tru, fls)); }
                     el { $declare(pos, n, Decl.Fun($fun_rest(pos, "", n, pub_, fls))); }
                 }
                 .Ext => {
@@ -1304,10 +1367,10 @@ stu Parser {
                         let pos = $t.pos;
                         let n = $member();
                         if !$eat(Tok.Dot) { $fail(pos, "outside of a type an operator says whose it is: `op Name.{n}(...)`"); }
-                        $op_(pos, n, fls);
+                        $far.push($op_(pos, n, fls));
                         ret;
                     }
-                    if pub_ { $fail($t.pos, "`pub` goes before a declaration"); }
+                    if pub_ { $fail($t.pos, "`pub` goes before a declaration{$abroad()}"); }
                     if $is(Tok.RBrace) { $fail(start, "this `}` closes nothing"); }
                     $stmt(m.main);
                 }

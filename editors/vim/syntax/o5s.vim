@@ -25,7 +25,7 @@ syn match o5sConditional "\<\%(if\|lf\|el\|jmp\)\>"
 syn match o5sRepeat "\<lop\>"
 syn match o5sStatement "\<\%(out\|skp\|ret\|panic\|fin\|mem\|asr\|asy\|wat\|try\|tst\)\>"
 syn match o5sDeclaration "\<\%(let\|con\|sta\)\>"
-syn match o5sDeclaration "\<\%(fun\|fn\)\>" nextgroup=o5sFunction skipwhite
+syn match o5sDeclaration "\<fn\>" nextgroup=o5sFunction skipwhite
 " `op V.+(o: V): V`; elsewhere `op` is a word like any other.
 syn match o5sDeclaration "\<op\ze\s\+\%(by\>\)\@!\k\+\s*\." nextgroup=o5sFunction skipwhite
 syn match o5sDeclaration "\<\%(stu\|itf\)\>" nextgroup=o5sStructName skipwhite
@@ -34,17 +34,16 @@ syn match o5sStorage "\<\%(pub\|ext\)\>"
 syn match o5sConstant "\<\%(tru\|fls\|nul\)\>"
 syn match o5sSelf "\<slf\>"
 " `by` is a word like any other, except behind the end of a range.
-syn match o5sRepeat "\%(\%(\k\|[])!}"'`]\)\s\)\@4<=\%(\<\%(asr\|asy\|con\|fin\|fn\|fun\|if\|jmp\|let\|lf\|lop\|panic\|ret\|sta\|try\|wat\)\s\)\@6<!by\>\%(\s*:\)\@!"
+syn match o5sRepeat "\%(\%(\k\|[])!}"'`]\)\s\)\@4<=\%(\<\%(asr\|asy\|con\|fin\|fn\|if\|jmp\|let\|lf\|lop\|panic\|ret\|sta\|try\|wat\)\s\)\@6<!by\>\%(\s*:\)\@!"
 " A field in `Name { out: 1 }` can have any word as its name.
-syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|fin\|fn\|fun\|if\|itf\|jmp\|let\|lf\|lop\|mem\|out\|panic\|pub\|ret\|skp\|sta\|stu\|try\|tst\|wat\)\ze\s*:"
+syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|fin\|fn\|if\|itf\|jmp\|let\|lf\|lop\|mem\|out\|panic\|pub\|ret\|skp\|sta\|stu\|try\|tst\|wat\)\ze\s*:"
 
 syn match o5sOperator "[-+*/%&|^~=!<>?]"
 syn match o5sOperator "=>\|??\|\~/\|\.\.=\="
-syn match o5sNumber "\<\d[0-9_]*\%(\.\d[0-9_]*\|\.[.A-Za-z0-9_]\@!\)\=\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\|size\)\|int\|f32\|f64\)\>\)\="
-syn match o5sNumber "\.\d[0-9_]*\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\|size\)\|int\|f32\|f64\)\>\)\="
-syn match o5sNumber "\<0[xX][0-9A-Fa-f_]\+\%(\%([iu]\%(8\|16\|32\|64\|size\)\|int\)\>\)\="
-syn match o5sNumber "\<0[bB][01_]\+\%(\%([iu]\%(8\|16\|32\|64\|size\)\|int\)\>\)\="
-syn match o5sNumber "\<0[oO][0-7_]\+\%(\%([iu]\%(8\|16\|32\|64\|size\)\|int\)\>\)\="
+syn match o5sNumber "\<\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\)\|f32\|f64\)\>\)\="
+syn match o5sNumber "\<0[xX][0-9A-Fa-f_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
+syn match o5sNumber "\<0[bB][01_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
+syn match o5sNumber "\<0[oO][0-7_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
 
 " After a dot every word is a name, and behind a value `.0` is a part of it.
 syn match o5sMember "\.\_s*\d\@!\k\+"
@@ -76,7 +75,7 @@ syn region o5sField matchgroup=o5sFieldName start="\<\k\+\ze\s*:" end="," end="}
 " Ends behind its block, which is not the `{` of a result type like `{str: int}`.
 syn region o5sMethod matchgroup=o5sFunction start="\<\k\+\ze\s*[([]" start="\%([-+*/%]\|==\|\[\]=\=\)\ze\s*(" end="}\@1<=\%(\_s*\%({\|=>\)\)\@!" end="[,;]" end="}"me=s-1 contained contains=@o5sCode,o5sArrow
 syn region o5sArrow matchgroup=o5sOperator start="=>" end="[,;}]"me=s-1 contained contains=@o5sCode
-syn match o5sMethodFun "\<\%(fun\|fn\|op\)\ze\s\+\k" contained
+syn match o5sMethodFun "\<\%(fn\|op\)\ze\s\+\k" contained
 syn match o5sMethodFun "\<op\ze\s*\%([-+*/%]\|==\|\[\]\)" contained
 " `op ==` without a body.
 syn match o5sMethodSign "==\%(\s*(\)\@!" contained
@@ -97,8 +96,7 @@ syn region o5sChoice matchgroup=o5sOperator start="?" end=":" end="}"me=s-1 cont
 syn match o5sOr "??" contained
 
 syn match o5sBadEscape "\\." contained
-syn match o5sEscape +\\\%([nrt0\\"'{}]\|x\x\x\|u{\x\+}\)+ contained
-syn match o5sEscape "{{\|}}" contained
+syn match o5sEscape +\\\%([nrt0\\"'{]\|x\x\x\|u{\x\+}\)+ contained
 
 syn match o5sComment "//.*" contains=o5sTodo,@Spell
 syn region o5sComment start="/\*" end="\*/" fold contains=o5sTodo,@Spell

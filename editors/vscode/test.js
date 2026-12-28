@@ -39,7 +39,7 @@ function serve() {
     'textDocument/references': p => [{ uri: p.textDocument.uri, range: at(1, 0, 3) }],
     'textDocument/documentSymbol': () => [{ name: 'V', kind: 23, range: at(0, 0, 9), selectionRange: at(0, 4, 5), children: [{ name: 'x', kind: 8, range: at(0, 6, 7), selectionRange: at(0, 6, 7) }] }],
     'textDocument/formatting': p => [{ range: at(0, 0, 1), newText: ' '.repeat(p.options.tabSize) }],
-    'textDocument/completion': () => ({ isIncomplete: false, items: [{ label: 'out', kind: 3, detail: 'fun(x)', insertText: 'out($1)', insertTextFormat: 2 }, { label: 'put', textEdit: { range: at(0, 3, 4), newText: 'put' } }] }),
+    'textDocument/completion': () => ({ isIncomplete: false, items: [{ label: 'out', kind: 3, detail: 'fn(x)', insertText: 'out($1)', insertTextFormat: 2 }, { label: 'put', textEdit: { range: at(0, 3, 4), newText: 'put' } }] }),
     'textDocument/signatureHelp': () => ({ signatures: [{ label: 'f(a, b)', parameters: [{ label: [2, 3] }, { label: [5, 6] }] }], activeParameter: 1 }),
     'textDocument/prepareRename': p => p.position.line === 0 ? at(0, 4, 5) : null,
     'textDocument/rename': p => ({ changes: { [p.textDocument.uri]: [{ range: at(0, 4, 5), newText: p.newName }] } }),

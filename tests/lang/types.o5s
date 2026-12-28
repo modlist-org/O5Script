@@ -85,6 +85,22 @@ fn pairs[T](a: T, b: T): [][]T {
     let again: fn(T, T): []T = fn(x: T, y: T) => two(y, x);
     ret [two(a, b), again(a, b)];
 }
+// `|x|` of a number or a text is only an error where somebody can see that it is one.
+fn twin[T](x: T): T => |x|;
+fn two_of(x) => [|x|, |x|];
+fn list.dup() => $map(fn(x) => |x|);
+fn later[T](x: T): fn(): T => fn() => |x|;
+stu Keep[T] { v: T, fn copy(): T => |$v|, fn many(n: int): []T => [0..n].map(fn(_) => |$v|) }
+stu Row { n: int, s: str, l: []int, fn copied(): str { let to = ""; lop |n, x| slf { let c = |x|; to += "{n}={c} "; } ret to; } }
+tst "copies of whatever it is" {
+    let l = [1, 2];
+    asr twin(1) == 1 && twin("a") == "a" && twin(tru) && twin(l).same(l) && twin(l) !== l;
+    asr two_of(0.5).same([0.5, 0.5]) && two_of(l)[0] !== l && [3, 4].dup().same([3, 4]) && [l].dup()[0] !== l;
+    asr later(7)() == 7 && later(l)() !== l && later(l)().same(l);
+    asr Keep[int] { 5 }.many(2).same([5, 5]) && Keep[int] { 5 }.copy() == 5 && Keep[[]int] { l }.copy() !== l;
+    asr Row { 1, "b", l }.copied() == "n=1 s=b l=[1, 2] ";
+}
+
 tst "enums with types" {
     asr jmp half(8) { .Ok(v) => v == 4, .Bad(e) => fls };
     asr "{half(3)}" == "Bad(3 is odd)";
@@ -141,6 +157,7 @@ tst "leaving a loop over fields" {
 stu Start {
     x: num, y: num, hp: int, name: str, list: []int, a: int, b: int, c: num, d: num, e: int, f: int, g: f32, h: bool, i: int, j: int, k: int,
     l: int, m: int, n: []num, o: ?str, p: ?int, q: int, r: int, s: int, t: int, u: num, v: num, w: int, next: ?Start,
+    op ==,
 }
 fn at_first(): Start => Start { 1, 2, 100, "you", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, 11, 12, 13, [0.5], nul, nul, 5, 6, 7, 8, 9, 10, 11, nul };
 fn once_more(n: int): Start => Start { 1, 2.5, 100, "me", [1, 2, 3], 1, 2, 3, 4, 5, 6, 7, tru, 9, 10, -11, 12, 13, [0.75], "", nul, n, 6, 7, 8, 9, 10, 11, nul };
@@ -148,7 +165,7 @@ tst "large structs that are nearly the same" {
     let (a, b, c) = (at_first(), once_more(77), at_first());
     b.list.push(4);
     b.next = a;
-    asr a.same(c) && a.list.len == 3 && a.n[0] == 0.5 && a.name == "you" && a.k == 11 && a.h && a.o == nul && a.q == 5;
+    asr a == c && a.list.len == 3 && a.n[0] == 0.5 && a.name == "you" && a.k == 11 && a.h && a.o == nul && a.q == 5;
     asr b.y == 2.5 && b.hp == 100 && b.name == "me" && b.list.same([1, 2, 3, 4]) && b.h && b.k == -11 && b.n[0] == 0.75 && b.o! == "" && b.q == 77 && b.r == 6;
     asr once_more(77).list.len == 3 && b.next!.hp == 100;
 }

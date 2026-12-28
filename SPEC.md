@@ -22,7 +22,7 @@ examples; this is the short reference.
 - UTF-8. White space only separates. `// ...` and `/* ... */` are comments.
 - Names consist of letters, digits and `_` and do not start with a digit. Names of
   structs, enums and interfaces start with `A` to `Z`. A label is `$` and a name.
-- Keywords: `asm asr asy con el enm ext fin fls fn fun if itf jmp let lf lop mem nul out pub ret skp sta stu tru try tst wat`.
+- Keywords: `asm asr asy con el enm ext fin fls fn if itf jmp let lf lop mem nul out pub ret skp sta stu tru try tst wat`.
   After a dot every word is a name. `slf` and `_` are names with a meaning of
   their own. `by` means something only in the head of a loop.
 

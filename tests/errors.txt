@@ -146,7 +146,7 @@ let r = g[0];
 fn f() { }
 fn f() { }
 === `slf` only exists in methods
-fn f() => $x;
+fn f() => slf;
 === `o5_sin` is private to `std.mat`
 con Mat = @("std.mat");
 Mat.o5_sin(1);
@@ -721,7 +721,7 @@ itf Shape { fn area(): num }
 fn f(s: Shape): bool => s == s;
 === `E` asks for nothing; it needs a method without a body
 itf E { fn f(): int => 1 }
-=== an `itf` only has methods; one can give the field: `x(): ...`
+=== an `itf` only has methods; one can give the field: `fn x(): ...`
 itf E { x: int }
 === `x` needs a type, because each type has a function of its own for this
 itf E { fn f(x) }
@@ -877,14 +877,14 @@ let a: ?int = 1; let b = a ?? panic;
 let panic = 1;
 === `!` takes only the text behind it, so all of it has to be in there: `!"{a}{b}"`
 fn f(): !int { ret !"a" + "b"; }
-=== or write `!"{s}"` for what failed because of it
+=== or write `!"{why}"` for what failed because of it
 fn f(why: str): !int { ret !why; }
 f("a");
 === expected `int`, but this is `!_`, which may have failed
 let r: int = !"x";
-=== `$x` is `slf.x`, and `slf` only exists in methods
+=== `$x` belongs to `slf`, which only exists in methods
 $x = 1;
-=== `$go` is `slf.go`, and `slf` only exists in methods
+=== `$go` belongs to `slf`, which only exists in methods
 fn f() { $go(); }
 f();
 === `V` has no field `y`; it has `x`
@@ -905,6 +905,216 @@ stu V { x: int, fn f() { lop { out $x; } } }
 let q = [65].str();
 === a function inside of another one has no name
 fn f() { fn g() { } }
+=== `slf.x` is written `$x`
+stu P { x: int, fn get(): int => slf.x }
+=== `slf.get` is written `$get`
+stu P { x: int, fn get(): int => slf.get() }
+=== there is no `self`; `self.x` is `$x` here
+stu P { x: int, fn get(): int => self.x }
+P { 1 }.get();
+=== there is no `this`; `this.get` is `$get` here
+stu P { x: int, fn get(): int => this.get() }
+P { 1 }.get();
+=== there is no `self`; it is `slf` here
+stu P { x: int, fn get(): slf => self }
+P { 1 }.get();
+=== `fun` is `fn` here
+fun f(): int => 1;
+=== `func` is `fn` here
+func f(): int { ret 1; }
+=== `function` is `fn` here
+function f() { }
+=== `def` is `fn` here
+def f() { }
+=== `pub` goes before a declaration; `fun` is `fn` here
+pub fun f(): int => 1;
+=== expected `;` but found `=>`; `fun` is `fn` here
+let f = fun(x) => x;
+=== expected `)` but found `=>`; `fun` is `fn` here
+[1].map(fun(x) => x);
+=== expected `;` but found `{`; `fun` is `fn` here
+let f = fun(x) { ret x; };
+=== expected `;` but found `(`; `fun` is `fn` here
+let f: fun(int): int = fn(x) => x;
+=== expected `:` but found `get`; `fun` is `fn` here
+stu P { x: int, fun get(): int => 1 }
+=== a method begins with `fn`: `fn get(...)`
+stu P { x: int, get(): int => 1 }
+=== a method begins with `fn`: `fn get(...)`
+stu P { get[T](o: T) { } }
+=== a method begins with `fn`: `fn get(...)`
+itf I { get(): int }
+=== a method begins with `fn`: `fn add(...)`; one that the language uses is `op +(...)`
+stu P { x: int, add(o: P): P => o }
+=== a method begins with `fn`: `fn show(...)`; one that the language uses is `op show(...)`
+stu P { x: int, show(): str => "" }
+=== a method in the braces of its type ends like a field, with `,` and not with `;`
+stu P { x: int, fn get(): int => 1; fn b(): int => 2 }
+=== a method in the braces of its type ends like a field, with `,` and not with `;`
+stu P { x: int, op ==; }
+=== a method in the braces of its type ends like a field, with `,` and not with `;`
+itf I { fn get(): int; fn b(): int }
+=== `P` is declared in this file, so `fn get` goes inside of `stu P { }`
+stu P { x: int }
+fn P.get(): int => $x;
+=== 1:4: error: `P` is declared in this file, so `op +` goes inside of `stu P { }`
+op P.+(o: P): P => o;
+stu P { x: int }
+=== so `op show` goes inside of `stu P { }`
+stu P { x: int }
+op P.show(): str => "";
+=== so `op ==` goes inside of `stu P { }`
+stu P { x: int }
+op P.==;
+=== note: `P` is declared here
+stu P { x: int }
+fn P.get(): int => $x;
+=== a number has a digit on both sides of its dot: `0.5`
+let a = .5;
+=== a number has a digit on both sides of its dot: `2.0`
+let a = [2., 1];
+=== no number ends in `int`; write `5`, or name an exact type, as in `1i64`
+let a = 5int;
+=== no number ends in `usize`; write `0x10`, or name an exact type, as in `1i64`
+let a = 0x10usize;
+=== no number ends in `isize`; write `7`
+let a = 7isize;
+=== a `}` needs no backslash: write `}`
+let a = "a\}";
+=== a `}` needs no backslash: write `}`
+let a = '\}';
+=== a `{` of the text is written `\{`, not `{{`
+let a = "a{{b}}";
+=== a pattern has no bars; behind the arm for `nul` a name is what there is: `nul => ..., n => ...`
+let a: ?int = 1; let b = jmp a { |n| => n, nul => 0 };
+=== a pattern has no bars
+let a: ?int = 1; let b = jmp (a, 1) { (|x|, y) => x + y, _ => 1 };
+=== a pattern names only the variant: `.Red`
+enm C { Red, Blue }
+let c = C.Red; jmp c { C.Red => {}, _ => {} }
+=== a pattern names only the variant: `.Circle`
+enm S { Dot, Circle(r: num) }
+let c = S.Dot; if |S.Circle(r)| c { }
+=== `X.Red` is no variant of `C`
+enm C { Red, Blue }
+let c = C.Red; jmp c { X.Red => {}, _ => {} }
+=== `P` says nothing about `==`: an `op ==` in it compares the contents, and `===` tells whether both are the same object
+stu P { x: int }
+let a = P { 1 }; if a == a { }
+=== `P` says nothing about `==`
+stu P { x: int }
+let a = P { 1 }; if a != a { }
+=== `P` says nothing about `==`
+stu P { x: int, next: ?P }
+let a = P { 1 }; if a.next == a { }
+=== `P` says nothing about `==`
+stu P { x: int, next: ?P }
+let a = P { 1 }; if a.next != a.next { }
+=== `P` says nothing about `==`
+stu P { x: int }
+let t = (P { 1 }, 2); if t == t { }
+=== `P` says nothing about `==`
+stu P { x: int }
+stu Q { p: P, op == }
+let q = Q { P { 1 } }; if q == q { }
+=== 2:10: error: `P` says nothing about `==`
+stu P { x: int }
+[P { 1 }].has(P { 1 });
+=== `P` says nothing about `==`
+stu P { x: int }
+[P { 1 }].find(P { 1 });
+=== `P` says nothing about `==`
+stu P { x: int }
+[P { 1 }].same([P { 1 }]);
+=== `P` says nothing about `==`
+stu P { x: int }
+let m = { 1: P { 1 } }; m.same(m);
+=== `P` says nothing about `==`
+stu P { x: int }
+let a = P { 1 }; a.same(a);
+=== `P` has no method `same`; `==` compares two of them
+stu P { x: int, op == }
+let a = P { 1 }; a.same(a);
+=== `(int, int)` has no method `same`; `==` compares two of them
+(1, 2).same((1, 2));
+=== functions cannot be compared
+let f: fn(int): int = fn(x) => x; [f].same([f]);
+=== two `I` cannot be compared, unless it has `op ==(o: I): bool`
+itf I { op show(): str }
+stu P { x: int, op show() => "" }
+let i: I = P { 1 }; i.same(i);
+=== `+` does not work on `P` and `P`; an `op +` of `P` can say what it does
+stu P { x: int, fn add(o: P): P => o }
+let a = P { 1 }; a = a + a;
+=== `-` needs a number, but this is `P`
+stu P { x: int, fn neg(): P => slf }
+let a = P { 1 }; a = -a;
+=== `<` does not work on `P` and `P`; an `op cmp` of `P` can say what it does
+stu P { x: int, fn cmp(o: P): int => 0 }
+let a = P { 1 }; if a < a { }
+=== a `P` cannot be indexed; an `op []` can say what that means
+stu P { x: int, fn at(i: int): int => 0 }
+let a = P { 1 }; let b = a[0];
+=== a `P` has no `op []=`, so nothing can be put in with `[ ]`
+stu P { x: int, op [](i: int): int => 0, fn set(i: int, v: int) { } }
+let a = P { 1 }; a[0] = 1;
+=== `P` says nothing about `==`
+stu P { x: int, fn same(o: P): bool => tru }
+let a = P { 1 }; if a == a { }
+=== there is nothing to wait for in `P`: it has no `op wait`
+stu P { x: int, fn wait(): int => 0 }
+wat P { 1 };
+=== a `P` is no `I`, because it has no `op show`
+itf I { op show(): str }
+stu P { x: int, fn show(): str => "" }
+let i: I = P { 1 };
+=== a `P` is no `I`, because it has no `op +`
+itf I { op +(o: int): int }
+stu P { x: int, fn add(o: int): int => o }
+let i: I = P { 1 };
+=== a `P` is no `I`, because it has no `op ==`
+itf I { op ==(o: slf): bool }
+stu P { x: int }
+let i: I = P { 1 };
+=== `str(n)` is written `"{n}"`
+let n = 5; let s = "a" + str(n);
+=== `str(b)` is written `b.str()`
+let b = [65u8]; let s = str(b);
+=== `bad("...")` is written `!"..."`
+fn f(): !int => bad("below 0");
+f();
+=== `bad(why)` is written `!"{why}"`
+fn f(why: str): !int => bad(why);
+f("a");
+=== or write `!"{$s}"` for what failed because of it
+stu P { s: str, fn f(): !int { ret !$s; } }
+P { "" }.f();
+=== `!` takes only the text behind it, for a failure; what is not true needs parentheses: `!("...".has(...))`
+let b = !"abc".has("z");
+=== what is not true needs parentheses: `!("..."[...])`
+let b = !"abc"[0..1];
+=== one side is `int`
+let a: ?int = nul; let b = a ?? panic("none") + 1;
+=== `|n|` is a copy, and an `int` needs none; without its sign it is `n.abs()`
+let n = -5; let m = |n|;
+=== `|$x|` is a copy, and a `num` needs none; without its sign it is `$x.abs()`
+stu P { x: num, fn f(): num => |$x| }
+P { 1 }.f();
+=== `|x|` is a copy, and an `int` needs none
+let n = 5; let m = |n - 7|;
+=== `|slf|` is a copy, and an `int` needs none
+fn int.size(): int => |slf|;
+(-1).size();
+=== `|b|` is a copy, and a `bool` needs none, since it never changes
+let b = tru; let m = |b|;
+=== `|s|` is a copy, and a `str` needs none, since it never changes
+let s = "a"; let m = |s|;
+=== the bars behind `??` name the reason why it failed; a copy there needs parentheses: `?? (|x|)`
+let x = [1]; let r: ![]int = [1]; let y = r ?? |x|;
+=== a copy there needs parentheses: `?? (|x|)`
+let x = [1]; let r: ![]int = [1]; let y = r ?? |x|.len;
+=== a copy there needs parentheses: `?? (|x|)`
+let l = [1]; let r: ![]int = [1]; let y = r ?? |l[..]|;
 !!! :1:1: runtime error: over
 panic "over";
 !!! runtime error: 3 is too many

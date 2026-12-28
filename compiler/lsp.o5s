@@ -702,8 +702,7 @@ fn head_of(src: Source, d: Def, t: str = ""): str {
     let rest = flat(src.text[d.pos + d.n.len..d.head.max(d.pos + d.n.len)]);
     jmp d.k {
         .Fun | .Method => {
-            let word = d.op ? "op" : src.text[d.from..d.pos].words().has("fn") ? "fn" : "fn";
-            ret "{word} {own}{d.n}{rest}{t}";
+            ret "{d.op ? "op" : "fn"} {own}{d.n}{rest}{t}";
         }
         .Stu | .Enm | .Itf => {
             let word = d.k == Kind.Stu ? "stu" : d.k == Kind.Enm ? "enm" : "itf";
@@ -750,9 +749,7 @@ con Natives = [
     Native { "enm", "all", "fn enm.all()", "All variants, if none of them has fields." },
     Native { "", "int", "fn int(x): int", "A whole number from another number, a `bool` or an enum; drops the fraction." },
     Native { "", "num", "fn num(x): num", "A number with a fraction." },
-    Native { "", "str", "fn str(x): str", "Any value as text, or the text that a `[]u8` holds." },
     Native { "", "panic", "panic x", "Ends the program with `x` as the reason, or only the task that does it. Can stand wherever a value is wanted." },
-    Native { "", "bad", "fn bad(why): !T", "A `!T` without a value, and why there is none." },
 ];
 fn native(of: str, n: str): ?Native => Natives.first_by(fn(x) => x.of == of && x.n == n);
 fn type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
@@ -1108,9 +1105,7 @@ fn in_scope(v: View, w: Names.Names): []str {
         if s.typing { to.push(item(t, 25, "", "", "0")); } el { if |x| native("", t) { to.push(item(t, 3, x.head, x.text, "3")); } }
     }
     if s.typing { ret to; }
-    let x = native("", "bad")!;
-    to.push(item("bad", 3, x.head, x.text, "3"));
-    let words = ["fn", "op"];
+    let words = ["op"];
     lop |i| int(Tok.Let)..=int(Tok.Asm) { words.push("{Tok(i)}"); }
     lop |w| words { let x = native("", w) ?? Native { "", w }; to.push(item(w, 14, x.head, x.text, "4")); }
     ret to;
@@ -1165,7 +1160,7 @@ fn is_local(n: Names.Names, d: Def): bool => jmp d.k {
     .Let | .Bind | .Label | .Type => tru,
     .Con | .Sta => !is_top(n, d),
     // `f(x: 1)` can be anywhere; without a name, nobody can say it.
-    .Par => !n.tops.any(fn(t) => t.kids.has(d) || t.kids.any(fn(k) => k.kids.has(d))),
+    .Par => !n.tops.any(fn(t) => t.kids.any(fn(k) => k === d || k.kids.any(fn(p) => p === d))),
     _ => fls,
 };
 fn search(v: View, to: Search) {
@@ -1193,7 +1188,7 @@ fn find_all(a: Ask, v: View, u: Use): ?Search {
     let d = def_of(to.p);
     if d != nul && to.p.path == plain(v.path) && is_local(v.n, d!) { ret to; }
     let fun_ = "";
-    if d != nul && d!.k == Kind.Par { lop |t| names(to.p.path)!.tops { if t.kids.has(d!) { fun_ = t.n; } lop |k| t.kids { if k.kids.has(d!) { fun_ = k.n; } } } }
+    if d != nul && d!.k == Kind.Par { lop |t| names(to.p.path)!.tops { lop |k| t.kids { if k === d! { fun_ = t.n; } if k.kids.any(fn(p) => p === d!) { fun_ = k.n; } } } }
     lop |path| project(v.path) {
         if path == v.path { skp; }
         let text = text_of(path) ?? skp;
@@ -1226,16 +1221,16 @@ fn renamed(a: Ask): ?(View, Use) {
     let u = use_at(v.n, at) ?? { a.no = "there is no name here"; ret nul; };
     if u.how == How.Path || u.n == "slf" { a.no = "this has no name that could be changed"; ret nul; }
     let p = place(v, u) ?? {
-        let own = native(u.how == How.Member ? type_kind(left(v, v.n.uses, u)) : "", u.n) != nul || u.n == "bool" || u.n == "u8";
+        let own = native(u.how == How.Member ? type_kind(left(v, v.n.uses, u)) : "", u.n) != nul || ["str", "bool", "u8"].has(u.n);
         a.no = own ? "`{u.n}` belongs to the language" : "it is not clear what `{u.n}` stands for";
         ret nul;
     };
     if p.path.starts("std") { a.no = "`{u.n}` belongs to the library"; ret nul; }
     let d = def_of(p) ?? ret nul;
-    // The language and the library call these by their name, and do something else
-    // when there is none.
+    // The language and the library call these by their name, and do something else when
+    // there is none.
     if d.op { a.no = "`op {d.n}` belongs to the language"; ret nul; }
-    if d.k == Kind.Method && ["add", "sub", "mul", "div", "rem", "cmp", "show", "same", "from", "put_json", "get_json"].has(d.n) { a.no = "a method `{d.n}` has a meaning of its own"; ret nul; }
+    if d.k == Kind.Method && ["from", "put_json", "get_json"].has(d.n) { a.no = "a method `{d.n}` has a meaning of its own"; ret nul; }
     ret (v, u);
 }
 fn can_rename(a: Ask): str {
@@ -1289,5 +1284,5 @@ fn rename(a: Ask): str {
         let src = Source { path, text_of(path)! };
         files.push("{quote(uri_of(path))}:{arr(hits.map(fn(h) => obj([("range", range(src, h.pos, h.end)), ("newText", quote(new))])))}");
     }
-    ret "\{\"changes\":\{{files.join(",")}\}\}";
+    ret "\{\"changes\":\{{files.join(",")}}}";
 }

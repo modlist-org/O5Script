@@ -7,7 +7,7 @@ con Tim = @("std.tim");
 con Tsk = @("std.tsk");
 
 enm Kind { Red = "red", Blue = "blue" }
-stu User { id: int, name: str, age: ?int, score: num, ok: bool, raw: []u8, kind: Kind }
+stu User { id: int, name: str, age: ?int, score: num, ok: bool, raw: []u8, kind: Kind, op == }
 stu Pair { a: ?int, b: str }
 
 // A database with a table, or nul, which skips the test.
@@ -31,9 +31,9 @@ tst "values go in and come out" {
     asr db.run("INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?)", ada).ok() && Sql.last_id() == 1 && Sql.changes() == 1;
     asr db.run("INSERT INTO users (name, age, score, ok, raw, kind) VALUES (:name, @age, $score, :ok, :raw, :kind)", han).ok() && Sql.last_id() == 2;
     let all: []User = db.all("SELECT * FROM users ORDER BY id")!;
-    asr all.len == 2 && all[0].same(ada) && all[1].same(han);
+    asr all.len == 2 && all[0] == ada && all[1] == han;
     let some: []User = db.all("SELECT *, 5 AS more FROM users WHERE name = ?", "한글")!;
-    asr some.len == 1 && some[0].same(han);
+    asr some.len == 1 && some[0] == han;
     let t: [](int, str) = db.all("SELECT id, name FROM users WHERE age IS NULL AND id < ?2 AND ok = ?1", (fls, 9))!;
     asr t.same([(2, "한글")]);
     let m: []{str: Sql.Value} = db.all("SELECT id, age, score, name, raw FROM users ORDER BY id")!;
@@ -283,14 +283,14 @@ tst "without SQLite" {
     asr r.out.starts("`:memory:`: there is no SQLite on this machine: `libsqlite3.so.0` is missing or very old; the package"), r.out;
 }
 
-stu Sizes { a: u8, b: i32, c: f32, d: u64, e: ?u16 }
+stu Sizes { a: u8, b: i32, c: f32, d: u64, e: ?u16, op == }
 tst "numbers of any size" {
     let db = fresh() ?? ret;
     db.run("CREATE TABLE sizes (a INTEGER, b INTEGER, c REAL, d INTEGER, e INTEGER)")!;
     let x = Sizes { 255, i32.min, 0.1, u64.max, nul };
     db.run("INSERT INTO sizes VALUES (:a, :b, :c, :d, :e)", x)!;
     let y: Sizes = db.one("SELECT * FROM sizes")!;
-    asr y.same(x), "{y}";
+    asr y == x, "{y}";
     let n: u8 = db.one("SELECT a FROM sizes")!;
     asr n == 255;
     let far: !u8 = db.one("SELECT 256");

@@ -269,12 +269,6 @@ fn own_name(op: Tok): str => jmp op {
     .Lt | .Le | .Gt | .Ge => "cmp",
     _ => "",
 };
-// The name that does the same without `op` in front.
-fn old_name(n: str): str => jmp n {
-    "op +" => "add", "op -" => "sub", "op *" => "mul", "op /" => "div", "op %" => "rem", Ast.Neg => "neg",
-    "op ==" => "same", "op []" => "at", "op []=" => "set",
-    _ => n,
-};
 // A number type that has to be named to get it.
 fn is_sized(t: Type): bool => is_numeric(t) && t !== Hir.Int && t !== Hir.Num;
 fn is_numeric(t: Type): bool => Hir.whole(t) || Hir.real(t);
@@ -312,6 +306,12 @@ pub fn kind(t: Type): str => jmp t.k {
 };
 // The name a type was declared by, without what is in its brackets.
 pub fn plain_name(t: Type): str => jmp t.k { .Stu(s) => s.n, .Enm(s) => s.n, .Itf(s) => s.n, _ => t.name };
+// What a message calls the value `e`: its name if it has one, or else `other`.
+fn name_of(e: Ex, other: str): str => jmp e.k {
+    .Name(n) => n,
+    .Dot(x, n) => jmp x.k { .Name("slf") => "${n}", _ => other },
+    _ => other,
+};
 // A type the way it was written.
 fn written(t: TyEx): str => jmp t.k {
     .Name(mod, n, args) => "{mod == "" ? "" : mod + "."}{n}{args.len == 0 ? "" : "[{args.map(written).join(", ")}]"}",
@@ -421,15 +421,15 @@ fn last(a: int, b: int, k: int, incl: bool): ?int {
 fn sets(h: HE, v: Var): bool => jmp h.k { .Set(w) => w === v, _ => fls } || Hir.kids(h).any(fn(k) => sets(k, v));
 fn is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
 
-// `a.same(b)` for an enum with fields, as if written by hand: the same variant,
-// and all of its fields are the same.
+// Whether two values of an enum with fields are the same, as if written by hand: the same
+// variant, and all of its fields are the same.
 fn same_fun(s: EnmT): FunD {
-    let ex = fn(k: ExK) => Ex { 0, k };
+    let ex = fn(k: ExK) => Ex { s.d.pos, k };
     let arms: []Ast.Arm;
     lop |v| s.vars {
         let names = fn(of: str) => v.fields.map(fn(f) => Ast.Pat { 0, Ast.PatK.Name(of + f.n) });
         let all = ex(.Bool(tru));
-        lop |f| v.fields { all = ex(.Bin(.AndAnd, all, ex(.Call(ex(.Dot(ex(.Name("a " + f.n)), "same")), [ex(.Name("b " + f.n))])))); }
+        lop |f| v.fields { all = ex(.Bin(.AndAnd, all, ex(.Call(ex(.Dot(ex(.Name("a " + f.n)), Ast.Equal)), [ex(.Name("b " + f.n))])))); }
         let two = [Ast.Arm { 0, [Ast.Pat { 0, .Variant("", v.n, names("b ")) }], all }, Ast.Arm { 0, [Ast.Pat { 0, .Any }], ex(.Bool(fls)) }];
         arms.push(Ast.Arm { 0, [Ast.Pat { 0, .Variant("", v.n, names("a ")) }], ex(.Jmp(ex(.Name("o")), two)) });
     }
@@ -608,6 +608,14 @@ pub stu Checker {
         $for_var = nul;
     }
     fn stopped(): bool => $again || $again_fn,
+    // Whether the code here is checked once for each type it is used with, so that nobody
+    // who wrote it knows them.
+    fn generic(): bool {
+        if $cx.lap != "" { ret tru; }
+        let i = $cx.inst ?? ret $cx.binds.len > 0;
+        ret i.d.gen || i.tys.len > 0 || i.binds.any(fn(n, t) => n != "slf")
+            || jmp i.d.recv { "list" | "map" | "arr" | "opt" | "stu" | "enm" | "itf" => tru, _ => fls };
+    }
     fn prog(): Hir.Program => $p!,
 
     // ---- Modules ----
@@ -626,7 +634,7 @@ pub stu Checker {
     }
     fn import(from: Module, pos: int, path: str): Module {
         let m = $find(from, pos, path);
-        if !from.needs.has(m) { from.needs.push(m); }
+        if !from.needs.any(fn(x) => x === m) { from.needs.push(m); }
         ret m;
     }
     fn find(from: Module, pos: int, path: str): Module {
@@ -787,6 +795,7 @@ pub stu Checker {
         let binds: {str: Type};
         let key = "lit {d.m.id}:{d.pos}";
         d.main = $cx.inst == nul || $cx.inst!.d.main;
+        d.gen = $generic();
         d.seen = [];
         let done: {str: bool};
         lop |p| d.ps { done[p.n] = tru; }
@@ -1329,7 +1338,7 @@ pub stu Checker {
         let vals: []HE;
         lop |g, k| d.d.funs {
             let f = $codes.get("{key} {k}") ?? {
-                let m = $method(t, Ast.key(g)) ?? $fail(pos, "{a(t)} is no `{want.name}`, because it has no {g.op ? "" : "method "}`{Ast.title(g)}`", $made(g));
+                let m = $method(t, Ast.key(g), g.op) ?? $fail(pos, "{a(t)} is no `{want.name}`, because it has no {g.op ? "" : "method "}`{Ast.title(g)}`", $made(g));
                 let ps: []Type = jmp d.funs[k].k { .Fun(ps) => ps, _ => [] };
                 let r = jmp d.funs[k].k { .Fun(ps, r) => r, _ => Hir.Void };
                 let own = stands_for(t, m);
@@ -2133,7 +2142,7 @@ pub stu Checker {
         sts.push($node(Hir.Void, pos, HK.If(node(Hir.Bool, c.pos, HK.Not(c)), fail_, nul)));
         ret $node(Hir.Void, pos, HK.Seq(sts, nul));
     }
-    fn can_show(t: Type): bool => lit(t) == nul && jmp t.k { .Void | .Never | .Fun | .Item | .Nul => fls, .Itf => $method(t, "show") != nul, _ => tru },
+    fn can_show(t: Type): bool => lit(t) == nul && jmp t.k { .Void | .Never | .Fun | .Item | .Nul => fls, .Itf => $method(t, "show", tru) != nul, _ => tru },
 
     fn assign(op: Tok, l: Ex, r: Ex, pos: int): HE {
         let bin = Parse.compound(op);
@@ -2406,7 +2415,7 @@ pub stu Checker {
             }
             .Stu(s) => {
                 // With one variable, or none, a struct gives what its `next` does.
-                if l.v2 == "" && s.lit == nul && $method(from.ty, "next") != nul { ret $each_next(l, c, $keep(from, sts), pos); }
+                if l.v2 == "" && s.lit == nul { if |d| $method(from.ty, "next", tru) { ret $each_next(l, c, d, $keep(from, sts), pos); } }
                 if s.lit == nul { ret $each_field(l, c, s, from, sts, pos); }
             }
             .Opt => {
@@ -2418,9 +2427,9 @@ pub stu Checker {
         }
         $fail(a.pos, "`lop` takes a condition, a count, a range, a list, text, a map, an optional or a struct, not `{from.ty.name}`");
     }
-    // `lop |x| it { }` runs until `it.next()` gives `nul`.
-    fn each_next(l: Ast.LopD, c: LoopC, it: HE, pos: int): HE {
-        let h = $call_method(it, "next", [], nul, it.pos & 0xFFFFFFFF);
+    // `lop |x| it { }` runs until `d`, the `op next` of `it`, gives `nul`.
+    fn each_next(l: Ast.LopD, c: LoopC, d: FunD, it: HE, pos: int): HE {
+        let h = $run_op(d, it, nul, it.pos & 0xFFFFFFFF);
         if $stopped() { ret dead(); }
         if |x| $never([h]) { ret x; }
         if !is_opt(h.ty) { $fail(it.pos & 0xFFFFFFFF, "`next` of `{it.ty.name}` gives `{h.ty.name}`; for a loop it has to give an optional, and `nul` at the end"); }
@@ -2620,7 +2629,9 @@ pub stu Checker {
                 let h = $value(x, op == Tok.Bang ? Hir.Bool : want);
                 if |n| $never([h]) { ret n; }
                 if op == Tok.Bang {
-                    if h.ty === Hir.Str { $fail(x.pos, "expected `bool`, but this is `str`{$hint(h.ty, Hir.Bool)}, or write `!\"\{s}\"` for what failed because of it"); }
+                    if h.ty === Hir.Str {
+                        $fail(x.pos, "expected `bool`, but this is `str`{$hint(h.ty, Hir.Bool)}, or write `!\"\{{name_of(x, "s")}}\"` for what failed because of it");
+                    }
                     h = $to(h, Hir.Bool);
                     ret jmp h.k { .Bool(v) => $node(Hir.Bool, pos, HK.Bool(!v)), _ => $node(Hir.Bool, pos, HK.Not(h)) };
                 }
@@ -2663,6 +2674,10 @@ pub stu Checker {
             }
             .Copy(x) => {
                 let h = $value(x, want);
+                if (is_numeric(h.ty) || h.ty === Hir.Bool || h.ty === Hir.Str) && !$stopped() && !$generic() {
+                    let n = name_of(x, "x");
+                    $fail(pos, "`|{n}|` is a copy, and {a(h.ty)} needs none{is_numeric(h.ty) ? "; without its sign it is `{n}.abs()`" : ", since it never changes"}");
+                }
                 if !Hir.is_ref(h.ty) || h.ty === Hir.Str || h.ty === Hir.Nul { ret h; }
                 ret $node(h.ty, pos, HK.Op(Rt.Copy, [h]));
             }
@@ -2784,8 +2799,8 @@ pub stu Checker {
             .Wat(x) => {
                 let h = $value(x, nul);
                 if |n| $never([h]) { ret n; }
-                if $method(h.ty, "wait") == nul { $fail(pos, "there is nothing to wait for in `{h.ty.name}`: it has no method `wait`"); }
-                ret $call_method(h, "wait", [], want, pos);
+                let d = $method(h.ty, "wait", tru) ?? $fail(pos, "there is nothing to wait for in `{h.ty.name}`: it has no `op wait`");
+                ret $run_op(d, h, want, pos);
             }
             .Type => { $fail(pos, "this is a type, not a value"); }
         }
@@ -2889,15 +2904,19 @@ pub stu Checker {
             .Ty | .GStu | .GEnm => { $fail(pos, "`{n}` is a type; `{n} \{ ... }` makes a value of it"); }
             .Mod => { $fail(pos, "`{n}` is a module, not a value"); }
             .None => {
+                // The word behind the sign at `at`, as in `$x` and `self.x`.
+                let text = $cx.m.src.text;
+                let behind = fn(at: int, sign: int): str {
+                    if at >= text.len || text[at] != sign { ret ""; }
+                    let end = at + 1;
+                    lop end < text.len && Lex.is_word(text[end]) { end += 1; }
+                    ret text[at + 1..end];
+                };
                 if n == "slf" {
-                    let text = $cx.m.src.text;
-                    if pos < text.len && text[pos] == '$' {
-                        let end = pos + 1;
-                        lop end < text.len && Lex.is_word(text[end]) { end += 1; }
-                        $fail(pos, "`{text[pos..end]}` is `slf.{text[pos + 1..end]}`, and `slf` only exists in methods");
-                    }
-                    $fail(pos, "`slf` only exists in methods");
+                    let x = behind(pos, '$');
+                    $fail(pos, x == "" ? "`slf` only exists in methods" : "`${x}` belongs to `slf`, which only exists in methods");
                 }
+                if Lex.is_self(n) { let x = behind(pos + n.len, '.'); if x != "" { $fail(pos, "there is no `{n}`; `{n}.{x}` is `${x}` here"); } }
                 // The likeliest reason inside a function.
                 lop |s| $cx.m.main.sts {
                     let there = jmp s.k { .Let(m) => m == n, .Lets(names) => names.any(fn(p) => p.n == n), _ => fls };
@@ -3174,9 +3193,9 @@ pub stu Checker {
         let n = own_name(op);
         if n == "" { ret nul; }
         // A tuple is compared part by part, by a method that all of them share.
-        let parts = n == "cmp" && l.ty === r.ty && plain_name(l.ty)[0] == '(';
+        let parts = n == "cmp" && l.ty === r.ty && is_tuple(l.ty);
         if parts { if |t| $unordered(l.ty) { $fail(pos, "`{op}` does not work on `{l.ty.name}`: nothing says which `{t.name}` comes first"); } }
-        if |d| $own(l.ty, n) ?? (parts ? $method(l.ty, n) : nul) {
+        if |d| $own(l.ty, n) ?? (parts ? $method(l.ty, n, tru) : nul) {
             let h = $apply(d, l, r, pos);
             ret n != "cmp" ? h : $node(Hir.Bool, pos, HK.Bin(op, $to(h, Hir.Int), $int_node(0, pos)));
         }
@@ -3197,11 +3216,22 @@ pub stu Checker {
         }
         ret t;
     }
-    // The method that a type itself has, not one that all structs share.
-    fn own(t: Type, n: str): ?FunD => $own_as(t, n) ?? (old_name(n) != n ? $own_as(t, old_name(n)) : nul),
-    fn own_as(t: Type, n: str): ?FunD {
+    // The operator with two sides that a type itself has, not one that all structs share.
+    fn own(t: Type, n: str): ?FunD {
         let d = jmp t.k { .Stu(s) => s.d.m.methods.get("{s.n}.{n}"), .Enm(s) => s.d.m.methods.get("{s.n}.{n}"), .Itf(s) => s.d.m.methods.get("{s.n}.{n}"), _ => nul } ?? ret nul;
-        ret d.slf_ && d.ps.len == 1 && d.types.len == 0 ? d : nul;
+        ret d.op && d.ps.len == 1 ? d : nul;
+    }
+    // Why nothing tells whether two values of the type `t` are the same.
+    fn unequal(t: Type): str => jmp t.k {
+        .Itf => "two `{t.name}` cannot be compared, unless it has `op ==(o: {t.name}): bool`",
+        .Stu(s) => s.lit != nul ? "functions cannot be compared" : "`{t.name}` says nothing about `==`: an `op ==` in it compares the contents, and `===` tells whether both are the same object",
+        .Fun | .Item => "functions cannot be compared",
+        _ => "`{t.name}` cannot be compared",
+    },
+    // Calls an operator that takes nothing.
+    fn run_op(d: FunD, o: HE, want: ?Type, pos: int): HE {
+        let as = stands_for(o.ty, d);
+        ret $call(d, $to(o, as), as, [], want, pos);
     }
     // Calls a method with a value that is known already.
     fn apply(d: FunD, o: HE, x: HE, pos: int): HE {
@@ -3304,23 +3334,18 @@ pub stu Checker {
         }
         jmp a.k {
             .Opt(x) => {
-                let plain = jmp x.k { .Stu(s) => $own(x, "op ==") == nul && s.n[0] != '(', _ => fls };
-                if !plain {
-                    // Both are missing, or both are there and the same.
-                    let sts: []HE;
-                    let p = $left(l, r, sts);
-                    let q = $hold(r, sts);
-                    let no = $node(Hir.Bool, pos, HK.IsNul(q));
-                    let same = $equal(Tok.EqEq, $node(x, pos, HK.Unwrap(p, fls)), $node(x, pos, HK.Unwrap(q, fls)), pos);
-                    let there = $node(Hir.Bool, pos, HK.And($not(no, fls), same));
-                    ret seq(sts, $not($node(Hir.Bool, pos, HK.If($node(Hir.Bool, pos, HK.IsNul(p)), no, there)), yes));
-                }
-                jmp x.k { .Stu(s) => { s.mut = tru; } _ => {} }
+                // Both are missing, or both are there and the same.
+                let sts: []HE;
+                let p = $left(l, r, sts);
+                let q = $hold(r, sts);
+                let no = $node(Hir.Bool, pos, HK.IsNul(q));
+                let same = $equal(Tok.EqEq, $node(x, pos, HK.Unwrap(p, fls)), $node(x, pos, HK.Unwrap(q, fls)), pos);
+                let there = $node(Hir.Bool, pos, HK.And($not(no, fls), same));
+                ret seq(sts, $not($node(Hir.Bool, pos, HK.If($node(Hir.Bool, pos, HK.IsNul(p)), no, there)), yes));
             }
-            .Stu(s) => {
-                if s.lit != nul { $fail(pos, "functions cannot be compared"); }
-                if |d| $own(a, "op ==") ?? (s.n[0] == '(' ? $method(a, "same") : nul) { ret $not($to($apply(d, l, r, pos), Hir.Bool), yes); }
-                s.mut = tru;
+            .Stu | .Itf => {
+                let d = $own(a, "op ==") ?? (is_tuple(a) ? $method(a, Ast.Fields) : nul) ?? $fail(pos, $unequal(a));
+                ret $not($to($apply(d, l, r, pos), Hir.Bool), yes);
             }
             .List | .Map | .Array => { $fail(pos, "`{op}` does not compare the contents of a `{a.name}`; use `a.same(b)`"); }
             .Enm(d) => {
@@ -3336,11 +3361,7 @@ pub stu Checker {
                     ret $node(Hir.Bool, pos, HK.Bin(op, node(Hir.Int, x.pos, HK.Tag(x)), $int_node(c, pos)));
                 }
             }
-            .Fun | .Item => { $fail(pos, "functions cannot be compared"); }
-            .Itf => {
-                if |d| $own(a, "op ==") { ret $not($to($apply(d, l, r, pos), Hir.Bool), yes); }
-                $fail(pos, "two `{a.name}` cannot be compared, unless it has `op ==(o: {a.name}): bool`");
-            }
+            .Fun | .Item => { $fail(pos, $unequal(a)); }
             _ => {}
         }
         ret $node(Hir.Bool, pos, HK.Bin(op, l, r));
@@ -3510,11 +3531,8 @@ pub stu Checker {
     // Which variant of `ty` the pattern `tn.n` means.
     fn variant_of(tn: str, n: str, ty: Type, d: EnmT, pos: int): int {
         if tn != "" && tn != "!" {
-            jmp $saw(pos, $lookup(tn)) {
-                .Ty(t) => { if t !== ty { $fail(pos, "the value is `{ty.name}`, not `{t.name}`"); } }
-                .GEnm(g) => { if d.d !== g { $fail(pos, "the value is `{ty.name}`, not `{tn}`"); } }
-                _ => { $fail(pos, "`{tn}` is not a type"); }
-            }
+            let type = jmp $saw(pos, $lookup(tn)) { .Ty | .GStu | .GEnm => tru, _ => fls };
+            $fail(pos, type ? "a pattern names only the variant: `.{n}`" : "`{tn}.{n}` is no variant of `{ty.name}`");
         }
         ret $find_variant(d, n, pos);
     }
@@ -3873,13 +3891,11 @@ pub stu Checker {
             .Opt(of) => {
                 test(is(HK.Not(is(HK.IsNul(again(x))))));
                 let v = node(of, x.pos, HK.Unwrap(again(x), fls));
-                let some = jmp p.k { .Some(n) => { $caught(m, n, v, p.pos + 1); [Match.Pt.All(n)] } _ => $pattern(p, v, m) };
-                ret some.map(fn(x) => Match.Pt.Some(x));
+                ret $pattern(p, v, m).map(fn(x) => Match.Pt.Some(x));
             }
             _ => {}
         }
         jmp p.k {
-            .Some => { $fail(p.pos, "{a(ty)} is never `nul`, so its name needs no bars"); }
             .Tuple(ps) => {
                 let fs = jmp ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
                 if fs.len != ps.len { $fail(p.pos, fs.len == 0 ? "{a(ty)} has no parts" : "{a(ty)} has {many(fs.len, "part")}, not {ps.len}"); }
@@ -4159,28 +4175,38 @@ pub stu Checker {
 
     // ---- Calls ----
 
-    fn method(t: Type, n: str): ?FunD {
-        if n == Ast.Fields { ret jmp t.k { .Enm(d) => same_fun(d), _ => $core!.methods["stu.same"] }; }
-        // What is in a list has `op ==` for `a.same(b)`, and so has everything that has no
-        // other method with this name.
-        if n == "same" { if |d| $own_as(t, "op ==") { if $cx.m === $core! || $own_as(t, n) == nul { ret d; } } }
-        ret $method_as(t, n) ?? (old_name(n) != n ? $method_as(t, old_name(n)) : nul);
-    }
-    fn method_as(t: Type, n: str): ?FunD {
-        jmp t.k {
-            .Stu(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
-            .Enm(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
-            .Itf(s) => { if |d| s.d.m.methods.get("{s.n}.{n}") { ret d; } }
-            _ => {}
+    // `op`: only what begins with that, since the language itself calls it.
+    fn method(t: Type, n: str, op: bool = fls): ?FunD {
+        let core = $core!;
+        if n == Ast.Fields { ret jmp t.k { .Enm(d) => same_fun(d), _ => core.methods["stu.op =="] }; }
+        // In the library `a.same(b)` compares any two values, by the `op ==` of a type that
+        // has one. A method of such a type that is called `same` is something else.
+        if n == Ast.Equal || n == "same" && $cx.m === core {
+            ret $own(t, "op ==") ?? jmp t.k {
+                .Stu | .Itf => is_tuple(t) ? $method(t, Ast.Fields) : nul,
+                .Enm => core.methods["enm.same"],
+                _ => $shared_by(t, "same", core, fls),
+            };
         }
+        if n == "op ==" { ret $own(t, n) ?? (is_tuple(t) ? $method(t, Ast.Fields) : nul); }
+        let own = jmp t.k { .Stu(s) => s.d.m.methods.get("{s.n}.{n}"), .Enm(s) => s.d.m.methods.get("{s.n}.{n}"), .Itf(s) => s.d.m.methods.get("{s.n}.{n}"), _ => nul };
+        if |d| own { if d.op || !op { ret d; } }
         if lit(t) != nul { ret nul; }
         let f = kind(t);
-        if f == "stu" || f == "enm" || f == "itf" { if |d| $cx.m.methods.get("{plain_name(t)}.{n}") { ret d; } }
-        // A fixed array has some of its own, and so has each size of number.
-        let one = jmp t.k { .Array => $shared("arr.{n}"), .Small | .U64 | .F32 => $shared("{t.name}.{n}"), _ => nul };
-        ret one ?? $shared("{f == "" ? t.name : f}.{n}");
+        if f == "stu" || f == "enm" || f == "itf" { if |d| $cx.m.methods.get("{plain_name(t)}.{n}") { if d.op || !op { ret d; } } }
+        ret $shared_by(t, n, $cx.m, op);
     }
-    fn shared(key: str): ?FunD => $cx.m.methods.get(key) ?? $core!.methods.get(key),
+    // The one that all types like `t` share, from the module `m` or the library.
+    fn shared_by(t: Type, n: str, m: Module, op: bool): ?FunD {
+        let f = kind(t);
+        // A fixed array has some of its own, and so has each size of number.
+        let one = jmp t.k { .Array => "arr", .Small | .U64 | .F32 => t.name, _ => "" };
+        lop |of| [one, f == "" ? t.name : f] {
+            if of == "" { skp; }
+            if |d| m.methods.get("{of}.{n}") ?? $core!.methods.get("{of}.{n}") { if d.op || !op { ret d; } }
+        }
+        ret nul;
+    }
     // `Color.all()`: every variant of a plain enum.
     fn all_variants(t: Type, d: EnmT, args: []Ex, pos: int): HE {
         $arity("all", args, 0, pos);
@@ -4196,7 +4222,8 @@ pub stu Checker {
                 let missing = jmp e { .None => tru, _ => fls };
                 // `T(x)` where `T` stands for a number.
                 jmp e { .Ty(t) => { if args.len == 1 && is_numeric(t) { ret $convert(t.name, args[0], pos); } } _ => {} }
-                if missing && args.len == 1 && (n == "str" || n == "bad" || Hir.number(n) != nul) { ret $convert(n, args[0], pos); }
+                if missing && args.len == 1 && Hir.number(n) != nul { ret $convert(n, args[0], pos); }
+                if missing && args.len == 1 && (n == "str" || n == "bad") { $was_built_in(n, args[0], f.pos); }
                 ret $call_ent(e, n, args, want, pos);
             }
             .Dot(x, n) => {
@@ -4395,6 +4422,10 @@ pub stu Checker {
                 }
                 _ => {}
             }
+            // What `op ==` does. A list looks for it in its elements.
+            if n == "same" || n == Ast.Equal {
+                $fail(pos, is_tuple(ty) || $own(ty, "op ==") != nul ? "`{ty.name}` has no method `same`; `==` compares two of them" : $unequal(ty));
+            }
             $fail(pos, "`{ty.name}` has no method `{n}`{$near_method(ty, n)}")
         };
         if d.slf_ {
@@ -4420,29 +4451,24 @@ pub stu Checker {
         let h = $value(e, nul);
         if |x| $never([h]) { ret x; }
         let ty = h.ty;
-        jmp n {
-            "bad" => { ret $failed(h, pos); }
-            "str" => {
-                jmp ty.k { .List(x) => { if x === Hir.U8 { ret $node(Hir.Str, pos, HK.Op(Rt.BytesToStr, [h])); } } _ => {} }
-                if ty === Hir.Str { ret h; }
-                let parts: []FmtPart;
-                $show(h, nul, parts);
-                ret $node(Hir.Str, pos, HK.Fmt(parts));
-            }
-            _ => {
-                let want = Hir.number(n)!;
-                if Hir.real(want) || Hir.whole(ty) { ret $to(h, want); }
-                let ok = jmp ty.k { .Num | .F32 | .Bool => tru, .Enm(d) => !d.sum, _ => fls };
-                if !ok { ret $to(h, want); }
-                let x = jmp h.k {
-                    .Int(v) => $int_node(v, pos),
-                    .Bool(v) => $int_node(v ? 1 : 0, pos),
-                    // There are `num`s that only a `u64` has room for.
-                    _ => $node(want === Hir.U64 && Hir.real(ty) ? want : Hir.Int, pos, HK.ToInt($to(h, Hir.real(ty) ? Hir.Num : ty))),
-                };
-                ret $to(x, want);
-            }
-        }
+        let want = Hir.number(n)!;
+        if Hir.real(want) || Hir.whole(ty) { ret $to(h, want); }
+        let ok = jmp ty.k { .Num | .F32 | .Bool => tru, .Enm(d) => !d.sum, _ => fls };
+        if !ok { ret $to(h, want); }
+        let x = jmp h.k {
+            .Int(v) => $int_node(v, pos),
+            .Bool(v) => $int_node(v ? 1 : 0, pos),
+            // There are `num`s that only a `u64` has room for.
+            _ => $node(want === Hir.U64 && Hir.real(ty) ? want : Hir.Int, pos, HK.ToInt($to(h, Hir.real(ty) ? Hir.Num : ty))),
+        };
+        ret $to(x, want);
+    }
+    // `str(x)` and `bad(x)` were functions of the language once.
+    fn was_built_in(n: str, e: Ex, pos: int): ! {
+        let x = name_of(e, n == "bad" ? "why" : "x");
+        if n == "bad" { $fail(pos, jmp e.k { .Str | .Fmt => "`bad(\"...\")` is written `!\"...\"`", _ => "`bad({x})` is written `!\"\{{x}}\"`" }); }
+        let ty = $value(e, nul).ty;
+        $fail(pos, "`str({x})` is written `{jmp ty.k { .List(of) => of === Hir.U8, _ => fls } ? "{x}.str()" : "\"\{{x}}\""}`");
     }
     // A `!T` that failed because of `h`. A text is the reason as it is.
     fn failed(h: HE, pos: int): HE {
@@ -4488,10 +4514,10 @@ pub stu Checker {
                 ret;
             }
             .Int | .U64 | .Num | .F32 | .Bool | .Str => { $join_part(FmtPart { h, spec }, parts); ret; }
-            .Enm(d) => { if !d.sum && $method(h.ty, "show") == nul { $join_part(FmtPart { h, spec }, parts); ret; } }
+            .Enm(d) => { if !d.sum && $method(h.ty, "show", tru) == nul { $join_part(FmtPart { h, spec }, parts); ret; } }
             .Never => { if !Lex.diags.any(fn(d) => !d.warn) { $fail(h.pos & 0xFFFFFFFF, "a `!` cannot be shown as text"); } ret; }
             .Void | .Fun | .Item | .Nul => { $fail(h.pos & 0xFFFFFFFF, "a `{h.ty.name}` cannot be shown as text"); }
-            .Itf => { if $method(h.ty, "show") == nul { $fail(h.pos & 0xFFFFFFFF, "{a(h.ty)} cannot be shown as text, unless it has `op show(): str`"); } }
+            .Itf => { if $method(h.ty, "show", tru) == nul { $fail(h.pos & 0xFFFFFFFF, "{a(h.ty)} cannot be shown as text, unless it has `op show(): str`"); } }
             .Opt(t) => {
                 let sts: []HE;
                 let x = $hold(h, sts);
@@ -4506,7 +4532,7 @@ pub stu Checker {
             _ => {}
         }
         if lit(h.ty) != nul { $fail(h.pos & 0xFFFFFFFF, "a function cannot be shown as text"); }
-        let d = $method(h.ty, "show") ?? $show_fun(h.ty);
+        let d = $method(h.ty, "show", tru) ?? $show_fun(h.ty);
         let s = $call(d, h, h.ty, [], nul, h.pos & 0xFFFFFFFF);
         if !$stopped() && s.ty !== Hir.Str { $fail(h.pos & 0xFFFFFFFF, "`{h.ty.name}.show` has to return `str`"); }
         parts.push(FmtPart { s, spec });

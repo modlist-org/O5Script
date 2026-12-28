@@ -347,7 +347,7 @@ if |ii| f(.Num(1), 2) { ii; } el |jj| { jj; }
     asr e.line(e.about("definition", "a.o5s", "aa > cc")) == "a.o5s:5 (.Mul(.Num(aa), bb), cc) if aa > cc => aa + cc,";
     asr e.about("references", "a.o5s", "cc) if", 0, `,"context":{"includeDeclaration":true}`).list()!.len == 3;
     asr e.offers("a.o5s", code.replace("=> aa + cc", "=> ¦")).has("bb") && !e.offers("a.o5s", code.replace("=> gg ?? ee.len", "=> ¦")).has("bb");
-    asr e.offers("a.o5s", code.replace(`{ jj; }`, `{ ¦ }`)).has("jj") && e.offers("a.o5s", code + "¦").has("bad") && !e.offers("a.o5s", code + "¦").has("jj");
+    asr e.offers("a.o5s", code.replace(`{ jj; }`, `{ ¦ }`)).has("jj") && e.offers("a.o5s", code + "¦").has("panic") && !["str", "bad", "fun"].any(fn(w) => e.offers("a.o5s", code + "¦").has(w)) && !e.offers("a.o5s", code + "¦").has("jj");
     asr e.end() == "0";
 }
 
@@ -443,7 +443,7 @@ tst "`$name`, `fn`, `op` and `panic`" {
     let tree = e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!;
     asr names(tree) == "Io Vec Sum Shape op Shape.== op Shape.* Shape.round half", names(tree);
     asr names(tree[1].path("children")!.list()) == "x y op + op == op [] op show len longer grow";
-    // `$x` counts like `slf.x`, for all that looks for it.
+    // `$x` counts like `o.x`, for all that looks for it.
     asr e.about("documentHighlight", "a.o5s", "x: num").list()!.len == Points.count("$x") + 2;
     let all = e.about("references", "a.o5s", "$len", 0, `,"context":{"includeDeclaration":true}`).list()!;
     asr all.map(fn(x) => e.line(x).split(" ")[0]).join(" ") == "a.o5s:12 a.o5s:13 a.o5s:13";
@@ -532,6 +532,14 @@ tst "renaming" {
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"grow"`)).has("taken already");
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"if"`)) == "`if` is no name";
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("int(")!, `,"newName":"text"`)).has("belongs to");
+    // Without `op` in front, `add` is a name like any other. `from` is not.
+    let sums = "stu V \{ n: int, fn add(o: V): int => $n + o.n, fn show(): str => \"\", fn from(s: str): ?V => nul }\nV \{ 1 }.add(V \{ 2 });\n";
+    e.open("sums.o5s", sums);
+    let plus = e.about("rename", "sums.o5s", "add(o", 0, `,"newName":"plus"`).get("changes")!.map()![uri_of(e.path("sums.o5s"))];
+    asr e.edited("sums.o5s", plus) == sums.replace("add", "plus");
+    asr e.about("rename", "sums.o5s", "show()", 0, `,"newName":"text"`).get("changes") != nul;
+    asr e.refuses("textDocument/rename", e.spot("sums.o5s", sums.find("from(")!, `,"newName":"of"`)).has("a meaning of its own");
+    asr e.refuses("textDocument/rename", e.spot("sums.o5s", sums.find("str =>")!, `,"newName":"text"`)) == "`str` belongs to the language";
     e.write("lib.o5s", lib + "fn f() => (;\n");
     asr e.refuses("textDocument/rename", e.spot("main.o5s", main.find("b.size")! + 2, `,"newName":"count"`)).has("mistakes in");
     asr e.end() == "0";

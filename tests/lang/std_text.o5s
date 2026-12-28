@@ -105,6 +105,7 @@ tst "addresses" {
     let t = "http://Me:pw@example.com:8080/a/b?x=1&y=a%20b#top";
     let u = Url.parse(t)!;
     asr "{u}" == t && u.host == "example.com" && u.port == 8080 && u.user == "Me:pw" && u.path == "/a/b" && u.query["y"] == "a b" && u.hash == "top";
+    asr u == Url.parse(t)! && u != Url.parse("{t}x")!;
     asr u.target() == "/a/b?x=1&y=a%20b" && Url.parse("https://X.org")!.dial_port() == 443 && Url.parse("https://X.org")!.host == "x.org";
     let to = { "c": "/a/c", "../c": "/c", "../../../c": "/c", "/z": "/z", "./": "/a/", ".": "/a/" };
     lop |link, path| to { asr Url.join(u, link)!.path == path, link; }
@@ -132,15 +133,15 @@ tst "hashes" {
 }
 
 enm Color { Red, Green = "green" }
-stu Item { name: str, price: num, color: Color, tags: []str, note: ?str }
-stu Conf { title: str = "none", items: []Item, size: [2]int, by: {str: int}, deep: ?Item }
+stu Item { name: str, price: num, color: Color, tags: []str, note: ?str, op == }
+stu Conf { title: str = "none", items: []Item, size: [2]int, by: {str: int}, deep: ?Item, op == }
 
 tst "JSON for structs" {
     let c = Conf { items: [Item { name: "a\"b\n\x01", price: 1.5, color: .Green, tags: ["x"] }], size: [2]int{ 1, 2 }, by: { "k": 3 } };
     let t = Jsn.text(c);
     asr t == `{"title":"none","items":[{"name":"a\"b\n\u0001","price":1.5,"color":"green","tags":["x"],"note":null}],"size":[1,2],"by":{"k":3},"deep":null}`;
     let back: Conf = Jsn.read(t)!;
-    asr back.same(c);
+    asr back == c;
     asr Jsn.pretty([1]) == "[\n  1\n]" && Jsn.pretty(["a", "b"]) == "[\n  \"a\",\n  \"b\"\n]";
     // What is not there keeps its default, and what nobody knows is left out.
     let few: Conf = Jsn.read(`{"title": "x", "more": [1]}`)!;
@@ -166,14 +167,14 @@ tst "JSON with mistakes" {
     let c: !Conf = Jsn.read(`{"items": [{"color": "blue"}]}`);
     asr c.why().has(`one of "Red", "green"`);
 }
-stu Person { name: str, age: ?int, color: Color }
+stu Person { name: str, age: ?int, color: Color, op == }
 tst "tables with commas" {
     asr "{Csv.parse("a,\"b\"\"c\nd\",\r\n\r\n1,2,3")}" == "[[a, b\"c\nd, ], [1, 2, 3]]" && Csv.parse("").len == 0;
     let rows = [["a", "b,c"], ["", "x\"y\nz"], [" s", ""]];
     asr "{Csv.parse(Csv.text(rows))}" == "{rows}" && Csv.parse("a;b", ';')[0].len == 2 && Csv.text([["a", "b;"]], ';') == "a;\"b;\"\n";
     asr "{Csv.parse("\"\"\n\na\n")}" == "[[], [a]]" && Csv.parse("\"\"")[0].len == 1;
     // Spaces are a part of texts, but numbers do not care.
-    asr !Csv.read[Person]("name,age,color\n a , 5 , red\n").ok() && Csv.read[Person]("name,age,color\n a , 5 , Red\n")![0].same(Person { name: " a ", age: 5, color: .Red });
+    asr !Csv.read[Person]("name,age,color\n a , 5 , red\n").ok() && Csv.read[Person]("name,age,color\n a , 5 , Red\n")![0] == Person { name: " a ", age: 5, color: .Red };
     let l: []Person = Csv.read("name,age,color\n\"Kim, A\",30,green\nLee,,Red\n")!;
     asr l.len == 2 && l[0].name == "Kim, A" && l[0].age == 30 && l[1].age == nul;
     asr Csv.write(l) == "name,age,color\n\"Kim, A\",30,green\nLee,,Red\n";

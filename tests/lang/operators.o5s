@@ -98,43 +98,40 @@ tst "with other types, and types in types" {
     asr one != make(1) && one == one;
 }
 
-// Where `==` cannot be written, `same` does what `op ==` says.
+// The library uses it too, for what is in lists and the like.
 stu Word { s: str, n: int, op ==(o: Word): bool => $s.lower() == o.s.lower() }
 tst "`op ==` everywhere" {
     let a = Word { "A", 1 };
     let b = Word { "a", 2 };
-    asr a == b && a.same(b) && [a].same([b]) && {"x": a}.same({"x": b}) && (a, 1).same((b, 1));
+    asr a == b && [a].same([b]) && {"x": a}.same({"x": b}) && (a, 1) == (b, 1) && [(a, [b])].same([(b, [a])]);
     asr [a, Word { "c", 1 }].find(b) == 0 && [a].has(b) && ![a].has(Word { "b", 1 });
     let o: ?Word = a;
     asr o == b && o != nul && !(o == nul);
 }
 
-// Those from before still work, next to the new ones too.
-stu Old { n: int,
-    add(o: Old): Old => Old { slf.n + o.n }, sub(o: Old): Old => Old { slf.n - o.n }, mul(k: int): Old => Old { slf.n * k },
-    div(k: int): Old => Old { slf.n ~/ k }, rem(k: int): Old => Old { slf.n % k }, neg(): Old => Old { 0 - slf.n },
-    same(o: Old): bool => slf.n % 10 == o.n % 10, at(i: int): int => slf.n + i, set(i: int, v: int) { slf.n = i * v; }
-    cmp(o: Old): int => slf.n - o.n, show(): str => "old {slf.n}", next(): ?int => nul
+// Without `op` they are methods like any other, whatever they are called.
+stu Plain { n: int,
+    fn add(o: int): int => $n + o, fn sub(): str => "sub", fn neg() => $n - 1, fn same(o: str): str => "same {o}", fn at(i: int): str => "at {i}", fn set(i: int) { $n = i; }
+    fn cmp(o: Plain): str => "cmp {o.n}", fn show(): str => "shown", fn next(): ?int => 1, fn wait(): int => 5
 }
-stu Mixed { n: int, op +(o: Mixed): str => "op", add(o: Mixed): str => "add {o.n}", at(i: int): str => "at", op [](i: int): str => "op" }
-tst "methods with a name" {
-    let a = Old { 7 };
-    a[2] = 4;
-    asr "{a + a} {a - a} {a * 2} {a / 3} {a % 3} {-a} {a[1]}" == "old 16 old 0 old 16 old 2 old 2 old -8 9";
-    asr a == Old { 18 } && a < Old { 9 } && a.add(a).n == 16 && [a].same([Old { 28 }]);
-    // `op` goes first, and leaves the name to the method.
-    let m = Mixed { 1 };
+stu Both { n: int, op +(o: Both): str => "op", fn add(o: Both): str => "add {o.n}", fn at(i: int): str => "at", op [](i: int): str => "op", op ==(o: Both): bool => $n % 10 == o.n % 10, fn same(o: Both): str => "same" }
+tst "methods with such a name" {
+    let a = Plain { 7 };
+    a.set(8);
+    asr a.add(1) == 9 && a.sub() == "sub" && a.neg() == 7 && a.same("x") == "same x" && a.at(2) == "at 2" && a.cmp(a) == "cmp 8" && a.next() == 1 && a.wait() == 5;
+    asr a.show() == "shown" && "{a}" == "Plain \{ n: 8 }" && "{[a]}" == "[Plain \{ n: 8 }]";
+    // Over the names of the fields, as for any other struct.
+    lop |f| a { asr f == "n"; }
+    let m = Both { 1 };
     asr m + m == "op" && m.add(m) == "add 1" && m[0] == "op" && m.at(0) == "at";
+    asr m == Both { 11 } && m.same(m) == "same" && [m].same([Both { 21 }]) && ![m].same([Both { 2 }]);
 }
 
 itf Scaled { op *(n: num): slf, op -(): slf, op show(): str, op [](i: int): num, fn double(): slf => slf * 2 }
 stu Len { n: num, op *(n: num): Len => Len { $n * n }, op -(): Len => Len { -$n }, op show(): str => "{$n}m", op [](i: int): num => $n + i }
-stu Mass { n: num, mul(n: num): Mass => Mass { slf.n * n }, neg(): Mass => Mass { 0 - slf.n }, show(): str => "{slf.n}kg", at(i: int): num => slf.n - i }
 fn scale(s: Scaled): str => "{s.double()} {-s} {s[1]} {s * 3}";
 tst "in an interface" {
     asr scale(Len { 2 }) == "4m -2m 3 6m";
-    // One that is called by its name before will do.
-    asr scale(Mass { 2 }) == "4kg -2kg 1 6kg";
 }
 
 // `op` is a word like any other wherever no operator can begin.

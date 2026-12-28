@@ -23,9 +23,9 @@ For a file to pass on, `vsce package` in `editors/vscode` makes a `.vsix`, and
   behind the ▷ at the top right of a file.
 - The setting `o5s.path` names another `o5s`, such as `bin/o5s` in the open
   folder.
-- Snippets have the names of the keywords: `fun`, `stu`, `jmp`, `tst` and so on.
-  `fune` is a function in one line, `ifv` an `if |v|`, `lopi`, `lopx` and `lopkv`
-  are loops over numbers, lists and maps.
+- Snippets have the names of the keywords: `fn`, `stu`, `jmp`, `tst` and so on.
+  `fne` is a function in one line, `fnv` one without a name, `ifv` an `if |v|`,
+  `lopi`, `lopx` and `lopkv` are loops over numbers, lists and maps.
 - For good order at each save, put this into the settings:
 
 ```json

@@ -1,4 +1,4 @@
-// `$x` for `slf.x`, and `fn` for `fun`.
+// `$x`: a member of the value that a method belongs to.
 
 stu Point { x: num, y: num,
     fn sum(): num => $x + $y,
@@ -6,16 +6,17 @@ stu Point { x: num, y: num,
     fn move(by: num) { $x += by; $y = $y - by; }
     fn turn() { ($x, $y) = (-$y, $x); }
     fn copy(): Point => Point { $x, y: $y },
-    show(): str => "({$x}, {$y:.1})",
-    fun old(): num => slf.x + $y
+    op show(): str => "({$x}, {$y:.1})",
+    fn like(o: slf): bool => total(slf) == total(o)
 }
+fn total(p: Point): num => p.x + p.y;
 tst "members of the value itself" {
     let p = Point { 1, 2 };
-    asr p.sum() == 3 && p.twice() == 6 && p.old() == 3;
+    asr p.sum() == 3 && p.twice() == 6 && p.like(Point { 2, 1 }) && !p.like(Point { 2, 2 });
     p.move(1);
     asr p.x == 2 && p.y == 1 && "{p}" == "(2, 1.0)";
     p.turn();
-    asr p.x == -1 && p.y == 2 && p.copy().same(p) && p.copy() !== p;
+    asr p.x == -1 && p.y == 2 && "{p.copy()}" == "{p}" && p.copy() !== p;
 }
 
 stu Node { v: int, next: ?Node, list: []int, at: {str: int}, f: fn(int): int = fn(x) => x + 1, done: bool, pos: (int, (int, int)) = (1, (2, 3)), grid: [2][2]int,
@@ -113,9 +114,9 @@ tst "`$x` uses `slf`" {
     asr c.inner().same([4, 5]) && c.text() == "3!";
 }
 
-itf Named { fn name(): str, loud(): str => $name().upper() + "!", fn twice(): str => $loud() + $loud() }
+itf Named { fn name(): str, fn loud(): str => $name().upper() + "!", fn twice(): str => $loud() + $loud() }
 stu Dog { fn name(): str => "rex" }
-stu Cat { s: str, name(): str => $s }
+stu Cat { s: str, fn name(): str => $s }
 tst "interfaces" {
     let l: []Named = [Dog {}, Cat { "tom" }];
     asr l.map(fn(x) => x.twice()).join(" ") == "REX!REX! TOM!TOM!";
@@ -123,12 +124,12 @@ tst "interfaces" {
 
 stu Box[T] { v: T, list: []T, fn put(x: T) { $list.push($v); $v = x; } fn map[U](f: fn(T): U): Box[U] => Box[U] { f($v), $list.map(f) } }
 pub fn first[T](l: []T): ?T => l.get(0);
-tst "`fn` is `fun`" {
+tst "functions in functions, and with types" {
     let b = Box[int] { 1 };
     b.put(2);
     let t = b.map(fn(x) => "<{x}>");
     asr t.v == "<2>" && t.list.same(["<1>"]) && first([5]) == 5;
-    let f: fn(int, int): int = fun(a, b) => a * b;
-    let g: fun(int): fn(int): int = fn(a) => fun(b) => f(a, b);
+    let f: fn(int, int): int = fn(a, b) => a * b;
+    let g: fn(int): fn(int): int = fn(a) => fn(b) => f(a, b);
     asr g(3)(4) == 12 && [3, 1, 2].keep(fn(x) => x > 1).same([3, 2]);
 }

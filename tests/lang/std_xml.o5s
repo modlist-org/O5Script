@@ -35,7 +35,7 @@ tst "text and values" {
     asr says("<a>x<!--1-->y<![CDATA[<z>]]>w<?p q?>&lt;</a>") == "<a>xy&lt;z&gt;w&lt;</a>" && Xml.parse("<a>x<!--1-->y</a>")!.kids.len == 1;
     // Line ends are the same from everywhere, and a value has none, unless it says so.
     let t = Xml.parse("\u{FEFF}<a b='1\r\n2\t3&#10;4'>1\r\n2\r3&#13;<![CDATA[\r\n]]></a>")!;
-    asr t.attr("b") == "1 2 3\n4" && t.text() == "1\n2\n3\r\n" && Xml.parse(Xml.text(t))!.same(t);
+    asr t.attr("b") == "1 2 3\n4" && t.text() == "1\n2\n3\r\n" && Xml.parse(Xml.text(t))! == t;
     asr says("<a  >  <b\n/> </a >") == "<a>  <b/> </a>" && says("<a></a>") == "<a/>" && says("<설정 이름='값'/>") == "<설정 이름=\"값\"/>";
 }
 tst "mistakes and where they are" {
@@ -67,12 +67,12 @@ tst "a DOCTYPE brings nothing along" {
 tst "a place that is too deep is a mistake too" {
     asr says("<a>".times(100000)).ends("this is nested too deeply") && says("<a>".times(1001) + "</a>".times(1001)).ends("this is nested too deeply");
     let t = Xml.parse("<a>".times(1000) + "x" + "</a>".times(1000))!;
-    asr t.text() == "x" && Xml.parse("{t}")!.same(t) && t.deep("a").len == 999;
+    asr t.text() == "x" && Xml.parse("{t}")! == t && t.deep("a").len == 999;
 }
 tst "how it is written" {
     let t = Tag { "svg", { "viewBox": "0 0 1 1" }, [.Tag(Tag { "text", { "a": "\t\n\"'<&>" }, [.Text("1 < 2 & ]]>\r\n\t\"")] }), .Tag(Tag { "g" })] };
     let s = `<svg viewBox="0 0 1 1"><text a="&#9;&#10;&quot;'&lt;&amp;&gt;">1 &lt; 2 &amp; ]]&gt;&#13;` + "\n\t\"</text><g/></svg>";
-    asr Xml.text(t) == s && Xml.parse(s)!.same(t);
+    asr Xml.text(t) == s && Xml.parse(s)! == t;
     // What must not be in XML.
     let odd = Xml.text(Tag { "a", { "b": "\x00\xff" }, [.Text("한\u{FFFF}\u{FFFE}\u{FFFD}\x1b\xffx")] });
     asr odd == "<a b=\"\u{FFFD}\u{FFFD}\">한{"\u{FFFD}".times(5)}x</a>" && Xml.parse(odd).ok();
@@ -97,7 +97,7 @@ tst "damaged text is refused, and never more than that" {
             }
             if |t| Xml.parse(s) {
                 read += 1;
-                asr Xml.parse(Xml.text(t))!.same(t), s;
+                asr Xml.parse(Xml.text(t))! == t, s;
             } el |why| { asr why.starts("line "), s; }
         }
     }
