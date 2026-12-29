@@ -43,6 +43,8 @@ fn compound(k: Tok): Tok => jmp k {
     .CaretEq => Tok.Caret, .ShlEq => Tok.Shl, .ShrEq => Tok.Shr,
     _ => Tok.Eof,
 };
+// Whether `k` puts something into what is in front of it.
+pub fn sets(k: Tok): bool => k == Tok.Eq || compound(k) != Tok.Eof;
 // What an operator is under `@wrp`.
 fn wrapped(k: Tok): Tok => jmp k { .Plus => Tok.PlusW, .Minus => Tok.MinusW, .Star => Tok.StarW, _ => k };
 
@@ -425,6 +427,7 @@ stu Parser {
         $gives = fls;
         $names = [];
         if $eat(Tok.Arrow) { d.arrow = $expr(); $no_assign(); } el { d.body = $block(); }
+        d.end = $toks[$at - 1].end;
         spread_all(d);
         d.gives = $gives;
         d.names.append($names);
@@ -1111,6 +1114,7 @@ stu Parser {
             if virt > 0 && $is(Tok.Semi) { $ends_member(); }
             $fail($t.pos, "expected a body, `\{ }` or `=> value{inside ? "," : ";"}`, but found {$found()}{$abroad()}");
         }
+        d.end = $toks[$at - 1].end;
         spread_all(d);
         // What an operator does, it does with a value.
         d.slf_ = $slf_ || op;
@@ -1427,7 +1431,7 @@ stu Parser {
 ext "try.c";
 ext fn try_item(f: fn(Parser, ?str, ?str), p: Parser, x: ?str, y: ?str): bool;
 ext fn o5_fail(msg: str): !;
-fn do_item(p: Parser, x: ?str, y: ?str) { p.item(); }
+fn do_item(p: Parser, _: ?str, _: ?str) { p.item(); }
 
 // For the language server: what can be read counts, also after a mistake.
 pub sta lax: bool;

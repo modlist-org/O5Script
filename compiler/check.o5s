@@ -63,7 +63,7 @@ fn do_body(c: Checker, i: Inst, tys: []Type) {
 }
 fn do_global(c: Checker, g: GlobalV, d: Ast.VarD) { c.global_value(g, d); }
 fn do_part(c: Checker, p: Part, m: Module) { c.part(p, m); }
-fn do_check(c: Checker, j: Job, x: ?str) { c.run(j); }
+fn do_check(c: Checker, j: Job, _: ?str) { c.run(j); }
 
 // What earlier lines of the REPL left behind.
 pub stu Session {
@@ -518,9 +518,11 @@ fn bare(e: Ex): bool => jmp e.k {
 // The same with numbers, which take the type that is wanted.
 fn constant(e: Ex): bool => bare(e) || digits_only(e) || jmp e.k { .List(x) | .Tuple(x) => x.all(constant), _ => fls };
 
+// Notes that something looks at field `i` of a `t`. A tuple has none of its own.
+fn reads(t: Type, i: siz) { jmp t.k { .Stu(s) => { if i < s.d.fields.len { s.d.fields[i].read = tru; } } _ => {} } }
 // Whether `p` is `_`, or takes something apart into nothing but those.
 fn nameless(p: Ast.Param): bool => p.n == "_" || p.parts.len > 0 && p.parts.all(nameless);
-fn unused(src: Source, at: i64, n: str) { Lex.note(src, at, "`{n}` is never used; put `@shh` in front if that is meant", tru); }
+fn unused(src: Source, at: i64, n: str, why: str = "used") { Lex.note(src, at, "`{n}` is never {why}; put `@shh` in front if that is meant", tru); }
 
 // What can cross the border to a host.
 pub fn plain(t: Type): bool => jmp t.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
@@ -606,6 +608,10 @@ pub stu Checker {
     session: ?Session,
     // The last call of a function whose return type is not known yet.
     vague: ?HE,
+    // Functions whose bodies somebody has looked at, to tell which parameters they never use.
+    looked: []FunD,
+    // What code names that nobody has looked at, see `hidden`.
+    far: ?{str: bool},
     // Inside the declaration of a type; a mistake there breaks everything.
     building: i64,
     // A file is being read: going on without it makes no sense.
@@ -691,7 +697,7 @@ pub stu Checker {
     fn generic(): bool {
         if $cx.lap != "" { ret tru; }
         let i = $cx.inst ?? ret $cx.binds.len > 0;
-        ret i.d.gen || i.tys.len > 0 || i.binds.any(fn(n, t) => n != "slf")
+        ret i.d.gen || i.tys.len > 0 || i.binds.any(fn(n, _) => n != "slf")
             || jmp i.d.recv { "list" | "map" | "arr" | "opt" | "stu" | "enm" | "itf" => tru, _ => fls };
     }
     fn prog(): Hir.Program => $p!,
@@ -1050,7 +1056,7 @@ pub stu Checker {
                     .GStu | .GEnm => {
                         let names = gen_names(e);
                         let some = args.len == 0 ? "" : ", not {args.len}";
-                        if args.len != names.len { $fail(t.pos, "`{n}` needs {names.len == 1 ? "a type" : "{names.len} types"} in brackets{some}, as in `{n}[{names.map(fn(n) => "i64").join(", ")}]`"); }
+                        if args.len != names.len { $fail(t.pos, "`{n}` needs {names.len == 1 ? "a type" : "{names.len} types"} in brackets{some}, as in `{n}[{names.map(fn(_) => "i64").join(", ")}]`"); }
                         ret $gen_type(e, args.map(fn(a) => $type(a)));
                     }
                     _ => { $fail(t.pos, "`{mod == "" ? "" : mod + "."}{n}` is not a type"); }
@@ -1208,7 +1214,7 @@ pub stu Checker {
                     let open = is_open(hs[i].ty) || hs[i].ty === Hir.Nul || is_fun(hs[i].ty);
                     if t != nul && !open && !$settled(o, t!) { $fail(args[i].pos, "expected `{written(t!)}`, but this is `{hs[i].ty.name}`"); }
                 }
-                $fail(pos, "what `{n}` is for `{what}` is not clear here; write it down, as in `{what}[{o.names.map(fn(x) => "i64").join(", ")}]`");
+                $fail(pos, "what `{n}` is for `{what}` is not clear here; write it down, as in `{what}[{o.names.map(fn(_) => "i64").join(", ")}]`");
             }
         }
         ret hs;
@@ -1566,7 +1572,10 @@ pub stu Checker {
         ret v;
     }
     fn get(v: Var, pos: i64): HE {
-        if |e| v.env { ret node(v.ty, pos, v.at < 0 ? HK.Int(0) : HK.Field(node(e.ty, pos, HK.Var(e)), v.at)); }
+        if |e| v.env {
+            if v.field { reads(e.ty, v.at); }
+            ret node(v.ty, pos, v.at < 0 ? HK.Int(0) : HK.Field(node(e.ty, pos, HK.Var(e)), v.at));
+        }
         let h = v.known ?? ret node(v.ty, pos, HK.Var(v));
         ret HE { ty: h.ty, pos: pos, k: h.k, note: h.note & Hir.Free };
     }
@@ -1747,11 +1756,31 @@ pub stu Checker {
                 $recover(at);
                 if !i.known { f.ret_ = Hir.Never; i.known = tru; }
             }
+            $looks(i.d, f.ps);
             if !$again_fn || $again { out; }
         }
         $cx = saved;
         $depth -= 1;
         i.running = fls;
+    }
+    // Notes which of its parameters `d` uses; `ps` are those of one of its copies.
+    fn looks(d: FunD, ps: []Var) {
+        if d.m.src.path.starts("std.") || ps.len < d.ps.len { ret; }
+        if !d.looked { d.looked = tru; $looked.push(d); }
+        lop |p, k| d.ps { if ps[ps.len - d.ps.len + k].used { p.used = tru; } }
+    }
+    // Code that is not in O5Script looks at all that is in a value of the type `t`.
+    fn shares(t: Type, seen: {i64: bool}) {
+        if seen.has(t.id) { ret; }
+        seen[t.id] = tru;
+        jmp t.k {
+            .Stu(s) => { lop |f, i| s.fields { reads(t, i); $shares(f.ty, seen); } }
+            .Enm(d) => { lop |v| d.vars { lop |f| v.fields { $shares(f.ty, seen); } } }
+            .List(e) | .Array(_, e) | .Opt(e) => $shares(e, seen),
+            .Map(_, v) => $shares(v, seen),
+            .Fun(_, r) => $shares(r, seen),
+            _ => {}
+        }
     }
     fn fail_at(m: Module, pos: i64, what: str): ! { Lex.fail(m.src, pos, what); }
 
@@ -1817,6 +1846,8 @@ pub stu Checker {
                 let flat = fn(t: Type): bool => jmp t.k { .Str => tru, .List(e) | .Array(_, e) => is_numeric(e), _ => Hir.whole(t) };
                 if !flat(f.ps[0].ty) { $fail(d.pos, "the system takes whole numbers, texts, and lists and arrays of numbers, not `{f.ps[0].ty.name}`"); }
             }
+            // C looks at what it gets, and at what the functions give that it gets.
+            lop |p| f.ps { $shares(p.ty, {}); }
             // What that is in C differs from one system to the next.
             let apart = fn(t: Type): bool => jmp t.k { .Opt(e) => !Hir.is_ref(e) || Hir.val_words(e) > 0, _ => fls };
             lop |p| f.ps {
@@ -2217,6 +2248,7 @@ pub stu Checker {
                 let sts: []HE;
                 let x = $keep(h, sts);
                 lop |n, i| names {
+                    reads(h.ty, i);
                     if n.n == "_" { skp; }
                     let v = $local(n.n, fs[i].ty);
                     v.con_ = con_;
@@ -2392,7 +2424,7 @@ pub stu Checker {
                         let fs = jmp h.ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
                         if fs.len != items.len { $fail(r.pos, "`{h.ty.name}` cannot be spread over {items.len} places"); }
                         let x = $keep(h, sts);
-                        lop |f, i| fs { vals.push(node(f.ty, r.pos, HK.Field(x, i))); all.push(r); }
+                        lop |f, i| fs { reads(h.ty, i); vals.push(node(f.ty, r.pos, HK.Field(x, i))); all.push(r); }
                     }
                 }
                 if |h| $never(vals) { ret h; }
@@ -2416,7 +2448,7 @@ pub stu Checker {
                 if v.field {
                     let o = $node(v.env!.ty, pos, HK.Var(v.env!));
                     jmp o.ty.k { .Stu(s) => { s.mut = tru; } _ => {} }
-                    let h = $to(bin == Tok.Eof ? $value(r, v.ty) : $changed(bin, $get(v, $at(l.pos)), r, pos), v.ty);
+                    let h = $to(bin == Tok.Eof ? $value(r, v.ty) : $changed(bin, node(v.ty, $at(l.pos), HK.Field(o, v.at)), r, pos), v.ty);
                     ret $never([h]) ?? $node(Hir.Void, pos, HK.SetField(o, v.at, h));
                 }
                 if v.env != nul { $fail(l.pos, "this function has a copy of `{v.n}`, so it cannot change it for the code around it; use a `sta`, or a field of a struct", $born(v, "`{v.n}` belongs to the code around it")); }
@@ -2765,7 +2797,7 @@ pub stu Checker {
                         ret $node($item_of(d), pos, HK.Int(0));
                     }
                     .GEnm(d) => { ret $open_variant(d, n, [], want, pos); }
-                    .GStu(d) => { $fail(pos, "`{d.n}` needs its types here, as in `{d.n}[{d.types.map(fn(t) => "i64").join(", ")}]`"); }
+                    .GStu(d) => { $fail(pos, "`{d.n}` needs its types here, as in `{d.n}[{d.types.map(fn(_) => "i64").join(", ")}]`"); }
                     _ => {}
                 }
                 let o = $expr(x, nul);
@@ -2776,6 +2808,7 @@ pub stu Checker {
                 }
                 $used(o);
                 let f = $field(o, n, pos);
+                reads(o.ty, f);
                 ret jmp o.ty.k { .Stu(s) => $node(s.fields[f].ty, pos, HK.Field(o, f)), _ => o };
             }
             .Variant(n) => { ret $variant($wanted(want, n, pos), n, [], pos); }
@@ -3875,7 +3908,7 @@ pub stu Checker {
                     if left.len == 0 { $fail(p.pos, "an earlier arm already takes this"); }
                     taken.append(mine);
                     spans.append(left);
-                    $bind(p, a, x, r.lo, binds);
+                    $bind(p, x, r.lo, binds);
                 }
             }
             if $stopped() { ret dead(); }
@@ -4171,7 +4204,10 @@ pub stu Checker {
             .Tuple(ps) => {
                 let fs = jmp ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
                 if fs.len != ps.len { $fail(p.pos, fs.len == 0 ? "{a(ty)} has no parts" : "{a(ty)} has {many(fs.len, "part")}, not {ps.len}"); }
-                let of = fn(i: siz): HE => jmp x.k { .New(vals) => again(vals[i]), _ => node(fs[i].ty, x.pos, HK.Field(again(x), i)) };
+                let of = fn(i: siz): HE {
+                    reads(ty, i);
+                    ret jmp x.k { .New(vals) => again(vals[i]), _ => node(fs[i].ty, x.pos, HK.Field(again(x), i)) };
+                };
                 ret $sub_patterns(ps, m, of).map(fn(r) => Match.Pt.Parts(r));
             }
             .List(ps, tail, rest) => {
@@ -4262,7 +4298,7 @@ pub stu Checker {
         }
     }
     // Names the fields of a matched variant.
-    fn bind(p: Ast.Pat, a: Ast.Arm, x: HE, v: i64, sts: []HE) {
+    fn bind(p: Ast.Pat, x: HE, v: i64, sts: []HE) {
         jmp p.k {
             .Variant(tn, n, ps) => {
                 if ps.len == 0 { ret; }
@@ -4341,7 +4377,7 @@ pub stu Checker {
         let v = d.vars.keep(fn(v) => v.n == n);
         if v.len == 0 || v[0].fields.len != args.len {
             // The message is the same for all types.
-            ret $variant($enm_type(d, d.types.map(fn(t) => Hir.Int)), n, args, pos);
+            ret $variant($enm_type(d, d.types.map(fn(_) => Hir.Int)), n, args, pos);
         }
         let o = Open { m: d.m, names: d.types, gen: e };
         let hs = $solve(o, v[0].fields.map(fn(f) => f.ty), args, nul, nul, d.n, pos);
@@ -4699,7 +4735,7 @@ pub stu Checker {
         let d = $method(ty, n) ?? {
             jmp ty.k {
                 .Stu(s) => {
-                    lop |f, i| s.fields { if f.n == n { ret $call_value($node(f.ty, pos, HK.Field(o, i)), args, want, pos); } }
+                    lop |f, i| s.fields { if f.n == n { reads(ty, i); ret $call_value($node(f.ty, pos, HK.Field(o, i)), args, want, pos); } }
                 }
                 _ => {}
             }
@@ -5011,10 +5047,53 @@ pub stu Checker {
     }
     // Whether code for another system or chip may use a name of this file.
     fn elsewhere(m: Module, n: str): bool => m.asks && m.src.text.count(n) > 1,
+    // Names in code that nobody has looked at: in generic functions that nobody calls, and for
+    // fields also in tests and in what is for another system. `.x` is the field `x` of
+    // anything, unless it is only written to, and `3 x` the name `x` in the module 3.
+    fn hidden(n: str): bool {
+        if $far == nul {
+            let to: {str: bool};
+            lop |m| $list {
+                if m.src.path.starts("std.") { skp; }
+                let funs = m.funs.keep(fn(d) => !d.looked && !d.ext_).map(fn(d) => (d.pos, d.end));
+                let parts = m.asks ? [(0siz, m.src.text.len)] : [..funs, ..m.tests.map(fn(t) => (siz(t.body.pos), siz(t.body.end)))];
+                if parts.len == 0 { skp; }
+                let toks = Lex.scan(m.src);
+                lop |t, i| toks {
+                    let of = t.k == Tok.Label || i > 0 && toks[i - 1].k == Tok.Dot;
+                    let within = fn((from, end)) => t.pos >= from && t.pos < end;
+                    if of && !Parse.sets(toks[i + 1].k) && parts.any(within) { to[".{m.src.text[t.pos..t.end].strip_start("$")}"] = tru; }
+                    if !of && t.k == Tok.Id && funs.any(within) { to["{m.id} {t.s}"] = tru; }
+                }
+            }
+            $far = to;
+        }
+        ret $far!.has(n);
+    }
+    // Parameters that nobody uses. Where something else says which ones there are, that is no
+    // mistake: a method that an `itf` asks for, an operator, and what is not in O5Script.
+    fn idle() {
+        let asked: {str: bool};
+        lop |m| $list { lop |_, d| m.decls { jmp d { .Itf(x) => { lop |f| x.funs { asked["{f.n} {f.ps.len}"] = tru; } } _ => {} } } }
+        lop |d| $looked {
+            let m = d.m;
+            if m.home != "" || d.op || d.ext_ || d.cabi != "" || d.virt > 0 || d.recv != "" && asked.has("{d.n} {d.ps.len}") { skp; }
+            lop |p| d.ps {
+                if p.used || p.pos == 0 || p.n == "_" { skp; }
+                // It may be there for what is not looked at here.
+                if m.asks && Lex.scan(m.src).count(fn(t) => t.pos >= d.pos && t.pos < d.end && t.k == Tok.Id && t.s == p.n) > 1 { skp; }
+                unused(m.src, p.pos, p.n);
+            }
+        }
+    }
     fn unused(m: Module) {
         lop |n, d| m.decls {
+            jmp d {
+                .Stu(x) => { if !x.pub_ && m.used.has(n) { lop |f| x.fields { if !f.read && !$hidden(".{f.n}") { unused(m.src, f.pos, f.n, "read"); } } } }
+                _ => {}
+            }
             // Tests are not always looked at.
-            if m.used.has(n) || $elsewhere(m, n) || m.tests.any(fn(t) => m.src.text[t.body.pos..t.body.end].has(n)) { skp; }
+            if m.used.has(n) || $elsewhere(m, n) || m.tests.any(fn(t) => m.src.text[t.body.pos..t.body.end].has(n)) || $hidden("{m.id} {n}") { skp; }
             jmp d {
                 // Where others start their programs. Without anything else it would do nothing.
                 .Fun(x) => {
@@ -5081,6 +5160,7 @@ pub stu Checker {
             // Nobody here can do anything about a package.
             if !x.src.path.starts("std.") && x.home == "" { $unused(x); }
         }
+        $idle();
         p.session = $session != nul;
         Keys.look(p);
         $flats(p);
