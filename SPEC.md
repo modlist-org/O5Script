@@ -171,6 +171,15 @@ At the top of a file, in any order:
 | `next(): ?T` | `lop \|x\| a { }` |
 | `wait(): T` | `wat a` |
 
+**Attributes.** Two words stand in front of a declaration, a method, a field, a variant,
+a parameter or a statement, also a block. They hold for all that is written inside of it,
+but not for the functions that it calls. Both can be there, and neither hides an error:
+
+| | |
+| :--- | :--- |
+| `@shh` | No warnings. `@shh;` at the top of a file is about all of it |
+| `@wrp` | `+ - *`, `-e` and `+= -= *=` of integers wrap around in their type instead of failing |
+
 The other statements in the main file form the main program. Imported files have
 none.
 
@@ -233,8 +242,8 @@ From the loosest to the tightest:
 | `^` | |
 | `&` | |
 | `<<` `>>` | |
-| `+` `-` `+%` `-%` | |
-| `*` `/` `%` `*%` | |
+| `+` `-` | |
+| `*` `/` `%` | |
 | `-e` `!e` `~e` `\|e\|` `asy e` `wat e` `try e` | |
 | `e.name` `e?.name` `e(...)` `e[i]` `e[a..b]` `e!` | |
 
@@ -242,8 +251,8 @@ Operands are evaluated from left to right. `&&`, `||`, `??` and `? :` evaluate o
 what they need.
 
 - **`+ - *`** give the type that [2](#2-types) says, and fail when an integer has no room
-  there. `+` also joins two texts. `+% -% *%` work on integers and wrap around in the same
-  type.
+  there. `+` also joins two texts. Behind `@wrp`, see [3](#3-declarations), those of integers wrap around
+  in the same type.
 - **`/`** of two integers rounds towards zero and gives the same type as `+`.
   What the result is for changes nothing: `let x: f64 = 7 / 2` is `3`. **`%`** has the
   sign of its left side. For integers, `/` and `%` by zero fail.
@@ -458,7 +467,9 @@ expression. Globals keep their values between calls.
 one more comma is allowed at its end.
 
 ```text
-file      = { [ "pub" ] decl | test | stmt }
+file      = [ "@shh" ";" ] { [ "pub" ] decl | test | stmt }
+attr      = "@shh" | "@wrp"
+            any number of them in front of decl, test, method, field, variant, each of params, and stmt
 decl      = "fun" [ name "." ] name [ types ] params [ ":" type ] body
           | "ext" "fun" name params [ ":" type ] ";"
           | "ext" string "fun" name params [ ":" type ] ";"

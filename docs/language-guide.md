@@ -106,12 +106,14 @@ Io.out(1 << 10); // => 1024
 - `/` of two whole numbers gives a whole number, rounded towards zero. For a fraction
   one of them has to be an `f64`: `f64(a) / b` or `a / 2.0`. What the result is for
   changes nothing: `let x: f64 = 7 / 2` is `3`.
-- Overflow, division by zero and `i64(1e300)` stop the program. `+%`, `-%` and
-  `*%` wrap around instead, for hashes and the like.
+- Overflow, division by zero and `i64(1e300)` stop the program. Behind `@wrp`, which stands in
+  front of a statement or a function, `+`, `-` and `*` wrap around instead, for hashes and the
+  like.
 
 ```o5s
 let big = 2147483647;
-Io.out(big +% 1); // => -2147483648
+@wrp
+Io.out(big + 1); // => -2147483648
 Io.out(big + 1); // error: integer overflow
 ```
 
@@ -167,15 +169,18 @@ u8(big); // error: 5000 does not fit in a u8
 `i64(x)` of an `f64` drops the fraction. `u64(n)` of a number below 0 stops the program, as
 does `i64(n)` of a `u64` that is too large.
 
-To cut off what does not fit, say so. `+%`, `-%` and `*%` wrap around in the type
+To cut off what does not fit, say so. Behind `@wrp` sums and products wrap around in the type
 of the result, and `wrap` keeps the lowest bits of any number:
 
 ```o5s
 let red: u8 = 200;
-Io.out("{red +% 100} {u8.wrap(1000)} {i8.wrap(200)}"); // => 44 232 -56
+@wrp
+let sum = red + 100;
+Io.out("{sum} {u8.wrap(1000)} {i8.wrap(200)}"); // => 44 232 -56
+@wrp
 fn hash(text: str): u32 {
     let h = 2166136261u32;
-    lop |b| text.bytes() { h = (h ^ b) *% 16777619; }
+    lop |b| text.bytes() { h = (h ^ b) * 16777619; }
     ret h;
 }
 Io.out("{hash("hello"):08x}"); // => 4f9f2cab

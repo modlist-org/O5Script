@@ -133,7 +133,7 @@ Io.out("done"); // => 0 1 2 done
 | Message | |
 | :--- | :--- |
 | `index 5 is out of range for length 3` | Also for slices and texts |
-| `integer overflow` | `+% -% *%` wrap around instead |
+| `integer overflow` | `+ - *` behind `@wrp` wrap around instead |
 | `integer division by zero` | `f64`s give `Infinity` or `NaN` |
 | `a number this large does not fit in an i64` | From `i64(x)`; `infinity` and `nan` are named |
 | `no key "a" in the map` | `m.get(k)` gives `nul` instead |

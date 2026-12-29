@@ -149,28 +149,31 @@ fn udiv(a: i64, b: i64): i64 {
     // `b` is positive here.
     if a >= 0 { ret a / b; }
     let q = (a >> 1 & 0x7FFFFFFFFFFFFFFF) / b << 1;
-    ret below(a -% q *% b, b) ? q : q + 1;
+    @wrp
+    let rest = a - q * b;
+    ret below(rest, b) ? q : q + 1;
 }
+@wrp
 fn magic(d: i64): Magic {
     let two63 = 1i64 << 63;
-    let anc = two63 -% 1 -% (two63 -% udiv(two63, d) *% d);
+    let anc = two63 - 1 - (two63 - udiv(two63, d) * d);
     let p = 63;
     let q1 = udiv(two63, anc);
-    let r1 = two63 -% q1 *% anc;
+    let r1 = two63 - q1 * anc;
     let q2 = udiv(two63, d);
-    let r2 = two63 -% q2 *% d;
+    let r2 = two63 - q2 * d;
     lop {
         p += 1;
-        q1 = q1 *% 2;
-        r1 = r1 *% 2;
-        if !below(r1, anc) { q1 = q1 +% 1; r1 = r1 -% anc; }
-        q2 = q2 *% 2;
-        r2 = r2 *% 2;
-        if !below(r2, d) { q2 = q2 +% 1; r2 = r2 -% d; }
-        let delta = d -% r2;
+        q1 *= 2;
+        r1 *= 2;
+        if !below(r1, anc) { q1 += 1; r1 -= anc; }
+        q2 *= 2;
+        r2 *= 2;
+        if !below(r2, d) { q2 += 1; r2 -= d; }
+        let delta = d - r2;
         if !(below(q1, delta) || q1 == delta && r1 == 0) { out; }
     }
-    ret Magic { q2 +% 1, p - 64 };
+    ret Magic { q2 + 1, p - 64 };
 }
 fn fits32(v: i64): bool => v >= -0x80000000 && v <= 0x7FFFFFFF;
 // The register number of a place, or -1.
@@ -1865,10 +1868,13 @@ stu Jit {
         }
         let rest = $label();
         let end = $label();
-        if count > 5 && hi -% lo >= 0 && hi -% lo < 512 {
+        // Below 0 when they are too far apart for an `i64`.
+        @wrp
+        let far = hi - lo;
+        if count > 5 && far >= 0 && far < 512 {
             // A table of distances to the arms.
             let jumps: []siz;
-            jumps.resize(siz(hi - lo + 1), rest);
+            jumps.resize(siz(far + 1), rest);
             lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[siz(v - lo)] = starts[i]; } } }
             $mov(Rcx, Opd.R(r));
             if lo != 0 { $alu(Alu.Sub, Rcx, Opd.I(lo)); }

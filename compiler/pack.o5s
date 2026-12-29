@@ -251,8 +251,13 @@ fn code(list: []Segment, set: Set, table: []f32, entry: i64, costs: ?Costs = nul
             let sum = set.large ? 0.0 : Same;
             mem_[siz(at)] = u8.wrap(c);
             lop |w| n..=1 by -1 {
-                let h = (w ^ c << 8) *% hash & Max;
-                lop |j| backs[w - 1]..backs[w] { h = (h ^ i64(mem_[siz(at - back[j])]) << 8) *% hash & Max; }
+                @wrp
+                let h = (w ^ c << 8) * hash & Max;
+                lop |j| backs[w - 1]..backs[w] {
+                    let was = i64(mem_[siz(at - back[j])]);
+                    @wrp
+                    h = (h ^ was << 8) * hash & Max;
+                }
                 let p = (h >> shift) * 2;
                 place[w] = siz(p);
                 sum += table[siz(p)];
@@ -368,7 +373,11 @@ fn bits_for(n: i64): i64 => n < 8000 ? 21 : 22;
 // Better contexts for one program. This goes on from the best so far with small changes that
 // look like chance, but are the same each time.
 stu Search { set: Set, bits: f64, most: i64, seed: i64,
-    fn upto(n: i64): i64 { $seed = $seed *% 6364136223846793005 +% 1442695040888963407; ret ($seed >> 33 & 0x3FFFFFFF) % n; }
+    fn upto(n: i64): i64 {
+        @wrp
+        $seed = $seed * 6364136223846793005 + 1442695040888963407;
+        ret ($seed >> 33 & 0x3FFFFFFF) % n;
+    }
     // A context that looks at one, two or three of the last eight bytes.
     fn context(): u8 => u8(0x80 >> $upto(8) | 0x80 >> $upto(8) | ($upto(3) == 0 ? 0x80 >> $upto(8) : 0)),
     fn next(): Set {

@@ -31,8 +31,8 @@ fn level(k: Tok): i64 => jmp k {
     .Caret => 6,
     .Amp => 7,
     .Shl | .Shr => 8,
-    .Plus | .Minus | .PlusW | .MinusW => 9,
-    .Star | .Slash | .Percent | .StarW => 10,
+    .Plus | .Minus => 9,
+    .Star | .Slash | .Percent => 10,
     _ => 0,
 };
 
@@ -157,7 +157,7 @@ stu Parser {
     }
     fn found(): str => jmp $t.k {
         .Eof | .StrEnd => "{$t.k}",
-        .Id | .Int | .Num | .Label => "`{$src.text[$t.pos..$t.end]}`",
+        .Id | .Int | .Num | .Label | .PlusW | .MinusW | .StarW => "`{$src.text[$t.pos..$t.end]}`",
         .Str | .StrBeg | .StrMid => "a string",
         _ => "`{$t.k}`",
     },
@@ -329,6 +329,7 @@ stu Parser {
         lop tru {
             let op = $t.k;
             if op == Tok.IDiv || op == Tok.IDivEq { let to = op == Tok.IDiv ? "/" : "/="; $fail($t.pos, "`~{to}` is written `{to}`; of two whole numbers it drops the fraction"); }
+            if op == Tok.PlusW || op == Tok.MinusW || op == Tok.StarW { $fail($t.pos, "`{op}%` is written `{op}`, with `@wrp` in front of the statement or the function: all in there wraps around"); }
             let lv = level(op);
             if lv < min || lv == 0 || op == Tok.Pipe && $in_copy { ret l; }
             $higher();
@@ -374,8 +375,9 @@ stu Parser {
                 let e = $unary();
                 $depth -= 1;
                 if op == Tok.Minus {
+                    @wrp
                     jmp e.k {
-                        .Int(v) => { ret $ex(pos, ExK.Int(0 -% v)); }
+                        .Int(v) => { ret $ex(pos, ExK.Int(0 - v)); }
                         .Num(v) => { ret $ex(pos, ExK.Num(-v)); }
                         .Sized(v, f, of, neg) => { ret $ex(pos, ExK.Sized(v, -f, of, !neg)); }
                         _ => {}

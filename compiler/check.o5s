@@ -435,10 +435,11 @@ fn again(h: HE): HE => node(h.ty, h.pos, jmp h.k {
 });
 // `a op b` for two constants; nul when an `i64` has no room for it.
 fn folded(op: Tok, a: i64, b: i64): ?i64 {
+    @wrp
     let v = jmp op {
-        .Plus | .PlusW => a +% b,
-        .Minus | .MinusW => a -% b,
-        .Star | .StarW => a *% b,
+        .Plus | .PlusW => a + b,
+        .Minus | .MinusW => a - b,
+        .Star | .StarW => a * b,
         .Slash => b == 0 || b == -1 && a == Hir.lo(Hir.Int) ? ret nul : a / b,
         .Percent => b == 0 || b == -1 ? (b == 0 ? ret nul : 0) : a % b,
         .Amp => a & b,
@@ -463,13 +464,15 @@ fn simple(h: HE): bool => jmp h.k {
     _ => fls,
 };
 // Whether a `u64` has room for a sum, a difference or a product of two.
-fn has_room(op: Tok, a: u64, b: u64): bool => jmp op { .Plus => a +% b >= a, .Minus => a >= b, _ => a == 0 || a *% b / a == b };
+@wrp
+fn has_room(op: Tok, a: u64, b: u64): bool => jmp op { .Plus => a + b >= a, .Minus => a >= b, _ => a == 0 || a * b / a == b };
 // `v` as a number of the type `t`: a `u64` may be too large for an `i64`.
 fn digits(v: i64, t: Type): str {
     if v >= 0 || t !== Hir.U64 { ret "{v}"; }
     // Half of it fits, and with that so does a tenth.
     let tenth = (v >> 1 & ~(1i64 << 63)) / 5;
-    ret "{tenth}{v -% tenth *% 10}";
+    @wrp
+    ret "{tenth}{v - tenth * 10}";
 }
 fn least(t: Type): str => "{Hir.lo(t)}";
 fn most(t: Type): str => t === Hir.U64 ? "18446744073709551615" : "{Hir.hi(t)}";
@@ -1318,7 +1321,8 @@ pub stu Checker {
     // A number that says its type itself, or one that is too large for an `i64`.
     fn sized(v: i64, f: f64, of: str, neg: bool, want: ?Type, pos: i64): HE {
         let t = Hir.number(of) ?? {
-            let x = neg ? 0 -% v : v;
+            @wrp
+            let x = neg ? 0 - v : v;
             // In hexadecimal it shows its bits.
             let fits = neg && v == Hir.lo(Hir.Int) || of == "0x" && want != nul && $aim(want!) === Hir.Int;
             if neg && !fits {
@@ -1336,7 +1340,8 @@ pub stu Checker {
         // the smallest `i64`.
         let ok = neg ? v >= 0 && -v >= Hir.lo(t) || t === Hir.Int && v == Hir.lo(t) : v >= 0 && v <= Hir.hi(t);
         if !ok { $no_fit(node(neg && v >= 0 ? Hir.Int : Hir.U64, pos, HK.Int(neg && v >= 0 ? -v : v)), t); }
-        ret $node(t, pos, HK.Int(neg ? 0 -% v : v));
+        @wrp
+        ret $node(t, pos, HK.Int(neg ? 0 - v : v));
     }
     // A number without a type becomes what is wanted, if that has room for it. Nothing else
     // that happens to it later changes what it is.
@@ -2848,7 +2853,10 @@ pub stu Checker {
                 if Hir.real(t) {
                     ret jmp h.k { .Num(v) => $as_free($node(t, pos, HK.Num(-v)), free(h)), _ => $node(t, pos, HK.Neg(h)) };
                 }
-                if free(h) { jmp h.k { .Int(v) => { ret $literal($node(Hir.Int, pos, HK.Int(0 -% v)), want); } _ => {} } }
+                if free(h) {
+                    @wrp
+                    jmp h.k { .Int(v) => { ret $literal($node(Hir.Int, pos, HK.Int(0 - v)), want); } _ => {} }
+                }
                 if Hir.lo(t) == 0 {
                     let more = t === Hir.U64 ? "" : "`-{t === Hir.U32 ? "i64" : "i32"}(x)` is one that can be, and ";
                     $fail(pos, "{a(t)} is never below 0, so it has no `-`; {more}`0 - x` under `@wrp` wraps around");
@@ -3394,7 +3402,8 @@ pub stu Checker {
                             .Shr => { ret $node(Hir.U64, pos, HK.Int(b == 0 ? a : b < 0 || b > 63 ? 0 : (a >> 1 & Hir.hi(Hir.Int)) >> b - 1)); }
                             .PlusW | .MinusW | .StarW | .Amp | .Pipe | .Caret | .Shl => { let h = $fold_int(op, $int_node(a, pos), $int_node(b, pos), pos); ret $node(Hir.U64, pos, h.k); }
                             .Plus | .Minus | .Star => {
-                                if !has_room(op, u64.wrap(a), u64.wrap(b)) { $overflows(op, op == Tok.Minus && b -% a > 0 ? a -% b : nul, Hir.U64, pos); }
+                                @wrp
+                                if !has_room(op, u64.wrap(a), u64.wrap(b)) { $overflows(op, op == Tok.Minus && b - a > 0 ? a - b : nul, Hir.U64, pos); }
                             }
                             _ => {}
                         }
@@ -3747,7 +3756,8 @@ pub stu Checker {
                 // With the top bit the other way round they have the right order.
                 let flip = ty === Hir.U64 ? 1i64 << 63 : 0;
                 if incl ? (lo ^ flip) > (hi ^ flip) : (lo ^ flip) >= (hi ^ flip) { $fail(p.pos, "this range is empty"); }
-                if !incl { hi = hi -% 1; }
+                @wrp
+                if !incl { hi -= 1; }
                 ret Span { lo, hi };
             }
             .Variant(tn, n) => {

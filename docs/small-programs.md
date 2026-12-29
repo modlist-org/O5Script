@@ -160,7 +160,7 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   the calls are. All others do that for some 100 bytes, and 10 more for each such function.
 - **Failures are cheap.** Checked indexes, overflow and messages with a line together cost about
   1 KB, once, and most of that are the messages: with `--terse` the checks stay and the words go. A
-  check that is never needed takes some 10 bytes then, so there is no reason to write `+%` or a
+  check that is never needed takes some 10 bytes then, so there is no reason to write `@wrp` or a
   mask only to get rid of it.
 - **Look before you change something.** `--sizes` names the line that brought the largest part in.
   It is often a single one. It also lists the checks that are left with their lines, and together
