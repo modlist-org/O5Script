@@ -35,6 +35,8 @@ stu Editor {
     found: {str: Json},
     checked: {str: i64},
     logs: []str,
+    // What it wants somebody to read.
+    said: []str,
 
     fn path(name: str): str => Pth.join($dir, name),
     fn uri(name: str): str => uri_of($path(name)),
@@ -70,6 +72,7 @@ stu Editor {
                 $checked[path] = (j.path("params.version") ?? Json.Null).int() ?? -1;
             }
             "window/logMessage" => $logs.push(text(j, "params.message")),
+            "window/showMessage" => $said.push(text(j, "params.message")),
             _ => {}
         }
     }
@@ -165,6 +168,51 @@ stu Editor {
         lop $pos(s, at).character < p.character { at += 1; lop at < s.len && s[at] & 0xC0 == 0x80 { at += 1; } }
         ret at;
     }
+    // A request about all of a file.
+    fn whole(what: str, name: str, more: str = ""): Json {
+        let range = Range { Pos { 0, 0 }, $pos($texts[$path(name)], $texts[$path(name)].len) };
+        ret $ask("textDocument/{what}", `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + `,"range":` + Jsn.text(range) + more + "}");
+    }
+    // Each word that gets a colour, as `word:type.modifier`.
+    fn colours(name: str, what: str = "full", more: str = ""): []str {
+        let s = $texts[$path(name)];
+        let data = $ask("textDocument/semanticTokens/{what}", `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + more + "}").path("data")!.list()!.map(fn(n) => siz(n.int()!));
+        let to: []str;
+        let (line, col, end) = (siz(0), siz(0), siz(0));
+        lop |t| data.chunks(5) {
+            if t[0] > 0 { line += t[0]; col = 0; end = 0; }
+            col += t[1];
+            // In order, and none on top of another.
+            asr t[2] > 0 && col >= end, "{line}:{col}";
+            end = col + t[2];
+            let word = s[$offset(s, Pos { line, col })..$offset(s, Pos { line, end })];
+            asr !word.has("\n") && ($bytes ? word.len : units(word)) == t[2], word;
+            let look = "{word}:{Paints[t[3]]}";
+            lop |m, i| Mods { if t[4] >> i & 1 == 1 { look += ".{m}"; } }
+            to.push(look);
+        }
+        ret to;
+    }
+    // What is offered for all that is wrong in a file, by its title.
+    fn fixes(name: str, code: str): []Json { $write(name, code); ret $whole("codeAction", name, `,"context":{"diagnostics":[]}`).list()!; }
+    // What the change with this title makes of `code`.
+    fn fixed(name: str, code: str, title: str): str {
+        let l = $fixes(name, code);
+        let f = l.first_by(fn(f) => text(f, "title") == title) ?? ret "only: {l.map(fn(f) => text(f, "title")).join("; ")}";
+        ret $edited(name, f.path("edit.changes")!.map()![uri_of($path(name))]);
+    }
+    // The file with what an editor would show between the words, in `‹ ›`.
+    fn hinted(name: str): str {
+        let s = $texts[$path(name)];
+        lop |h| $whole("inlayHint", name).list()!.reversed() { let at = $offset(s, Jsn.from(h.get("position")!)!); s = "{s[..at]}‹{text(h, "label")}›{s[at..]}"; }
+        ret s;
+    }
+    // Places, as the numbers of their lines, or with the file for those in another one.
+    fn lines(j: Json, of: str): str => (j.list() ?? (j == Json.Null ? [] : [j])).map(fn(x) {
+        let line = "{((x.path("range.start.line") ?? x.path("location.range.start.line"))!).int()! + 1}";
+        let file = Pth.name(path_of(text(x, "uri")));
+        ret file == of ? line : "{file}:{line}";
+    }).join(" "),
     // Ends it in good order; gives its exit code.
     fn end(): str {
         asr $ask("shutdown", "null") == Json.Null;
@@ -209,6 +257,10 @@ fn begin(e: Editor, more: str = ""): Json {
     ret j;
 }
 fn started(bytes: bool = fls): Editor { let e = server(); e.bytes = bytes; begin(e); ret e; }
+
+// The legend, as the protocol has the names.
+con Paints = ["namespace", "type", "struct", "enum", "interface", "enumMember", "typeParameter", "function", "method", "operator", "parameter", "variable", "property", "label", "keyword", "decorator", "macro", "number", "string", "comment"];
+con Mods = ["declaration", "definition", "readonly", "static", "defaultLibrary", "modification"];
 
 // ---- The tests ----
 
@@ -563,6 +615,448 @@ tst "renaming" {
     asr e.end() == "0";
 }
 
+tst "a tree of what is half written" {
+    let e = started();
+    let all = `stu V { x: f64, op [](i: i64) => 1, op []=(i: i64, v: i64) {}, op -(): V => slf, op ==, fn $a() {} }
+op V.+(o: V): V => o;
+fn V.go(): i64 => 1;
+enm E { A(x: i64), B = 2 }
+tst "a" { 1; }
+itf I { op show(): str, fn f(a: i64): str }
+`;
+    e.open("a.o5s", "");
+    // Whoever writes this has each of these for a moment.
+    let tails = ["", "\n", " =", "]", "\"", "\nfn z() \{}\n"];
+    lop |code| [all, "op V.[]\n=(i)", "stu V \{ op [\n]= (", "stu V \{ op ==\nstu W", "fn V.\"abc\\n\"", "fn `a", "fn 한글(", "fn V.fn", "stu A \{ fn fn() \{}, if: i64 }"] {
+        lop |cut| 0..=code.len {
+            if cut < code.len && code[cut] & 0xC0 == 0x80 { skp; }
+            let half = code[..cut] + tails[cut % tails.len];
+            e.write("a.o5s", half);
+            let j = e.answer("textDocument/documentSymbol", e.doc("a.o5s"));
+            asr j.get("result") != nul && j.get("result")!.list() != nul, "{half}\n{j}";
+            // An editor takes no name that is empty, and none that is outside of its thing.
+            lop |x| j.get("result")!.list()! {
+                let r: Range = Jsn.from(x.get("range")!)!;
+                let own: Range = Jsn.from(x.get("selectionRange")!)!;
+                let num = fn(p: Pos): siz => p.line * 10000 + p.character;
+                asr text(x, "name") != "" && num(r.start) <= num(own.start) && num(own.end) <= num(r.end), half;
+            }
+        }
+    }
+    asr e.logs.len == 0 && e.end() == "0";
+}
+
+tst "the members of `slf`" {
+    let e = started();
+    let head = `stu Vec {
+    // How far right.
+    x: f64, y: f64,
+    fn len(): f64 => $x + $y,
+    fn go(by: f64, l: []Vec) {
+        `;
+    let full = `
+    }
+}
+let v = Vec { x: 1, y: 2 }; let w = Vec { 3, y: 4 }; v.x += 1; v.go(w.x, [v]); "{v.x} {w.len()}";
+`;
+    e.open("a.o5s", head + full);
+    let member = fn(code: str, n: str): Json {
+        let at = (head + code).find("¦")!;
+        e.write("a.o5s", head + code.replace("¦", "") + full);
+        ret e.ask("textDocument/completion", e.spot("a.o5s", at)).list()!.first_by(fn(x) => text(x, "label") == n) ?? panic "no {n} at {code}";
+    };
+    // Each one says what it is, and the comment above it, too.
+    asr text(member("$¦", "x"), "detail") == "Vec.x: f64" && text(member("$l¦", "len"), "detail") == "fn Vec.len(): f64";
+    asr member("$¦", "x").show().has("How far right.");
+    // `slf.x` is written `$x`, so that is what comes of it.
+    asr text(member("slf.¦", "x"), "textEdit.newText") == "$x" && text(member("slf.le¦", "len"), "textEdit.newText") == "$len";
+    asr member("slf.¦", "x").path("textEdit.range.start.character")!.int()! == 8 && text(member("slf.¦", "x"), "filterText") == "slf.x";
+    // A new name reaches the field, `$x`, `v.x` and `Vec { x: 1 }`, from whichever of them.
+    let code = head + "$x = $x * by; l[0].x = 1;" + full;
+    e.write("a.o5s", code);
+    let want = code.replace("$x", "$east").replace(" x: ", " east: ").replace(".x", ".east");
+    lop |(mark, off)| [("x: f64", siz(0)), ("$x + $y", 0), ("$x = $x", 1), ("l[0].x", 5), ("\{ x: 1", 2), ("v.x +=", 2), ("\{v.x}", 3)] {
+        let to = e.about("rename", "a.o5s", mark, off, `,"newName":"east"`).get("changes")!.map()![uri_of(e.path("a.o5s"))];
+        asr e.edited("a.o5s", to) == want, "{mark}: {e.edited("a.o5s", to)}";
+    }
+    asr e.end() == "0";
+}
+
+con Bright = `@shh;
+// 한글 😀 note
+con Io = @("std.io");
+con Json = @("std.jsn").Json;
+/* two
+   lines */
+pub stu Vec[T] { x: f64, y: T, op +(o: Vec[T]): Vec[T] => o, fn go(by: i64 = 2): f64 => $x * 2.5 + $go(by: 3) }
+enm Color { Red, Blue(v: i64) }
+itf Shape { fn area(): f64 }
+sta count: i64 = 0;
+con Limit = 5;
+fn f(a: i64, b): str { count += Limit; ret "한\n😀{a:04x}x{b}"; }
+let v = Vec { x: 1, y: "a" }; let 이름 = "a😀"; v.x += 2; v.go(); v.y.trim(); 이름;
+$l: lop |i| 0..10 by 2 { if i > 3 { out $l; } }
+let c = Color.Red; jmp c { .Blue(k) => Io.out("{k}"), .Red => { panic "x"; } }
+let j: Json = .Null; j; if @os == "linux" { f(1, 'b'); }
+`;
+
+tst "a colour for each word" {
+    lop |bytes| [fls, tru] {
+        let e = server();
+        e.bytes = bytes;
+        let can = begin(e).path("capabilities.semanticTokensProvider")!;
+        let words = fn(at: str): []str => can.path(at)!.list()!.map(fn(x) => x.str()!);
+        asr words("legend.tokenTypes").same(Paints) && words("legend.tokenModifiers").same(Mods);
+        e.open("한.o5s", Bright);
+        asr e.wait("한.o5s") == "";
+        let all = e.colours("한.o5s");
+        lop |w| [
+            "@shh:decorator", "// 한글 😀 note:comment", "/* two:comment", "   lines */:comment",
+            "Io:namespace.declaration.defaultLibrary", "Io:namespace.defaultLibrary", "\"std.io\":string", "Json:enum.defaultLibrary",
+            "stu:keyword.declaration", "Vec:struct.declaration.definition", "Vec:struct", "T:typeParameter.declaration", "T:typeParameter",
+            "x:property.declaration", "x:property", "$x:property", "x:property.modification", "$go:method", "go:method.declaration.definition", "go:method",
+            "+:operator.declaration.definition", "*:operator", "f64:type.defaultLibrary", "2.5:number",
+            "Color:enum.declaration.definition", "Color:enum", "Red:enumMember.declaration", "Red:enumMember", "Blue:enumMember", "Null:enumMember.defaultLibrary",
+            "Shape:interface.declaration.definition", "area:method.declaration.definition",
+            "count:variable.declaration.static", "count:variable.static.modification", "Limit:variable.declaration.readonly", "Limit:variable.readonly",
+            "f:function.declaration.definition", "f:function", "out:function.defaultLibrary", "trim:method.defaultLibrary",
+            "a:parameter.declaration", "a:parameter", "b:parameter", "by:parameter", "by:keyword", "이름:variable.declaration", "이름:variable", "\"a😀\":string",
+            "i:variable.declaration.readonly", "k:variable.readonly", "$l:label.declaration", "$l:label", "@os:macro", "'b':string", "panic:keyword", "04x:number",
+        ] { asr all.has(w), "no {w} in {all.join(" ")}"; }
+        // What a grammar shows better stays with it.
+        asr !all.any(fn(w) => w.starts("(:") || w.starts(",:") || w.starts("\\n:"));
+        // A part of the file has the same words, and no others.
+        let from = Bright.find("fn f(")!;
+        let end = Bright.find("let v =")!;
+        let some = e.colours("한.o5s", "range", `,"range":` + Jsn.text(Range { e.pos(Bright, from), e.pos(Bright, end) }));
+        asr some.first() == "fn:keyword.declaration" && some.has("Limit:variable.readonly") && !some.has("v:variable.declaration");
+        asr all.join(" ").has(some.join(" "));
+        // Half a program is not left in the dark: names are known by what stands there.
+        e.write("한.o5s", Bright.replace("ret \"한", "ret (\"한"));
+        asr e.wait("한.o5s") != "" && e.colours("한.o5s").has("Vec:struct.declaration.definition") && e.colours("한.o5s").has("a:parameter");
+        asr e.end() == "0";
+    }
+}
+
+tst "changes for what is wrong" {
+    let e = started();
+    e.open("a.o5s", "");
+    Io.write(e.path("shapes.o5s"), "pub stu Box \{ w: i64 }\npub fn area(b: Box): i64 => b.w;\n@shh\nfn hidden() \{}\n")!;
+    let quiet = "Silence with `@shh`";
+    let cases = [
+        // Names that nothing has brought in, from the library and from another file.
+        ("let j = Jsn.parse(\"1\")!; j;", "Import `Jsn` from `std.jsn`", "con Jsn = @(\"std.jsn\");\nlet j = Jsn.parse(\"1\")!; j;"),
+        ("con Io = @(\"std.io\");\n\nIo.out(Txt.width(\"a\"));", "Import `Txt` from `std.txt`", "con Io = @(\"std.io\");\ncon Txt = @(\"std.txt\");\n\nIo.out(Txt.width(\"a\"));"),
+        ("@shh;\nShapes.Box;", "Import `Shapes` from `shapes.o5s`", "@shh;\ncon Shapes = @(\"shapes.o5s\");\nShapes.Box;"),
+        ("Box \{ 1 };", "Import `Shapes` from `shapes.o5s` and write `Shapes.Box`", "con Shapes = @(\"shapes.o5s\");\nShapes.Box \{ 1 };"),
+        ("con S = @(\"shapes.o5s\");\nBox \{ 1 };", "Write `S.Box`", "con S = @(\"shapes.o5s\");\nS.Box \{ 1 };"),
+        // What nobody uses.
+        ("let a = 1;", quiet, "@shh let a = 1;"),
+        ("fn f(a: i64, b: i64) => b; f(1, 2);", quiet, "fn f(@shh a: i64, b: i64) => b; f(1, 2);"),
+        ("fn f(a: i64, b: i64) => b; f(1, 2);", "Rename parameter to `_`", "fn f(_: i64, b: i64) => b; f(1, 2);"),
+        ("stu P \{ x: i64, y: i64 }\nP \{ 1, 2 }.y;", quiet, "stu P \{ @shh x: i64, y: i64 }\nP \{ 1, 2 }.y;"),
+        ("con Io = @(\"std.io\");\n1;", "Remove the import of `Io`", "1;"),
+        // Numbers that may not fit.
+        ("let l: []u8; let k = 300; l.push(k + 1);", "Wrap with `u8.wrap(...)`", "let l: []u8; let k = 300; l.push(u8.wrap(k + 1));"),
+        ("let l: []u8; let k = 300; l.push(k + 1);", "Check with `u8(...)`", "let l: []u8; let k = 300; l.push(u8(k + 1));"),
+        ("let l = [0u8]; let k = 300; l[0] = k * 2;", "Wrap with `u8.wrap(...)`", "let l = [0u8]; let k = 300; l[0] = u8.wrap(k * 2);"),
+        ("let big = 5i64; let q: siz = big + 1; q;", "Check with `siz(...)`", "let big = 5i64; let q: siz = siz(big + 1); q;"),
+        ("let i: i64 = 2.5 * 2.0; i;", "Convert with `i64(...)`", "let i: i64 = i64(2.5 * 2.0); i;"),
+        ("let t: str = 5 + 1; t;", "Turn it into text", "let t: str = \"\{5 + 1}\"; t;"),
+        ("let n = 1; if n && n > 0 \{ }", "Compare with `0`", "let n = 1; if n != 0 && n > 0 \{ }"),
+        // `==` without anything that says what it means.
+        ("stu V \{ x: i64 }\nlet a = V \{ 1 }; if a == a \{ }", "Compare identity with `===`", "stu V \{ x: i64 }\nlet a = V \{ 1 }; if a === a \{ }"),
+        ("stu V \{ x: i64 }\nlet a = V \{ 1 }; if a != a \{ }", "Compare identity with `!==`", "stu V \{ x: i64 }\nlet a = V \{ 1 }; if a !== a \{ }"),
+        ("stu V \{\n    x: i64\n}\nlet a = V \{ 1 }; if a == a \{ }", "Add `op ==,` to `stu V`", "stu V \{\n    x: i64,\n    op ==,\n}\nlet a = V \{ 1 }; if a == a \{ }"),
+        ("stu V \{ x: i64 }\nlet a = V \{ 1 }; if a == a \{ }", "Add `op ==,` to `stu V`", "stu V \{ x: i64, op == }\nlet a = V \{ 1 }; if a == a \{ }"),
+        // Words that are missing, and wrong ones.
+        ("stu V \{ x: i64, go() => $x }", "Put `fn` in front", "stu V \{ x: i64, fn go() => $x }"),
+        ("stu V \{ x: i64, show(): str => \"\" }", "Make it `op show`", "stu V \{ x: i64, op show(): str => \"\" }"),
+        ("let a = 1\na;", "Add the missing `;`", "let a = 1;\na;"),
+        ("if 1 == 1 \{ } el if 2 == 2 \{ }", "Write `lf`", "if 1 == 1 \{ } lf 2 == 2 \{ }"),
+        ("stu V \{ name: str }\nlet 이 = V \{ \"😀\" }; \"😀\"; 이.nmae;", "Change to `name`", "stu V \{ name: str }\nlet 이 = V \{ \"😀\" }; \"😀\"; 이.name;"),
+        ("let s: string = \"\"; s;", "Change to `str`", "let s: str = \"\"; s;"),
+        ("stu V \{ x: i64, fn f() => slf.x }\nV \{ 1 }.f();", "Write `$x`", "stu V \{ x: i64, fn f() => $x }\nV \{ 1 }.f();"),
+        ("\"a\".trim;", "Call it: `trim()`", "\"a\".trim();"),
+        ("con w = 1; w = 2;", "Declare `w` with `let`", "let w = 1; w = 2;"),
+        ("fn main() \{ }", "Call `main` at the end", "fn main() \{ }\nmain();"),
+        // What may be missing, or fail.
+        ("let o: ?str = \"a\"; o.len;", "Look only when it is there, with `?.`", "let o: ?str = \"a\"; o?.len;"),
+        ("let o: ?str = \"a\"; o.len;", "Stop the program when it is `nul`, with `!`", "let o: ?str = \"a\"; o!.len;"),
+        ("con Io = @(\"std.io\");\nfn f(): !() \{ Io.write(\"a\", \"b\"); }\nf()!;", "Hand the reason on, with `try`", "con Io = @(\"std.io\");\nfn f(): !() \{ try Io.write(\"a\", \"b\"); }\nf()!;"),
+        ("con Io = @(\"std.io\");\nIo.write(\"a\", \"b\");", "Stop the program when it fails, with `!`", "con Io = @(\"std.io\");\nIo.write(\"a\", \"b\")!;"),
+        // Parts that a type or a `jmp` lacks.
+        ("itf S \{ fn area(k: i64): f64, op show(): str }\nstu V \{ @shh x: i64 }\nfn f(s: S) \{ s; }\nf(V \{ 1 });", "Add the 2 missing methods to `V`",
+            "itf S \{ fn area(k: i64): f64, op show(): str }\nstu V \{ @shh x: i64, fn area(k: i64): f64 \{ panic \"not written yet\"; }, op show(): str \{ panic \"not written yet\"; } }\nfn f(s: S) \{ s; }\nf(V \{ 1 });"),
+        ("enm C \{ Red, Blue(v: i64) }\nlet c = C.Red;\njmp c \{\n    .Red => 1,\n};", "Add the missing arms", "enm C \{ Red, Blue(v: i64) }\nlet c = C.Red;\njmp c \{\n    .Red => 1,\n    .Blue(v) => panic \"not written yet\",\n};"),
+    ];
+    lop |(code, title, want)| cases {
+        let got = e.fixed("a.o5s", code + "\n", title);
+        asr got == want + "\n", "{title}\n{code}\n{got}";
+        // Two that begin at one place could come out the wrong way round.
+        let at = e.fixes("a.o5s", code + "\n").first_by(fn(f) => text(f, "title") == title)!.path("edit.changes")!.map()![uri_of(e.path("a.o5s"))].list()!.map(fn(x) => x.path("range.start")!.show());
+        asr at.uniq().len == at.len, title;
+    }
+    // What the message says is what a change belongs to, and one that is safe says so.
+    let l = e.fixes("a.o5s", "let a = Jsn.parse(\"1\")!; a;\n");
+    asr l.len == 1 && text(l[0], "kind") == "quickfix" && l[0].path("isPreferred") == Json.Bool(tru) && text(l[0], "diagnostics.0.message").starts("there is no `Jsn`");
+    asr !e.fixes("a.o5s", "let a = 1;\n").any(fn(f) => f.path("isPreferred") == Json.Bool(tru));
+    // `f(a: 1)` would not find `_`.
+    asr e.fixes("a.o5s", "fn f(a: i64) \{ } f(a: 1);\n").map(fn(f) => text(f, "title")).same([quiet]);
+    // 300 never fits, so it is no use to ask.
+    asr e.fixes("a.o5s", "let l: []u8; l.push(300);\n").map(fn(f) => text(f, "title")).same(["Wrap with `u8.wrap(...)`"]);
+    // The change can be one in another file.
+    let far = e.fixes("a.o5s", "con S = @(\"shapes.o5s\");\nS.hidden();\n")[0];
+    asr text(far, "title") == "Make `hidden` public in `shapes.o5s`";
+    asr text(far.path("edit.changes")!.map()![uri_of(e.path("shapes.o5s"))], "0.newText") == "pub ";
+    // Only what is asked for, and only on these lines.
+    e.write("a.o5s", "let a = 1;\nlet b = 2;\n");
+    let on = fn(more: str): siz => e.ask("textDocument/codeAction", `{"textDocument":` + Jsn.text(Doc { uri: e.uri("a.o5s") }) + `,"range":` + Jsn.text(Range { Pos { 1, 0 }, Pos { 1, 3 } }) + `,"context":{"diagnostics":[]` + more + "}}").list()!.len;
+    asr on("") == 1 && on(`,"only":["quickfix"]`) == 1 && on(`,"only":["refactor"]`) == 0;
+    asr e.fixes("a.o5s", "let a = 1; a;\n").len == 0 && e.end() == "0";
+}
+
+tst "names of the whole workspace" {
+    let e = started();
+    let put = fn(name: str, text: str) { Fs.make_dir(Pth.dir(e.path(name)))!; Io.write(e.path(name), text)!; };
+    put("a.o5s", "con Io = @(\"std.io\");\npub con Limit = 1;\nsta total: i64 = 0;\nstu Wide \{\n    size: i64,\n    fn grow_all() \{ },\n    op show(): str => \"\",\n}\nenm Color \{ Red }\nitf Shape \{ fn area(): f64 }\nfn 한글() \{ }\ntst \"adds up\" \{ }\n");
+    put("deep/er/b.o5s", "// 😀\nfn grow() \{ }\n");
+    lop |dir| [".git", "bin", "target", "node_modules"] { put("{dir}/no.o5s", "fn grow_not() \{ }\n"); }
+    put("no.txt", "fn grow_not() \{ }\n");
+    let find = fn(q: str): []str => e.ask("workspace/symbol", `{"query":` + Jsn.text(q) + "}").list()!.map(fn(x) =>
+        "{text(x, "name")} {x.get("kind")!} {text(x, "containerName")} {Pth.name(path_of(text(x, "location.uri")))}:{x.path("location.range.start.line")!.int()! + 1}");
+    // The kinds are those of the protocol.
+    asr find("").sorted().same(["Limit 14 a.o5s a.o5s:2", "total 13 a.o5s a.o5s:3", "Wide 23 a.o5s a.o5s:4", "grow_all 6 Wide a.o5s:6", "show 25 Wide a.o5s:7", "Color 10 a.o5s a.o5s:9", "Shape 11 a.o5s a.o5s:10", "area 6 Shape a.o5s:10",
+        "한글 12 a.o5s a.o5s:11", "tst \"adds up\" 12 a.o5s a.o5s:12", "grow 12 b.o5s b.o5s:2"].sorted()), find("").join("\n");
+    // The best first, whatever the case and with letters left out.
+    asr find("GROW").map(fn(s) => s.split(" ")[0]).same(["grow", "grow_all"]) && find("grwl")[0].starts("grow_all") && find("all")[0].starts("grow_all");
+    asr find("wide.gr")[0].starts("grow_all") && find("한")[0].starts("한글") && find("adds")[0].starts("tst") && find("zork").len == 0;
+    // What is open counts as it is there, saved or not.
+    e.open("a.o5s", "fn grow_new() \{ }\n");
+    e.open("new.o5s", "fn grow_too() \{ }\n");
+    asr find("grow").sorted().map(fn(s) => s.split(" ")[0]).same(["grow", "grow_new", "grow_too"]);
+    e.write("a.o5s", "fn shrink() \{ }\n");
+    asr find("grow_new").len == 0 && find("shrink").len == 1;
+    e.close("a.o5s");
+    asr find("shrink").len == 0 && find("grow_all").len == 1;
+    // And one that something else has changed.
+    put("deep/er/b.o5s", "fn grown_up() \{ }\n");
+    e.tell("workspace/didChangeWatchedFiles", `{"changes":[{"uri":` + Jsn.text(e.uri("deep/er/b.o5s")) + `,"type":2}]}`);
+    asr find("grown")[0].starts("grown_up");
+    asr e.end() == "0";
+}
+
+tst "names that no import has brought in yet" {
+    let e = started();
+    Io.write(e.path("shapes.o5s"), "pub stu Box \{ w: i64 }\npub fn area(b: Box): i64 => b.w;\nfn hidden() \{}\n")!;
+    Io.write(e.path("prog.o5s"), "pub fn f() \{ }\nf();\n")!;
+    e.open("a.o5s", "");
+    // The file with the item `n` taken at `¦`.
+    let take = fn(code: str, n: str): str {
+        let at = code.find("¦")!;
+        e.write("a.o5s", code.replace("¦", ""));
+        let s = e.texts[e.path("a.o5s")];
+        let i = e.ask("textDocument/completion", e.spot("a.o5s", at)).list()!.first_by(fn(x) => text(x, "label") == n) ?? ret "nothing";
+        let from = at;
+        lop from > 0 && (s[from - 1] == '_' || s[from - 1] >= '0' && s[from - 1] <= 'z' && s[from - 1] != ';') { from -= 1; }
+        let own: Range = i.path("textEdit.range") == nul ? Range { e.pos(s, from), e.pos(s, at) } : Jsn.from(i.path("textEdit.range")!)!;
+        let new = i.path("textEdit.newText") ?? i.get("insertText") ?? i.get("label")!;
+        let edits = [Jsn.text(Edit { own, new.str()! }), ..(i.get("additionalTextEdits") ?? Json.List([])).list()!.map(fn(x) => x.show())];
+        ret e.edited("a.o5s", Jsn.parse("[{edits.join(",")}]")!);
+    };
+    let io = "con Io = @(\"std.io\");\n";
+    asr take("let a = 1;\nJs¦", "Jsn") == "con Jsn = @(\"std.jsn\");\nlet a = 1;\nJsn";
+    asr take("J¦", "Jsn") == "con Jsn = @(\"std.jsn\");\nJsn", take("J¦", "Jsn");
+    // Behind the imports that are there, or behind what is said about the whole file.
+    asr take(io + "\nlet a = Sh¦", "Shapes") == io + "con Shapes = @(\"shapes.o5s\");\n\nlet a = Shapes";
+    asr take("@shh;\nSh¦", "Shapes") == "@shh;\ncon Shapes = @(\"shapes.o5s\");\nShapes";
+    asr take("// What it does.\n\nSh¦", "Shapes") == "// What it does.\n\ncon Shapes = @(\"shapes.o5s\");\nShapes";
+    // Behind its dot, too, and in a function.
+    asr take(io + "fn f() \{ Jsn.¦ }\n", "parse").starts(io + "con Jsn = @(\"std.jsn\");\nfn f() \{ Jsn.parse");
+    asr take("let b: Shapes.¦", "Box") == "con Shapes = @(\"shapes.o5s\");\nlet b: Shapes.Box";
+    asr take("Shapes.¦", "hidden") == "nothing" && take("Shapes.¦", "area").starts("con Shapes");
+    // Never twice, whatever name it has here, and nothing that a program does by itself.
+    asr take(io + "I¦", "Io") == io + "Io" && take("con Out = @(\"std.io\");\nI¦", "Io") == "nothing";
+    asr take("con S = @(\"shapes.o5s\");\nSh¦", "Shapes") == "nothing" && take("P¦", "Prog") == "nothing";
+    // With `./` where the file writes that.
+    asr take("con P = @(\"./prog.o5s\");\nSh¦", "Shapes").has("con Shapes = @(\"./shapes.o5s\");");
+    asr e.end() == "0";
+}
+
+tst "what a parameter without a type could be" {
+    let e = started();
+    let head = "stu Vec \{ x: f64, y: f64, fn len2(): f64 => $x }\nstu Man \{ name: str, age: i64 }\nenm Ex \{ Num(v: i64), Neg(e: Ex) }\nfn take(v: Vec) \{ v; }\n";
+    e.open("a.o5s", head);
+    let of = fn(code: str): str => e.offers("a.o5s", head + code).join(" ");
+    // What the body does with it says what it is.
+    asr of("fn f(t) \{ t.name; t.¦ }").starts("age name") && !of("fn f(t) \{ t.name; t.¦ }").has("len2");
+    asr of("fn f(t) \{ t.split(\",\"); t.¦ }").has("trim") && !of("fn f(t) \{ t.split(\",\"); t.¦ }").has("push");
+    asr of("fn f(t) \{ t.push(3); t.¦ }").has("append") && !of("fn f(t) \{ t.push(3); t.¦ }").has("trim");
+    asr of("fn f(t) \{ t[\"a\"] = 1; t.¦ }").has("keys") && !of("fn f(t) \{ t[\"a\"] = 1; t.¦ }").has("push");
+    asr of("fn f(t) \{ let a = t * 2; a; t.¦ }").has("abs") && !of("fn f(t) \{ let a = t * 2; a; t.¦ }").has("trim");
+    asr of("fn f(t) \{ take(t); t.¦ }").starts("x y len2") && of("fn f(t) \{ jmp t \{ .Num(v) => v, _ => 0 }; t.¦ }") == "same";
+    asr of("fn f(t) \{ lop |e| t \{ e.age; e.¦ } }").starts("age name") && of("fn f(t) => t.keep(fn(e) => e.age > e.¦);").starts("age name");
+    asr of("fn f(t) \{ let l = t.split(\",\"); l.¦ }").has("push") && of("fn f(t) \{ let n = t.name; n.¦ }").has("trim");
+    // A call says it better.
+    asr of("fn f(t) \{ t.¦ }\nf(Man \{ \"\", 1 });\n").starts("age name") && !of("fn f(t) \{ t.¦ }\nf(Man \{ \"\", 1 });\n").has("len2");
+    // Nothing is known: all that it could be, those of the file first, and each says of what.
+    let all = of("fn f(t) \{ t.¦ }");
+    asr all.starts("age name x y len2") && all.has("push") && all.has("split");
+    let where = fn(n: str): str => text(e.about("completion", "a.o5s", "t. }", 2).list()!.first_by(fn(x) => text(x, "label") == n)!, "labelDetails.description");
+    asr where("age") == "on Man" && where("split") == "on str" && where("push") == "on []T" && where("len").has("on str · []T");
+    asr e.end() == "0";
+}
+
+tst "types and names between the words" {
+    let e = started();
+    let at = fn(code: str): str { e.write("a.o5s", code); ret e.hinted("a.o5s"); };
+    e.open("a.o5s", "");
+    asr at("let a = 1; let b = a + 1; let 이 = \"😀\"; let c = 이.len;") == "let a = 1; let b‹: i32› = a + 1; let 이 = \"😀\"; let c‹: siz› = 이.len;";
+    let head = "stu Vec \{ x: f64, y: f64 }\nfn area(w: f64, h: f64, n: i64 = 1): f64 => w * h * n;\n";
+    let on = fn(code: str): str => at(head + code).strip_start(head);
+    // Only where it is not plain to see.
+    asr on("let v = Vec \{ 1, 2 }; let w = Vec \{ x: 1, y: 2 }; let l = [v, w];") == "let v = Vec \{ ‹x:›1, ‹y:›2 }; let w = Vec \{ x: 1, y: 2 }; let l‹: []Vec› = [v, w];";
+    asr on("let h = 2.0; area(1, h); area(3, 4, n: 2);") == "let h = 2.0; area(‹w:›1, h); area(‹w:›3, ‹h:›4, n: 2);";
+    asr on("fn half(n: i64) => n / 2; half(2);") == "fn half(n: i64)‹: i64› => n / 2; half(2);";
+    asr on("[1.5].map(fn(x) => x + 1);") == "[1.5].map(fn(x‹: f64›) => x + 1);";
+    asr on("if |i| \"a\".find(\"b\") \{ i; } lop |i| 0..3 \{ i; } lop |c, i| \"a\" \{ c; i; }") == "if |i‹: siz›| \"a\".find(\"b\") \{ i; } lop |i| 0..3 \{ i; } lop |c‹: u8›, i‹: siz›| \"a\" \{ c; i; }", on("if |i| \"a\".find(\"b\") \{ i; } lop |i| 0..3 \{ i; } lop |c, i| \"a\" \{ c; i; }");
+    // A click writes the type down, and it is right.
+    e.write("a.o5s", "let a = 1; let b = a + 1; b;\n");
+    let one = e.whole("inlayHint", "a.o5s").list()![0];
+    asr one.path("kind")!.int()! == 1 && e.edited("a.o5s", one.get("textEdits")!) == "let a = 1; let b: i32 = a + 1; b;\n";
+    // Only for the lines that somebody sees.
+    e.write("a.o5s", "let a = 1; let b = a + 1;\nlet c = b + 1;\n");
+    let some = e.ask("textDocument/inlayHint", `{"textDocument":` + Jsn.text(Doc { uri: e.uri("a.o5s") }) + `,"range":` + Jsn.text(Range { Pos { 1, 0 }, Pos { 1, 9 } }) + "}").list()!;
+    asr some.len == 1 && some[0].path("position.line")!.int()! == 1 && e.end() == "0";
+}
+
+con Paths = `// What it does.
+// And more.
+
+con Io = @("std.io");
+con Lib = @("lib.o5s");
+
+// A shape.
+itf Shape {
+    fn area(): f64,
+    fn twice(): f64 => $area() * 2,
+}
+stu Sq {
+    a: f64,
+    fn area(): f64 => $a * $a,
+}
+stu Ci { r: f64, fn area(): f64 => $r }
+fn total(l: []Shape): f64 {
+    let sum = 0.0;
+    lop |s| l { sum += s.area(); }
+    ret sum;
+}
+tst "adds up" {
+    asr total([Sq { 2 }]) == 4;
+}
+tst "한글 \"x\"" { asr 1 == 2; }
+let list: []Sq = [Sq { 1 + 2 * 3 }];
+let one = list[0];
+Io.out(total([one, Ci { 2 }]) + f64(Lib.area(Lib.Box { 1 })));
+/* a
+   b */
+let any: Shape = one; Io.out(one.area().max(2) + any.twice());
+`;
+con Lib = "pub stu Box \{ w: i64 }\npub fn area(b: Box): i64 => b.w;\n";
+
+tst "where things lead" {
+    let e = started();
+    Io.write(e.path("lib.o5s"), Lib)!;
+    e.open("a.o5s", Paths);
+    asr e.wait("a.o5s") == "";
+    let to = fn(what: str, mark: str, off: siz = 0): str => e.lines(e.about(what, "a.o5s", mark, off), "a.o5s");
+    // To the type of a value, also when it is an element of something.
+    asr to("typeDefinition", "one, Ci") == "12" && to("typeDefinition", "list[0]") == "12" && to("typeDefinition", "s.area()") == "8";
+    asr to("typeDefinition", "Lib.Box", 4) == "lib.o5s:1" && to("typeDefinition", "sum +=") == "";
+    // To all that can stand for an interface, or be called through it.
+    asr to("implementation", "Shape \{") == "12 16" && to("implementation", "area(): f64,") == "14 16" && to("implementation", "s.area()", 2) == "14 16";
+    asr to("implementation", "total(l") == "17";
+    // To the file of an import.
+    let links = e.ask("textDocument/documentLink", e.doc("a.o5s")).list()!;
+    asr links.len == 2 && Pth.name(path_of(text(links[0], "target"))) == "io.o5s" && path_of(text(links[1], "target")) == e.path("lib.o5s");
+    asr Io.read(path_of(text(links[0], "target"))).ok() && links[1].path("range.start.character")!.int()! == 13;
+    asr e.end() == "0";
+}
+
+tst "who calls whom" {
+    let e = started();
+    Io.write(e.path("lib.o5s"), Lib)!;
+    e.open("a.o5s", Paths);
+    let item = fn(mark: str, off: siz = 0): Json => e.about("prepareCallHierarchy", "a.o5s", mark, off).list()![0];
+    let calls = fn(way: str, i: Json): str => e.ask("callHierarchy/{way}Calls", `{"item":{i}}`.replace("\{i}", i.show())).list()!.map(fn(c) =>
+        "{text(c, "{way == "incoming" ? "from" : "to"}.name")}:{c.get("fromRanges")!.list()!.map(fn(r) => "{r.path("start.line")!.int()! + 1}").join(",")}").join(" ");
+    let total = item("total(l");
+    asr text(total, "name") == "total" && total.get("kind")!.int()! == 12;
+    asr calls("incoming", total) == "tst \"adds up\":23 a.o5s:28" && calls("outgoing", total) == "area:19", calls("incoming", total);
+    // One call leads to the next.
+    let area = e.ask("callHierarchy/outgoingCalls", `{"item":` + total.show() + "}").list()![0].get("to")!;
+    asr calls("incoming", area) == "twice:10 total:19", calls("incoming", area);
+    // Over the files.
+    let far = item("Lib.area", 4);
+    asr Pth.name(path_of(text(far, "uri"))) == "lib.o5s" && calls("incoming", far) == "a.o5s:28";
+    // In the middle of a function it is about that one, and out here about none.
+    asr text(item("sum +="), "name") == "total" && e.about("prepareCallHierarchy", "a.o5s", "let list") == Json.Null;
+    asr e.end() == "0";
+}
+
+tst "folding and selecting" {
+    let e = started();
+    e.open("a.o5s", Paths);
+    let folds = e.ask("textDocument/foldingRange", e.doc("a.o5s")).list()!.map(fn(f) => "{f.get("startLine")!.int()! + 1}-{f.get("endLine")!.int()! + 1}{text(f, "kind") == "" ? "" : " " + text(f, "kind")}");
+    // The line with the bracket stays to be seen.
+    asr folds.sorted().same(["4-5 imports", "8-10", "12-14", "17-20", "22-23", "1-2 comment", "29-30 comment"].sorted()), folds.join(", ");
+    // From the smallest part to the whole file, each one around the last.
+    let around = fn(mark: str, off: siz): []str {
+        let at = e.pos(Paths, Paths.find(mark)! + off);
+        let to: []str;
+        let j = e.ask("textDocument/selectionRange", `{"textDocument":` + Jsn.text(Doc { uri: e.uri("a.o5s") }) + `,"positions":[` + Jsn.text(at) + "]}").list()![0];
+        lop {
+            let r: Range = Jsn.from(j.get("range")!)!;
+            let s = Paths[e.offset(Paths, r.start)..e.offset(Paths, r.end)];
+            asr to.len == 0 || s.has(to.last()) && s.len > to.last().len, s;
+            to.push(s);
+            j = j.get("parent") ?? out;
+        }
+        ret to;
+    };
+    let sums = around("2 * 3", 0);
+    asr sums.take(5).same(["2", "2 * 3", "1 + 2 * 3", "\{ 1 + 2 * 3 }", "Sq \{ 1 + 2 * 3 }"]) && sums.last() == Paths, sums.take(6).join(" | ");
+    asr around("one.area", 5).take(4).same(["area", "one.area", "one.area()", "one.area().max"]);
+    asr around("$a *", 1).take(3).same(["$a", "$a * $a", "fn area(): f64 => $a * $a"]);
+    asr around("s.area(); }", 0).take(7).same(["s", "s.area", "s.area()", "sum += s.area()", "sum += s.area();", "\{ sum += s.area(); }", "lop |s| l \{ sum += s.area(); }"]);
+    asr around("adds up", 2).take(3).same(["adds up", "\"adds up\"", "tst \"adds up\""]);
+    asr e.end() == "0";
+}
+
+tst "tests that an editor runs" {
+    let e = started();
+    let code = "con Io = @(\"std.io\");\ntst \"adds up\" \{ asr 1 + 1 == 2; }\ntst \"한글 \\\"x\\\"\" \{ Io.out(\"here\"); asr 1 == 2; }\n";
+    e.open("a b.o5s", code);
+    let l = e.ask("textDocument/codeLens", e.doc("a b.o5s")).list()!;
+    asr l.map(fn(x) => "{x.path("range.start.line")!.int()! + 1} {text(x, "command.title")} {text(x, "command.command")} {text(x, "command.arguments.1")}").same(["2 ▶ Run test o5s.test adds up", "3 ▶ Run test o5s.test 한글 \"x\""]);
+    let run = fn(x: Json): str => `{"command":"o5s.test","arguments":` + x.path("command.arguments")!.show() + "}";
+    // What runs is the file, so it has to be there.
+    asr e.refuses("workspace/executeCommand", run(l[0])).has("save `a b.o5s` first");
+    asr e.refuses("workspace/executeCommand", `{"command":"rm","arguments":["a"]}`) == "there is no such command";
+    Io.write(e.path("a b.o5s"), code)!;
+    let told = fn(x: Json): str { e.said.clear(); e.ask("workspace/executeCommand", run(x)); lop e.said.len == 0 { e.next(); } ret e.said[0]; };
+    asr told(l[0]) == "✓ adds up";
+    let bad = told(l[1]);
+    asr bad.starts("✗ 한글 \"x\"") && bad.has("assertion failed: 1 == 2") && bad.has("here"), bad;
+    // Whatever a test prints, the message can be read.
+    Io.write(e.path("odd.o5s"), "con Io = @(\"std.io\");\ntst \"odd\" \{ Io.out([200u8, 'a', 255].str() + \"\\u\{1}한\\\"\"); asr 1 == 2; }\n")!;
+    e.open("odd.o5s", Io.read(e.path("odd.o5s"))!);
+    let odd = told(e.ask("textDocument/codeLens", e.doc("odd.o5s")).list()![0]);
+    asr odd.has("?a?\u{1}한\""), odd;
+    // Meanwhile the server goes on, and it ends without waiting for a test.
+    asr e.hover("a b.o5s", "Io.out", 3).has("fn out") && e.end() == "0";
+}
+
 tst "messages that make no sense" {
     let e = server();
     asr e.refuses("textDocument/hover", "\{}") == "`initialize` comes first";
@@ -575,7 +1069,7 @@ tst "messages that make no sense" {
     asr text(e.next(), "error.message").starts("this is no JSON");
     lop |s| ["3", "[]", "\{}", `{"id":7}`, `{"method":5}`, `{"id":"x","result":null}`] { e.send(s); }
     lop |p| ["null", "[]", `{"textDocument":{"uri":5},"position":[]}`, `{"textDocument":{"uri":"file:///none"},"position":{"line":-3,"character":-9}}`, `{"textDocument":{"uri":"untitled:Untitled-1"},"position":{"line":1,"character":1}}`] {
-        lop |what| ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "rename", "prepareRename", "documentHighlight"] { asr e.answer("textDocument/{what}", p).get("result") ?? Json.Str("") == Json.Null; }
+        lop |what| ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "rename", "prepareRename", "documentHighlight", "declaration", "typeDefinition", "implementation", "codeAction", "semanticTokens/full", "semanticTokens/range", "inlayHint", "foldingRange", "selectionRange", "documentLink", "codeLens", "prepareCallHierarchy"] { asr e.answer("textDocument/{what}", p).get("result") ?? Json.Str("") == Json.Null; }
         lop |what| ["didChange", "didSave", "didClose"] { e.tell("textDocument/{what}", p); }
     }
     // Other headers, and one message in pieces.
@@ -621,7 +1115,8 @@ tst "a long day of typing in the compiler" {
     let first = names.map(fn(n) => (n, Io.read(n)!)).to_map();
     lop |n| names { e.open(n, first[n]); }
     let r = Rng.gen(8);
-    let what = ["hover", "definition", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "prepareRename", "rename", "documentHighlight"];
+    let what = ["hover", "definition", "completion", "completion", "signatureHelp", "documentSymbol", "formatting", "references", "prepareRename", "rename", "documentHighlight",
+        "typeDefinition", "implementation", "codeAction", "codeAction", "semanticTokens/full", "semanticTokens/range", "inlayHint", "foldingRange", "selectionRange", "documentLink", "codeLens", "prepareCallHierarchy"];
     let n = names[0];
     let most = 0;
     lop |i| 1500 {
@@ -640,7 +1135,13 @@ tst "a long day of typing in the compiler" {
         if r.chance(0.02) { e.tell("textDocument/didSave", e.doc(n)); }
         if r.chance(0.02) { e.close(n); e.open(n, first[n]); }
         if r.chance(0.5) {
-            let j = e.answer("textDocument/{r.pick(what)}", e.spot(n, edge(e.texts[n], r.between(0, e.texts[n].len)), `,"newName":"zork","context":{"includeDeclaration":true}`));
+            let at = e.pos(e.texts[n], edge(e.texts[n], r.between(0, e.texts[n].len)));
+            // What one of them does not know, it does not look at.
+            let more = `,"newName":"zork","context":{"includeDeclaration":true},"positions":[` + Jsn.text(at) + `],"range":` + Jsn.text(Range { at, Pos { at.line + r.between(0, 60), 0 } });
+            let j = e.answer("textDocument/{r.pick(what)}", e.spot_of(n, at, more));
+            // Now and then the whole project, too.
+            if r.chance(0.05) { e.ask("workspace/symbol", `{"query":"` + r.pick(["", "look", "Tok.x", "wrt"]) + `"}`); }
+            if j.path("result.0.data") != nul { lop |way| ["incoming", "outgoing"] { e.ask("callHierarchy/{way}Calls", `{"item":` + "{j.path("result.0")!}}"); } }
             // It may refuse to rename; everything else is a mistake of its own.
             asr (j.path("error.code") ?? Json.Int(-32803)).int()! == -32803;
         }

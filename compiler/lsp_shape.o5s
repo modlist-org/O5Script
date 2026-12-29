@@ -1,0 +1,233 @@
+// What an editor asks about a file as it is written: what can be folded, what belongs together
+// around the cursor, where imports lead, and which tests there are to run.
+con Os = @("std.os");
+con Pth = @("std.pth");
+con Io = @("std.io");
+con Lex = @("lex.o5s");
+con Names = @("names.o5s");
+con Code = @("lsp_code.o5s");
+con Lsp = @("lsp.o5s");
+con Tok = Lex.Tok;
+con How = Names.How;
+con Def = Names.Def;
+con Kind = Names.Kind;
+con Run = Code.Run;
+
+fn opened(a: Lsp.Ask): ?Lsp.View { let path = Lsp.file(a); ret Lsp.now!.open.has(path) ? Lsp.view(path) : nul; }
+
+// ---- Folding ----
+
+pub fn folds(a: Lsp.Ask): str {
+    let v = opened(a) ?? ret "null";
+    let (src, c) = (v.n.src, Lsp.code(v));
+    let to: []str;
+    // Of several that begin in one line only the first can be folded.
+    let had: {i64: bool};
+    // `last`: the line that stays, as that of a closing bracket.
+    let add = fn(first: i64, last: i64, kind: str) {
+        if last <= first || had.has(first) { ret; }
+        had[first] = tru;
+        to.push(Lsp.obj([("startLine", "{first - 1}"), ("endLine", "{last - 1}"), ("kind", Lsp.some(kind))]));
+    };
+    // Imports that follow each other.
+    let first: i64 = 0;
+    let last: i64 = 0;
+    lop |d| v.n.tops {
+        if d.path == "" { skp; }
+        let line = src.line(d.from);
+        if last == 0 || line > last + 1 { add(first, last, "imports"); first = line; }
+        last = src.line(d.to);
+    }
+    add(first, last, "imports");
+    lop |t, i| c.toks {
+        if t.k == Tok.Str { add(src.line(t.pos), src.line(t.end), ""); skp; }
+        if c.pair[i] <= i || t.k == Tok.StrBeg { skp; }
+        let end = src.line(c.toks[c.pair[i]].pos);
+        // The line with the bracket at the end stays, unless something goes on there.
+        add(src.line(t.pos), end - 1, "");
+    }
+    // Comments: several lines, or one that goes over them.
+    let from: i64 = 0;
+    let before: i64 = 0;
+    let end: siz = 0;
+    lop |t| c.toks {
+        let i = end;
+        lop i + 1 < t.pos {
+            if src.text[i] != '/' { i += 1; skp; }
+            let line = src.line(i);
+            let block = src.text[i + 1] == '*';
+            let stop = block ? (src.text.find("*/", i) ?? t.pos) + 2 : src.text.find("\n", i) ?? t.pos;
+            let alone = src.text[src.start(siz(line))..i].trim() == "";
+            if block { add(line, src.line(stop.min(src.text.len)), "comment"); }
+            lf alone {
+                if from == 0 || line != before + 1 { add(from, before, "comment"); from = line; }
+                before = line;
+            }
+            i = stop;
+        }
+        end = t.end.max(end);
+    }
+    add(from, before, "comment");
+    ret Lsp.arr(to);
+}
+
+// ---- Selecting more and more ----
+
+// How tight something holds together what is on its sides, as the parser sees it.
+fn level(k: Tok): i64 => jmp k {
+    .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq | .Arrow | .Colon => 1,
+    .Quest => 2,
+    .OrOr => 3,
+    .AndAnd => 4,
+    .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge => 5,
+    .DotDot | .DotDotEq => 5,
+    .QQ => 6,
+    .Pipe => 7,
+    .Caret => 8,
+    .Amp => 9,
+    .Shl | .Shr => 10,
+    .Plus | .Minus => 11,
+    .Star | .Slash | .Percent => 12,
+    _ => 0,
+};
+// All that is around the byte `at`, from the smallest part to the whole file.
+fn around(v: Lsp.View, at: siz): [](siz, siz) {
+    let (src, c) = (v.n.src, Lsp.code(v));
+    let to: [](siz, siz);
+    let add = fn(from: siz, end: siz) {
+        if from > at || end < at || end <= from { ret; }
+        if to.len > 0 { let (a, b) = to.last(); if from > a || end < b || from == a && end == b { ret; } }
+        to.push((from, end));
+    };
+    let i = c.at(at);
+    // Right behind a word the word counts.
+    if i > 0 && c.toks[i].pos == at && c.toks[i - 1].end == at && !is_word(c.toks[i]) && is_word(c.toks[i - 1]) { i -= 1; }
+    if i >= 0 && c.toks[i].k != Tok.Eof && at <= c.toks[i].end {
+        let t = c.toks[i];
+        if t.k == Tok.Str && t.end - t.pos > 2 { add(t.pos + 1, t.end - 1); }
+        add(t.pos, t.end);
+        let at_ = i;
+        lop {
+            let r = c.piece(at_);
+            grown(c, r, at_, add);
+            add(c.start(r), c.end(r));
+            // With what ends it.
+            if c.kind(r.to) == Tok.Semi { add(c.start(r), c.toks[r.to].end); }
+            let up = c.up[at_];
+            if up < 0 { out; }
+            let inside = c.inside(up);
+            if inside.len() > 0 { add(c.start(inside), c.end(inside)); }
+            add(c.toks[up].pos, inside.to < c.toks.len ? c.toks[inside.to].end : src.text.len);
+            at_ = up;
+        }
+    }
+    // Declarations, also with the comment above.
+    let decl = fn(d: Def) {
+        add(d.from, d.to);
+        let line = src.line(d.from);
+        lop line > 1 && src.text[src.start(siz(line - 1))..src.stop(siz(line - 1))].trim_start().starts("//") { line -= 1; }
+        add(src.start(siz(line)), d.to);
+    };
+    lop |d| v.n.tops {
+        if at < d.from || at > d.to { skp; }
+        lop |k| d.kids { if at >= k.from && at <= k.to && (d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf) { decl(k); } }
+        decl(d);
+    }
+    add(0, src.text.len);
+    ret to;
+}
+fn is_word(t: Lex.Token): bool => t.k == Tok.Id || t.k == Tok.Label || t.k == Tok.Int || t.k == Tok.Num || t.k == Tok.Str;
+// The parts of `r` around token `i`: first what dots and brackets hang on it, and then what
+// operators connect, the tightest first.
+fn grown(c: Code.Code, r: Run, i: siz, add: fn(siz, siz)) {
+    if is_body(c, i) { ret; }
+    let ends = fn(k: siz): siz => c.pair[k] > k ? c.toks[c.pair[k]].end : c.toks[k].end;
+    let from = i;
+    // From the start of the chain: `a.b(1)` in front of `.c`.
+    lop from > r.from && (c.kind(from) == Tok.Dot || c.kind(from - 1) == Tok.Dot || hangs(c, from)) { from = c.prev(from); }
+    let k = i;
+    add(c.toks[from].pos, ends(k));
+    lop {
+        k = c.next(k);
+        if !r.has(k) || c.kind(k) != Tok.Dot && c.kind(k - 1) != Tok.Dot && !hangs(c, k) && c.kind(k) != Tok.Bang { out; }
+        // Not between a dot and the name behind it.
+        if c.kind(k) != Tok.Dot { add(c.toks[from].pos, ends(k)); }
+    }
+    lop |n| 12..=1 by -1 {
+        let (a, b) = (from, i);
+        // Down to something that is less tight, over all that is tighter.
+        lop a > r.from {
+            let p = c.prev(a);
+            let l = level(c.kind(p));
+            if l > 0 && l < n || starts(c.kind(p)) { out; }
+            a = p;
+        }
+        b = c.next(b);
+        lop b < r.to && !is_body(c, b) { let l = level(c.kind(b)); if l > 0 && l < n { out; } b = c.next(b); }
+        if a < b && b <= r.to { add(c.toks[a].pos, c.toks[b - 1].end); }
+    }
+}
+// Whether the bracket at `i` belongs to what is right in front of it.
+fn hangs(c: Code.Code, i: siz): bool => (c.kind(i) == Tok.LParen || c.kind(i) == Tok.LBrack) && i > 0 && c.toks[i - 1].end == c.toks[i].pos && Code.ends_value(c.kind(i - 1));
+// Whether the brace at `i` is what an `if`, a loop or a function does, and no value.
+fn is_body(c: Code.Code, i: siz): bool {
+    if c.kind(i) != Tok.LBrace || i == 0 || !Code.ends_value(c.kind(i - 1)) { ret fls; }
+    let name = c.kind(i - 1) == Tok.RBrack ? c.toks[c.prev(i).max(1) - 1].s : c.toks[i - 1].s;
+    ret name == "" || name[0] < 'A' || name[0] > 'Z';
+}
+// Words that a value stands behind.
+fn starts(k: Tok): bool => jmp k { .Ret | .If | .Lf | .Lop | .Jmp | .Let | .Con | .Sta | .Asr | .Panic | .Try | .Wat | .Asy | .Fin | .El => tru, _ => fls };
+pub fn selections(a: Lsp.Ask): str {
+    let v = opened(a) ?? ret "null";
+    let src = v.n.src;
+    ret Lsp.arr(Lsp.list(a.p, "positions").map(fn(p) {
+        let to = "";
+        lop |(from, end)| around(v, Lsp.offset(src, p)).reversed() { to = Lsp.obj([("range", Lsp.range(src, from, end)), ("parent", to)]); }
+        ret to;
+    }));
+}
+
+// ---- Links ----
+
+pub fn links(a: Lsp.Ask): str {
+    let v = opened(a) ?? ret "null";
+    let m = v.m ?? ret "null";
+    let to: []str;
+    lop |u| v.n.uses {
+        if u.how != How.Path { skp; }
+        let found: []str;
+        // One that is not there leads nowhere.
+        Lsp.tried(v, fn() { found.push(v.c.find(m, u.pos, u.n).src.path); });
+        if found.len == 0 { skp; }
+        to.push(Lsp.obj([("range", Lsp.range(v.n.src, u.pos + 1, u.end - 1)), ("target", Lsp.quote(Lsp.uri_of(Lsp.on_disk(found[0])))), ("tooltip", Lsp.quote("Open {Lsp.plain(found[0])}"))]));
+    }
+    ret Lsp.arr(to);
+}
+
+// ---- Tests ----
+
+pub fn lenses(a: Lsp.Ask): str {
+    let v = opened(a) ?? ret "null";
+    let uri = Lsp.word(a.p, "textDocument.uri");
+    ret Lsp.arr(v.n.tops.keep(fn(d) => d.k == Kind.Test && d.n != "").map(fn(d) => Lsp.obj([
+        ("range", Lsp.range(v.n.src, d.from, d.head)),
+        ("command", Lsp.obj([("title", "\"▶ Run test\""), ("command", "\"o5s.test\""), ("arguments", Lsp.arr([Lsp.quote(uri), Lsp.quote(d.n)]))])),
+    ])));
+}
+// Runs the test that a lens names, beside the server, and shows how it went.
+pub fn execute(a: Lsp.Ask): str {
+    let args = Lsp.list(a.p, "arguments");
+    if Lsp.word(a.p, "command") != "o5s.test" || args.len == 0 { a.no = "there is no such command"; ret "null"; }
+    let path = Lsp.path_of(args[0].str() ?? "");
+    let name = args.len > 1 ? args[1].str() ?? "" : "";
+    let text = Lsp.now!.open.get(path);
+    if text != nul && Io.read(path).opt() != text { a.no = "save `{Pth.name(path)}` first: a test runs what is in the file"; ret "null"; }
+    let cmd = "{Os.quote(Os.self())} test {Os.quote(path)}{name == "" ? "" : " -f {Os.quote(name)}"} 2>&1 < {Os.name() == "windows" ? "nul" : "/dev/null"}";
+    // The shell there drops the first and the last quote of a line.
+    if Os.name() == "windows" { cmd = "\"{cmd}\""; }
+    let what = name == "" ? Pth.name(path) : name;
+    // Without the quotes around it.
+    let part = fn(s: str): str { let q = Lsp.quote(s); ret q[1..q.len - 1]; };
+    Lsp.lsp_beside(cmd, part("✓ {what}"), part("✗ {what}\n\n"));
+    ret "null";
+}
