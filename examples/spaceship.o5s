@@ -1,0 +1,248 @@
+// spaceship: turn with left and right, up gives gas, space shoots. Rocks break in two, twice.
+// More of them come every four seconds, and each time they are faster. Three ships; when they
+// are gone, space begins again after two seconds. Close the window to leave.
+//
+//     o5s build spaceship.o5s --bare --small --squeeze
+//
+// 256x256 dots of 3x3, 30 pictures a second, nothing but lines. It speaks to the X server and
+// the sound server by itself, and everything it knows is one array of numbers. The order of
+// functions, fields and lines is what packed best. For Linux on x86-64, with an X server that
+// DISPLAY and XAUTHORITY lead to, and XDG_RUNTIME_DIR for the sound: it crashes without them.
+
+// Eight corners around `q`, and back to the first: four bits of `form` say how far each is out.
+@wrp
+fn shape(q: i32, a: i32, form: i32, size: i32) {
+    let pen = 0;
+    lop |k| 9 {
+        let r = (form >> (k * 4 & 28) & 15) * size;
+        pen = line(pen, q + (sine(a) * r >> 13 << 16) + (sine(a + 64) * r >> 13));
+        a += 32;
+    }
+}
+@wrp
+fn rock(x: i32, y: i32, size: i32) {
+    m[Last] = m[Last] + 16 & 1023;
+    let i = Rocks + (m[Last] & 1023);
+    m[i + X] = x;
+    m[i + Y] = y;
+    m[i + Va] = 1;
+    m[i + Size] = size;
+    m[i + Vx] = (rnd() >> 15) * m[T];
+    m[i + Vy] = (rnd() >> 15) * m[T];
+    // At least 8 of 15 for each corner: 0x88888888.
+    m[i + Form] = rnd() | -0x77777778;
+}
+// A parabola is as good as a sine: 256 is once around, 4096 is as high as it gets.
+fn sine(a: i32): i32 {
+    let b = a & 127;
+    let v = b * (128 - b);
+    ret a & 128 != 0 ? -v : v;
+}
+asm fn rnd(): i32 => "rdrand eax\nret";
+// A system call: the number of it comes last. The fourth thing is 36 for all of them, which
+// only `sendfile` looks at: the length of an X cookie.
+asm fn sys(a: i64, b: i64, c: i64, n: i32): i64 => "push 36\npop r10\nmov eax, ecx\nsyscall\nret";
+// The text of the variable whose name ends or begins with these four letters.
+asm fn env(four: i32): i64 => "
+    mov rax, rsp
+1:  inc rax
+    cmp [rax], edi
+    jne 1b
+2:  inc rax
+    cmp byte ptr [rax-1], '='
+    jne 2b
+    ret";
+
+// Where things are in `m`. First what a server answers, then what flies, 16 numbers for
+// each: the ship, 4 shots, 64 rocks. With more of those a picture would be too long for X.
+con Ship = 16;
+con Rocks = 96;
+con Snd = 0x8000;
+con Req = 0x10000;
+con X = 5;
+con Y = 4;
+con A = 7;
+con Vx = 2;
+con Vy = 1;
+con Va = 6;
+con Form = 0;
+con Size = 3;
+// Of the ship only.
+con Safe = 28;
+con Dead = 24;
+con Score = 30;
+con Fire = 29;
+con Last = 27;
+con N = 25;
+con T = 26;
+
+// The way through the corners of each digit, three bits for each.
+con Font = [16]i32{0x948, 0x16DB69, 0x16C4C8, 0x12B4C8, 0x16D2D0, 0x125681, 0x93B01, 0x16DB48, 0xEC05A, 0x125213, 0, 0, 0, 0, 0, 0};
+// The socket of the sound server and what it wants to hear: who we are, and a stream of 8000
+// numbers a second. Then where X servers are, and how a talk with one begins.
+con Text = "\x01\0pulse/native\0\0\x01\x14\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0L\0\0\0\x08L\0\0\0\0L\0\0\0\x08x\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x0D\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0L\0\0\0\x09L\0\0\0\0ts\0\0\0\0=\xFF\xFF\xFF\xFF\0\0\0\0\0\0\0\0\0\0\0\0L\0\0\0\x03L\0\0\0\0ts\0a\x07\x01\0\0\x1F@m\x01\0L\xFF\xFF\xFF\xFFNL\xFF\xFF\xFF\xFF0L\xFF\xFF\xFF\xFFL\0\0\0\0L\xFF\xFF\xFF\xFFL\0\0\0\0v\x01\0\x01\0\0/tmp/.X11-unix\0l\0\x0B\0\0\0\x12\0\x10\0\0\0";
+// A window, a pen and what each picture begins with; -1 is the window, -2 the pen.
+con Ask = [33]i32{
+    589825, -1, 0, 0, 50332416, 0, 0, 2, 0,
+    327735, -2, -1, 4, 0xFFFFFF,
+    131080, -1,
+    589842, -1, 39, 31, 8, 9, 1667330163, 1768452965, 112,
+    65580, 262205, -1, 0, 0, 0, -1, -2 };
+sta m: [0x20000]i32;
+
+asm fn poke(at: i64, v: i32) => "mov [rdi], esi\nret";
+// A quarter of a second of sound in place of what there was: a soft tone that falls. `calm` is
+// how many bits of chance are cut off: 31 leaves it clean, and with 26 it trembles and rumbles.
+@wrp
+fn boom(calm: i32) {
+    let a = 0;
+    lop |i| 2048 {
+        let left = 2048 - i;
+        a += (left >> 7) + (rnd() >> calm);
+        m[Snd + 5 + i] = sine(a) * left * left >> 5;
+    }
+    sys(p, at(m) + Snd * 4, 8212, 1);
+}
+// A line of 32 dots, or none, from one point to another: y << 16 + x.
+@wrp
+fn line(from: i32, to: i32): i32 {
+    let at = from << 5;
+    lop from == 0 ? 0 : 32 {
+        at += to - from;
+        m[Req + (m[N] & 0xFFFF)] = (at >> 5 & 0x7FF07FF) * 3;
+        m[Req + (m[N] + 1 & 0xFFFF)] = 0x30003;
+        m[N] += 2;
+    }
+    ret to;
+}
+sta p = 0i64;
+asm fn at(m: [0x20000]i32): i64 => "mov rax, rdi\nret";
+asm fn start(s: str): i64 => "mov rax, rdi\nret";
+
+// ---- Sound, then the screen ----
+
+let got = at(m);
+m[Snd] = 0x200000;
+m[Snd + 4] = 0x2000000;
+sys(env(0x55525F47), 0, 0, 80);
+p = sys(1, 2049, 0, 41);
+let text = start(Text);
+sys(p, text, 14, 42);
+sys(p, text + 14, 410, 1);
+
+sys(text + 424, 0, 0, 80);
+let d = env(0x53494400);
+poke(d - 3, 0x58000100);
+let x = sys(1, 1, 0, 41);
+sys(x, d - 2, 5, 42);
+sys(x, text + 439, 12, 1);
+let f = sys(env(0x55415800), 0, 0, 2);
+sys(f, -36, 2, 8);
+sys(x, f, 0, 40);
+// The server sends the first 8 bytes on their own, so one read may not get the rest.
+sys(x, got, 8, 0);
+sys(x, got, 0x20000, 0);
+lop |v, i| Ask { m[Req - 25 + i] = v < 0 ? m[1] - v : v; }
+// The root window stands two numbers in front of its white.
+lop |k| 0x7000 {
+    if m[k + 2] == 0xFFFFFF { m[Req - 23] = m[k]; out; }
+}
+sys(x, got + (Req * 4 - 100), 100, 1);
+
+// ---- The game ----
+
+@wrp
+lop {
+    // All zeros is how a game begins: the ship is in the middle, and places go around by
+    // themselves, since 2^32 is once across the screen.
+    lop |i| 0x7FFF { m[i] = 0; }
+    // How many rocks come and how fast they are goes by the clock, so it begins with some.
+    m[T] = 256;
+    lop m[Dead] < 3 || m[Safe] > 0 || m[Fire] == 0 {
+        let t = m[T] + 1;
+        m[T] = t;
+        m[N] = 8;
+        sys(0, 0, 33, 7);
+        let keys = m[5];
+        let gas = keys & 0x8000;
+        m[Fire] |= m[4] & 2;
+        m[Ship + Va] = (keys >> 16 & 4) - (keys >> 15 & 4);
+        let c = sine(m[Ship + A] + 64);
+        let q = sine(m[Ship + A]);
+        m[Ship + Vx] += (c * gas >> 6) - (m[Ship + Vx] >> 5);
+        m[Ship + Vy] += (q * gas >> 6) - (m[Ship + Vy] >> 5);
+        m[Ship + Form] = m[Safe] & 2 != 0 ? 0 : 0x4483844A + ((t << 14 & gas) << 4);
+        m[Ship + Size] = m[Dead] < 3 ? 1 : 0;
+        if m[Safe] > 0 { m[Safe] -= 1; }
+        if t & 3 == 0 {
+            let b = 32 + (t * 4 & 48);
+            m[b + Vy] = q << 15;
+            m[b + Vx] = c << 15;
+            m[b + X] = m[Ship + X];
+            m[b + Size] = m[Fire];
+            m[b + Y] = m[Ship + Y];
+            if m[Fire] != 0 { boom(31); }
+            m[Fire] = 0;
+        }
+        lop |ii| 1..70 {
+            let i = ii * 16;
+            m[i + X] += m[i + Vx];
+            m[i + Y] += m[i + Vy];
+            m[i + A] += m[i + Va];
+            if m[i + Size] == 0 { skp; }
+            shape((m[i + Y] >> 24 << 16) + (m[i + X] >> 24) + 0x800080, m[i + A], m[i + Form], m[i + Size]);
+            if ii > 5 { skp; }
+            if ii == 1 && m[Safe] != 0 { skp; }
+            lop |jj| 64 {
+                let j = Rocks + jj * 16;
+                let dx = m[i + X] - m[j + X] >> 24;
+                let dy = m[i + Y] - m[j + Y] >> 24;
+                if dx * dx + dy * dy < 32 * m[j + Size] * m[j + Size] {
+                    boom(26);
+                    m[j + Size] >>= 1;
+                    rock(m[j + X], m[j + Y], m[j + Size]);
+                    if ii == 1 {
+                        m[Dead] += 1;
+                        m[Safe] = 60;
+                    } el {
+                        m[i + Size] = 0;
+                        m[Score] += 1;
+                    }
+                    out;
+                }
+            }
+        }
+        if m[T] & 127 == 1 {
+            // Where the ship is not: on the other side.
+            lop t >> 7 { rock(m[Ship + X] + (1 << 31), rnd(), 4); }
+        }
+        lop |i| 3 - m[Dead] { shape(0xC000C + i * 16, 192, 0x4483844A, 1); }
+        let s = m[Score];
+        lop |i| 4 {
+            let path = Font[s % 10 & 15];
+            s /= 10;
+            let pen = 0;
+            lop 7 {
+                pen = line(pen, 0x600EC - i * 10 + ((path & 1) + ((path & 6) << 15)) * 6);
+                path >>= 3;
+            }
+        }
+        m[Req + 5] = m[N] * 0x10000 - 327610;
+        sys(x, got + Req * 4, m[N] * 4, 1);
+        sys(p, got, 64, 0);
+        sys(x, got, 64, 0);
+    }
+}
+
+tst "a sine goes up, down and around" {
+    asr sine(0) == 0 && sine(128) == 0;
+    asr sine(64) == 4096 && sine(192) == -4096;
+    asr sine(-64) == sine(192) && sine(256 + 10) == sine(10);
+}
+tst "a line has 32 dots and gives its end, and from nowhere there is none" {
+    m[N] = 0;
+    asr line(0, 0x50003) == 0x50003 && m[N] == 0;
+    asr line(0x50003, 0x50023) == 0x50023 && m[N] == 64;
+    // The last dot, three times as far on the screen.
+    asr m[Req + 62] == 0x50023 * 3 && m[Req + 63] == 0x30003;
+}

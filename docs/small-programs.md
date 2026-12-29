@@ -4,7 +4,8 @@
 
 How to build programs of a few KB, what makes them larger, and how to write small games.
 
-[Building](#building) · [What things cost](#what-things-cost) · [Rules](#rules) · [Games](#games)
+[Building](#building) · [What things cost](#what-things-cost) · [Rules](#rules) · [Games](#games) ·
+[A whole game in 1.7 KB](#a-whole-game-in-17-kb)
 
 ## Building
 
@@ -119,7 +120,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   every template of the program is only written, what makes texts is not there at all.
 - **`Sys.at(Io.env("DISPLAY") ?? "")`** gives the place where the system has put that text already.
   With `Io.env("DISPLAY")` for anything else it is copied first. `Io.args().len` makes no list.
-- **`m[i] = x` instead of `m[i] = i32.wrap(x)`.** An element keeps the lowest bits by itself.
+- **`m[i] = u8.wrap(x)` costs nothing.** An element keeps the lowest bits by itself; the word only
+  says that this is meant, and without it there is a warning. `u8(x)` is a check.
 - **Arrays of structs instead of numbers with an offset.** With `--bare --small` the elements of
   `sta all: [134]Thing;` lie side by side as well, and `all[i].x` is as short as `m[i * 8 + 1]`. An
   element still is an object like any other: `let t = all[3];` can be kept, passed on and compared.
@@ -174,9 +176,11 @@ cd stars
 o5s run -w
 ```
 
-This makes a game of 70 lines with a window, a sprite, keys, sound, points and a test.
+This makes a game of 66 lines with a window, a sprite, keys, sound, points and a test.
 [examples/dig.o5s](../examples/dig.o5s) is a complete one: caves from a number, stones that fall,
-bats, in a window or in the terminal.
+bats, in a window or in the terminal. With `--bare --small --squeeze` the first is a file of 5,336
+bytes and the second one of 11,196. For how far this goes, see
+[below](#a-whole-game-in-17-kb).
 
 **Where they run.** A window opens on Linux, on Windows, in browsers, and on macOS with XQuartz.
 The terminal works everywhere but in browsers. The same program makes all of them:
@@ -191,8 +195,8 @@ Bytes with `--bare`, 2026-12-29. The compiler for WebAssembly gets `-Os`, the ot
 
 | Program | Linux, gcc | Windows, MinGW | Windows, zig | `.wasm` | page |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `o5s new --game` | 11,312 | 13,312 | 12,800 | 8,575 | 15,969 |
-| [dig](../examples/dig.o5s) | 32,560 | 36,352 | 31,744 | 21,480 | 24,017 |
+| `o5s new --game` | 11,216 | 13,312 | 12,800 | 8,393 | 15,853 |
+| [dig](../examples/dig.o5s) | 31,584 | 35,328 | 31,232 | 20,407 | 23,509 |
 
 **The loop.** [`std.win`](standard-library.md#stdwin) opens a window with a picture of dots. `win.frame()`
 shows it and waits for the next 1/60 of a second:
@@ -258,3 +262,53 @@ all five, and a tune that is made while it runs is copied, which takes 100 bytes
 packed, which `Zip.gunzip` of [`std.zip`](standard-library.md#stdzip) turns back. What unpacks it takes
 about 11 KB, so with `--bare` that is worth it for more than some 25 KB of text. For less, and with
 `--pack`, which packs everything anyway, `@str` makes the smaller program.
+
+## A whole game in 1.7 KB
+
+[examples/spaceship.o5s](../examples/spaceship.o5s) has a ship that turns and drifts, rocks that
+break in two, twice, shots, three lives, points, and sound. More rocks come all the time, and each
+time they are faster.
+
+```sh
+o5s build spaceship.o5s --bare --small --squeeze
+```
+
+| Flags | Bytes |
+| :--- | ---: |
+| `--bare` | 3,300 |
+| `--bare --small` | 2,932 |
+| `--bare --small --pack` | 1,701 |
+| `--bare --small --squeeze` | 1,675 |
+
+`--sizes` with `--pack` tells where they are: 1,209 the program, 183 its constants, 304 what
+unpacks it and the head of the file, and 5 the runtime. So there is nothing left to leave out but
+the game. What makes that possible, from the most to the least:
+
+- **No module.** `std.win`, `std.draw` and `std.snd` make a game that runs everywhere, for some 3.5 KB
+  more. This one speaks to the X server and to the sound server by itself: it opens two sockets, sends
+  what stands ready in a text and in an array, and then one list of small boxes for each picture. So it is
+  only for Linux on x86-64, takes for granted that `DISPLAY`, `XAUTHORITY` and `XDG_RUNTIME_DIR` are
+  set, and crashes without a word where they are not.
+- **One array for everything.** `sta m: [0x20000]i32;` has what flies, the keys, the sound and the
+  picture, with a `con` for each place. No heap, no list, no text that is made while it runs. A
+  field in a struct would be as short here, but the servers read and write the same array.
+- **One way for each thing.** The ship, the shots, the rocks and the lives are the same function
+  `shape`: eight corners, and four bits of a number say how far each is out. The digits are three
+  bits for each corner. All of them end in `line`, and the sound of a shot and of a rock is one
+  function with two numbers.
+- **Numbers that go around.** The screen is 2^32 wide, so what flies out on one side comes in on the
+  other without a line for it. That is what `@wrp` is for: `o5s test` and `o5s run` do the same then as
+  the small file. Nothing gets smaller by it, for `o5s build` never looks for an overflow.
+- **No check is left.** Each index comes from a loop with ends that stand there, or has an `&` that
+  the game needs anyway, as in `m[Last] + 16 & 1023`. `--sizes` says so: *Nothing is checked while it
+  runs*. So `--terse` changes nothing either.
+- **`i32` everywhere** but for addresses, since instructions with 64 bits are one byte longer.
+- **What looks alike packs well.** The same order of `x` and `y` in each line, the same form of loop, and
+  long rows of zeros in `Text` cost next to nothing. In which order the places in `m` are has made
+  the last 8 bytes: that one was found by trying, and so was the order of the functions.
+
+`tst` blocks fit in as well. They ask what `sine` and `line` give, and stand in no file that `o5s
+build` makes. The rest of the program stands outside of functions, so `o5s test` opens no window.
+
+Few programs have to be this small. The usual way is `o5s new --game`, and then `--sizes` from time to
+time.

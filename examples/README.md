@@ -19,8 +19,10 @@ tests with `o5s test examples/life.o5s`.
 | [maze](maze.o5s) | Digs a maze and finds the way through | `o5s maze.o5s` |
 | [notes](notes.o5s) | Notes in the browser: a server, a page and a file | `o5s notes.o5s` |
 | [ray](ray.o5s) | A ray tracer with shadows and mirrors | `o5s ray.o5s -o balls.ppm` |
+| [spaceship](spaceship.o5s) | A game in 1.7 KB: rocks that break in two, shots, sound. Linux on x86-64 | `o5s build spaceship.o5s --bare --small --squeeze`, then `./spaceship` |
 | [sprite](sprite.o5s) | Turns a small picture into text for the sprites of a game | `o5s sprite.o5s ship.png` |
 | [todo](todo.o5s) | A list of things to do, kept as JSON | `o5s todo.o5s add buy tea -d friday` |
 
-Those that move end with `q`, and chip8 and dig with escape. Shorter programs with what they print are in
+Those that move end with `q`, chip8 and dig with escape, and spaceship when its window is
+closed. Shorter programs with what they print are in
 [docs/examples.md](../docs/examples.md).

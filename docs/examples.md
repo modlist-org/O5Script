@@ -4,7 +4,7 @@
 
 Complete programs. Save one as `name.o5s` and run it with `o5s name.o5s`. Longer ones are
 in [examples](../examples/README.md), such as a [small game](../examples/dig.o5s) with a window,
-sprites and sound. More are in [bench](../bench), and the compiler in
+sprites and sound, and [another one](../examples/spaceship.o5s) that is a file of 1.7 KB. More are in [bench](../bench), and the compiler in
 [compiler](../compiler) is the largest one.
 
 [Most frequent words](#most-frequent-words) ·
