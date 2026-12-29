@@ -8,63 +8,87 @@ con Tok = Lex.Tok;
 
 fn ends_value(k: Tok): bool => jmp k { .Id | .Label | .Int | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang => tru, _ => fls };
 
-fn class_of(all: []Lex.Token, i: siz, text: str, names: {i64: bool}, ops: {i64: bool}): str {
+con Control = [Tok.If, Tok.Lf, Tok.El, Tok.Lop, Tok.Jmp, Tok.Out, Tok.Skp, Tok.Ret, Tok.Panic, Tok.Try, Tok.Asy, Tok.Wat, Tok.Fin, Tok.Mem, Tok.Asr, Tok.Tst];
+con Basic = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "siz", "f32", "f64", "bool", "str"];
+con Loose = ["int", "flo", "num"];
+
+// Whether the token is a part of `x?.y`, which is no `?` and no `.`, unlike `c ? .Red : .Blue`.
+fn is_far(all: []Lex.Token, i: siz): bool {
+    if i > 0 && all[i].k == Tok.Dot { ret all[i - 1].k == Tok.Quest && all[i - 1].end == all[i].pos && is_far(all, i - 1); }
+    ret i > 0 && all[i].k == Tok.Quest && all[i - 1].end == all[i].pos && all[i + 1].k == Tok.Dot && all[i + 1].pos == all[i].end;
+}
+
+fn class_of(all: []Lex.Token, i: siz, text: str, names: {i64: str}, ops: {i64: bool}): str {
     let t = all[i];
     let before = i > 0 ? all[i - 1].k : Tok.Eof;
     let next = i + 1 < all.len ? all[i + 1].k : Tok.Eof;
-    // `@chip`
-    let made = t.k == Tok.At ? i + 1 : before == Tok.At ? i : -1;
-    if made > 0 && made < all.len && ["os", "cpu", "chip", "bare"].has(all[made].s) { ret "const"; }
-    if Lex.is_attr(t.k) { ret "key"; }
+    // `@chip`, `@str("file")` and `@("file")`
+    if Lex.is_attr(t.k) || t.k == Tok.At || before == Tok.At && t.k == Tok.Id { ret "at"; }
     if t.k == Tok.Int && text[t.pos] == '\'' { ret "char"; }
-    if t.k == Tok.Int { ret "int"; }
-    if t.k == Tok.Num { ret "num"; }
-    if t.k == Tok.Label { ret "label"; }
+    if t.k == Tok.Int || t.k == Tok.Num { ret "number"; }
+    if t.k == Tok.Label {
+        let loop = before == Tok.Out || before == Tok.Skp || next == Tok.Colon && all[i + 2].k == Tok.Lop;
+        ret loop ? "label" : next == Tok.LParen ? "own_call" : "own";
+    }
     if t.k == Tok.Str && text[t.pos] == '`' { ret "raw"; }
     if t.k == Tok.Str || t.k == Tok.StrBeg || t.k == Tok.StrMid || t.k == Tok.StrEnd { ret "str"; }
-    if t.k == Tok.Id || i64(t.k) >= i64(Tok.Let) && i64(t.k) <= i64(Tok.Fin) {
-        if before == Tok.Dot { ret "name"; }
-        if names.has(t.pos) { ret "name"; }
-        if t.k == Tok.Id {
-            // `@str("file")`
-            if before == Tok.At { ret "key"; }
-            if t.s == "slf" { ret "slf"; }
-            if t.s == "op" && i + 1 < all.len && ops.has(all[i + 1].pos) { ret "key"; }
-            if t.s == "by" && ends_value(before) && (before != Tok.Bang || ends_value(all[i - 2].k)) && next != Tok.Colon { ret "key"; }
-            ret "name";
+    // `!"why"`
+    if t.k == Tok.Bang && t.end == all[i + 1].pos && (next == Tok.Str || next == Tok.StrBeg) { ret "control"; }
+    // Where something is declared, any word is a name, and so is the sign of a method.
+    if names.has(t.pos) { ret names[t.pos]; }
+    if t.k == Tok.Id || i64(t.k) >= i64(Tok.Let) && i64(t.k) <= i64(Tok.Asm) {
+        let large = text[t.pos] >= 'A' && text[t.pos] <= 'Z';
+        if before == Tok.Dot {
+            // `.Red` is a variant, but `A.Red` may be a type as well.
+            let alone = i < 2 || all[i - 2].end < all[i - 1].pos || !ends_value(all[i - 2].k);
+            ret large ? alone ? "variant" : "type_variant" : next == Tok.LParen ? "call" : "field";
         }
         // `Name { out: 1 }`, but not `c ? tru : fls` or a map of `bool`s.
-        let word = t.k != Tok.Tru && t.k != Tok.Fls && t.k != Tok.Nul;
-        if word && next == Tok.Colon && (before == Tok.LBrace || before == Tok.Comma) { ret "name"; }
-        ret word ? "key" : "const";
+        let first = next == Tok.Colon && (before == Tok.LBrace || before == Tok.Comma);
+        if t.k == Tok.Id {
+            if t.s == "slf" { ret "slf"; }
+            if t.s == "op" && i + 1 < all.len && ops.has(all[i + 1].pos) { ret "declaration"; }
+            if t.s == "by" && ends_value(before) && (before != Tok.Bang || ends_value(all[i - 2].k)) && next != Tok.Colon { ret "declaration"; }
+            if first { ret "name"; }
+            ret Basic.has(t.s) ? "basic" : Loose.has(t.s) ? "loose" : large ? "type" : next == Tok.LParen ? "call" : "plain";
+        }
+        if t.k == Tok.Nul { ret "nul"; }
+        if t.k == Tok.Tru || t.k == Tok.Fls { ret "bool"; }
+        ret first ? "field" : Control.has(t.k) ? "control" : "declaration";
     }
-    // The sign of a method is its name.
-    ret names.has(t.pos) ? "name" : "op";
+    ret jmp t.k { .Same | .Other => "same", .QQ => "maybe", .Arrow => "arrow", .DotDot | .DotDotEq => "range", .Quest | .Dot => is_far(all, i) ? "maybe" : "sign", _ => "sign" };
 }
 
 lop |path| Io.args() {
     let src = Lex.Source { path, Io.read(path)! };
     let m = Parse.parse(src);
-    // Where something is declared, any word is a name.
-    let names: {i64: bool};
+    // What is declared, and as what.
+    let names: {i64: str};
     // What stands behind the `op` of an operator.
     let ops: {i64: bool};
-    let add = fn(f: Ast.FunD) { names[f.pos] = tru; if f.op { ops[f.pos] = tru; } };
+    let add = fn(f: Ast.FunD) { names[f.pos] = "function"; if f.op { ops[f.pos] = tru; } };
     lop |f| m.funs { add(f); }
     lop |_, d| m.decls {
         jmp d {
-            .Stu(s) => { lop |f| s.fields { names[f.pos] = tru; } lop |f| s.funs { add(f); } }
+            .Stu(s) => { lop |f| s.fields { names[f.pos] = "field"; } lop |f| s.funs { add(f); } }
             .Itf(s) => { lop |f| s.funs { add(f); } }
-            .Enm(e) => { lop |v| e.vars { names[v.pos] = tru; } }
+            .Enm(e) => { lop |v| e.vars { names[v.pos] = "variant"; } }
             _ => {}
         }
     }
     Io.out("# {path}");
     let all = Lex.scan(src);
     lop |t, i| all {
+        // `fn V.len()`: what is declared stands behind the dot.
+        if !names.has(t.pos) || names[t.pos] != "function" || all[i + 1].k != Tok.Dot { skp; }
+        let s = src.text[t.pos..t.end];
+        names[t.pos] = Basic.has(s) ? "basic" : Loose.has(s) ? "loose" : "type";
+        names[all[i + 2].pos] = "function";
+    }
+    lop |t, i| all {
         if t.s != "op" || t.k != Tok.Id || !ops.has(all[i + 1].pos) { skp; }
         let at = all[i + 2].k == Tok.Dot ? i + 3 : i + 1;
-        lop |k| Lex.sign_len(all[at].k, all[at + 1].k, all[at + 2].k) { names[all[at + k].pos] = tru; }
+        lop |k| Lex.sign_len(all[at].k, all[at + 1].k, all[at + 2].k) { names[all[at + k].pos] = "operator"; }
     }
     // Inside `{x:08.2}`, from the colon on.
     let asks = [0];

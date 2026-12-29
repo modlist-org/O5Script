@@ -11,7 +11,7 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 bad=0
 
-find bench compiler editors std tests -name '*.o5s' -exec "$o5s" run editors/test/tokens.o5s {} + > "$tmp/tokens" || exit 1
+find bench compiler editors examples std tests -name '*.o5s' -exec "$o5s" run editors/test/tokens.o5s {} + > "$tmp/tokens" || exit 1
 if node -e 'require("vscode-textmate"), require("vscode-oniguruma")' 2> /dev/null; then
     node editors/test/grammar.js "$tmp/tokens" || bad=1
 else

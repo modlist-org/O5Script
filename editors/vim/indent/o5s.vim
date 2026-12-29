@@ -30,9 +30,9 @@ function! s:last(line) abort
   let l:line = prevnonblank(a:line - 1)
   while l:line > 0
     let l:text = getline(l:line)
-    if s:inside(l:line, strlen(l:text), '^o5sComment$')
+    if s:inside(l:line, strlen(l:text), '^o5s\%(Doc\)\=Comment$')
       let l:at = match(l:text, '/[/*]')
-      while l:at >= 0 && !s:inside(l:line, l:at + 1, '^o5sComment$')
+      while l:at >= 0 && !s:inside(l:line, l:at + 1, '^o5s\%(Doc\)\=Comment$')
         let l:at = match(l:text, '/[/*]', l:at + 1)
       endwhile
       let l:text = l:at > 0 ? l:text[:l:at - 1] : ''

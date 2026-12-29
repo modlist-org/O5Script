@@ -7,19 +7,39 @@ const textmate = require('vscode-textmate');
 const oniguruma = require('vscode-oniguruma');
 
 const File = path.join(__dirname, '../vscode/syntaxes/o5s.tmLanguage.json');
+// Each kind of word has a scope that no other kind has, since that is what themes give colours to.
 const Wants = {
-  key: /^(keyword\.control|storage)\./,
-  const: /^constant\.language\./,
+  control: /^keyword\.control\./,
+  declaration: /^storage\.type\./,
+  at: /^entity\.name\.function\.decorator\./,
+  own: /^(punctuation\.definition\.variable|variable\.other\.property)\.self\./,
+  own_call: /^(punctuation\.definition\.variable|entity\.name\.function)\.self\./,
+  label: /^entity\.name\.label\./,
   slf: /^variable\.language\.self\./,
-  name: /^(entity|support|variable\.other)\.|^$/,
+  bool: /^constant\.language\.boolean\./,
+  nul: /^constant\.language\.null\./,
+  basic: /^support\.type\.primitive\./,
+  loose: /^support\.type\.loose\./,
+  type: /^entity\.name\.type\./,
+  variant: /^variable\.other\.enummember\./,
+  type_variant: /^(entity\.name\.type|variable\.other\.enummember)\./,
+  function: /^entity\.name\.function\.o5s$/,
+  operator: /^entity\.name\.function\.operator\./,
+  call: /^entity\.name\.function\.(call|member)\./,
+  field: /^variable\.other\.property\.o5s$/,
+  // `x: 1`, which may be a field, a parameter or a key.
+  name: /^(variable\.other\.property\.o5s|support\.type\..*|entity\.name\.type\..*|)$/,
+  plain: /^$/,
+  number: /^constant\.numeric\./,
   char: /^string\.quoted\.single\./,
   str: /^string\.quoted\.double\./,
   raw: /^string\.quoted\.other\./,
-  int: /^constant\.numeric\./,
-  num: /^constant\.numeric\./,
-  label: /^entity\.name\.label\./,
-  op: /^(keyword\.(operator|control\.import)|punctuation)\./,
   format: /^constant\.other\.placeholder\./,
+  same: /^keyword\.operator\.identity\./,
+  maybe: /^keyword\.operator\.optional\./,
+  arrow: /^keyword\.operator\.arrow\./,
+  range: /^keyword\.operator\.range\./,
+  sign: /^(keyword\.operator\.o5s$|punctuation\.(accessor|separator|terminator|section)\.)/,
   comment: /^comment\./,
 };
 
@@ -31,6 +51,13 @@ function scope(all) {
   return list.find(s => /^(string|comment)\./.test(s)) ?? list.at(-1) ?? '';
 }
 
+// The colours that the extension brings along are for scopes that there are.
+function unknown() {
+  const all = require('../vscode/package.json').contributes.configurationDefaults['editor.tokenColorCustomizations'];
+  const text = fs.readFileSync(File, 'utf8');
+  return [...all.textMateRules, ...all['[*Light*]'].textMateRules].flatMap(r => r.scope).filter(s => !text.includes(`"${s}"`));
+}
+
 async function main() {
   await oniguruma.loadWASM(fs.readFileSync(path.join(path.dirname(require.resolve('vscode-oniguruma')), 'onig.wasm')).buffer);
   const registry = new textmate.Registry({
@@ -40,6 +67,10 @@ async function main() {
   const grammar = await registry.loadGrammar('source.o5s');
   let bad = 0;
   let total = 0;
+  for (const s of unknown()) {
+    bad++;
+    console.log(`package.json: the grammar has no "${s}"`);
+  }
   for (const part of fs.readFileSync(process.argv[2], 'utf8').split(/^# /m).slice(1)) {
     const [file, ...rows] = part.trimEnd().split('\n');
     const bytes = fs.readFileSync(file);

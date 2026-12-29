@@ -5,21 +5,40 @@ syntax on
 set encoding=utf-8 noswapfile
 
 let s:plain = ['', 'Block', 'Parens', 'Brackets', 'Fields', 'Field', 'Method', 'Arrow', 'Variants', 'StructTypes', 'EnumTypes', 'Interpolation', 'Choice']
-let s:names = ['Call', 'Type', 'Member', 'MethodCall', 'TypeMember', 'Part', 'FieldName', 'Function', 'Receiver', 'StructName', 'EnumName', 'Variant', 'MethodSign']
+let s:dotted = ['Member', 'MethodCall', 'TypeMember', 'Variant', 'Part']
+" Each kind of word has a group that no other kind has.
 let s:wants = {
-      \ 'key': ['Conditional', 'Repeat', 'Statement', 'Declaration', 'Storage', 'Attribute', 'Import', 'MethodFun'],
-      \ 'const': ['Constant'],
+      \ 'control': ['Conditional', 'Repeat', 'Statement', 'Fail'],
+      \ 'declaration': ['Declaration', 'Storage', 'MethodFun'],
+      \ 'at': ['Attribute'],
+      \ 'own': ['Own'],
+      \ 'own_call': ['OwnSign', 'OwnCall'],
+      \ 'label': ['Label'],
       \ 'slf': ['Self'],
-      \ 'name': s:plain + s:names,
+      \ 'bool': ['Boolean'],
+      \ 'nul': ['Nul'],
+      \ 'basic': ['BasicType'],
+      \ 'loose': ['LooseType'],
+      \ 'type': ['Type', 'Receiver', 'StructName', 'EnumName'],
+      \ 'variant': ['Variant', 'VariantName'],
+      \ 'type_variant': ['Variant', 'TypeMember'],
+      \ 'function': ['Function'],
+      \ 'operator': ['Sign', 'MethodSign'],
+      \ 'call': ['Call', 'MethodCall'],
+      \ 'field': ['Member', 'Part', 'FieldName'],
+      \ 'name': s:plain + ['FieldName', 'Type', 'BasicType', 'LooseType'],
+      \ 'plain': s:plain,
+      \ 'number': ['Number', 'Part'],
       \ 'char': ['Char'],
       \ 'str': ['String', 'Special'],
       \ 'raw': ['Raw'],
-      \ 'int': ['Number'],
-      \ 'num': ['Number'],
-      \ 'label': ['Label'],
       \ 'format': ['Format'],
-      \ 'comment': ['Comment', 'Todo'],
-      \ 'op': s:plain + ['Operator', 'Or', 'Import', 'Member', 'MethodCall', 'TypeMember', 'Part', 'Receiver', 'Function', 'FieldName'],
+      \ 'same': ['Same'],
+      \ 'maybe': ['Maybe'] + s:dotted,
+      \ 'arrow': ['ArrowSign'],
+      \ 'range': ['Range'],
+      \ 'sign': s:plain + s:dotted + ['Operator', 'Receiver', 'FieldName'],
+      \ 'comment': ['Comment', 'DocComment', 'Todo'],
       \ }
 let s:report = []
 let s:bad = 0
@@ -59,7 +78,7 @@ function! s:indent() abort
   let l:flat = []
   for l:i in range(len(l:was))
     " The inside of a text stays as it is.
-    let l:in = l:i > 0 && !empty(filter(synstack(l:i, strlen(l:was[l:i - 1]) + 1), 'synIDattr(v:val, "name") =~# "^o5s\\%(String\\|Raw\\|Comment\\)$"'))
+    let l:in = l:i > 0 && !empty(filter(synstack(l:i, strlen(l:was[l:i - 1]) + 1), 'synIDattr(v:val, "name") =~# "^o5s\\%(String\\|Raw\\|Comment\\|DocComment\\)$"'))
     call add(l:flat, l:in ? l:was[l:i] : trim(l:was[l:i], ' ', 1))
   endfor
   call setline(1, l:flat)
