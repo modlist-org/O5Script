@@ -25,7 +25,7 @@ function! s:goes_on(line) abort
   return a:line > 1 && s:quoted(a:line - 1, strlen(getline(a:line - 1)) + 1)
 endfunction
 
-" The last character of code above a line.
+" The last character of code above a line. Something new begins behind an attribute as well.
 function! s:last(line) abort
   let l:line = prevnonblank(a:line - 1)
   while l:line > 0
@@ -36,6 +36,9 @@ function! s:last(line) abort
         let l:at = match(l:text, '/[/*]', l:at + 1)
       endwhile
       let l:text = l:at > 0 ? l:text[:l:at - 1] : ''
+    endif
+    if l:text =~# '@\%(shh\|wrp\)\s*$'
+      return ';'
     endif
     let l:last = matchstr(l:text, '\S\ze\s*$')
     if l:last !=# ''

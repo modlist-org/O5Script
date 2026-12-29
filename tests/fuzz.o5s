@@ -1,6 +1,8 @@
 // Makes random programs and compares what they print as machine code from
 // `o5s run` with what they print through the C compiler and without `mem`,
-// which may only change how much memory they need:
+// which may only change how much memory they need. What `o5s build` makes without its
+// `--checked` is compared as well: there numbers wrap around, so it prints what `o5s run` does
+// with `@wrp` in front of everything:
 //     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed] [board or flags]
 // `board` is one that QEMU has and `o5s chips` knows, such as `mps2-an386`: the C code
 // is then the one for that. Flags like '--bare --small' are for `o5s build`, and what it
@@ -80,7 +82,7 @@ stu Gen {
                 // Most of these fit, and few of those behind them.
                 9 => "(({$ex(t, d)} & 7) {["+", "*"][roll(2)]} ({$ex(t, d)} & 15))",
                 10 => chance(75) ? $ex(t, d) : "({$ex(t, d)} {["+", "-", "*", "/", "%"][roll(5)]} {$ex(t, d)})",
-                0 | 1 => "({$ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {$ex(t, d)})",
+                0 | 1 => $mix(t, d),
                 2 | 3 => "{t.text()}.wrap({$ex([Ty.Int, Ty.Int, Ty.U64, a_small()][roll(4)], d)})",
                 4 => "(~{$ex(t, d)})",
                 5 => "({$ex(t, d)} >> {roll(t.bits())})",
@@ -90,7 +92,7 @@ stu Gen {
                 _ => $call(t, d),
             },
             .U64 => jmp roll(12) {
-                0..=2 => "({$ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {$ex(t, d)})",
+                0..=2 => $mix(t, d),
                 3 => "({$ex(t, d)} {["/", "%"][roll(2)]} {[2, 3, 7, 8, 10, 1000, 4096, 1000003][roll(8)]})",
                 4 => "({$ex(t, d)} {["/", "%"][roll(2)]} ({$ex(t, d)} & 31 | 1))",
                 5 => "({$ex(t, d)} {["<<", ">>"][roll(2)]} ({$ex(Ty.Int, d)} & 63))",
@@ -130,20 +132,20 @@ stu Gen {
                 27 => { let l = $ex(Ty.Shorts, 0); "i64({l}.len > 0 ? {l}[siz(({$ex(t, d)} & 0xFFFFFF) % {l}.len)] : 5)" }
                 19 => "{$ex(Ty.Two, d)}.0",
                 20 => "{$ex(Ty.Box, d)}.v",
-                21 => "[{$ex(Ty.Two, d)}, {$ex(Ty.Two, d)}].fold({$ex(t, d)}, fn(a, (b, s)) => a *% 31 +% b - s.len)",
+                21 => "[{$ex(Ty.Two, d)}, {$ex(Ty.Two, d)}].fold({$ex(t, d)}, fn(a, (b, s)) => \{ @wrp a * 31 + b - s.len })",
                 17 => "via({$ex(Ty.Fun, d)})({$ex(t, d)})",
                 18 => { let f = $old(Ty.Fun, fls); f == "" ? $lit(t) : "{f}({$ex(t, d)})" }
-                0..=3 => "({$ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {$ex(t, d)})",
+                0..=3 => $mix(t, d),
                 4 => "(({$ex(t, d)} & 0xFFFF) {["+", "-", "*"][roll(3)]} ({$ex(t, d)} & 0xFFF))",
                 5 => "({$ex(t, d)} {["/", "%"][roll(2)]} {[2, 3, 7, 8, 10, 1000, 4096, 1000003][roll(8)]})",
                 6 => "({$ex(t, d)} {["/", "%"][roll(2)]} ({$ex(t, d)} & 31 | 1))",
                 7 => "({$ex(t, d)} {["<<", ">>"][roll(2)]} ({$ex(t, d)} & 63))",
-                8 => "(0 -% {$ex(t, d)})",
+                8 => "\{ @wrp {["0 - ", "-"][roll(2)]}{$ex(t, d)} }".wrap(),
                 9 => "i64({$ex(Ty.Siz, d)})",
                 10 => "i64({$ex(Ty.Num, d)}.clamp(-1e9, 1e9))",
                 11 => { let l = $ex(Ty.Ints, 0); "({l}.len > 0 ? {l}[siz(({$ex(t, d)} & 0xFFFFFF) % {l}.len)] : {$ex(t, 0)})" }
                 12 => "({$ex(Ty.Opt, d)} ?? {$ex(t, d)})",
-                13 => "{$ex(Ty.Ints, 0)}.fold({$ex(t, d)}, fn(a, b) => a *% 31 +% b)",
+                13 => "{$ex(Ty.Ints, 0)}.fold({$ex(t, d)}, fn(a, b) => \{ @wrp a * 31 + b })",
                 14 => "{$ex(t, d)}.{["min", "max"][roll(2)]}({$ex(t, d)})",
                 15 => "({$ex(Ty.Map, 0)}.get({$ex(t, d)} & 7) ?? {$ex(t, 0)})",
                 _ => $call(t, d),
@@ -209,6 +211,13 @@ stu Gen {
             .Word => "said({$ex(Ty.Str, d)}, {$ex(Ty.Bool, d)})",
             .Opt => chance(50) ? "{$ex(Ty.Map, 0)}.get({$ex(Ty.Int, d)} & 7)" : "{$ex(Ty.Ints, 0)}.find({$ex(Ty.Int, d)}).map(fn(i) => i64(i))",
         };
+    }
+    // Two whole numbers. What wraps around does so with all that is in it, or only at the end.
+    fn mix(t: Ty, d: siz): str {
+        let op = ["+", "-", "*", "&", "|", "^"][roll(6)];
+        let (a, b) = ($ex(t, d), $ex(t, d));
+        if "&|^".has(op) { ret "({a} {op} {b})"; }
+        ret (chance(50) ? "\{ @wrp {a} {op} {b} }" : "\{ let wa: {t.text()} = {a}; let wb: {t.text()} = {b}; @wrp wa {op} wb }").wrap();
     }
     // Uses whatever variables there are around it.
     fn fun_ex(d: siz): str {
@@ -279,7 +288,7 @@ stu Gen {
                 if $loops > 1 { ret; }
                 let i = $name();
                 $vars.push(V { i, Ty.Siz, tru });
-                $line("lop |{i}| {steps("siz")} \{ wide[{i} + {roll(13)}] = i32.wrap(wide[{i}] +% {$ex(Ty.Int, 1)}); }");
+                $line("lop |{i}| {steps("siz")} \{ @wrp let e = wide[{i}] + {$ex(Ty.Int, 1)}; wide[{i} + {roll(13)}] = i32.wrap(e); }");
                 $vars.pop();
             }
             23 => {
@@ -380,7 +389,7 @@ stu Gen {
                     0 => "{at()}.n = {$ex(Ty.I32, 2)};",
                     1 => "{at()}.s = {$ex(Ty.Str, 2)};",
                     2 => "{at()}.to = {at()};",
-                    3 => "if |t| {at()}.to \{ t.n = t.n +% 1; {at()}.to = t.to; }",
+                    3 => "if |t| {at()}.to \{ @wrp t.n += 1; {at()}.to = t.to; }",
                     4 => "lop |t, i| dots \{ if t === {at()} \{ t.s = \"\{i}\"; } }",
                     _ => "{at()} = {at()};",
                 });
@@ -449,8 +458,8 @@ fn some(n: i64, yes: bool): ?i64 => yes ? n : nul;
 fn firm(n: i64, yes: bool): !i64 => yes ? n : !\"no \{n}\";
 fn said(s: str, yes: bool): !str \{ if !yes \{ ret !\"\{s}?\"; } ret s + \"!\"; }
 fn via(f: fn(i64): i64): fn(i64): i64 => f;
-fn next(x: i64): i64 => x +% 1;
-fn adder(k: i64): fn(i64): i64 => fn(x) => x +% k;
+@wrp fn next(x: i64): i64 => x + 1;
+@wrp fn adder(k: i64): fn(i64): i64 => fn(x) => x + k;
 fn str.cut_to(n: siz): str => $len > n ? slf[0..n] : slf;
 sta g0 = 1i64;
 sta g1 = 0.5;
@@ -475,16 +484,16 @@ sta lasting = [4]i64\{4, 3, 2, 1};
 stu Dot \{ n: i32, s: str, to: ?Dot }
 sta dots: [4]Dot;
 sta pairs: [2][2]Dot;
-fn spin(n: i64): i64 \{ let i = siz(n & 3); row[i + 1] = row[i] +% n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] +% c[1] +% c[0] +% few[..].len; }
-fn weave(n: i64): i64 \{ let (y, x) = (siz(n & 1), siz(n >> 1 & 3)); grid[y + 1][x] = u8.wrap(grid[y][x] +% n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] +% i64(halves[0] * 4.0) +% (marks[y] ? 1 : 0); }
-fn primes(n: i64): i64 \{ let (i, k) = (siz(n & 3), siz(n >> 2 & 3)); let l = |Primes|; l[i] = n; l.push(l[0]); let a = |lasting|; a[k] = n; ret l.fold(a[1], fn(a, b) => a *% 31 +% b) +% Primes[i] +% lasting[k]; }
-fn down(n: i64, s: i64): i64 => n <= 0 ? s : down(n - 1, s *% 31 +% n);
-fn odd(n: i64): i64 => n <= 1 ? 1 : even(n - 1) +% odd(n - 2); fn even(n: i64): i64 => n <= 0 ? 2 : odd(n - 1) *% 3;
+@wrp fn spin(n: i64): i64 \{ let i = siz(n & 3); row[i + 1] = row[i] + n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] + c[1] + c[0] + few[..].len; }
+@wrp fn weave(n: i64): i64 \{ let (y, x) = (siz(n & 1), siz(n >> 1 & 3)); grid[y + 1][x] = u8.wrap(grid[y][x] + n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] + i64(halves[0] * 4.0) + (marks[y] ? 1 : 0); }
+@wrp fn primes(n: i64): i64 \{ let (i, k) = (siz(n & 3), siz(n >> 2 & 3)); let l = |Primes|; l[i] = n; l.push(l[0]); let a = |lasting|; a[k] = n; ret l.fold(a[1], fn(a, b) => a * 31 + b) + Primes[i] + lasting[k]; }
+@wrp fn down(n: i64, s: i64): i64 => n <= 0 ? s : down(n - 1, s * 31 + n);
+@wrp fn odd(n: i64): i64 => n <= 1 ? 1 : even(n - 1) + odd(n - 2); @wrp fn even(n: i64): i64 => n <= 0 ? 2 : odd(n - 1) * 3;
 {Plain.join("\n")}
 ";
 // What one can write in assembly, or with addresses, when there is no C library.
 con Plain = [
-    "fn blend(a: i64, b: i32, c: u8): i64 => (a ^ b) +% c;",
+    "@wrp fn blend(a: i64, b: i32, c: u8): i64 => (a ^ b) + c;",
     "fn turn(a: i64, n: i64): i64 => i64.wrap(u64.wrap(a) << (n & 63) | u64.wrap(a) >> 64 - (n & 63));",
     "fn size(s: str): siz => s.len;",
     "fn beyond(a: i64, b: i64): bool => a > b;",
@@ -527,8 +536,8 @@ fn make(): str {
     let text = g.o.str();
     // Without the functions that nobody calls: the compiler takes what it finds in them for
     // something that happens. Those that only another one calls are in the line of that.
-    let used = fn(l: str): bool => l.has("fn next(") || text.has(l.split("(")[0].split("[")[0].split(" ")[1].split(".").last());
-    ret Head.lines().keep(fn(l) => !l.starts("fn ") || used(l)).join("\n") + "\n" + text;
+    let used = fn(l: str): bool => l.has("fn next(") || text.has(l.replace("@wrp ", "").split("(")[0].split("[")[0].split(" ")[1].split(".").last());
+    ret Head.lines().keep(fn(l) => !l.replace("@wrp ", "").starts("fn ") || used(l)).join("\n") + "\n" + text;
 }
 
 // The exit code, what was printed, and the first line about a failure: only
@@ -545,7 +554,7 @@ fn result(how: str, file: str, text: str): str {
 // The same on a board, where a failure is told in between.
 fn on_board(board: str, file: str, text: str, want: str): bool {
     Io.write(file, text)!;
-    let made = Io.run("{o5s} build {file} --chip {board},out=semihosting -o {file}.elf > {file}.out 2>&1");
+    let made = Io.run("{o5s} build {file} --checked --chip {board},out=semihosting -o {file}.elf > {file}.out 2>&1");
     if made != 0 { Io.out("{Io.read("{file}.out")!}"); ret fls; }
     let code = Io.run("timeout 100 qemu-system-arm -M {board} -kernel {file}.elf -nographic -monitor none -serial none -semihosting-config enable=on,target=native > {file}.out 2>&1 < /dev/null");
     let all = "{code}\n{Io.read("{file}.out")!}".trim();
@@ -558,6 +567,25 @@ fn on_board(board: str, file: str, text: str, want: str): bool {
 fn terse(all: str): str {
     let last = all.split("\n").last();
     ret last.has("runtime error: ") && !all.starts("0\n") ? all[..all.len - last.len] + "runtime error" : all;
+}
+
+// With an `@wrp` in front of all that begins at the start of a line.
+fn loose(text: str): str => text.lines().map(fn(l) => l != "" && l[0] >= 'a' && l[0] <= 'z' ? "@wrp {l}" : l).join("\n");
+// Without the place of a failure, which that has moved.
+fn placeless(all: str): str {
+    let last = all.split("\n").last();
+    let why = last.split_once(": runtime error: ") ?? ret all;
+    ret all.strip_end(last) + why.1;
+}
+// Whether `o5s build` with these flags and `o5s run` wrap around in the same way.
+fn wraps(flags: str, file: str, text: str): bool {
+    let want = result("run", file, loose(text));
+    // Something in the library, where there is no `@wrp`, or a program that has no end now.
+    if want.ends("integer overflow") || want.starts("124\n") { ret tru; }
+    // Some that call themselves need no stack without the checks, and never end.
+    let got = built(flags, file, text);
+    if want.ends("stack overflow (too much recursion)") && got.starts("124\n") { ret tru; }
+    ret flags.has("--terse") ? got == terse(want) : placeless(got) == placeless(want);
 }
 
 // What `o5s build` makes with some flags.
@@ -588,7 +616,7 @@ lop |i| count {
     let one = result("run", file, text);
     if one.has(": error: ") { bad += 1; Io.out("seed {seed + i} does not compile: {one}"); skp; }
     if !one.starts("0\n") { failed += 1; }
-    let what = board.starts("-") ? (built(board, file, text) != (board.has("--terse") ? terse(one) : one) ? "with {board}" : "") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
+    let what = board.starts("-") ? (built("{board} --checked", file, text) != (board.has("--terse") ? terse(one) : one) ? "with {board}" : wraps(board, file, text) ? "" : "with {board}, without checks") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : wraps("", file, text) ? "" : "without checks";
     if what == "" { Io.remove(file) ?? {}; skp; }
     bad += 1;
     Io.write(file, text)!;

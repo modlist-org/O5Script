@@ -61,7 +61,7 @@ fn Cc.flip(): Cc => Cc(i64(slf) ^ 1);
 stu Fix { at: siz, to: siz, tail: i64 }
 // Code that a check jumps to when it fails.
 stu Stub { label: siz, what: str, pos: i64, a: Opd, b: Opd, back: siz, raw: i64 }
-stu LoopJ { id: i64, out_: siz, skp_: siz, mems: i64, xs: i64 }
+stu LoopJ { id: i64, out_: siz, skp_: siz, mems: i64 }
 // What is known about a variable before code is made.
 stu Info { v: Var, from: i64, to: i64, uses: i64, reg: i64 }
 stu Hot { at: i64, weight: i64 }
@@ -149,28 +149,31 @@ fn udiv(a: i64, b: i64): i64 {
     // `b` is positive here.
     if a >= 0 { ret a / b; }
     let q = (a >> 1 & 0x7FFFFFFFFFFFFFFF) / b << 1;
-    ret below(a -% q *% b, b) ? q : q + 1;
+    @wrp
+    let rest = a - q * b;
+    ret below(rest, b) ? q : q + 1;
 }
+@wrp
 fn magic(d: i64): Magic {
     let two63 = 1i64 << 63;
-    let anc = two63 -% 1 -% (two63 -% udiv(two63, d) *% d);
+    let anc = two63 - 1 - (two63 - udiv(two63, d) * d);
     let p = 63;
     let q1 = udiv(two63, anc);
-    let r1 = two63 -% q1 *% anc;
+    let r1 = two63 - q1 * anc;
     let q2 = udiv(two63, d);
-    let r2 = two63 -% q2 *% d;
+    let r2 = two63 - q2 * d;
     lop {
         p += 1;
-        q1 = q1 *% 2;
-        r1 = r1 *% 2;
-        if !below(r1, anc) { q1 = q1 +% 1; r1 = r1 -% anc; }
-        q2 = q2 *% 2;
-        r2 = r2 *% 2;
-        if !below(r2, d) { q2 = q2 +% 1; r2 = r2 -% d; }
-        let delta = d -% r2;
+        q1 *= 2;
+        r1 *= 2;
+        if !below(r1, anc) { q1 += 1; r1 -= anc; }
+        q2 *= 2;
+        r2 *= 2;
+        if !below(r2, d) { q2 += 1; r2 -= d; }
+        let delta = d - r2;
         if !(below(q1, delta) || q1 == delta && r1 == 0) { out; }
     }
-    ret Magic { q2 +% 1, p - 64 };
+    ret Magic { q2 + 1, p - 64 };
 }
 fn fits32(v: i64): bool => v >= -0x80000000 && v <= 0x7FFFFFFF;
 // The register number of a place, or -1.
@@ -189,7 +192,7 @@ fn cheap(h: HE): bool => jmp h.k {
 // Whether a register tells by itself that `h` does not fit in the type `t`, in which it is
 // worked out. The product of two `u32` it takes for one of two `i32`.
 fn halves(h: HE, t: Type): bool => (t === Hir.I32 || t === Hir.U32) && jmp h.k {
-    .Bin(op, l, r) => l.ty === t && r.ty === t && jmp op { .Plus | .Minus => tru, .Star => t === Hir.I32, _ => fls },
+    .Bin(op, l, r) => l.ty === t && r.ty === t && jmp op { .Plus | .Minus | .PlusW | .MinusW | .StarW => tru, .Star => t === Hir.I32, _ => fls },
     .Neg(e) => t === Hir.I32 && e.ty === t,
     _ => fls,
 };
@@ -365,7 +368,7 @@ stu Jit {
     }
     // The same for the lower half of a register, and imul for `.Star`; the upper one is 0 then.
     fn half(op: Tok, r: i64, o: Opd) {
-        let times = op == Tok.Star;
+        let times = op == Tok.Star || op == Tok.StarW;
         jmp o {
             .I(v) => {
                 let small = v >= -128 && v <= 127;
@@ -376,8 +379,8 @@ stu Jit {
         }
     }
     // `r` holds the result of that in the type `t`, as long as it was not too large.
-    fn halved(h: HE, r: i64, t: Type) {
-        $jcc(t === Hir.I32 ? Cc.O : Cc.B, $trap("o5_ovf", h, Opd.I(0), Opd.I(0)));
+    fn halved(h: HE, r: i64, t: Type, how: Hir.Room) {
+        if how == Hir.Room.Over { $jcc(t === Hir.I32 ? Cc.O : Cc.B, $trap("o5_ovf", h, Opd.I(0), Opd.I(0))); }
         if t === Hir.I32 { $widen(r, Opd.R(r), t); }
     }
     // shl 4, shr 5, sar 7
@@ -885,7 +888,9 @@ stu Jit {
             .Small(bits, neg) => {
                 // movzx and movsx, and those for 32 bits.
                 if bits == 32 { $op(0, i64(neg), 0, neg ? 0x63 : 0x8B, r, o, 0); ret; }
-                $op(0, i64(neg), 1, (neg ? 0xBE : 0xB6) + (bits == 16 ? 1 : 0), r, o, 0);
+                // The lowest 8 bits of some registers only have a name with the prefix for 64.
+                let wide = neg || jmp o { .R => tru, _ => fls };
+                $op(0, i64(wide), 1, (neg ? 0xBE : 0xB6) + (bits == 16 ? 1 : 0), r, o, 0);
             }
             _ => $op(0, 0, 1, 0xB6, r, o, 0),
         }
@@ -1028,21 +1033,23 @@ stu Jit {
                 $op(0xF2, 0, 1, 0x5A, x, Opd.X(x), 0);
                 ret Opd.X(x);
             }
-            .Fit(e, lo, hi, ty, over) => {
-                if over && halves(e, ty) {
+            .Fit(e, lo, hi, ty, how) => {
+                if how != Hir.Room.Cast && halves(e, ty) {
                     let two = jmp e.k { .Bin(op, l, r) => [l, r], .Neg(e) => [HE { ty, e.pos, Hir.HK.Int(0) }, e], _ => [] };
                     let a = $args(two);
                     $goal = goal;
                     let r = $dst(a[0], a[1]);
                     $half(jmp e.k { .Bin(op) => op, _ => Tok.Minus }, r, a[1]);
                     $free(a[1]);
-                    $halved(h, r, ty);
+                    $halved(h, r, ty, how);
                     ret Opd.R(r);
                 }
                 let o = $ex(e);
-                jmp o { .I(v) => { if v >= lo && v <= hi { ret o; } } _ => {} }
+                let wraps = how == Hir.Room.Wrap;
+                jmp o { .I(v) => { if wraps { ret Opd.I(Hir.cut(v, ty)); } if v >= lo && v <= hi { ret o; } } _ => {} }
                 $goal = goal;
                 let r = $dst(o, Opd.I(0));
+                if wraps { $widen(r, Opd.R(r), ty); ret Opd.R(r); }
                 let cc = Cc.Ne;
                 if hi == Hir.hi(Hir.Int) {
                     // Only the sign can be wrong.
@@ -1057,7 +1064,7 @@ stu Jit {
                     $alu(Alu.Cmp, Rax, Opd.R(r));
                     if lo == 0 && Hir.small(ty) && ty !== Hir.U32 { panic "jit: fit"; }
                 }
-                $jcc(cc, over ? $trap("o5_ovf", h, Opd.I(0), Opd.I(0)) : $trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty === Hir.U64 ? 16 : 0))));
+                $jcc(cc, how == Hir.Room.Over ? $trap("o5_ovf", h, Opd.I(0), Opd.I(0)) : $trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty === Hir.U64 ? 16 : 0))));
                 ret Opd.R(r);
             }
             .ToInt(e) => {
@@ -1662,13 +1669,13 @@ stu Jit {
     // `x = x + e` works on the variable itself. True when it applies.
     fn in_place(v: Var, e: HE): bool {
         jmp e.k {
-            .Fit(x, lo, hi, ty, over) => {
-                let (op, r) = jmp x.k { .Bin(op, l, r) if over && halves(x, ty) && !Hir.fx(r) && jmp l.k { .Var(w) => w === v, _ => fls } => (op, r), _ => ret fls };
+            .Fit(x, lo, hi, ty, how) => {
+                let (op, r) = jmp x.k { .Bin(op, l, r) if how != Hir.Room.Cast && halves(x, ty) && !Hir.fx(r) && jmp l.k { .Var(w) => w === v, _ => fls } => (op, r), _ => ret fls };
                 let to = jmp $place(v) { .R(to) => to, _ => ret fls };
                 let o = $ex(r);
                 $half(op, to, o);
                 $free(o);
-                $halved(e, to, ty);
+                $halved(e, to, ty, how);
                 ret tru;
             }
             .Bin(op, l, r) => {
@@ -1771,7 +1778,7 @@ stu Jit {
             }
             .Switch(e, arms, other) => $switch(e, arms, other, nul),
             .Loop(id, c, body, step) => {
-                let l = LoopJ { id, $label(), $label(), $mems.len, $xlive.len };
+                let l = LoopJ { id, $label(), $label(), $mems.len };
                 let top = $label();
                 $loops.push(l);
                 if |x| c { $branch(x, l.out_, fls); }
@@ -1865,10 +1872,13 @@ stu Jit {
         }
         let rest = $label();
         let end = $label();
-        if count > 5 && hi -% lo >= 0 && hi -% lo < 512 {
+        // Below 0 when they are too far apart for an `i64`.
+        @wrp
+        let far = hi - lo;
+        if count > 5 && far >= 0 && far < 512 {
             // A table of distances to the arms.
             let jumps: []siz;
-            jumps.resize(siz(hi - lo + 1), rest);
+            jumps.resize(siz(far + 1), rest);
             lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[siz(v - lo)] = starts[i]; } } }
             $mov(Rcx, Opd.R(r));
             if lo != 0 { $alu(Alu.Sub, Rcx, Opd.I(lo)); }

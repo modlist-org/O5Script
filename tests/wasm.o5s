@@ -317,14 +317,26 @@ Io.write("{dir}/digits.o5s", Fs.read("tests/run.o5s")!.split_once("con Digits = 
 let files = ["{dir}/digits.o5s"];
 files.append(Fs.list("bench")!.keep(fn(n) => n.ends(".o5s") && n != "run.o5s").map(fn(n) => "bench/{n}").sorted());
 lop |c, i| cases { files.push("{dir}/{i}.o5s"); }
+let first = files.len - cases.len;
 lop |file, i| files {
-    let made = Os.sh("{bare} {file} 2>&1");
+    // Some fail for an overflow, which only is a failure with that.
+    let made = Os.sh("{bare} {i < first ? "" : "--checked "}{file} 2>&1");
     if made.out.has("which `--bare`") || made.out.has("C library") { skp; }
     let (a, b) = (both("{o5s} run {file}"), both("{node} {dir}/b.wasm"));
     // `o5s run` also tells the way there.
-    let first = files.len - cases.len;
     let same = i < first ? a == b : b.has(wanted(cases[i - first].split_once("\n")!.0, file)) && b.ends("exit 1\n");
     must(made.ok() && same, file.replace(dir, ""), "{made.out}{a[..a.len.min(1000)]}\n--\n{b[..b.len.min(1000)]}");
+}
+let ends = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "siz"].map(fn(t) => "\{f({t}.min, {t}.max, {t}(one))}").join(" ");
+let wraps = "con Io = @(\"std.io\");\nsta one = Io.args().len + 1;\n@wrp fn f[T](a: T, b: T, c: T): str \{ let x = a; x -= c; ret \"\{b + c} \{a - c} \{b * b} \{x}\"; }\nIo.out(\"{ends}\");\n";
+// An address has 32 bits there, and so has a `siz`.
+Io.write("{dir}/wraps.o5s", wraps.replace("siz", "i32"))!;
+let want = both("{o5s} run {dir}/wraps.o5s");
+Io.write("{dir}/wraps.o5s", wraps.replace("@wrp ", ""))!;
+lop |how| ["", "--bare "] {
+    let made = Os.sh("{to_wasm} {dir}/b.wasm {how}{dir}/wraps.o5s 2>&1");
+    got = both("{node} {dir}/b.wasm");
+    must(made.ok() && got == want && got.ends("exit 0\n"), "{how}overflow wraps around", "{made.out}{want}\n--\n{got}");
 }
 Io.write("{dir}/system.o5s", Bare)!;
 let system = Os.sh("{bare} {dir}/system.o5s 2>&1");

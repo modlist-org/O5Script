@@ -59,7 +59,7 @@ fn signs(all: []Piece): []Piece {
     let is_op = fn(n: siz): bool => was.len >= n && was[was.len - n].k == Tok.Id && was[was.len - n].text == "op";
     lop i < all.len {
         let p = all[i];
-        let begins = open.len > 0 && open.last() && is_op(1) && (was.len == 1 || jmp was[was.len - 2].k { .LBrace | .RBrace | .Comma | .Semi => tru, _ => fls });
+        let begins = open.len > 0 && open.last() && is_op(1) && (was.len == 1 || jmp was[was.len - 2].k { .LBrace | .RBrace | .Comma | .Semi | .Shh | .Wrp => tru, _ => fls });
         // Nowhere else do two names follow each other, or `op` and `stu`.
         let out_ = is_op(3) && was.last().k == Tok.Dot && jmp was[was.len - 2].k { .Id | .Stu | .Enm | .Itf => tru, _ => fls };
         let size = Lex.sign_len(p.k, at(i + 1), at(i + 2));
@@ -84,7 +84,7 @@ fn closes(k: Tok): bool => k == Tok.RParen || k == Tok.RBrack || k == Tok.RBrace
 fn is_value(k: Tok): bool => jmp k { .Id | .Label | .Int | .Num | .Str | .Tru | .Fls | .Nul | .RParen | .RBrack | .RBrace => tru, _ => fls };
 // Always between two things.
 fn joins(k: Tok): bool => jmp k {
-    .Plus | .Star | .Slash | .Percent | .PlusW | .MinusW | .StarW | .Amp | .Caret | .Shl | .Shr | .AndAnd | .OrOr
+    .Plus | .Star | .Slash | .Percent | .Amp | .Caret | .Shl | .Shr | .AndAnd | .OrOr
         | .EqEq | .BangEq | .Same | .Other | .Lt | .Le | .Gt | .Ge | .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq
         | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq | .Arrow => tru,
     _ => fls,
@@ -162,7 +162,7 @@ pub fn format(src: Lex.Source): str {
         array = array && p.gap == 0;
         if opens(k) {
             let next = i + 1 < all.len ? all[i + 1] : p;
-            let block = value && !typed || is_word(last) && !value || last == Tok.Arrow || last == Tok.Bang && !typed || role == Role.Why;
+            let block = value && !typed || is_word(last) && !value || Lex.is_attr(last) || last == Tok.Arrow || last == Tok.Bang && !typed || role == Role.Why;
             array = array || k == Tok.LBrack && !value && next.k != Tok.RBrack;
             open.push(Frame { k: k, indent: indent, tight: next.lines == 0 && next.gap == 0 && !(block && next.k != Tok.RBrace), array: array });
             array = fls;
@@ -181,7 +181,7 @@ fn is_word(k: Tok): bool => i64(k) >= i64(Tok.Id) && i64(k) <= i64(Tok.Asm);
 // ended with `last`.
 fn starts(last: Tok, k: Tok): bool => jmp last {
     .RBrace => !joins(k) && k != Tok.QQ && k != Tok.Quest && k != Tok.Colon,
-    .Eof | .Semi | .Comma | .LBrace => tru,
+    .Eof | .Semi | .Comma | .LBrace | .Shh | .Wrp => tru,
     _ => fls,
 };
 // Whether there is a space in front of `p`, which has the role `now`. `role`
@@ -192,7 +192,7 @@ fn space(last: Tok, value: bool, role: Role, now: Role, f: Frame, p: Piece, type
     let was = p.gap > 0;
     if k == Tok.Comma || k == Tok.Semi || k == Tok.RParen || k == Tok.RBrack || last == Tok.LParen || last == Tok.LBrack { ret fls; }
     if last == Tok.LBrace || k == Tok.RBrace { ret last == Tok.LBrace && k == Tok.RBrace ? was : !f.tight; }
-    if last == Tok.Comma || last == Tok.Semi { ret tru; }
+    if last == Tok.Comma || last == Tok.Semi || Lex.is_attr(last) || Lex.is_attr(k) { ret tru; }
     if last == Tok.Dot || last == Tok.At || last == Tok.DotDot || last == Tok.DotDotEq || k == Tok.DotDot || k == Tok.DotDotEq { ret fls; }
     jmp role {
         .Sign => { ret k == Tok.LBrace && !typed || joins(k); }
@@ -219,7 +219,7 @@ fn space(last: Tok, value: bool, role: Role, now: Role, f: Frame, p: Piece, type
 
 stu Job { src: Lex.Source, text: str }
 ext fn try_format(f: fn(Job, ?str, ?str), j: Job, x: ?str, y: ?str): bool;
-fn do_format(j: Job, x: ?str, y: ?str) {
+fn do_format(j: Job, _: ?str, _: ?str) {
     Parse.parse(j.src);
     j.text = format(j.src);
 }

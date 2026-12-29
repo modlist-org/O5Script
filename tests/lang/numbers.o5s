@@ -23,7 +23,8 @@ fn hide(x: i64): i64 { let list = [x]; ret list[0]; }
 fn hide_num(x: f64): f64 { let list = [x]; ret list[0]; }
 fn fnv(bytes: []u8): u32 {
     let h = 2166136261u32;
-    lop |b| bytes { h = (h ^ u32(b)) *% 16777619; }
+    @wrp
+    lop |b| bytes { h = (h ^ u32(b)) * 16777619; }
     ret h;
 }
 
@@ -77,12 +78,12 @@ tst "bits stay in their type" {
     let xor = a ^ b;
     asr and == 0b0100_0010 && or == 0b1101_1110 && xor == 0b1001_1100;
     asr ~a == 0b0011_0101 && ~Mask == 0x0F && ~0u16 == 65535 && ~5i8 == -6 && ~0u64 == u64.max;
-    let up = a +% b;
-    let down = b -% a;
-    let times = a *% b;
+    @wrp
+    let (up, down, times) = (a + b, b - a, a * b);
     asr up == 0x20 && down == 0x8C && times == (0b1100_1010 * 0b0101_0110 & 255);
     let s = 127i8;
-    asr s +% 1 == -128 && s *% 2 == -2 && (s +% 1) -% 1 == 127;
+    @wrp
+    asr s + 1 == -128 && s * 2 == -2 && (s + 1) - 1 == 127;
     asr fnv("hello".bytes()) == 0x4f9f2cab;
     let x: u32 = 0x8000_0001;
     asr x << 1 == 2 && x >> 31 == 1 && (x << 4 | x >> 28) == 0x18;
@@ -96,7 +97,8 @@ tst "wrapping and converting" {
     asr u8(65.9) == 65 && u8(tru) == 1 && i32(hide_num(-3.7)) == -3 && u8(255) == 255 && u16(hide(65535)) == 65535;
     asr i64(5u64) == 5 && u64(hide(7)) == 7 && u64(hide_num(1.8e19)) == 18000000000000000000 && u64(hide_num(-0.5)) == 0;
     asr f32(1) == 1 && f64(0.5f32) == 0.5 && f64(3) == 3.0 && i64(7u8) == 7 && f32(hide_num(0.1)) == 0.1;
-    asr u8.wrap(0u64 -% 1) == 255;
+    @wrp
+    asr u8.wrap(0u64 - 1) == 255;
 }
 
 tst "`/` of two whole numbers gives a whole one" {
@@ -146,7 +148,9 @@ tst "u64" {
     let all = 64;
     asr a > 5 && 5 < a && a >= a && !(a < 1) && a != 0;
     asr a / 10 == 1844674407370955161 && a % 10 == 5 && a >> 63 == 1 && a >> 1 == i64.max && a >> all == 0;
-    asr a - 1 == 18446744073709551614 && a -% a == 0 && a +% 2 == 1 && a *% a == 1;
+    asr a - 1 == 18446744073709551614;
+    @wrp
+    asr a - a == 0 && a + 2 == 1 && a * a == 1;
     asr (a & 0xFF) == 255 && (a ^ a) == 0 && (1u64 << 63) == 9223372036854775808;
     asr "{a}" == "18446744073709551615" && "{a:x}" == "ffffffffffffffff" && "{1u64 << 63}" == "9223372036854775808" && "{a:.1}" == "18446744073709551616.0";
     asr f64(a) == 18446744073709551616.0 && f64(hide_u(1u64 << 63)) == 9223372036854775808.0 && f64(hide_u(5)) == 5;
@@ -328,7 +332,7 @@ tst "types of any size in generic code" {
     asr u64.max.in(16) == "ffffffffffffffff" && 0u64.in(2) == "0" && u64.max.min(5) == 5 && 5u64.max(9) == 9 && 3u64.pow(4) == 81 && 9u64.clamp(1, 4) == 4;
     asr 1.5f32.max(2) == 2 && 1.5f32.clamp(0, 1) == 1 && (-7.5f32).mod(2) == 0.5 && (-1f32).sign() == -1;
 }
-fn ends[T](x: T): str => "{T.min} {T.max}";
+fn ends[T](_: T): str => "{T.min} {T.max}";
 fn pick[T](yes: bool, a: T, b: T): T => yes ? a : b;
 fn box[T](v: T): Box[T] => Box { v: v };
 fn half_of[T](x: T): T => T(x / 2);
@@ -374,20 +378,24 @@ tst "types of any size in tables" {
 
 tst "what is read from bytes fits in small types" {
     let h = 2166136261u32;
-    lop |b| "hello".bytes() { h = (h ^ b) *% 16777619; }
+    @wrp
+    lop |b| "hello".bytes() { h = (h ^ b) * 16777619; }
     asr h == 0x4f9f2cab;
     let g = 2166136261u32;
-    lop |c| "hello" { g = (g ^ c) *% 16777619; }
+    @wrp
+    lop |c| "hello" { g = (g ^ c) * 16777619; }
     asr g == h;
     let list: []i16 = [1, -1];
     let x = 5i32;
     let y = x ^ list[1];
-    asr y *% i32.max == i32.wrap(-6i64 * i32.max) && (x | 0x7FFF_FFFF) == i32.max;
+    @wrp
+    asr y * i32.max == i32.wrap(-6i64 * i32.max) && (x | 0x7FFF_FFFF) == i32.max;
     let z: ?u8 = list.len == 5 ? nul : u8(hide(7));
     asr z == 7;
     let w: ?f32 = jmp list.len { 0 => nul, 1 => 5, _ => 0.1 };
     asr w == 0.1;
     let a = 200u8;
     let b = 1000u16;
-    asr (a +% b) == 1200 && (b *% a) == 200000 && @type(b *% a) == "i32" && (b ^ a) == 1000 ^ 200;
+    @wrp
+    asr (a + b) == 1200 && (b * a) == 200000 && @type(b * a) == "i32" && (b ^ a) == 1000 ^ 200;
 }

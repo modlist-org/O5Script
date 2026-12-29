@@ -78,6 +78,17 @@ lop |p| all {
     Io.out("at {p.x:.1}");
 }
 `;
+// How much this list needs is known before it runs, so nothing looks for memory.
+con Area = `con Io = @("std.io");
+fn make(w: siz, h: siz): []u32 {
+    let l: []u32;
+    l.resize(w * h, 0);
+    ret l;
+}
+let dots = make(320, 200);
+dots[Io.args().len] = 7;
+Io.out(dots[5]);
+`;
 // What is still checked: something in each of the lines from 14 on, and nothing before.
 con Checks = `con Io = @("std.io");
 con Step = 16;
@@ -102,6 +113,7 @@ Io.out(odd(siz(a), siz(b), siz(a ^ b)));
 `;
 fn shows(o5s: str, dir: str): []str {
     Fs.write("{dir}/checks.o5s", Checks)!;
+    Fs.write("{dir}/area.o5s", Area)!;
     Fs.write("{dir}/calm.o5s", "con Io = @(\"std.io\");\nsta m: [2144]i32;\nlop |i| 16..2144 by 16 \{ m[i] = i32.wrap(i); }\nif m[32] == 32 \{ Io.out(\"right\"); }\n")!;
     Fs.write("{dir}/game.o5s", Game)!;
     Fs.write("{dir}/c.o5s", "con Io = @(\"std.io\");\next \"twice.c\";\next fn twice(x: i64): i64;\nIo.out(twice(Io.args().len));\n")!;
@@ -117,7 +129,10 @@ __attribute__((noinline)) int64_t twice(void *c, int64_t x) { static volatile in
         asy parts(o5s, dir, "game", "--debug", ["for debuggers"], odd),
         asy parts(o5s, dir, "c", "--bare", ["twice.c"], odd),
         asy parts(o5s, dir, "game", "--bare --small --pack", [why, line, "outside of functions", "what unpacks it", " before it was packed\n"], odd),
-        asy parts(o5s, dir, "checks", "--bare", ["outside of functions", "checks that are left\n", "  index                   checks.o5s:14, 16\n", "  overflow                checks.o5s:15, 16\n", "  division by 0           checks.o5s:17\n"], ["Nothing is checked"]),
+        asy parts(o5s, dir, "checks", "--bare --checked", ["outside of functions", "checks that are left\n", "  index                   checks.o5s:14, 16\n", "  overflow                checks.o5s:15, 16\n", "  division by 0           checks.o5s:17\n"], ["Nothing is checked"]),
+        asy parts(o5s, dir, "checks", "--bare", ["checks that are left\n", "  index                   checks.o5s:14, 16\n", "  division by 0           checks.o5s:17\n"], ["Nothing is checked", "overflow"]),
+        asy parts(o5s, dir, "area", "--bare", ["the program"], ["lists: ", "heap: "]),
+        asy parts(o5s, dir, "area", "--bare --checked", ["the program"], ["lists: ", "heap: "]),
         asy parts(o5s, dir, "calm", "--bare --small", ["  Nothing is checked while it runs.\n"], ["checks that are left"]),
     ];
     if Os.sh("zig version 2>&1").ok() {

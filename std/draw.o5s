@@ -46,10 +46,12 @@ pub stu Pen {
     // The outline of a box.
     fn frame(x: i64, y: i64, w: i64, h: i64, color: i64) {
         if w < 1 || h < 1 { ret; }
+        @wrp
+        let (right, low, next) = (x + w - 1, y + h - 1, y + 1);
         $box(x, y, w, 1, color);
-        $box(x, y +% 1, 1, h - 2, color);
-        if w > 1 { $box(x +% w -% 1, y +% 1, 1, h - 2, color); }
-        if h > 1 { $box(x, y +% h -% 1, w, 1, color); }
+        $box(x, next, 1, h - 2, color);
+        if w > 1 { $box(right, next, 1, h - 2, color); }
+        if h > 1 { $box(x, low, w, 1, color); }
     }
     // With both ends, and the same in both directions.
     fn line(x0: i64, y0: i64, x1: i64, y1: i64, color: i64) {
@@ -84,7 +86,8 @@ pub stu Pen {
             // From below when it moves down, for it may be the same picture.
             let row = y > sy ? end - 1 - i : top + i;
             let at = row * $width;
-            let src = siz.wrap((row -% y +% sy) *% from.width -% x +% sx);
+            @wrp
+            let src = siz.wrap((row - y + sy) * from.width - x + sx);
             if k > 255 && !add && leave < 0 { px.copy(from.pixels, at + l, src + l, src + r); skp; }
             lop |j| l..r {
                 let c = from.pixels[src + j];
@@ -103,7 +106,10 @@ pub stu Pen {
                 let from = i;
                 let c = s.pixels[at + i];
                 lop i < s.width && s.pixels[at + i] == c { i += 1; }
-                if c != Clear { $box(x +% (flip ? s.width - i : from) * size, y +% row * size, (i - from) * size, size, c); }
+                if c == Clear { skp; }
+                @wrp
+                let (left, top) = (x + (flip ? s.width - i : from) * size, y + row * size);
+                $box(left, top, (i - from) * size, size, c);
             }
         }
     }
@@ -235,7 +241,10 @@ pub stu Pen {
         lop |c, i| s {
             if c <= ' ' || c > '~' { skp; }
             lop |j| 40 {
-                if Font[(i32(c) - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 1 { $box(x +% (i * 6 + (j >> 3)) *% k, y +% (j & 7) * k, k, k, color); }
+                if Font[(i32(c) - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 0 { skp; }
+                @wrp
+                let (left, top) = (x + (i * 6 + (j >> 3)) * k, y + (j & 7) * k);
+                $box(left, top, k, k, color);
             }
         }
     }
@@ -330,7 +339,9 @@ fn far(x: i64): i64 => x.clamp(-0x1000_0000, 0x1000_0000);
 // The places of a row or a column that are in both pictures.
 fn both(at: i64, from: i64, n: i64, size: siz, there: siz): (siz, siz) {
     let (a, b) = cut(from, n, there);
-    ret cut(at +% a -% from, b - a, size);
+    @wrp
+    let to = at + a - from;
+    ret cut(to, b - a, size);
 }
 
 // ---- Smooth ----

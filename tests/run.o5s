@@ -185,25 +185,296 @@ if !yes {
     Io.out("{i16.min / -1}"); // !
     Io.out("{i64.min / -1}"); // !
 }
-Io.out("{100u8 + 100} {-128i8} {i32.max - 1} {-i32.max} {i32.min / 1} {i32.max +% 1}");
-Io.out("{u64.max - 1} {1u64 << 63} {i64.max + 0} {i64.min / -2} {u64.max *% 2} {~0} {1i64 << 40} {0x7FFF_FFFFi64 + 1} {3u64 * 5}");
+Io.out("{100u8 + 100} {-128i8} {i32.max - 1} {-i32.max} {i32.min / 1} { { @wrp i32.max + 1 } }");
+Io.out("{u64.max - 1} {1u64 << 63} {i64.max + 0} {i64.min / -2} { { @wrp u64.max * 2 } } {~0} {1i64 << 40} {0x7FFF_FFFFi64 + 1} {3u64 * 5}");
 Io.out("{bytes[0]} {bytes[1]} {more[1]} {row[0]} {same[2]} {wide[2]} {bare[0]} {signed[3]}");
 `;
-fn warned(o5s: str, dir: str): str {
-    Io.write("{dir}/cut.o5s", Cut)!;
-    let said = Os.sh(for_shell("{o5s} check {dir}/cut.o5s 2>&1")).out.lines().map_some(fn(l) => l.split_once("cut.o5s:")).map(fn(x) => "{x.1.split(":")[0]}: {x.1.split_once("warning: ") ?? x}");
+fn warned(o5s: str, dir: str, name: str, body: str, kept: str): str {
+    let file = "{dir}/{name}.o5s";
+    Io.write(file, body)!;
+    if body.has("ext fn one") { Io.write("{dir}/one.c", "static i64 one(O5 *c, void *list) \{ (void)c; (void)list; return 1; }\n")!; }
+    let said = Os.sh(for_shell("{o5s} check {file} 2>&1")).out.lines().map_some(fn(l) => l.split_once("{name}.o5s:")).map(fn(x) => "{x.1.split(":")[0]}: {x.1.split_once("warning: ") ?? x}");
     let want: []str;
-    lop |l, i| Cut.lines() { if l.ends("// !") { want.push("{i + 1}: "); } }
-    lop |w| want { if !said.any(fn(l) => l.starts(w)) { ret "FAIL no warning about the numbers in line {w}{Cut.lines()[(w.split(":")[0].int() ?? 1) - 1]}"; } }
-    if said.len != want.len { ret "FAIL {said.len} warnings, not {want.len}:\n{said.join("\n")}"; }
-    let got = Os.sh("{o5s} run {dir}/cut.o5s 2> {dir}/cut.err").out;
-    ret got == Kept ? "" : "FAIL with numbers that are cut\n{got}";
+    lop |l, i| body.lines() { if l.ends("// !") { want.push("{i + 1}: "); } }
+    lop |w| want { if !said.any(fn(l) => l.starts(w)) { ret "FAIL no warning in line {w}{body.lines()[(w.split(":")[0].int() ?? 1) - 1]}"; } }
+    if said.len != want.len { ret "FAIL {said.len} warnings in {name}.o5s, not {want.len}:\n{said.join("\n")}"; }
+    let got = Os.sh("{o5s} run {file} 2> {dir}/{name}.err").out;
+    ret got == kept ? "" : "FAIL {name}.o5s says\n{got}";
 }
 con Kept = `200 -128 2147483646 -2147483647 -2147483648 -2147483648
 18446744073709551614 9223372036854775808 9223372036854775807 4611686018427387904 18446744073709551614 -1 1099511627776 2147483648 15
 44 5 44 255 5 -13408615 4294967295 -128
 `;
 
+// The same for what nobody uses: `@shh` holds for all that is inside of what it stands in
+// front of, and for nothing else.
+con Hush = `con Io = @("std.io");
+let a = 1; // !
+let _b = 1; // !
+@shh
+let c = 1;
+@shh let d = 1; let e = 1; // !
+let (f, _) = (1, 2); // !
+@shh let (g, h) = (1, 2);
+fn nobody() {} // !
+@shh
+fn silent() { let x = 1; { let y = [1]u8{ 300 }; } }
+fn calls() {
+    let x = 1; // !
+    @shh { let y = 1; { let z = 2; } }
+    @shh
+    if tru { let y = 1; }
+    let z = 1; // !
+}
+stu Some {
+    n: i32,
+    @shh
+    fn quiet() { let x = 1; }
+    fn loud() { let x = 1; } // !
+    @shh op +(o: Some): Some { let x = 1; o }
+}
+@shh
+enm Kind { A, B }
+enm Other { A, B } // !
+@shh
+itf Any { fn one(): i32 }
+@shh
+@wrp
+sta total = 0;
+@wrp
+@shh
+sta more = 0;
+sta less = 0; // !
+@wrp
+let i = i32.max + 1;
+fn late() { Io.out(i32.max + 1); } // !
+@shh
+fn later() { Io.out(i32.max + 1); }
+Io.out("{i} {(Some { 3 } + Some { 4 }).n}");
+calls();
+Some { 1 }.quiet();
+Some { 1 }.loud();
+if fls { late(); later(); }
+`;
+// Parameters that nobody uses, where nothing else says which ones there are, and fields that
+// nobody reads.
+con Idle = `con Io = @("std.io");
+con Jsn = @("std.jsn");
+// Parameters.
+fn first(a: i64, b: i64): i64 => a; // !
+fn second(_: i64, b: i64): i64 => b;
+fn third(@shh a: i64, b: i64): i64 => b;
+@shh
+fn fourth(a: i64, b: i64): i64 => b;
+fn parts((a, b): (i64, i64), c = 1): i64 => a + c; // !
+fn some[T](x: T, n: i64): i64 => n; // !
+fn once[T](x: T, y: bool): str => y ? "{x}" : "";
+fn alone[T](_: T, y: i64) {} // !
+fn never[T](x: T, y: i64) { hidden(x); }
+fn hidden(x: i64) { Io.out(x); }
+fn again(n: i64, deep: i64): i64 => n > 0 ? again(n - 1, deep) : 0;
+fn sets(a: i64) { a = 1; }
+fn text(name: str): str => "{name}";
+fn inner(a: i64): fn(): i64 => fn() => a;
+let twice = fn(x: i64, y: i64) => x * 2; // !
+let both = [1, 2].map(fn(x) => 1); // !
+let none = [1, 2].map(fn(_) => 1);
+// What says which parameters there are.
+itf Shape { fn area(scale: i64): i64, fn name(loud: bool): str }
+stu Dot { @shh n: i64,
+    fn area(scale: i64): i64 => 0,
+    fn name(loud: bool): str => "dot",
+    fn area2(scale: i64): i64 => 0, // !
+    op +(o: Dot): Dot => slf,
+}
+stu Line { fn area(_: i64, more = 1): i64 => 0 } // !
+ext "one.c";
+ext fn one(a: []To): i64;
+// Fields.
+stu Read { a: i64, b: i64, // !
+    c: i64, d: i64 = 1, // !
+    fn sum(): i64 => $a + $d,
+    fn sets() { $c = 1; $c += 1; $c = 2; },
+}
+stu Shown { a: i64, b: i64 }
+stu Same { a: i64, b: i64, op ==, }
+stu To { a: i64, b: i64 }
+stu Sent { a: i64, b: i64 }
+stu Got { a: i64, b: i64 } // !
+stu Key { a: i64, b: i64, op ==, }
+stu Apart { a: i64, b: i64 }
+stu Each { a: i64, b: i64 }
+stu Names { k: i64 } // !
+stu Copy { a: i64, b: i64 } // !
+stu Deep { a: Low } stu Low { b: i64 }
+pub stu Open { a: i64, b: i64 }
+@shh
+stu Quiet { a: i64, b: i64 }
+stu Part { @shh a: i64, b: i64 } // !
+stu Pair[T] { a: T, b: T } // !
+stu Call { f: fn(): i64 }
+stu Tested { a: i64, b: i64 } // !
+stu Uncalled { a: i64 }
+fn uncalled[T](x: T): i64 => Uncalled { 1 }.a;
+Io.out("{first(1, 2)} {second(1, 2)} {third(1, 2)} {fourth(1, 2)} {parts((1, 2))} {some("a", 1)} {once(1, tru)} {again(3, 1)} {text("a")} {inner(4)()} {twice(2, 3)} {both.len} {none.len}");
+alone(1, 2); sets(1);
+let s: Shape = Dot { 1 };
+Io.out("{s.area(1)} {s.name(tru)} {Dot { 1 }.area2(2)} {(Dot { 1 } + Dot { 2 }).area(1)} {Line {}.area(1)} {one([To { 1, 2 }])}");
+let r = Read { 1, 2, 3 }; r.sets(); r.b = 2;
+Io.out("{r.sum()} {Shown { 1, 2 }} {Same { 1, 2 } == Same { 1, 2 }} {Jsn.text(Sent { 1, 2 })} {Jsn.read[Got]("\{\"a\": 1, \"b\": 2}")!.a}");
+let keys = [Key { 1, 2 }].has(Key { 2, 3 });
+let (x, _) = Apart { 1, 2 };
+lop |n, v| (Each { 1, 2 }) { Io.out("{n} {v}"); }
+lop |n, _| (Names { 1 }) { Io.out(n); }
+let c = Copy { 1, 2 }; let d = Copy { ..c, a: 3 };
+Io.out("{keys} {x} {d.a} {Deep { Low { 1 } }.a.b} {Call { fn() => 1 }.f()}");
+let q = Quiet { 1, 2 }; let w = Part { 1, 2 }; let e = Pair { 1, 2 }; let g = Open { 1, 2 };
+Io.out("{e.a}"); w = w; g = g; q = q;
+let h = Tested { 1, 2 }; h = h; let u = Uncalled { 1 }; u = u;
+tst "a" { asr Tested { 1, 2 }.a == 1; }
+`;
+con Told = `1 2 2 2 2 1 1 0 a 4 4 2 2
+0 dot 0 0 0 1
+2 Shown { a: 1, b: 2 } tru {"a":1,"b":2} 1
+a 1
+b 2
+k
+fls 1 3 1 1
+1
+`;
+// What is there for another system.
+con Other = `con Io = @("std.io");
+stu P { a: i64, b: i64, c: i64 } // !
+fn f(p: P, x: i64, y: i64, z: i64): i64 { // !
+    if @os == "none" { ret p.b + y; }
+    ret p.a + x;
+}
+Io.out(f(P { 1, 2, 3 }, 4, 5, 6));
+`;
+// Each way to overflow, one in a line. `two` is 2, but nobody knows.
+con Wraps = `con Io = @("std.io");
+sta two = (Io.env("TWO") ?? "2").int()!;
+fn add[T](a: T, b: T): T => a + b;
+fn sub[T](a: T, b: T): T => a - b;
+fn mul[T](a: T, b: T): T => a * b;
+fn neg[T](a: T): T => -a;
+fn up[T](a: T, b: T): T { let x = a;
+    x += b; ret x; }
+fn down[T](a: T, b: T): T { let x = a;
+    x -= b; ret x; }
+fn times[T](a: T, b: T): T { let x = a;
+    x *= b; ret x; }
+fn wide[T](a: T, b: i64): T { let x = a;
+    x += b; ret x; }
+`;
+// Every type and all of these: where the program looks for it, each one fails and tells its
+// place. In one from `o5s build` it wraps around in its type, and nothing else is different.
+fn wraps(o5s: str, dir: str): str {
+    let at = {"add": 3, "sub": 4, "mul": 5, "neg": 6, "up": 8, "down": 10, "times": 12, "wide": 14};
+    let rows: []str;
+    lop |t| ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "siz"] {
+        let (min, max, b) = ("{t}.min", "{t}.max", "{t}(two)");
+        let twice = t.starts("u") ? "{max} - 1" : "-2";
+        rows.append([
+            "add({max}, {b}) == {min} + 1", "sub({min}, {b}) == {max} - 1", "mul({max}, {b}) == {twice}",
+            "up({max}, {b}) == {min} + 1", "down({min}, {b}) == {max} - 1", "times({max}, {b}) == {twice}",
+        ]);
+        if !t.starts("u") { rows.push("neg({min} + {b} - 2) == {min}"); }
+        if t != "i64" && t != "u64" && t != "siz" { rows.push("wide({max}, two) == {min} + 1"); }
+    }
+    let all = rows.map(fn(r) => "fn() => {r}").join(",\n    ");
+    Io.write("{dir}/wraps.o5s", "{Wraps}let all: []fn(): bool = [\n    {all},\n];\nif |k| Io.args().get(0) \{ all[k.int()!](); } el \{ lop |f, i| all \{ if !f() \{ Io.out(i); } } }\nIo.out(\"end\");\n{rows.map(fn(r) => "tst \"{r}\" \{ asr {r}; }\n").join("")}")!;
+    let bad = "";
+    let sh = fn(cmd: str): str => Os.sh("cd {dir} && ({cmd}) 2>&1").out;
+    let bare = Os.name() == "linux" && Os.cpu() == "x86-64";
+    lop |flags| bare ? ["", "--small", "--bare", "--bare --small --terse"] : ["", "--small"] {
+        let got = sh("{o5s} build wraps.o5s {flags} -o wraps > log 2>&1; ./wraps");
+        if got != "end\n" { bad += "FAIL `o5s build {flags}` does not wrap around: {got}\n"; }
+    }
+    let right = fn(got: str, k: siz): bool => got.starts("wraps.o5s:{at[rows[k].split("(")[0]]}:") && got.has(": runtime error: integer overflow\n") && !got.has("end");
+    let ways = [("", "{o5s} run wraps.o5s")];
+    lop |flags| bare ? ["--debug", "--checked", "--bare --debug", "--bare --small --checked"] : ["--debug", "--checked"] {
+        let exe = "./wraps{ways.len}";
+        ways.push(("{o5s} build wraps.o5s {flags} -o {exe}", exe));
+    }
+    lop |(make, run)| ways {
+        if make != "" { sh(make); }
+        lop |r, k| rows {
+            let got = sh("{run} {k}");
+            if !right(got, k) { bad += "FAIL `{make == "" ? run : make}` with `{r}` gives {got}\n"; }
+        }
+    }
+    lop |k| [2, rows.len - 1] { let got = sh("{o5s} run --native wraps.o5s {k}"); if !right(got, k) { bad += "FAIL `o5s run --native` with `{rows[k]}` gives {got}\n"; } }
+    lop |how| ["", "--native"] {
+        let got = sh("{o5s} test {how} wraps.o5s").split("runtime error: integer overflow").len - 1;
+        if got != rows.len { bad += "FAIL {got} of {rows.len} tests fail with `o5s test {how}`\n"; }
+    }
+    Io.write("{dir}/line", "let a = 200u8;\na + 100\n@wrp a + 100\n")!;
+    let line = sh("{o5s} repl < line");
+    if !line.has("integer overflow") || !line.has("44") { bad += "FAIL `o5s repl` says {line}\n"; }
+    ret bad;
+}
+// An index that comes from a number that has wrapped around is none in the list: only the look
+// for the overflow is gone, and with it all that followed from there being none.
+con Past = `con Io = @("std.io");
+let none = Io.args().len - 1;
+let l = [1, 2, 3, 4];
+sta row = [4]i32{1, 2, 3, 4};
+fn next(l: []i32, i: i32): i32 { if i + 1 < l.len { ret l[i + 1]; } ret -1; }
+fn last(l: []i32, i: i32): i32 { if i >= l.len { let k = i + 1; if k < 4 { ret l[k]; } } ret -1; }
+fn put(l: []i32, i: i64) { if i + 1 < 4 { l[siz(i + 1)] = 7; } }
+fn inner(i: i32): i32 { if i > 0 { let k = i + 2; if k < 4 { ret row[k]; } } ret -1; }
+fn round(l: []i32, i: siz): i32 { let sum = 0; let k = i; lop k > 0 { k += i; } lop |x| k..4 { sum += l[x]; } ret sum; }
+fn many(l: []i32, n: i32): i32 { let k = n; lop 40 { k *= 3; if k < 4 { ret l[k]; } } ret -1; }
+fn neg(l: []i32, i: i32): i32 { if i < 0 { let k = -i; if k < 4 { ret l[k]; } } ret -1; }
+fn text(s: str, i: i16): u8 { if i > 5 { let k = i + 1; if k < 4 { ret s[k]; } } ret 0; }
+fn less(l: []i32, n: i32): i32 { let k = n; lop |_| 3 { k -= 1; } if k > 3 { ret l[k]; } ret -1; }
+fn byte(l: []i32, i: u8): i32 { let k = i + 1; ret l[k]; }
+// What was compared says nothing about the number before that.
+fn front(l: []i32, i: i32): i32 { if i > 0 && i + 1 < l.len { ret l[i]; } ret -1; }
+fn first(l: []i32, i: u16): i32 { if i + 1 < l.len { ret l[i]; } ret -1; }
+fn both(i: i32): i32 { if i > 0 && i + 2 < 4 { ret row[i]; } ret -1; }
+fn long(i: i64): i32 { if i > 0 && i + 2 < 4 { ret row[siz(i)]; } ret -1; }
+fn under(l: []i32, i: i32): i32 { if i < 4 && i - 1 >= 0 { ret l[i]; } ret -1; }
+jmp Io.args()[0] {
+    "0" => Io.out(next(l, i32.max - i32(none))),
+    "1" => Io.out(last(l, i32.max - i32(none))),
+    "2" => put(l, i64.max - none),
+    "3" => Io.out(inner(i32.max - i32(none))),
+    "4" => Io.out(round(l, siz.max / 2 + 1 + none)),
+    "5" => Io.out(many(l, 1000 + i32(none))),
+    "6" => Io.out(neg(l, i32.min + i32(none))),
+    "7" => Io.out(text("text", i16.max - i16(none))),
+    "8" => Io.out(less(l, i32.min + i32(none))),
+    "10" => Io.out(front(l, i32.max - i32(none))),
+    "11" => Io.out(first(l, u16.max - u16(none))),
+    "12" => Io.out(both(i32.max - i32(none))),
+    "13" => Io.out(long(i64.max - none)),
+    "14" => Io.out(under(l, i32.min + i32(none))),
+    // Here it comes out at the start, and that is right.
+    _ => Io.out(byte(l, u8.max - u8(none))),
+}
+`;
+fn past(o5s: str, dir: str): str {
+    Io.write("{dir}/past.o5s", Past)!;
+    let says = fn(i: str, len: siz): str => "runtime error: index {i} is out of range for length {len}\n";
+    let low = "-2147483648";
+    let want = [
+        says(low, 4), says(low, 4), says("-9223372036854775808", 4), says("-2147483647", 4), says("-9223372036854775808", 4),
+        "", says(low, 4), says("-32768", 4), says("2147483645", 4), "1\n",
+        says("2147483647", 4), says("65535", 4), says("2147483647", 4), says("9223372036854775807", 4), says(low, 4),
+    ];
+    let bad = "";
+    lop |flags| Os.name() == "linux" && Os.cpu() == "x86-64" ? ["", "--small", "--bare --small"] : ["", "--small"] {
+        let made = Os.sh("cd {dir} && {o5s} build past.o5s {flags} -o past 2>&1");
+        if !made.ok() { ret "FAIL past.o5s cannot be built: {made.out}"; }
+        lop |w, k| want {
+            let got = Os.sh("cd {dir} && ./past {k} 2>&1").out;
+            if w == "" ? !got.has("index -") : !got.ends(w) { bad += "FAIL `o5s build past.o5s {flags}`, {k}: {got} and not {w}\n"; }
+        }
+    }
+    ret bad;
+}
 // `o5s fmt` with a file that nobody took care of.
 con Messy = `con Io=@("std.io");
 fn  f( a:i64,b : i64=2 ):i64=>a+b*-1;   // stays here
@@ -250,6 +521,20 @@ op  E.==;op E.[]=(i:i64,v:i64){}
 fn E.up(){$a:lop|i|$op..$l.len{out $a;}ret $op?$x:$l;}
 fn half(n:i64):!i64=>n<0?!"below":a===b||a!==b?panic  "no":panic "no";
 let op=1;let d=[op,op+1,op-1,-op];let e=op==op;
+@shh   fn  g( @shh   a:i64,_:i64 , @wrp   b:i64=1 ){}
+@wrp
+     @shh let  k=1;
+  @shh
+stu Q{@shh x:i64,
+@shh
+y:i64,   @wrp op+(o:Q):Q=>o,
+@wrp
+@shh   fn up(){}
+}
+@wrp{let h=1;@shh h+=-h;}
+enm R{@shh   A,
+@shh
+B}
 `;
 con Neat = `con Io = @("std.io");
 fn f(a: i64, b: i64 = 2): i64 => a + b * -1;   // stays here
@@ -295,6 +580,20 @@ op E.==; op E.[]=(i: i64, v: i64) {}
 fn E.up() { $a: lop |i| $op..$l.len { out $a; } ret $op ? $x : $l; }
 fn half(n: i64): !i64 => n < 0 ? !"below" : a === b || a !== b ? panic "no" : panic "no";
 let op = 1; let d = [op, op + 1, op - 1, -op]; let e = op == op;
+@shh fn g(@shh a: i64, _: i64, @wrp b: i64 = 1) {}
+@wrp
+@shh let k = 1;
+@shh
+stu Q { @shh x: i64,
+    @shh
+    y: i64, @wrp op +(o: Q): Q => o,
+    @wrp
+    @shh fn up() {}
+}
+@wrp { let h = 1; @shh h += -h; }
+enm R { @shh A,
+    @shh
+    B }
 `;
 fn formats(o5s: str, dir: str): str {
     Io.write("{dir}/messy.o5s", Messy)!;
@@ -314,7 +613,7 @@ fn formats(o5s: str, dir: str): str {
 fn quiet(o5s: str): str {
     let got = Os.sh(for_shell("{o5s} check examples bench compiler tests 2>&1"));
     if !got.ok() || got.out != "" { ret "FAIL `o5s check` says\n{got.out}"; }
-    let said = Os.sh(for_shell("{o5s} check std 2>&1")).out.lines().keep(fn(l) => l.has(" fit in ") && l.has("warning"));
+    let said = Os.sh(for_shell("{o5s} check std 2>&1")).out.lines().keep(fn(l) => l.has(": warning: "));
     ret said.len == 0 ? "" : "FAIL `o5s check std` says\n{said.join("\n")}";
 }
 
@@ -454,7 +753,7 @@ fn mishaps(o5s: str, dir: str): str {
         "lines.o5s": "con A = @(\"a\\nb\");\n",
         "leaves.o5s": "con Io = @(\"std.io\");\ntst \"a\\nb\\\\\" \{ asr 1 == 1; }\ntst \"leaves\" \{ Io.exit(0); }\n",
         "loop.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); con Os = @(\"std.os\"); con Part = @(\"part.o5s\");\nIo.out(\"\{Part.word()} \{Os.pid()}\");\nlop \{ Tim.sleep(0.01); }\n",
-        "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _t = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
+        "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _ = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
         "tested.o5s": "fn helper(): i64 => 1;\nfn other(): i64 => 1;\ntst \"x\" \{ asr helper() == 1; }\n",
         "part.o5s": "pub fn word(): str => \"one\";\n",
         "values.o5s": "fn f(a: str, b: str) \{ asr a == b; }\nf(\"x (y\", \"z\");\n",
@@ -608,8 +907,10 @@ pub stu Vec {
     op [](i: i64): f64 => $x,
 
     // How long.
+    @wrp
+    @shh
     fn len(): f64 => $x,
-    fn more(): f64 => $x + 1,
+    @wrp fn more(): f64 => $x + 1,
 
     // Names like any other.
     opacity: f64, op: f64,
@@ -618,9 +919,12 @@ pub stu Vec {
 pub itf Sum { op -(): slf, op show(): str, fn total(): i64 }
 pub enm Shape { Dot, Circle(r: f64) }
 // A bigger one.
-op Shape.*(by: f64): Shape => slf;
+@shh
+op Shape.*(@shh by: f64): Shape => slf;
 // Half of it.
-pub fn half(n: f64): !f64 { if n < 0 { ret !"below"; } ret n / 2; }
+@shh
+@wrp
+pub fn half(@wrp n: f64): !f64 { if n < 0 { ret !"below"; } ret n / 2; }
 `;
 con Pointed = `
   ◆ main.o5s
@@ -718,9 +1022,9 @@ fn pages(o5s: str, dir: str): str {
 // Where the time goes: one function has four times the work of the other. The
 // samples have to arrive however the program ends.
 con Busy = `con Io = @("std.io");
-fn turn(n: i64): i64 {
+@wrp fn turn(n: i64): i64 {
     let x = 1i64;
-    lop |i| n { x = x *% 31 +% i; }
+    lop |i| n { x = x * 31 + i; }
     ret x;
 }
 fn most(): i64 { let s = 0; lop |_| 8 { s += turn(1000000) & 1; } ret s; }
@@ -1033,9 +1337,10 @@ let dir = Fs.temp_dir("o5s-tests")!;
 fin Fs.remove_all(dir)!;
 
 jit = Os.sh("{o5s} doctor").out.has("makes machine code itself");
-let work = [asy formats(o5s, dir), asy quiet(o5s), asy warned(o5s, dir), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
+let work = [asy formats(o5s, dir), asy quiet(o5s), asy warned(o5s, dir, "cut", Cut, Kept), asy warned(o5s, dir, "hush", Hush, "-2147483648 4\n"), asy warned(o5s, dir, "idle", Idle, Told), asy warned(o5s, dir, "other", Other, "5\n"), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
 if jit { work.push(asy lines(o5s, dir)); }
-if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir)]); }
+if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir), asy past(o5s, dir)]); }
+if jit && Os.name() != "windows" { work.push(asy wraps(o5s, dir)); }
 if jit && Os.name() != "windows" { work.append([asy profiles(o5s, dir), asy covers(o5s, dir)]); }
 if Os.name() == "linux" && Os.cpu() == "x86-64" { work.append([asy native_abi(o5s, dir), asy bare_fails(o5s, dir), asy tuned(o5s, dir), asy embeds(o5s, dir), asy without(o5s), asy packs(o5s), asy checks(o5s)]); }
 if Os.cpu() == "x86-64" { work.push(asy without_win(o5s)); }

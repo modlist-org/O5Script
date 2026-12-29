@@ -219,6 +219,8 @@ stu Reader {
         $at += 1;
         ret tru;
     }
+    // `@shh` and `@wrp` are for whoever writes it, and not for others.
+    fn attrs() { lop Lex.is_attr($ahead(0)) { $at += 1; } }
     // Every word can be the name of a member.
     fn word(): str { $at += 1; ret $toks[$at - 1].s; }
     // Goes behind the next token, and with a bracket behind its other half.
@@ -249,15 +251,18 @@ stu Reader {
         if $is(Tok.LBrack) { $skip(); }
     }
     // The tokens from `from` up to here as they are written, but on one line
-    // and without comments.
+    // and without comments and attributes.
     fn text(from: siz): []str {
         let to: []str;
         let line: []u8;
         lop |i| from..$at {
             let t = $toks[i];
+            if Lex.is_attr(t.k) { skp; }
             if i > from {
-                let last = $toks[i - 1];
-                let gap = $src.text[last.end..t.pos];
+                let k = i - 1;
+                lop Lex.is_attr($toks[k].k) { k -= 1; }
+                let last = $toks[k];
+                let gap = $src.text[last.end..$toks[k + 1].pos];
                 if gap.has("\n") || gap.has("/") {
                     let ends = t.k == Tok.RParen || t.k == Tok.RBrack;
                     if last.k == Tok.Comma && (ends || t.k == Tok.RBrace) { line.pop(); }
@@ -362,6 +367,7 @@ stu Reader {
         lop {
             let note = $note(to);
             if $is(Tok.RBrace) || $is(Tok.Eof) { ret to; }
+            $attrs();
             let word = "fn";
             if $is(Tok.Fun) && $ahead(1) != Tok.Colon { word = $word(); }
             let from = $at;
@@ -431,9 +437,11 @@ stu Reader {
         lop |t, i| $toks { if t.k == Tok.Pub && i + 2 < $toks.len && ($toks[i + 1].k == Tok.Stu || $toks[i + 1].k == Tok.Enm || $toks[i + 1].k == Tok.Itf) { types[$toks[i + 2].s] = tru; } }
         // The first comment is about the file, unless it is right above
         // something that it could be about.
-        let k = $is(Tok.Pub) ? $ahead(1) : $ahead(0);
-        let import = k == Tok.Con && ($ahead(3) == Tok.At || $ahead(4) == Tok.At);
-        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, .Id => Lex.is_far_op($toks[$at], $ahead(1), $ahead(2)), _ => fls });
+        let n = 0;
+        lop Lex.is_attr($ahead(n)) { n += 1; }
+        let k = $ahead(n) == Tok.Pub ? $ahead(n + 1) : $ahead(n);
+        let import = k == Tok.Con && ($ahead(n + 3) == Tok.At || $ahead(n + 4) == Tok.At);
+        let owned = !import && (jmp k { .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Asy | .Tst => tru, .Id => Lex.is_far_op($toks[$at + n], $ahead(n + 1), $ahead(n + 2)), _ => fls });
         let taken = fls;
         lop |n| $notes() {
             if n.at == .Title { out; }
@@ -443,6 +451,7 @@ stu Reader {
             let start = $at;
             let note = $note(p.groups);
             if $is(Tok.Eof) { ret; }
+            $attrs();
             let open = $eat(Tok.Pub);
             let x = $item(p);
             if x == nul || !(x!.of == "" ? open : p.n == "std.core" || types.has(x!.of)) { $apart = tru; $tail = fls; }
@@ -454,7 +463,7 @@ stu Reader {
 
 stu Job { path: str, text: str, page: ?Page }
 ext fn try_doc(f: fn(Job, ?str, ?str), j: Job, x: ?str, y: ?str): bool;
-fn do_read(j: Job, x: ?str, y: ?str) {
+fn do_read(j: Job, _: ?str, _: ?str) {
     let src = Lex.Source { j.path, j.text };
     let std = j.path.starts("std");
     // What comes from outside may have mistakes.

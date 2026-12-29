@@ -49,53 +49,53 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | :--- | ---: | ---: |
 | empty | 191 | 191 |
 | prints "Hello, world!" | 242 | 242 |
-| fails with `panic` | 720 | 680 |
-| prints an `i64` | 1,224 | 720 |
-| prints a `bool` | 872 | 720 |
-| prints a list | 2,624 | 1,704 |
-| prints a struct | 1,640 | 1,224 |
-| template with an `i64` | 1,248 | 752 |
-| template with `{n:06}` | 1,888 | 904 |
-| template with a `str` | 1,144 | 768 |
-| template with an `f64` | 3,024 | 1,976 |
-| template with `{x:.0}` | 1,680 | 1,288 |
-| template with `{x:.1}` | 1,720 | 1,320 |
-| `f64` to `i64` | 1,288 | 776 |
-| `f64` to `f32` | 944 | 792 |
-| `i64` to `u8` | 1,640 | 832 |
-| array with a checked index | 1,512 | 904 |
-| list of `i64` | 1,888 | 1,192 |
-| list of structs | 1,968 | 1,256 |
-| `keep` with a function | 2,072 | 1,416 |
-| `sort` | 3,176 | 2,056 |
-| map of `i64` | 2,744 | 1,544 |
-| map of `str` | 2,824 | 1,776 |
-| joins text in a loop | 1,264 | 1,128 |
-| bytes of a text | 1,728 | 1,144 |
-| closure | 1,320 | 776 |
-| `jmp` over an enum | 1,152 | 792 |
-| `mem` | 3,352 | 2,232 |
+| fails with `panic` | 632 | 608 |
+| prints an `i64` | 872 | 424 |
+| prints a `bool` | 496 | 384 |
+| prints a list | 2,352 | 1,496 |
+| prints a struct | 1,376 | 1,016 |
+| template with an `i64` | 896 | 456 |
+| template with `{n:06}` | 1,488 | 600 |
+| template with a `str` | 792 | 432 |
+| template with an `f64` | 2,672 | 1,640 |
+| template with `{x:.0}` | 1,320 | 952 |
+| template with `{x:.1}` | 1,368 | 984 |
+| `f64` to `i64` | 928 | 488 |
+| `f64` to `f32` | 568 | 456 |
+| `i64` to `u8` | 1,552 | 744 |
+| array with a checked index | 1,424 | 824 |
+| list of `i64` | 1,640 | 992 |
+| list of structs | 1,720 | 1,048 |
+| `keep` with a function | 1,920 | 1,232 |
+| `sort` | 3,096 | 1,976 |
+| map of `i64` | 2,432 | 1,344 |
+| map of `str` | 2,520 | 1,576 |
+| joins text in a loop | 976 | 904 |
+| bytes of a text | 1,408 | 888 |
+| closure | 880 | 432 |
+| `jmp` over an enum | 800 | 456 |
+| `mem` | 3,064 | 2,008 |
 | reads a line | 1,232 | 856 |
 | `Io.env` | 1,352 | 920 |
 | `Io.clock` | 1,496 | 944 |
-| `Rng.between` | 1,328 | 896 |
-| `Rng.next` | 1,024 | 880 |
-| `Mat.sqrt` | 928 | 776 |
-| `Mat.sin` | 2,328 | 2,104 |
-| `Mat.sin` and `Mat.cos` | 2,408 | 2,184 |
-| `Mat.atan2` | 1,672 | 1,400 |
-| `Mat.exp` | 1,344 | 1,184 |
-| `Mat.pow` | 3,208 | 2,760 |
-| rest of an `f64` | 1,448 | 1,112 |
-| `std.jsn`, reads and prints | 18,824 | 11,824 |
+| `Rng.between` | 968 | 592 |
+| `Rng.next` | 656 | 544 |
+| `Mat.sqrt` | 552 | 440 |
+| `Mat.sin` | 1,960 | 1,768 |
+| `Mat.sin` and `Mat.cos` | 2,024 | 1,816 |
+| `Mat.atan2` | 1,224 | 1,016 |
+| `Mat.exp` | 944 | 816 |
+| `Mat.pow` | 2,776 | 2,360 |
+| rest of an `f64` | 1,064 | 776 |
+| `std.jsn`, reads and prints | 18,168 | 11,344 |
 | a window, with keys | 4,568 | 3,608 |
-| the same in a terminal | 10,608 | 5,576 |
+| the same in a terminal | 10,592 | 5,576 |
 | plays a tone | 2,272 | 1,544 |
 | plays a tune | 3,040 | 2,212 |
-| `std.draw`, a box | 3,080 | 1,944 |
-| `std.draw`, a disc | 3,880 | 2,552 |
-| `std.draw`, text | 3,608 | 2,632 |
-| `std.draw`, a sprite | 3,864 | 2,696 |
+| `std.draw`, a box | 3,128 | 1,896 |
+| `std.draw`, a disc | 3,816 | 2,472 |
+| `std.draw`, text | 3,528 | 2,552 |
+| `std.draw`, a sprite | 3,784 | 2,616 |
 <!-- end -->
 
 The programs are in [tests/sizes.txt](../tests/sizes.txt).
@@ -138,8 +138,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   not checked again for `s[i]`, `s[i + 2]` or `s[i - 1]` when `i` starts at 1. A text can be
   passed around in between. After a call a list may be shorter, and a field another one, so they
   are checked.
-- **Say how often.** After `lop 40 { x += 7; }` it is known how large `x` can be, so neither the sum
-  nor `m[x]` needs a check. With `lop n` it does, unless something says how large `n` is.
+- **Say how often.** After `lop 40 { x += 7; }` it is known how large `x` can be, so `m[x]` needs no
+  check. With `lop n` it does, unless something says how large `n` is.
 - **Names of keys only for asking.** `win.key("left a")` is a number or two in the program, and
   lists of such names are lists of numbers. A single one that the program also shows, or that it
   reads from somewhere, brings all names and the search for them: some 300 bytes. What a program never asks a window
@@ -158,10 +158,10 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 - **Recursion that ends for sure costs nothing.** When a function calls itself with
   `deep - 1`, and the compiler sees that `deep` only goes from 5 to 0, nobody looks at how deep
   the calls are. All others do that for some 100 bytes, and 10 more for each such function.
-- **Failures are cheap.** Checked indexes, overflow and messages with a line together cost about
+- **Failures are cheap.** Checked indexes and messages with a line together cost about
   1 KB, once, and most of that are the messages: with `--terse` the checks stay and the words go. A
-  check that is never needed takes some 10 bytes then, so there is no reason to write `+%` or a
-  mask only to get rid of it.
+  check that is never needed takes some 10 bytes then, so there is no reason to write a
+  mask only to get rid of it. For an overflow `o5s build` checks nothing, so `@wrp` makes nothing smaller.
 - **Look before you change something.** `--sizes` names the line that brought the largest part in.
   It is often a single one. It also lists the checks that are left with their lines, and together
   with `--pack` it says what each part takes in the packed file.

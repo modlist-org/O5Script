@@ -7,13 +7,14 @@ con Bit = @("std.bit");
 // 32-bit FNV-1a: 0 to 4294967295.
 pub fn fnv(s: str): i64 {
     let h = 2166136261i64;
-    lop |c| s { h = (h ^ c) *% 16777619 & 0xFFFFFFFF; }
+    lop |c| s { h = (h ^ c) * 16777619 & 0xFFFFFFFF; }
     ret h;
 }
 // The same with 64 bits, so it can be negative.
 pub fn fnv64(s: str): i64 {
     let h = -3750763034362895579i64;
-    lop |c| s { h = (h ^ c) *% 1099511628211; }
+    @wrp
+    lop |c| s { h = (h ^ c) * 1099511628211; }
     ret h;
 }
 // The checksum of zip, gzip and PNG.
@@ -216,19 +217,26 @@ fn sha512_words(s: str): []i64 {
         lop |i| 16..80 {
             let a = w[i - 15];
             let b = w[i - 2];
-            w[i] = (Bit.rotr(a, 1) ^ Bit.rotr(a, 8) ^ Bit.shr(a, 7)) +% (Bit.rotr(b, 19) ^ Bit.rotr(b, 61) ^ Bit.shr(b, 6)) +% w[i - 7] +% w[i - 16];
+            let (c, d) = (w[i - 7], w[i - 16]);
+            @wrp
+            w[i] = (Bit.rotr(a, 1) ^ Bit.rotr(a, 8) ^ Bit.shr(a, 7)) + (Bit.rotr(b, 19) ^ Bit.rotr(b, 61) ^ Bit.shr(b, 6)) + c + d;
         }
         lop |i| 8 { v[i] = h[i]; }
         lop |i| 80 {
             let a = v[0];
             let e = v[4];
-            let x = v[7] +% (Bit.rotr(e, 14) ^ Bit.rotr(e, 18) ^ Bit.rotr(e, 41)) +% (e & v[5] ^ ~e & v[6]) +% K512[i] +% w[i];
-            let y = (Bit.rotr(a, 28) ^ Bit.rotr(a, 34) ^ Bit.rotr(a, 39)) +% (a & v[1] ^ a & v[2] ^ v[1] & v[2]);
+            @wrp
+            let x = v[7] + (Bit.rotr(e, 14) ^ Bit.rotr(e, 18) ^ Bit.rotr(e, 41)) + (e & v[5] ^ ~e & v[6]) + K512[i] + w[i];
+            @wrp
+            let y = (Bit.rotr(a, 28) ^ Bit.rotr(a, 34) ^ Bit.rotr(a, 39)) + (a & v[1] ^ a & v[2] ^ v[1] & v[2]);
             lop |k| 7..0 by -1 { v[k] = v[k - 1]; }
-            v[4] = v[4] +% x;
-            v[0] = x +% y;
+            @wrp
+            v[4] += x;
+            @wrp
+            v[0] = x + y;
         }
-        lop |i| 8 { h[i] = h[i] +% v[i]; }
+        @wrp
+        lop |i| 8 { h[i] += v[i]; }
     }
     ret h;
 }

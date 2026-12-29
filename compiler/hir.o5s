@@ -107,6 +107,8 @@ pub stu HE { ty: Type, pos: i64, k: HK, fx: i64, call: i64, note: i64 }
 // A note of the checker: a number that is written down without a type, as in `x + 1`, so that
 // it takes the one of what stands beside it.
 pub con Free = 1i64 << 40;
+// And another one: this fails when there is no room, however the program is built.
+pub con Firm = 1i64 << 41;
 
 pub enm HK {
     Int(v: i64), Num(v: f64), Bool(v: bool), Str(v: str), Nul,
@@ -121,9 +123,9 @@ pub enm HK {
     // `ToInt` also takes a bool or a plain enum, and gives an `i64` or a `u64`.
     ToNum(e: HE), ToInt(e: HE), ToF32(e: HE),
     // A whole number that has to be at least `lo` and at most `hi`, both seen as
-    // an `i64`. The type is the one that it has to fit in. `over`: `e` was worked out in
-    // that type, so what does not fit is an overflow.
-    Fit(e: HE, lo: i64, hi: i64, ty: Type, over: bool),
+    // an `i64`. The type is the one that it has to fit in, and `how` says what happens when
+    // it does not. For a `Wrap` these are the ends of the type.
+    Fit(e: HE, lo: i64, hi: i64, ty: Type, how: Room),
     // Joins ints, nums, bools, strings and enum names to one string.
     Fmt(parts: []FmtPart),
     Let(v: Var, e: HE), Set(v: Var, e: HE), SetField(o: HE, f: i64, e: HE), SetIndex(o: HE, i: HE, e: HE),
@@ -159,6 +161,15 @@ pub enm HK {
     Trap(msg: HE, said: bool),
 }
 
+// What becomes of a number that a type has no room for.
+pub enm Room {
+    // Somebody has asked for that type: it fails.
+    Cast,
+    // It was worked out in that type: this is an overflow, and fails as well.
+    Over,
+    // It keeps its lowest bits.
+    Wrap,
+}
 pub enm Rt {
     Push, Pop, Append, Clear, Resize, Fill, Over,
     // `MapPeek` is `MapGet` whose result is used up before the map can change.
@@ -312,6 +323,8 @@ pub fn real(t: Type): bool => t === Num || t === F32;
 // The least and the largest value of a whole type, as far as an `i64` has them.
 pub fn lo(t: Type): i64 => jmp t.k { .Small(bits, neg) => neg ? -(1i64 << bits - 1) : 0, .U64 => 0, _ => 1i64 << 63 };
 pub fn hi(t: Type): i64 => jmp t.k { .Small(bits, neg) => (1i64 << (neg ? bits - 1 : bits)) - 1, _ => ~(1i64 << 63) };
+// `v` with only as many of its lowest bits as `t` has.
+pub fn cut(v: i64, t: Type): i64 => jmp t.k { .Small(bits, neg) => neg ? v << 64 - bits >> 64 - bits : v & hi(t), _ => v };
 // A list or an array of nothing but numbers, one behind the other as C has them.
 pub fn row(t: Type): bool => jmp t.k { .List(e) => whole(e) || real(e), .Array(n, e) => whole(e) || real(e) || jmp e.k { .Array => row(e), _ => fls }, _ => fls };
 // How many bytes an element of a list or array takes.
@@ -473,7 +486,7 @@ pub fn may_fail(h: HE): bool => jmp h.k {
     .Bin(op, l, r) => h.note & 1 == 0 && whole(l.ty) && jmp op { .Plus | .Minus | .Star | .Slash | .Percent => tru, _ => fls },
     .Neg(e) => whole(h.ty) && h.note & 1 == 0,
     .ToInt(e) => real(e.ty),
-    .Fit => h.note & 1 == 0,
+    .Fit(e, lo, hi, ty, how) => how != Room.Wrap && h.note & 1 == 0,
     .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },
     .Slice => tru,
     .Check => h.note & 1 == 0,
@@ -481,6 +494,26 @@ pub fn may_fail(h: HE): bool => jmp h.k {
     .Op(op) => jmp op { .Pop | .MapAt | .ToEnum | .Steps => tru, _ => fls },
     _ => fls,
 };
+// Takes the looks for an overflow out of a program: `+`, `-`, `*` and what `x += e` puts back
+// wrap around in their type instead. All else goes on failing.
+pub fn unchecked(p: Program) {
+    lop |h| p.init { wrap_all(h); }
+    if |b| p.main.body { wrap_all(b); }
+    lop |f| p.fns { if |b| f.body { wrap_all(b); } }
+}
+fn wrap_all(h: HE) {
+    if h.note & Firm == 0 {
+        h.k = jmp h.k {
+            .Bin(op, l, r) if whole(l.ty) => HK.Bin(jmp op { .Plus => Tok.PlusW, .Minus => Tok.MinusW, .Star => Tok.StarW, _ => op }, l, r),
+            .Neg(e) if whole(e.ty) => HK.Bin(Tok.MinusW, HE { ty: e.ty, pos: h.pos, k: HK.Int(0) }, e),
+            // The least number by -1 is no overflow that has any lowest bits: for 64 of them the
+            // processor fails.
+            .Fit(e, _, _, ty, how) if how == Room.Over && !(jmp e.k { .Bin(op, l, r) => op == Tok.Slash && l.ty === ty, _ => fls }) => HK.Fit(e, lo(ty), hi(ty), ty, Room.Wrap),
+            _ => h.k,
+        };
+    }
+    lop |k| kids(h) { wrap_all(k); }
+}
 // Gives the same value whenever it is looked at.
 pub fn fixed(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .FunRef => tru,

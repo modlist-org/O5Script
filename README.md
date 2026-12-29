@@ -57,8 +57,8 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
   millisecond, without a C compiler. `o5s build` makes a small executable through
   C.
 - **No surprises in numbers.** A number is an `i32` until you say `i64`, none loses digits
-  on its way to a smaller type unless you ask for it, and overflow is an error, not a wrong
-  result. `7 / 2` is `3`, `7 / 2.0` is `3.5`.
+  on its way to a smaller type unless you ask for it, and overflow is an error while you work
+  on a program. What `o5s build` makes lets it wrap around. `7 / 2` is `3`, `7 / 2.0` is `3.5`.
 - **No garbage collector.** Memory is taken by moving a pointer. A `mem { }`
   block gives back everything it used, except what is still needed.
 - **Tasks that share nothing.** `asy f(x)` runs beside the rest, on all
@@ -164,9 +164,9 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | Program | `o5s build` | `--bare` | `--bare --small` | `--bare --small --pack` |
 | :--- | ---: | ---: | ---: | ---: |
 | prints "Hello, world!" | 7,232 | 242 | 242 | 242 |
-| `o5s new --game`: a window, a sprite, keys, sound | 21,480 | 11,312 | 8,960 | 5,499 |
-| [snake](examples/snake.o5s) in the terminal | 38,136 | 28,448 | 20,056 | 10,099 |
-| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 44,200 | 32,576 | 21,384 | 11,587 |
+| `o5s new --game`: a window, a sprite, keys, sound | 21,160 | 11,216 | 8,864 | 5,440 |
+| [snake](examples/snake.o5s) in the terminal | 37,976 | 28,784 | 19,784 | 10,078 |
+| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 43,720 | 31,584 | 20,952 | 11,615 |
 <!-- end -->
 
 ## The compiler compiles itself

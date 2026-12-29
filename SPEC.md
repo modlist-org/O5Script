@@ -76,13 +76,13 @@ as well.
 - By itself a number becomes one of a type that has room for all of its values: `u8` an
   `i16`, `i32` a `siz`, `siz` an `i64`; and every integer an `f64` or `f32`, an `f32` an `f64`.
   This is the same for every target. All else is written down: `i32(e)`.
-- `x += e` and the like give the type of `x`, and fail as an overflow for what does not fit.
+- `x += e` and the like give the type of `x`. What does not fit is an [overflow](#10-failures).
 - Elements of `[]u8`, `[n]i16` and so on are for bulk data: storing a larger integer keeps
   its lowest bits, also a literal. It is a warning unless the expression shows that the
   value fits, as `x & 255` does; of a variable only the type counts. `u8.wrap(x)` keeps the
   bits and `u8(x)` checks them, both without a warning.
-- An overflow of `+ - * /` or `-e` between constants is a warning, and fails when the program
-  gets there.
+- An overflow of `+ - * /` or `-e` between constants is a warning. When the program gets there it
+  is one like any other.
 - A type parameter `T` stands for the type of what is given for it. For several numbers it is
   the one that all of them become by themselves, or else what `+` of them would have.
 
@@ -171,6 +171,15 @@ At the top of a file, in any order:
 | `next(): ?T` | `lop \|x\| a { }` |
 | `wait(): T` | `wat a` |
 
+**Attributes.** Two words stand in front of a declaration, a method, a field, a variant,
+a parameter or a statement, also a block. They hold for all that is written inside of it,
+but not for the functions that it calls. Both can be there, and neither hides an error:
+
+| | |
+| :--- | :--- |
+| `@shh` | No warnings. `@shh;` at the top of a file is about all of it |
+| `@wrp` | What `+ - *`, `-e` and `x += e` give for integers wraps around in the type, in every [build](#10-failures), and there is no warning about it |
+
 The other statements in the main file form the main program. Imported files have
 none.
 
@@ -233,17 +242,16 @@ From the loosest to the tightest:
 | `^` | |
 | `&` | |
 | `<<` `>>` | |
-| `+` `-` `+%` `-%` | |
-| `*` `/` `%` `*%` | |
+| `+` `-` | |
+| `*` `/` `%` | |
 | `-e` `!e` `~e` `\|e\|` `asy e` `wat e` `try e` | |
 | `e.name` `e?.name` `e(...)` `e[i]` `e[a..b]` `e!` | |
 
 Operands are evaluated from left to right. `&&`, `||`, `??` and `? :` evaluate only
 what they need.
 
-- **`+ - *`** give the type that [2](#2-types) says, and fail when an integer has no room
-  there. `+` also joins two texts. `+% -% *%` work on integers and wrap around in the same
-  type.
+- **`+ - *`** give the type that [2](#2-types) says. When an integer has no room there, that is
+  an [overflow](#10-failures). `+` also joins two texts.
 - **`/`** of two integers rounds towards zero and gives the same type as `+`.
   What the result is for changes nothing: `let x: f64 = 7 / 2` is `3`. **`%`** has the
   sign of its left side. For integers, `/` and `%` by zero fail.
@@ -401,10 +409,22 @@ A failure ends the program with a message and the place, and the exit code 1. A
 host gets it as the result of the call. In a task it ends only the task, and is
 told to whoever waits for that, see [11](#11-tasks). Nothing else catches it.
 
-Failures are: overflow of `+ - *`, `-e` and `x += e` on integers, division of one by zero, an
+Failures are: division of an integer by zero, and of the least one by -1, an
 index or slice out of range, a missing key, `!` on `nul`, `i64(e)` and `Enum(e)`
 that do not fit, a failed `asr`, `panic`, `pop` from an empty list, calls that go
 too deep, and no memory left.
+
+Overflow is one as well, or not: that of `+ - *`, `-e` and `x += e` on integers depends on how
+the program is built, and nothing else does.
+
+| | A result that does not fit in its type |
+| :--- | :--- |
+| `o5s run`, also with `--native`, `o5s test`, `o5s repl`, `o5s build --debug`, a script in a host | Fails |
+| `o5s build` | Keeps its lowest bits: `200u8 + 100u8` is `44` |
+| Behind `@wrp`, see [3](#3-declarations) | Keeps its lowest bits, everywhere |
+
+An index that comes from such a number is checked like any other. `lop |i| a..=b` fails in every
+build when `b` is the largest number of an `i64`, `u64` or `siz`.
 
 ## 11. Tasks
 
@@ -458,7 +478,9 @@ expression. Globals keep their values between calls.
 one more comma is allowed at its end.
 
 ```text
-file      = { [ "pub" ] decl | test | stmt }
+file      = [ "@shh" ";" ] { [ "pub" ] decl | test | stmt }
+attr      = "@shh" | "@wrp"
+            any number of them in front of decl, test, method, field, variant, each of params, and stmt
 decl      = "fun" [ name "." ] name [ types ] params [ ":" type ] body
           | "ext" "fun" name params [ ":" type ] ";"
           | "ext" string "fun" name params [ ":" type ] ";"

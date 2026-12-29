@@ -92,7 +92,6 @@ fn still(h: HE): bool => jmp h.k {
     _ => fls,
 };
 fn mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fn(k) => mentions(k, v)) };
-fn by(h: HE): i64 => jmp h.k { .Int(v) => v, _ => -1 };
 // Whether a new array needs nothing for this.
 fn zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, .New(vals) => Hir.val_words(e.ty) > 0 && vals.all(zero), _ => fls };
 // What the fields of a new struct get, or the value itself.
@@ -193,7 +192,7 @@ pub sta checks: []Left;
 fn kind(h: HE): str => jmp h.k {
     .Bin(op) => op == Tok.Slash || op == Tok.Percent ? "division by 0" : "overflow",
     .Neg => "overflow",
-    .Fit(e, lo, hi, ty, over) if over => "overflow",
+    .Fit(e, lo, hi, ty, how) if how == Hir.Room.Over => "overflow",
     .ToInt | .Fit => "too large for its type",
     .Slice | .Index | .Check | .SetIndex => "index",
     .Unwrap => "nul",
@@ -305,6 +304,9 @@ stu Gen {
     // that makes them shorter.
     fixed_: {i64: HE},
     uses: {i64: i64},
+    // Local variables that get a number of 32 bits which may have wrapped around. C has as many
+    // for them: with more it has to cut the rest off each time, and the next round waits for that.
+    cut: {i64: bool},
     // The functions that can get back to themselves, see `Hir.deep`, and those of them that
     // are enough to see how deep it goes.
     deep: {i64: bool},
@@ -482,7 +484,7 @@ stu Gen {
     fn sure(h: HE): ?i64 => jmp h.k {
         .Int(v) => v,
         .Var(v) => { let s = $rg.var_(v); s.lo == s.hi && Hir.whole(v.ty) ? s.lo : nul }
-        .Bin(op, l, r) if op == Tok.Star => { let (a, b) = ($sure(l) ?? ret nul, $sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
+        .Bin(op, l, r) if op == Tok.Star || op == Tok.StarW => { let (a, b) = ($sure(l) ?? ret nul, $sure(r) ?? ret nul); a >= 0 && b >= 0 && a < 1 << 30 && b < 1 << 30 ? a * b : nul }
         _ => nul,
     },
     fn tmp(): str { $ids += 1; ret "t{$ids}"; }
@@ -1161,9 +1163,10 @@ stu Gen {
                 jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(i64(v)); } } _ => {} }
                 ret Hir.real(e.ty) ? "{t === Hir.U64 ? "o5_n2u" : "o5_n2i"}({$at(h)}{$ex(e)})" : $ex(e);
             }
-            .Fit(e, lo, hi, ty, over) => {
+            .Fit(e, lo, hi, ty, how) => {
                 if h.note & Range.Sure != 0 { ret $ex(e); }
-                if over { ret $over(h, e, lo, hi, ty); }
+                if how == Hir.Room.Wrap { ret $cut(e, ty); }
+                if how == Hir.Room.Over { ret $over(h, e, lo, hi, ty); }
                 let what = "\"{ty.name[0] == 'i' ? "an" : "a"} {ty.name}\"";
                 if $thin { if |x| $fit(h, e, lo, hi, what) { ret x; } }
                 ret e.ty === Hir.U64 ? "o5_fitu({$at(h)}{$ex(e)}, {c_int(hi)}, {what})" : "o5_fit({$at(h)}{$ex(e)}, {c_int(lo)}, {c_int(hi)}, {what})";
@@ -1422,13 +1425,6 @@ stu Gen {
         ret n;
     }
     fn bin(h: HE, op: Tok, l: HE, r: HE): str {
-        // `x << 56 >> 56` keeps the lowest 8 bits and their sign.
-        if op == Tok.Shr && l.ty !== Hir.U64 && [32, 48, 56].has(by(r)) {
-            jmp l.k {
-                .Bin(op2, l2, r2) => { if op2 == Tok.Shl && by(r2) == by(r) { ret "(i64)(int{64 - by(r)}_t)({$ex(l2)})"; } }
-                _ => {}
-            }
-        }
         let a = $args([l, r]);
         let x = a[0];
         let y = a[1];
@@ -1515,6 +1511,19 @@ stu Gen {
             }
             _ => { ret nul; }
         }
+    }
+    // The lowest bits of `e` as a number of the type `ty`.
+    fn cut(e: HE, ty: Type): str {
+        let to = "(i64)({Hir.lo(ty) < 0 ? "" : "u"}int{Hir.width(ty) * 8}_t)";
+        jmp e.k {
+            // The lower half of both is enough for that.
+            .Bin(op, l, r) if Hir.whole(l.ty) => {
+                let c = jmp op { .PlusW | .MinusW | .StarW => "{op}", _ => "" };
+                if c != "" { let a = $args([l, r]); ret "{to}((uint32_t)({a[0]}) {c} (uint32_t)({a[1]}))"; }
+            }
+            _ => {}
+        }
+        ret "{to}({$ex(e)})";
     }
     // `e`, which was worked out in the type `ty`, if there is room for it.
     fn over(h: HE, e: HE, lo: i64, hi: i64, ty: Type): str {
@@ -1720,7 +1729,7 @@ stu Gen {
         jmp h.k {
             .Let(v, e) => {
                 let x = $ex(e);
-                $w("{$vtype(v)} v{v.id} = {$often(v) && $rigid(e) ? "O5_HELD({x})" : x};\n");
+                $w("{$cut.has(v.id) ? $abi(v.ty) : $vtype(v)} v{v.id} = {$often(v) && $rigid(e) ? "O5_HELD({x})" : x};\n");
             }
             .Set(v, e) => {
                 // `hits += 1` for a number that a handler changes as well.
@@ -1890,6 +1899,15 @@ stu Gen {
         jmp h.k { .Var(v) => { $uses.add(v.id, 1); } _ => {} }
         lop |k| Hir.kids(h) { $count_uses(k); }
     }
+    fn find_cut(h: HE) {
+        jmp h.k {
+            .Set(v, e) if v.ty === Hir.I32 || v.ty === Hir.U32 => {
+                jmp e.k { .Fit(_, _, _, _, how) if how == Hir.Room.Wrap && e.note & Range.Sure == 0 => { $cut[v.id] = tru; } _ => {} }
+            }
+            _ => {}
+        }
+        lop |k| Hir.kids(h) { $find_cut(k); }
+    }
     fn fun_(f: Fn) {
         let body = f.body ?? ret;
         $notes = nul;
@@ -1908,6 +1926,7 @@ stu Gen {
             $count_uses(body);
             lop |id, h| $fixed_ { if ($uses.get(id) ?? 0) > 2 { $w("void *g{id} = O5_HELD({$spot(h)});\n"); } }
         }
+        $find_cut(body);
         $st(body);
         $uses = {};
         if f.ret_ === Hir.Never { $w("__builtin_unreachable();\n"); }

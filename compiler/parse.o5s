@@ -31,18 +31,22 @@ fn level(k: Tok): i64 => jmp k {
     .Caret => 6,
     .Amp => 7,
     .Shl | .Shr => 8,
-    .Plus | .Minus | .PlusW | .MinusW => 9,
-    .Star | .Slash | .Percent | .StarW => 10,
+    .Plus | .Minus => 9,
+    .Star | .Slash | .Percent => 10,
     _ => 0,
 };
 
 // `+=` is `+` and a store.
-pub fn compound(k: Tok): Tok => jmp k {
+fn compound(k: Tok): Tok => jmp k {
     .PlusEq => Tok.Plus, .MinusEq => Tok.Minus, .StarEq => Tok.Star, .SlashEq => Tok.Slash,
     .PercentEq => Tok.Percent, .AmpEq => Tok.Amp, .PipeEq => Tok.Pipe,
     .CaretEq => Tok.Caret, .ShlEq => Tok.Shl, .ShrEq => Tok.Shr,
     _ => Tok.Eof,
 };
+// Whether `k` puts something into what is in front of it.
+pub fn sets(k: Tok): bool => k == Tok.Eq || compound(k) != Tok.Eof;
+// What an operator is under `@wrp`.
+fn wrapped(k: Tok): Tok => jmp k { .Plus => Tok.PlusW, .Minus => Tok.MinusW, .Star => Tok.StarW, _ => k };
 
 // `a?.b = r` only happens when there is an `a`, and so does `r`.
 fn assigns(op: Tok, l: Ex, r: Ex, pos: i64): St {
@@ -98,6 +102,8 @@ stu Parser {
     no_new: bool,
     // Inside `|x|`, where the next pipe ends the copy.
     in_copy: bool,
+    // This is under `@wrp`, so sums and the like wrap around.
+    wraps: bool,
     // The current function mentions `slf`.
     slf_: bool,
     // The current function has a `ret` with a value.
@@ -153,7 +159,7 @@ stu Parser {
     }
     fn found(): str => jmp $t.k {
         .Eof | .StrEnd => "{$t.k}",
-        .Id | .Int | .Num | .Label => "`{$src.text[$t.pos..$t.end]}`",
+        .Id | .Int | .Num | .Label | .PlusW | .MinusW | .StarW => "`{$src.text[$t.pos..$t.end]}`",
         .Str | .StrBeg | .StrMid => "a string",
         _ => "`{$t.k}`",
     },
@@ -183,6 +189,26 @@ stu Parser {
         $height += 1;
         if $height > 10000 { $fail($t.pos, "this expression is far too long; split it up"); }
     }
+
+    // ---- Attributes ----
+
+    fn attr(): bool => Lex.is_attr($t.k),
+    // What `f` reads, with the `@shh` or `@wrp` in front of it.
+    fn under(f: fn()) {
+        let k = $t.k;
+        let pos = $t.pos;
+        let wraps = $wraps;
+        $deeper();
+        $adv();
+        if $is(Tok.Semi) { $fail(pos, k == Tok.Shh ? "`@shh;` is about the whole file, so it stands at the top of it, in front of all else" : "`@wrp` stands in front of what wraps around, such as a function or a statement, and not alone"); }
+        if $ends_value() { $fail(pos, "there is nothing behind `{k}`; it stands in front of a declaration or a statement"); }
+        if k == Tok.Wrp { $wraps = tru; }
+        f();
+        $wraps = wraps;
+        $depth -= 1;
+        (k == Tok.Shh ? $src.quiet : $src.wraps).push((pos, $toks[$at - 1].end));
+    }
+    fn op_here(k: Tok): Tok => $wraps ? wrapped(k) : k,
 
     // ---- Types ----
 
@@ -305,6 +331,7 @@ stu Parser {
         lop tru {
             let op = $t.k;
             if op == Tok.IDiv || op == Tok.IDivEq { let to = op == Tok.IDiv ? "/" : "/="; $fail($t.pos, "`~{to}` is written `{to}`; of two whole numbers it drops the fraction"); }
+            if op == Tok.PlusW || op == Tok.MinusW || op == Tok.StarW { $fail($t.pos, "`{op}%` is written `{op}`, with `@wrp` in front of the statement or the function: all in there wraps around"); }
             let lv = level(op);
             if lv < min || lv == 0 || op == Tok.Pipe && $in_copy { ret l; }
             $higher();
@@ -316,7 +343,7 @@ stu Parser {
             if why.len > 0 { l = $ex(pos, ExK.Else(l, why[0], r)); skp; }
             if op == Tok.Plus && jmp l.k { .Bad => tru, _ => fls } { $fail(pos, "`!` takes only the text behind it, so all of it has to be in there: `!\"\{a}\{b}\"`"); }
             if lv == 3 && level($t.k) == 3 { $fail($t.pos, "comparisons do not chain; join them with `&&`"); }
-            l = $ex(pos, ExK.Bin(op, l, r));
+            l = $ex(pos, ExK.Bin($op_here(op), l, r));
         }
         ret l;
     }
@@ -350,14 +377,15 @@ stu Parser {
                 let e = $unary();
                 $depth -= 1;
                 if op == Tok.Minus {
+                    @wrp
                     jmp e.k {
-                        .Int(v) => { ret $ex(pos, ExK.Int(0 -% v)); }
+                        .Int(v) => { ret $ex(pos, ExK.Int(0 - v)); }
                         .Num(v) => { ret $ex(pos, ExK.Num(-v)); }
                         .Sized(v, f, of, neg) => { ret $ex(pos, ExK.Sized(v, -f, of, !neg)); }
                         _ => {}
                     }
                 }
-                ret $ex(pos, ExK.Un(op, e));
+                ret $ex(pos, ExK.Un($op_here(op), e));
             }
             .Pipe => {
                 $adv();
@@ -399,6 +427,7 @@ stu Parser {
         $gives = fls;
         $names = [];
         if $eat(Tok.Arrow) { d.arrow = $expr(); $no_assign(); } el { d.body = $block(); }
+        d.end = $toks[$at - 1].end;
         spread_all(d);
         d.gives = $gives;
         d.names.append($names);
@@ -571,6 +600,7 @@ stu Parser {
             }
             .Out => { $adv(); ret $ex(pos, ExK.Out($label())); }
             .Skp => { $adv(); ret $ex(pos, ExK.Skp($label())); }
+            .Shh | .Wrp => { $fail(pos, "`{t.k}` stands in front of a declaration or a statement, not inside of an expression; a block can have it: `\{ {t.k} ... }`"); }
             _ => {
                 let twice = fn(k: Tok, a: siz, b: siz) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
                 if twice(Tok.Plus, $at - 1, $at) || twice(Tok.Plus, $at, $at + 1) || twice(Tok.Minus, $at - 2, $at - 1) { $fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
@@ -601,7 +631,7 @@ stu Parser {
                 $need(Tok.RParen);
                 ret $ex(pos, ExK.TypeOf(x));
             }
-            if !["os", "cpu", "chip", "bare"].has(what) { $fail(pos, "there is `@(\"module\")`, `@str(\"file\")`, `@gz(\"file\")`, `@type(x)`, `@os`, `@cpu`, `@chip` and `@bare`"); }
+            if !["os", "cpu", "chip", "bare"].has(what) { $fail(pos, "there is `@(\"module\")`, `@str(\"file\")`, `@gz(\"file\")`, `@type(x)`, `@os`, `@cpu`, `@chip` and `@bare`, and in front of declarations and statements `@shh` and `@wrp`"); }
             ret $ex(pos, ExK.Made(what));
         }
         if embed { $adv(); }
@@ -929,6 +959,7 @@ stu Parser {
     }
     // Adds one statement to `b`, or sets its value.
     fn stmt(b: Block) {
+        if $attr() { $under(fn() => $stmt(b)); ret; }
         let pos = $t.pos;
         if b.tail != nul {
             // `if c { 1 } el { 2 }` was not the end after all.
@@ -987,7 +1018,7 @@ stu Parser {
             $adv();
             let r = $expr();
             $need(Tok.Semi);
-            b.sts.push(assigns(op, e, r, pos));
+            b.sts.push(assigns($op_here(compound(op)), e, r, pos));
             ret;
         }
         if $eat(Tok.Semi) { b.sts.push(St { pos, StK.Expr(e) }); ret; }
@@ -1005,7 +1036,7 @@ stu Parser {
         if op != Tok.Eq && compound(op) == Tok.Eof { ret e; }
         $adv();
         let b = Block { pos: pos, end: pos };
-        b.sts.push(assigns(op, e, $expr(), pos));
+        b.sts.push(assigns($op_here(compound(op)), e, $expr(), pos));
         ret $ex(pos, ExK.Do(b));
     }
     fn lop_(): StK {
@@ -1029,23 +1060,24 @@ stu Parser {
     fn params(types_only: bool): []Param {
         let ps: []Param;
         $need(Tok.LParen);
-        lop !$is(Tok.RParen) {
-            let pos = $t.pos;
-            let con_ = $eat(Tok.Con);
-            let what = types_only ? Param { n: $name() } : $new_name();
-            let n = what.n;
-            let ty = $eat(Tok.Colon) ? $type() : nul;
-            // Each such parameter has a type of its own.
-            let loose = types_only || ty == nul ? "" : jmp ty!.k { .Name(mod, n, args) => mod == "" && args.len == 0 && Hir.Loose.has(n) ? n : "", _ => "" };
-            if loose != "" { ty = nul; }
-            if types_only && ty == nul { $fail(pos, "`{n}` needs a type"); }
-            let init = $eat(Tok.Eq) ? $expr() : nul;
-            if init == nul && ps.len > 0 && ps.last().init != nul { $fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
-            ps.push(Param { pos, n, con_, ty, init, what.parts, loose });
-            if !$eat(Tok.Comma) { out; }
-        }
+        lop !$is(Tok.RParen) { $param(ps, types_only); if !$eat(Tok.Comma) { out; } }
         $need(Tok.RParen);
         ret ps;
+    }
+    fn param(ps: []Param, types_only: bool) {
+        if $attr() { $under(fn() => $param(ps, types_only)); ret; }
+        let pos = $t.pos;
+        let con_ = $eat(Tok.Con);
+        let what = types_only ? Param { n: $name() } : $new_name();
+        let n = what.n;
+        let ty = $eat(Tok.Colon) ? $type() : nul;
+        // Each such parameter has a type of its own.
+        let loose = types_only || ty == nul ? "" : jmp ty!.k { .Name(mod, n, args) => mod == "" && args.len == 0 && Hir.Loose.has(n) ? n : "", _ => "" };
+        if loose != "" { ty = nul; }
+        if types_only && ty == nul { $fail(pos, "`{n}` needs a type"); }
+        let init = $eat(Tok.Eq) ? $expr() : nul;
+        if init == nul && ps.len > 0 && ps.last().init != nul { $fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
+        ps.push(Param { pos, n, con_, ty, init, what.parts, loose });
     }
     fn fun_head(pos: siz, recv: str, n: str, pub_: bool, ext_: bool): FunD {
         let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: pub_, ext_: ext_, ps: $params(ext_) };
@@ -1082,6 +1114,7 @@ stu Parser {
             if virt > 0 && $is(Tok.Semi) { $ends_member(); }
             $fail($t.pos, "expected a body, `\{ }` or `=> value{inside ? "," : ";"}`, but found {$found()}{$abroad()}");
         }
+        d.end = $toks[$at - 1].end;
         spread_all(d);
         // What an operator does, it does with a value.
         d.slf_ = $slf_ || op;
@@ -1180,29 +1213,32 @@ stu Parser {
         $adv();
         let d = Ast.StuD { pos: $t.pos, n: $type_name(), types: $type_names(), pub_: pub_, m: $m };
         $need(Tok.LBrace);
-        lop !$is(Tok.RBrace) {
-            let pos = $t.pos;
-            if $op_ahead() {
-                $adv();
-                d.funs.push($op_($t.pos, d.n, tru));
-                $eat(Tok.Comma);
-                skp;
-            }
-            if $begins_method() {
-                pos = $t.pos;
-                let n = $member();
-                d.funs.push($fun_rest(pos, d.n, n, tru, fls, inside: tru));
-                $eat(Tok.Comma);
-                skp;
-            }
-            let n = $member();
-            $need(Tok.Colon);
-            let ty = $type();
-            d.fields.push(Ast.FieldD { pos, n, ty, $eat(Tok.Eq) ? $expr() : nul });
-            if !$eat(Tok.Comma) && !$is(Tok.RBrace) { $need(Tok.Comma); }
-        }
+        lop !$is(Tok.RBrace) { $part(d); }
         $need(Tok.RBrace);
         ret d;
+    }
+    // A field, a method or an operator.
+    fn part(d: Ast.StuD) {
+        if $attr() { $under(fn() => $part(d)); ret; }
+        let pos = $t.pos;
+        if $op_ahead() {
+            $adv();
+            d.funs.push($op_($t.pos, d.n, tru));
+            $eat(Tok.Comma);
+            ret;
+        }
+        if $begins_method() {
+            pos = $t.pos;
+            let n = $member();
+            d.funs.push($fun_rest(pos, d.n, n, tru, fls, inside: tru));
+            $eat(Tok.Comma);
+            ret;
+        }
+        let n = $member();
+        $need(Tok.Colon);
+        let ty = $type();
+        d.fields.push(Ast.FieldD { pos, n, ty, $eat(Tok.Eq) ? $expr() : nul });
+        if !$eat(Tok.Comma) && !$is(Tok.RBrace) { $need(Tok.Comma); }
     }
     // `itf Shape { fn area(): f64, fn twice(): f64 => $area() * 2 }`.
     fn itf_(pub_: bool): Ast.ItfD {
@@ -1210,19 +1246,22 @@ stu Parser {
         let d = Ast.ItfD { pos: $t.pos, n: $type_name(), pub_: pub_, m: $m };
         if $is(Tok.LBrack) { $fail($t.pos, "an `itf` cannot have type names"); }
         $need(Tok.LBrace);
-        lop !$is(Tok.RBrace) {
-            let op = $op_ahead();
-            if op { $adv(); } lf !$begins_method() && $ahead(1) == Tok.Colon { $fail($t.pos, "an `itf` only has methods; one can give the field: `fn {$t.s}(): ...`"); }
-            let pos = $t.pos;
-            let n = op ? "" : $member();
-            let f = op ? $op_(pos, d.n, tru, d.funs.len + 1) : $fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1, inside: tru);
-            if f.virt > 0 { d.funs.push(f); }
-            if !$eat(Tok.Comma) && f.virt > 0 { out; }
-        }
+        lop !$is(Tok.RBrace) { $wanted(d); }
         $need(Tok.RBrace);
         if d.funs.len == 0 { $fail(d.pos, "`{d.n}` asks for nothing; it needs a method without a body"); }
         if d.funs.len > 60 { $fail(d.pos, "an `itf` has at most 60 methods without a body"); }
         ret d;
+    }
+    // A method that `d` asks for, or one that it has itself.
+    fn wanted(d: Ast.ItfD) {
+        if $attr() { $under(fn() => $wanted(d)); ret; }
+        let op = $op_ahead();
+        if op { $adv(); } lf !$begins_method() && $ahead(1) == Tok.Colon { $fail($t.pos, "an `itf` only has methods; one can give the field: `fn {$t.s}(): ...`"); }
+        let pos = $t.pos;
+        let n = op ? "" : $member();
+        let f = op ? $op_(pos, d.n, tru, d.funs.len + 1) : $fun_rest(pos, d.n, n, tru, fls, d.funs.len + 1, inside: tru);
+        if f.virt > 0 { d.funs.push(f); }
+        if !$eat(Tok.Comma) && f.virt > 0 && !$is(Tok.RBrace) { $need(Tok.RBrace); }
     }
     // `Name {` builds a struct only because types start with a capital.
     fn type_name(): str {
@@ -1235,25 +1274,26 @@ stu Parser {
         $adv();
         let d = Ast.EnmD { pos: $t.pos, n: $type_name(), types: $type_names(), pub_: pub_, m: $m };
         $need(Tok.LBrace);
-        lop !$is(Tok.RBrace) {
-            let v = Ast.VariantD { pos: $t.pos, n: $member() };
-            if $is(Tok.LParen) { v.fields = $params(tru); }
-            lf $eat(Tok.Eq) {
-                if $is(Tok.Str) { v.text = $t.s; $adv(); }
-                el {
-                    let neg = $eat(Tok.Minus);
-                    if !$is(Tok.Int) { $fail($t.pos, "an enum value is an integer or a string"); }
-                    v.val = neg ? -$t.i : $t.i;
-                    $adv();
-                }
-            }
-            d.vars.push(v);
-            if v.n == "op" && ($signs() > 0 || $is(Tok.Id)) { $fail(v.pos, "an operator of an enum stands outside of it: `op {d.n}.{$is(Tok.EqEq) && $ahead(1) != Tok.LParen ? "==;" : "{$is(Tok.Id) ? $t.s : $is(Tok.LBrack) ? "[]" : "{$t.k}"}(...)"}`"); }
-            if $is(Tok.Colon) || $is(Tok.Arrow) || $is(Tok.LBrace) { $fail(v.pos, "a method of an enum stands outside of it: `fn {d.n}.{v.n}(...)`"); }
-            if !$eat(Tok.Comma) { out; }
-        }
+        lop !$is(Tok.RBrace) { $variant(d); if !$eat(Tok.Comma) { out; } }
         $need(Tok.RBrace);
         ret d;
+    }
+    fn variant(d: Ast.EnmD) {
+        if $attr() { $under(fn() => $variant(d)); ret; }
+        let v = Ast.VariantD { pos: $t.pos, n: $member() };
+        if $is(Tok.LParen) { v.fields = $params(tru); }
+        lf $eat(Tok.Eq) {
+            if $is(Tok.Str) { v.text = $t.s; $adv(); }
+            el {
+                let neg = $eat(Tok.Minus);
+                if !$is(Tok.Int) { $fail($t.pos, "an enum value is an integer or a string"); }
+                v.val = neg ? -$t.i : $t.i;
+                $adv();
+            }
+        }
+        d.vars.push(v);
+        if v.n == "op" && ($signs() > 0 || $is(Tok.Id)) { $fail(v.pos, "an operator of an enum stands outside of it: `op {d.n}.{$is(Tok.EqEq) && $ahead(1) != Tok.LParen ? "==;" : "{$is(Tok.Id) ? $t.s : $is(Tok.LBrack) ? "[]" : "{$t.k}"}(...)"}`"); }
+        if $is(Tok.Colon) || $is(Tok.Arrow) || $is(Tok.LBrace) { $fail(v.pos, "a method of an enum stands outside of it: `fn {d.n}.{v.n}(...)`"); }
     }
     // `sta`, `con` or `ext` at the top of a file, or `sta` in a function.
     fn global(pub_: bool): Ast.VarD {
@@ -1277,6 +1317,11 @@ stu Parser {
     // After a mistake, goes on at the next line that starts with something new.
     fn file() {
         let failed = fls;
+        if $is(Tok.Shh) && $ahead(1) == Tok.Semi {
+            $src.quiet.push((0, $src.text.len + 1));
+            $adv();
+            $adv();
+        }
         lop !$is(Tok.Eof) {
             let start = $at;
             if try_item(do_item, slf, nul, nul) { skp; }
@@ -1284,6 +1329,7 @@ stu Parser {
             $depth = 0;
             $no_new = fls;
             $in_copy = fls;
+            $wraps = fls;
             if $at == start && !$is(Tok.Eof) { $adv(); }
             lop !$is(Tok.Eof) && !$fresh() { $adv(); }
         }
@@ -1300,6 +1346,7 @@ stu Parser {
         ret jmp $t.k { .RBrace | .RParen | .RBrack | .El | .Lf => fls, _ => tru };
     }
     fn item() {
+        if $attr() { $under(fn() => $item()); ret; }
         let m = $m;
         {
             let start = $t.pos;
@@ -1384,7 +1431,7 @@ stu Parser {
 ext "try.c";
 ext fn try_item(f: fn(Parser, ?str, ?str), p: Parser, x: ?str, y: ?str): bool;
 ext fn o5_fail(msg: str): !;
-fn do_item(p: Parser, x: ?str, y: ?str) { p.item(); }
+fn do_item(p: Parser, _: ?str, _: ?str) { p.item(); }
 
 // For the language server: what can be read counts, also after a mistake.
 pub sta lax: bool;
