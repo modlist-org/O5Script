@@ -49,9 +49,9 @@ Some things are the same everywhere:
 | | |
 | :--- | :--- |
 | `s.len` | Length in bytes |
-| `s[i]`, `s[a..b]` | One byte as an `i64`, a part |
+| `s[i]`, `s[a..b]` | One byte as a `u8`, a part |
 | `s.starts(t)` `s.ends(t)` `s.has(t)` | `bool` |
-| `s.find(t, from = 0)` `s.rfind(t)` | `?i64`, where the first or last `t` is |
+| `s.find(t, from = 0)` `s.rfind(t)` | `?siz`, where the first or last `t` is |
 | `s.count(t)` | How often it is there |
 | `s.split(by)` | `[]str`. `"a,,b"` has three parts |
 | `s.split_once(by)` `s.rsplit_once(by)` | `?(str, str)`, what is before and after the first or last one |
@@ -65,8 +65,9 @@ Some things are the same everywhere:
 | `s.upper()` `s.lower()` `s.capital()` | ASCII letters only |
 | `s.alike(t)` | Equal but for small and large letters |
 | `s.cmp(t)` | Less than 0 when it comes before `t`, 0 when it is the same |
-| `s.int(base = 10)` `s.num()` | `?i64` and `?f64`; `nul` if the whole text is not a number |
-| `s.chars()` `s.char_count()` | The Unicode characters as `[]i64`, and how many |
+| `s.int(base = 10)` `s.flo()` `s.num()` | A whole number, and one with a fraction: a `?T` of the type that is wanted there, or else `?i32` and `?f64`. `nul` if the whole text is not a number, or one too large |
+| `s.i64(base = 10)` `s.u8()` `s.siz()` `s.f32()` ... | The same for exactly this type; there is one for each |
+| `s.chars()` `s.char_count()` | The Unicode characters as `[]i32`, and how many |
 | `s.bytes()` | `[]u8`, a copy that can change |
 
 ```o5s
@@ -129,7 +130,7 @@ Io.out("{frame[9 * W + 5]:x}"); // => ffffff
 | :--- | :--- |
 | `l.len`, `l[i]`, `l.first()`, `l.last()` | |
 | `l.get(i)` | `nul` when there is none |
-| `l.has(x)`, `l.find(x)`, `l.rfind(x)` | `bool`, and the first or last index as `?i64` |
+| `l.has(x)`, `l.find(x)`, `l.rfind(x)` | `bool`, and the first or last index as `?siz` |
 | `l.find_by(f)`, `l.first_by(f)` | Index and element of the first for which `f(x)` is true |
 | `l.any(f)`, `l.all(f)`, `l.count(f)` | |
 | `l.fold(start, f)` | `f(f(start, a), b)` and so on |
@@ -206,7 +207,7 @@ be 2
 
 | | |
 | :--- | :--- |
-| `x.abs()` `x.sign()` | |
+| `x.abs()` `x.sign()` | How far it is from 0; -1, 0 or 1 |
 | `x.min(y)` `x.max(y)` `x.clamp(lo, hi)` | |
 | `x.mod(n)` | The remainder that is never negative: `(-1).mod(7)` is 6 |
 | `x.pow(n)` `x.in(base)` | Of whole numbers: `255.in(16)` is `ff` |
@@ -230,7 +231,7 @@ A small number such as a `u8` has the methods of `int`, those of all whole numbe
 
 | | |
 | :--- | :--- |
-| `x.same(y)` | Whether they are equal all the way down, also for lists, maps and structs |
+| `x.same(y)` | Whether both hold the same, all the way down: for lists, arrays, maps, enums with fields, and all that `==` compares but structs. Structs in them need an [`op ==`](language-guide.md#operators) |
 | `T.all()` | The variants of a plain enum |
 | `T.from(text)` | `?T` for numbers of all types, `bool`, `str`, plain enums and optionals |
 
@@ -510,7 +511,7 @@ An `Area` is a rectangle. Places in it count from 0, and nothing gets out of it.
 | `a.meter(part, colors)` | A bar from 0 to 1 |
 | `a.graph(values, most = 1, colors)` | The last values, two in each column; one line high or many |
 | `a.input(i, look)` | A line that is being typed: `let i = Tui.Input {};`, `i.key(key)`, `i.text` |
-| `a.cursor(x, y)`, `a.mouse()` | Shows the cursor there; `?(i64, i64)`, where the last click was |
+| `a.cursor(x, y)`, `a.mouse()` | Shows the cursor there; `?(siz, siz)`, where the last click was |
 
 A look is a number: `Tui.Bold | Tui.Red | Tui.on(Tui.Blue)`. There are `Black` `Red`
 `Green` `Yellow` `Blue` `Magenta` `Cyan` `White` `Gray`, any other colour as
@@ -813,7 +814,7 @@ has what `asy` gives, and what tasks need to work together.
 | | |
 | :--- | :--- |
 | `map(list, f)` | `list.map(f)`, spread over all processors; in one thread with `--bare` and on chips |
-| `any(list, seconds)` | `?i64`, which task of a list is over, or which channel has something |
+| `any(list, seconds)` | `?siz`, which task of a list is over, or which channel has something |
 | `first(tasks)` | What the first one gives; stops the others |
 | `share(x)` | A large value that all tasks read without a copy, and that never changes again |
 | `yield()`, `threads()` | Lets others go first; how many can compute at once |
@@ -1212,8 +1213,8 @@ A statement that was used stays ready for the next time, and rules between table
 
 Numbers and texts as bytes, for files and other programs. `writer()` has `u8`,
 `u16`, `u32`, `i64`, `f32`, `f64`, `int(x, n)`, `var` for small numbers in few
-bytes, `raw`, `text`, `align` and `done()`; `reader(s)` has the same to read, and
-`ok`, which is `fls` once something was missing. With `big = tru` the highest byte
+bytes, `raw`, `text`, `align` and `done()`; `reader(s)` has the same to read, `i8`, `i16` and
+`i32` for numbers with a sign, and `ok`, which is `fls` once something was missing. With `big = tru` the highest byte
 comes first.
 
 ## std.zip
@@ -1365,7 +1366,7 @@ Io.out(Col.Set.of([1, 2, 3]).and(Col.Set.of([2, 3, 4]))); // => {2, 3}
 | `rad(degrees)` `deg(radians)` `turn(a, b)` | The last one is the shortest way between two angles |
 | `sqrt` `cbrt` `hypot(x, y)` `pow(a, b)` `exp` `log` `log2` `log10` | |
 | `floor` `ceil` `trunc` `round` `round_to(x, n)` `fract` | `f64` to `f64`; `round` moves halves away from zero |
-| `abs(x)` `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` `sign(x)` | `i64` or `f64` |
+| `abs(x)` `min(a, b)` `max(a, b)` `clamp(x, lo, hi)` `sign(x)` | Of any number, and of its type; `sign` gives an `i32` |
 | `lerp(a, b, t)` `unlerp(a, b, x)` `remap(x, a, b, c, d)` `smooth(a, b, x)` | |
 | `gcd` `lcm` `isqrt` `is_prime` `pow_mod(a, n, m)` `mul_mod(a, b, m)` | Of `i64` |
 | `mean` `median` `dev` `quantile(list, p)` | Of a list |
@@ -1429,7 +1430,7 @@ not made for secrets, except for the last two.
 | :--- | :--- |
 | `seed(n)`, `seed_any()` | Starts a sequence; 0 is the one a program begins with; one that nobody can repeat |
 | `next()`, `range(lo, hi)` | `f64`, from 0 or `lo` up to but not 1 or `hi` |
-| `between(lo, hi)` | `i64`, both ends included |
+| `between(lo, hi)` | A whole number of the type of these two, both ends included |
 | `chance(p)`, `normal(mean = 0, dev = 1)` | |
 | `pick(list)`, `sample(list, n)`, `weighted(weights)` | One element; `n` different ones; an index |
 | `shuffle(list)` | In place |

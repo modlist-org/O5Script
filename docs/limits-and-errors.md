@@ -11,9 +11,11 @@ hud.o5s:4:8: error: there is no `cuont`; did you mean `count`?
 ```
 
 File, line and column come first, so editors can jump there. The compiler goes on
-after a mistake and shows all of them. Warnings, such as a variable that nobody
-uses or a number that may lose bits, do not stop a program. `o5s check` and `o5s build`
-show them, `o5s run` does not. `o5s check --json` gives the same for tools.
+after a mistake and shows all of them. [Warnings](#warnings) do not stop a program.
+`o5s check --json` gives the same for tools.
+
+A form of another language, or one that O5Script does not have any more, is a mistake that names
+what to write instead: ``expected `;` but found `twice`; `fun` is `fn` here``.
 
 A failure while running looks the same, and `o5s run` adds the calls that led
 there. With `--native`, and in programs made by `o5s build`, there is only the
@@ -60,6 +62,21 @@ Text and numbers do not add up. Use braces:
 ```o5s
 let n = 3;
 Io.out("n = " + n); // error: `+` joins two texts, but one side is `i32`
+```
+
+A number stays in its type, so what is large has to begin as an `i64`:
+
+```o5s
+let bits = 1 << 40; // error: an `i32` has 32 bits, and this moves all of them out
+```
+
+`==` between structs needs to know what is meant, the same contents or the same object:
+
+```o5s
+stu Spot { x: i32, y: i32 }
+let a = Spot { 1, 2 };
+Io.out(a.x + a.y);
+if a == (Spot { 1, 2 }) { } // error: an `op ==` in it compares the contents, and `===` tells whether both are the same object
 ```
 
 A value that may be `nul` has to be looked at first:
@@ -127,6 +144,23 @@ Io.out("done"); // => 0 1 2 done
 ```
 
 `asy` in a script of a host is refused with `a script in a host has no tasks`.
+
+## Warnings
+
+`o5s check` and `o5s build` show them, `o5s run` does not. The exit code stays 0.
+[`@shh`](language-guide.md#warnings-and--words) in front of something says that it is meant.
+
+| Message | |
+| :--- | :--- |
+| `` `x` is never used `` | A variable, parameter, function, type or global. Not for what is `pub`, nor for parameters that something else asks for: those of an `op`, of an `ext fn`, and of a method that an `itf` has too. `_` in place of the name says it as well |
+| `` `x` is never read `` | A field that is only written. Showing the struct, comparing it with `op ==`, taking it apart and turning it into JSON reads all of them. Not for a `pub stu` |
+| ``an `i32` may not fit in a `u8` `` | A number that goes into an [element](language-guide.md#arrays) of a list or an array and may lose bits there. `u8.wrap(x)` means that, `u8(x)` checks it, and `x & 255` shows that it fits |
+| `` `+` overflows here `` | A result that is known while compiling and has no room in its type. `o5s run` stops there, a program from `o5s build` wraps around. Behind [`@wrp`](language-guide.md#warnings-and--words) that is meant |
+| `nobody will know when this fails` | A [`!T`](language-guide.md#things-that-can-fail) that nobody looks at |
+| `a value for the text begins here` | `"{" + x + "}"` is one text with a value in it. As a character the brace is `\{` |
+| ``there is no key `ecsape` `` | A name for [`win.key`](standard-library.md#stdwin) that no key has |
+| ``nothing calls `main` `` | A program does what stands at the top of its file, so it ends with `main();` |
+| ``a host cannot call `f` `` | A `pub fn` of a script with types that [cannot cross the border](embedding.md#what-can-cross-the-border) |
 
 ## Failures while running
 

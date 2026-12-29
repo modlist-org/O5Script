@@ -34,7 +34,18 @@ The [specification](../SPEC.md) is the short, exact reference.
 | `wat` | Wait for a task | `fin` | Runs when the block is left |
 | `tst` | Test | `nul` | Nothing |
 | `asr` | Assert | `tru` `fls` | True, false |
-| `try` | The value, or leave with the reason | | |
+| `try` | The value, or leave with the reason | `panic` | End the program with a reason |
+
+These have a meaning in some places, and are names in all others or no words at all:
+
+| | |
+| :--- | :--- |
+| `slf` | The value that a method was called on, and its type |
+| `$name` | A field or method of `slf`; behind `out` and `skp` and in front of `: lop` the label of a loop |
+| `op` | Instead of `fn`, in front of what the language uses: `op +`, `op ==`, `op show` |
+| `by` | The step of a range |
+| `_` | What gets no name |
+| `@shh` `@wrp` | No warnings; numbers wrap around. In front of a declaration or a statement |
 
 ## Examples on these pages
 
@@ -46,4 +57,5 @@ con Io = @("std.io");
 ```
 
 `// => 5` shows what a line prints. `// error: ...` shows part of the message for
-a line that does not compile, or fails while running.
+a line that does not compile, or fails while running, and `// warning: ...` part of what
+`o5s check` says about it.

@@ -98,8 +98,10 @@ belongs to the program is refused.
 | `--max-size <size>` | Fails when the program is larger, as in `16K`. `max-size` in `o5s.ini` does the same, and `--max-size none` undoes that |
 | `--debug` | No optimization, an integer overflow is a failure as with `o5s run`, and there are symbols for a debugger, which finds the C code in `<path>.debug.c` |
 
-Without `--debug`, `+`, `-` and `*` of whole numbers wrap around in their type instead of failing. All
-other checks stay.
+Without `--debug`, `+`, `-` and `*` of whole numbers wrap around in their type instead of failing, as
+they do everywhere behind [`@wrp`](language-guide.md#warnings-and--words). All other checks stay. With
+`--checked` they fail in a fast program too, which then is larger: the compiler itself is built
+so.
 
 `--bare` links nothing but the program and its runtime, and that runtime makes
 Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. The smallest
@@ -360,7 +362,8 @@ file by itself, or a pipe, shows every test. A test that ends the program, as wi
 o5s check [files]
 ```
 
-Finds mistakes without running anything.
+Finds mistakes without running anything, and shows [warnings](limits-and-errors.md#warnings),
+which do not change the exit code. `o5s build` shows them too, `o5s run` does not.
 
 | Flag | |
 | :--- | :--- |
@@ -384,7 +387,7 @@ Shows what modules offer, taken from their source: the heads of everything that 
 | `o5s doc shapes.o5s` | A file of yours; `-` is the standard input |
 | `o5s doc std.fs.read`, `o5s doc str.split` | One function, type, field or value |
 | `o5s doc split` | Everything with that name, in the library and in the program here |
-| `o5s doc jmp` | What a keyword does, with an example |
+| `o5s doc jmp`, `o5s doc @wrp` | What a keyword does, with an example |
 
 What is longer than the screen goes through the program in the variable `PAGER`, or
 through `less`. `--md` writes Markdown for one file or module instead:

@@ -40,8 +40,22 @@ pub fn Hit(good: bool) { if !good { beep(220); } }
 - `pub fn` is a function the host can call.
 - What stands outside of functions is the main program. Its last expression is
   its value.
-- `i64`, `f64`, `bool` and `str` can cross the border. A `pub fn` may give any other whole
-  number but a `u64` as well, and the host gets it as an `i64`.
+
+### What can cross the border
+
+| In the script | In .NET | In C, as an `o5s_value` |
+| :--- | :--- | :--- |
+| `i64` | `long`, and an `int` by itself | `i` |
+| `f64` | `double`, and whole numbers by themselves | `num` |
+| `bool` | `bool` | `i`, 0 or 1 |
+| `str` | `string`; `null` arrives as `""` | `str` with `len` bytes of UTF-8 |
+| No result | `default` | The type is `O5S_NONE` |
+
+The script itself can calculate with every type. On the way out, as the result of a
+`pub fn` and in what an `ext fn` is given, any other whole number but a `u64` goes too: the
+host gets it as an `i64`. On the way in there might be no room for it, so inputs, parameters
+of a `pub fn` and the result of an `ext fn` are an `i64`, which `i32(Combo)` makes smaller. An
+`f32` becomes an `f64` where the function says that it gives one.
 
 ## Scripts in a .NET program
 
@@ -170,9 +184,17 @@ static void *hello(O5 *c, void *name) {
 }
 ```
 
-Every function gets the runtime `c` first. `i64` and `bool` are `i64`, `f64` is
-`double`, and `str` is a `void *` to an `O5Str` with the length `n` and the bytes
-`b`. `o5_str(c, bytes, length)` makes a new text. A `fn` parameter gets the
+Every function gets the runtime `c` first.
+
+| In the program | In the C file |
+| :--- | :--- |
+| `i64`, `u64` | `i64`, the `int64_t` of the runtime |
+| `i8` `i16` `i32`, `bool`, and `u8` `u16` `u32` | `iw`, and `uw`: 64 bits like `i64`, but 32 on chips |
+| `siz` | `i64`, and `iw` on chips |
+| `f64`, `f32` | `double`, `float` |
+| `str` | A `void *` to an `O5Str` with the length `n` and the bytes `b` |
+
+`o5_str(c, bytes, length)` makes a new text. A `fn` parameter gets the
 address of the code, and takes only the name of a function or one that uses
 nothing from around it.
 
@@ -196,10 +218,18 @@ ext "GL" fn glClear(mask: i64);     // libGL, linked as -lGL
 ```
 
 The library name is what goes behind `-l` for the C compiler; a name with `.so`
-or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `i32` is an `int`, `i64` an `int64_t`, `siz` a
-`size_t`, which is never below 0, `f32` a `float`, `f64` a `double`, `bool` a 64-bit 0 or 1,
-and `str` is passed as a NUL-terminated `char *` (the bytes behind the text). A `str` that comes back
-from C is copied into a new O5Script text, and a null pointer becomes `""`.
+or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI:
+
+| In O5Script | In C |
+| :--- | :--- |
+| `i8` `i16` `i32` `i64` | `int8_t`, `int16_t`, `int32_t` (an `int`), `int64_t` |
+| `u8` `u16` `u32` `u64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
+| `siz` | `size_t`. One below 0 stops the program before the call |
+| `f32` `f64` | `float`, `double` |
+| `bool` | 0 or 1 with 64 bits |
+| `str` | `char *` with a 0 behind the text. One that comes back is copied into a new text, and a null pointer becomes `""` |
+| A list or an array of numbers | The address of the first one, only as an argument |
+
 Other types are refused. Calls are made by the C compiler, so a program with
 one always takes the `--native` way.
 

@@ -21,15 +21,19 @@ examples; this is the short reference.
 
 - UTF-8. White space only separates. `// ...` and `/* ... */` are comments.
 - Names consist of letters, digits and `_` and do not start with a digit. Names of
-  structs, enums and interfaces start with `A` to `Z`. A label is `$` and a name.
-- Keywords: `asm asr asy con el enm ext fin fls fn if itf jmp let lf lop mem nul out pub ret skp sta stu tru try tst wat`.
+  structs, enums and interfaces start with `A` to `Z`.
+- `$name` is one word. Behind `out` and `skp` and in front of `: lop` it is the
+  [label](#4-statements) of a loop, everywhere else a member of `slf`: `$x` is what others
+  write as `value.x`, and `$0` the first part of a tuple.
+- Keywords: `asm asr asy con el enm ext fin fls fn if itf jmp let lf lop mem nul out panic pub ret skp sta stu tru try tst wat`.
   After a dot every word is a name. `slf` and `_` are names with a meaning of
-  their own. `by` means something only in the head of a loop.
+  their own. `by` means something only in the head of a loop, and `op` only where a
+  declaration or a method can begin.
 
 | Literal | |
 | :--- | :--- |
 | `42` `1_000` `0xFF` `0o17` `0b101` | `i32`, or the number type that is wanted there |
-| `1.5` `1e9` `.5` `2.` | `f64`, or `f32` where that is wanted |
+| `1.5` `1e9` | `f64`, or `f32` where that is wanted. There is a digit on both sides of the dot |
 | `10u8` `0xFFu32` `1_u64` `5siz` `1.5f32` `1f32` | The type at the end: `u8` to `u64`, `i8` to `i64`, `siz`, `f32`, `f64` |
 | `'a'` `'\n'` `'한'` | `i32`, or what is wanted there: the number of the character |
 | `"text"` `"{x} and {y:.2}"` | `str`, see [6](#6-text-and-formats) |
@@ -100,10 +104,11 @@ or `flo`, then that of `num`. Where a method says `slf` as a type, that is the e
 **Values and references.** Numbers, `bool`, `str`, plain enums and functions
 behave as values. Lists, arrays, maps, structs, tuples and enums with fields are
 references: assigning and passing them does not copy. `|e|` is a copy of all that
-can be reached from `e`; what occurs twice, or in a circle, does so in the copy.
+can be reached from `e`; what occurs twice, or in a circle, does so in the copy. A number,
+a `bool` or a `str` has nothing to copy, so that is an error, but not in generic code.
 
 **Conversions** that happen by themselves: numbers to a larger type, as above; `T` to `?T` and `!T`;
-`nul` to `?T`; `bad(e)` to any `!T`; any type to an interface whose methods it has; `!`
+`nul` to `?T`; `!"why"` to any `!T`; any type to an interface whose methods it has; `!`
 to anything; `[]` and `{}` to any list and map; a function to a `fn`
 type that it fits. Everything else is an error.
 
@@ -117,18 +122,21 @@ At the top of a file, in any order:
 | | |
 | :--- | :--- |
 | `fn name(a: T, b, c: T = e): R { ... }` | Function. `=> e;` is short for `{ ret e; }` |
-| `fn Type.name(...)` | Method of a struct or enum, of `str`, `bool`, a type of number, all of `int`, `flo` or `num`, or of every `list`, `map`, `opt`, `stu` or `enm` |
-| `stu Name { x: T, y: T = e, m() { ... } }` | Struct |
+| `fn Type.name(...)` | Method of an enum, an interface, a struct of another file, of `str`, `bool`, a type of number, all of `int`, `flo` or `num`, or of every `list`, `map`, `opt`, `stu` or `enm`. Those of a struct of this file stand inside of it |
+| `op Type.+(o: T): R { ... }` | What an [operator](#operators) does with such a type |
+| `stu Name { x: T, y: T = e, fn m() { ... } op +(o: T): R => e, }` | Struct: fields, methods and operators. `=> e` ends with a comma there, like a field |
 | `stu Name[T] { ... }` `enm Name[T] { ... }` `fn name[T](...)` | The same with names for types, see [7](#7-generic-code) |
 | `enm Name { A, B = 5, C }` | Plain enum. A value is one more than the one before; the first is 0 |
 | `enm Name { A = "+" }` | The variant is shown as this text |
 | `enm Name { A, B(x: T) }` | Enum with fields |
-| `itf Name { m(x: T): R, n() { ... } }` | Interface: any type with the methods that have no body here |
+| `itf Name { fn m(x: T): R, op show(): str, fn n() { ... } }` | Interface: any type with the methods and operators that have no body here |
 | `sta name: T = e;` | Global variable |
 | `asy sta name: T = e;` | Global that every task has for itself, see [11](#11-tasks) |
 | `con name = e;` | Constant, module, or another name for a type or function |
 | `ext name: T;` | Value from the host |
 | `ext fn name(a: T): R;` | Function from C or the host |
+| `ext "lib" fn name(a: T): R;` | Function of a C library, passed as C does |
+| `asm fn name(a: T): R => "...";` | Function in assembly |
 | `ext "file.c";` | C code of this module |
 | `tst "name" { ... }` | Test |
 
@@ -144,32 +152,40 @@ At the top of a file, in any order:
   value that depends on itself is an error.
 - Parameters are variables of the function; with `con` in front they cannot
   change. A result type that is left out is inferred, except for functions that
-  need it for a call to themselves. Every way through a function ends with a value of
+  need it for a call to themselves. `_` is a parameter without a name, and there can be
+  several. Every way through a function ends with a value of
   that type; only one that gives `!()` may also reach its end, or use `ret;`.
 - A parameter with `= e` may be left out in a call, and so may those behind it,
   which need a value too. `e` is evaluated anew in every such call, in the module
   of the function; it does not see the other parameters.
-- A method that mentions `slf` is called as `value.name(...)`, any other as
+- A method that mentions `slf` or a `$name` is called as `value.name(...)`, any other as
   `Type.name(...)` or on a value. `slf` itself cannot be assigned to.
 - A value becomes one of an interface by itself where that is wanted. The methods are
   looked up there, as for a call: they take as many parameters, of types that those of
   the interface fit, and give what fits its result. The value stays the same object. A
-  method with a body belongs to the interface itself. Methods of an interface can have a
-  meaning for the language, such as `show`, like those of a struct.
+  method with a body belongs to the interface itself.
 - Methods of the module in use come before those of the standard library.
-- Some methods of a struct or enum have a meaning for the language:
 
-| Method | Used by |
+<a id="operators"></a>**Operators.** What the language itself uses starts with `op` instead of
+`fn`:
+
+| | Used by |
 | :--- | :--- |
-| `add(o)` `sub(o)` `mul(o)` `div(o)` `rem(o)` | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; also when only `b` has it and `a` is a number |
-| `neg()` | `-a` |
-| `cmp(o): i32` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0. Tuples and plain enums can do that without it |
-| `same(o): bool` | `==` and `!=` |
-| `show(): str` | Text: `"{a}"`, `str(a)` |
-| `at(i)` | `a[i]`, and with more parameters `a[i, j]` |
-| `set(i, x)` | `a[i] = x`. `a[i] += x` calls both; `a` and `i` are evaluated once |
-| `next(): ?T` | `lop \|x\| a { }` |
-| `wait(): T` | `wat a` |
+| `op +(o)` `op -(o)` `op *(o)` `op /(o)` `op %(o)` | `a + b`, `a - b`, `a * b`, `a / b`, `a % b`; also when only `b` has it and `a` is a number |
+| `op -()` | `-a`. A type can have both kinds of `op -` |
+| `op ==(o): bool` | `a == b` and `a != b`. `op ==` with nothing behind it compares all fields |
+| `op cmp(o): i32` | `<` `<=` `>` `>=`, sorting, `min` and `max`: less than 0, 0 or more than 0, of any type of integer. Tuples and plain enums can do that without it |
+| `op show(): str` | Text: `"{a}"` |
+| `op [](i)` | `a[i]`, and with more parameters `a[i, j]` |
+| `op []=(i, x)` | `a[i] = x`. `a[i] += x` calls both; `a` and `i` are evaluated once |
+| `op next(): ?T` | `lop \|x\| a { }` |
+| `op wait(): T` | `wat a` |
+
+- Those with a name can be called by it too: `a.show()`. The others only happen through their
+  sign. `fn add` or `fn show` is a method like any other.
+- Outside of the type it is `op Color.+(o: Color): Color => e;` and `op Shape.==;`. What signs do with
+  the types of the language cannot be changed.
+- An operator always has a value it belongs to, whether it mentions `slf` or not.
 
 **Attributes.** Two words stand in front of a declaration, a method, a field, a variant,
 a parameter or a statement, also a block. They hold for all that is written inside of it,
@@ -177,7 +193,7 @@ but not for the functions that it calls. Both can be there, and neither hides an
 
 | | |
 | :--- | :--- |
-| `@shh` | No warnings. `@shh;` at the top of a file is about all of it |
+| `@shh` | No [warnings](docs/limits-and-errors.md#warnings). `@shh;` at the top of a file is about all of it |
 | `@wrp` | What `+ - *`, `-e` and `x += e` give for integers wraps around in the type, in every [build](#10-failures), and there is no warning about it |
 
 The other statements in the main file form the main program. Imported files have
@@ -189,7 +205,7 @@ none.
 | :--- | :--- |
 | `let x: T = e;` `let x: T;` `let x = e;` | Variable of this block |
 | `con x = e;` | The same, but it never changes |
-| `let (a, _) = e;` | A variable for each part of a tuple or struct; `_` is none. Parts can be `(b, c)` themselves |
+| `let (a, _) = e;` | A variable for each part of a tuple or struct; `_` is none, any number of times. Parts can be `(b, c)` themselves |
 | `sta x = e;` | Global that only this block can name |
 | `p = e;` `p += e;` ... | Assignment to a variable, `v.f`, `l[i]` or `m[k]`. The place is evaluated once |
 | `(a, b) = (e, e);` `(a, b) = e;` | Several assignments, after all of the right side has been evaluated |
@@ -236,7 +252,7 @@ From the loosest to the tightest:
 | `c ? a : b` | |
 | `\|\|` | |
 | `&&` | |
-| `==` `!=` `<` `<=` `>` `>=` | Do not chain |
+| `==` `!=` `===` `!==` `<` `<=` `>` `>=` | Do not chain |
 | `??` | From right to left |
 | `\|` | |
 | `^` | |
@@ -259,18 +275,22 @@ what they need.
   same rule, `~ << >>` that of their left side. `>>` keeps the sign. Shifting by as many
   bits as the type has, or by less than 0, moves every bit out; with a constant that is an
   error. A `siz` counts as 32 bits there.
-- **`==`** compares numbers, texts, `bool`s, plain enums and tuples by value,
-  structs by identity unless they have a method `same`, and any `?T` with `nul`.
-  An enum with fields can be compared with a variant that has none. Functions
-  cannot be compared, lists, arrays, maps and enums with fields only with
-  `a.same(b)`. NaN is not equal to anything.
+- **`==`** compares what is in both sides: numbers, texts, `bool`s, plain enums, tuples, and
+  structs and enums with fields that have an [`op ==`](#operators). Without one, such an enum can
+  be compared with a variant that has no fields, and a struct not at all. `?T` compares with
+  `nul`, with a `T` and with another one. Lists, arrays, maps and enums with fields have
+  `a.same(b)` for it, which uses the `op ==` of what is in them. Two values of an interface need an
+  `op ==(o: Name): bool` in it. Functions cannot be compared. NaN is not equal to anything.
+- **`===`** and **`!==`** tell whether both sides are the same object: structs, lists, arrays, maps
+  and enums with fields. It costs one comparison of two addresses. For what is a value, such as a
+  number or a text, and for a value of an interface it is an error.
 - **`< <= > >=`** compare numbers, texts byte by byte, plain enums by their
   numbers, and tuples of such parts: the first part that differs decides. Both
   sides have the same type, but for numbers.
 - **`a ?? b`** is the value of `a`, or `b` if `a` is `nul` or a `!T` without a value.
   In **`a ?? |x| b`**, for a `!T`, `x` is the reason. As a statement neither has a
-  value, and `b` can be of any type. `|x|` is a copy when no expression follows it.
-  **`e!`** is the value of `e` and fails for `nul`, and for a `!T` with its reason.
+  value, and `b` can be of any type. Bars right behind `??` are never a copy; that one is
+  `a ?? (|x|)`. **`e!`** is the value of `e` and fails for `nul`, and for a `!T` with its reason.
 - **`e?.name`** goes into the value of a `?T`. Everything behind it up to the end of
   the postfix operators, as in `e?.a.b(c)[d]`, is only evaluated if there is a value,
   and gives a `?U`; else it is `nul`. Such a place can be assigned to, which does
@@ -295,9 +315,12 @@ what they need.
 - **`i64(e)`**, **`u8(e)`** and those of the other integers take numbers, `bool` and
   plain enums, drop the fraction, and fail for what does not fit. **`u8.wrap(e)`** and
   its like take an integer and keep its lowest bits. **`f64(e)`** and **`f32(e)`** take
-  a number. **`str(e)`** takes anything that can be shown
-  and `[]u8`. **`panic(e)`** fails with `e` as the reason and has the type `!`. **`bad(e)`** is a
-  `!T` without a value, with `e` as the reason.
+  a number. They are conversions to a type; there are no functions that nobody declares or
+  imports. The text of a value is `"{e}"`, and that of a `[]u8` with UTF-8 in it `bytes.str()`.
+- **`panic e`** fails with the text of `e` as the reason and has the type `!`.
+- **`!"why"`**, also with values in it or between backticks, is a `!T` without a value, and the text
+  is the reason. `!` takes only the text right behind it: `!"{a}{b}"`, not `!"a" + b`. In front of
+  anything else it is "not", for a `bool`.
 
 **Blocks** are expressions. The value of `{ ...; e }` is `e`, and without a last
 expression there is none.
@@ -311,7 +334,7 @@ last branch can be `el |why| { }`, which gets the reason.
 
 | Pattern | |
 | :--- | :--- |
-| `5` `-1` `'a'` `"text"` `tru` `Name` | A constant. A name for one starts with a capital letter |
+| `5` `-1` `'a'` `"text"` `tru` `Name` `Mod.Name` | A constant. A name for one starts with a capital letter |
 | `a..b` `a..=b` | A range, without or with its end |
 | `x` | Everything; `x` is the value |
 | `_` | Everything |
@@ -319,8 +342,7 @@ last branch can be `el |why| { }`, which gets the reason.
 | `(p, q)` | A tuple, or a struct by the order of its fields |
 | `[p, q]` | A list with as many elements |
 | `[p, .., q]` `[p, ..x, q]` | One with at least as many; `x` is a new list of those between |
-| `nul` | An optional without a value |
-| `\|x\|` | One with a value, which is `x` |
+| `nul` | An optional without a value. In the arms behind it, `x` is the value of one that has it: `jmp o { nul => 0, x => x }` |
 | `p \| q` | Either. Both have the same names, with the same types |
 
 A pattern for a `T` also fits a `?T` with such a value. The value is evaluated once,
@@ -328,22 +350,21 @@ and its parts are looked at from left to right. The names cannot be assigned to.
 
 Together the arms have to cover every value, not counting those with a condition, and
 each has to be reachable. Tuples, structs, lists, optionals, enums, `bool` and integers
-can be covered without a `_`. When the arms give values, those have a common type. If an
-arm above takes every `nul`, a name behind it has the type without the `?`.
+can be covered without a `_`. When the arms give values, those have a common type.
 
 **`if |pattern| e { }`** runs its block if `e` fits, for patterns that are more than
 names: `if |.Circle(r)| shape { }`, `if |[first, ..]| list { }`.
 
-**`ret e`**, **`ret`**, **`out`** and **`skp`** are expressions of the type `!`, so they
+**`ret e`**, **`ret`**, **`panic e`**, **`out`** and **`skp`** are expressions of the type `!`, so they
 can follow `??` and `=>`.
 
 **`mem { ... }`** is a block that gives its memory back, see [9](#9-memory).
 
 ## 6. Text and formats
 
-`{e}` in a text inserts a value, `{e:format}` one in a format. `{{` and `}}`, or
-`\{` and `\}`, are single braces. Between backticks nothing has a meaning. Escapes: `\n \r \t \0 \\ \" \' \{ \} \xHH \u{H...}`.
-A text may contain line ends.
+`{e}` in a text inserts a value, `{e:format}` one in a format. `\{` is a brace, and so is a `}`
+that closes no value: `"\{{x}}"` is `{5}` for 5. Between backticks nothing has a meaning.
+Escapes: `\n \r \t \0 \\ \" \' \{ \xHH \u{H...}`. A text may contain line ends.
 
 ```text
 format = [ "<" | ">" ] [ "0" ] [ width ] [ "." decimals ] [ "x" | "b" ]
@@ -363,7 +384,7 @@ width counts characters.
 | Struct, tuple | `Name { x: 1, y: 2 }`, `(1, 2)` |
 | Enum | `Name`, `Name(1)`, or the text of the variant |
 
-A method `show(): str` replaces the form of a struct or enum. Functions cannot be
+An `op show(): str` replaces the form of a struct or enum. Functions cannot be
 shown.
 
 ## 7. Generic code
@@ -431,7 +452,7 @@ build when `b` is the largest number of an `i64`, `u64` or `siz`.
 `asy f(x)` and `asy { ... }` start a task and go on at once. The value is a
 `Task[T]` of `std.tsk`, where `T` is what `f` gives, or `bool` if that is nothing.
 `wat t` waits for the end and is that value; it works for a list of tasks as well,
-and for everything with a method `wait`. Tasks run at the same time on all
+and for everything with an `op wait`. Tasks run at the same time on all
 processors, except for the main program they are not tied to a thread, and there
 can be hundreds of thousands.
 
@@ -481,29 +502,33 @@ one more comma is allowed at its end.
 file      = [ "@shh" ";" ] { [ "pub" ] decl | test | stmt }
 attr      = "@shh" | "@wrp"
             any number of them in front of decl, test, method, field, variant, each of params, and stmt
-decl      = "fun" [ name "." ] name [ types ] params [ ":" type ] body
-          | "ext" "fun" name params [ ":" type ] ";"
-          | "ext" string "fun" name params [ ":" type ] ";"
-          | "asm" "fun" name params [ ":" type ] "=>" string ";"
+decl      = "fn" [ name "." ] name [ types ] params [ ":" type ] body
+          | "op" name "." opname params [ ":" type ] body | "op" name "." "==" ";"
+          | "ext" [ string ] "fn" name params [ ":" type ] ";"
+          | "asm" "fn" name params [ ":" type ] "=>" string ";"
           | "ext" string ";"
           | "ext" name ":" type ";"
           | "stu" Name [ types ] "{" { field "," | method } "}"
           | "enm" Name [ types ] "{" variant % "," "}"
-          | "itf" Name "{" { [ "fun" ] name params [ ":" type ] ( "," | body ) } "}"
+          | "itf" Name "{" { method | wanted "," } "}"
           | [ "asy" ] "sta" name [ ":" type ] [ "=" expr ] ";"
           | "con" name [ ":" type ] "=" expr ";"
 test      = "tst" string block
 types     = "[" Name % "," "]"
 params    = "(" ( [ "con" ] names [ ":" type ] [ "=" expr ] ) % "," ")"
 names     = name | "(" names % "," ")"
-body      = block | "=>" expr ( ";" | "," )
+body      = block | "=>" expr ";"
 field     = name ":" type [ "=" expr ]
-method    = [ "fun" ] name [ types ] params [ ":" type ] body
+method    = ( "fn" name [ types ] | "op" opname ) params [ ":" type ] ( block [ "," ] | "=>" expr "," )
+          | "op" "==" ","
+wanted    = ( "fn" name | "op" opname ) params [ ":" type ]
+opname    = "+" | "-" | "*" | "/" | "%" | "==" | "[" "]" | "[" "]" "=" | "cmp" | "show" | "next" | "wait"
+            the last field, method or wanted of a type needs no ","
 variant   = name [ params | "=" ( [ "-" ] integer | string ) ]
 
-type      = "?" type | "!" [ type | "()" ] | "slf" | [ name "." ] name [ "[" type % "," "]" ]
+type      = "?" type | "!" [ type | "(" ")" ] | "slf" | [ name "." ] name [ "[" type % "," "]" ]
           | "[" [ expr ] "]" type | "{" type ":" type "}"
-          | "fun" "(" type % "," ")" [ ":" type ] | "(" type "," type % "," ")"
+          | "fn" "(" type % "," ")" [ ":" type ] | "(" type "," type % "," ")"
 
 block     = "{" { stmt } [ expr ] "}"
 stmt      = ( "let" | "con" | "sta" ) name [ ":" type ] [ "=" expr ] ";"
@@ -515,26 +540,27 @@ stmt      = ( "let" | "con" | "sta" ) name [ ":" type ] [ "=" expr ] ";"
           | if | jmp | "mem" block | block | ";"
 head      = expr | range
 range     = expr ( ".." | "..=" ) expr [ "by" expr ]
+label     = "$" name
 assignop  = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 
 expr      = binary [ "?" expr ":" expr ]
-binary    = unary { operator unary | "??" "|" name "|" unary }
-unary     = ( "-" | "!" | "~" | "asy" | "wat" | "try" ) unary | "|" expr "|" { postfix }
+binary    = unary { operator unary | "??" "|" names "|" unary }
+unary     = "!" string | ( "-" | "!" | "~" | "asy" | "wat" | "try" ) unary | "|" expr "|" { postfix }
           | primary { postfix }
 postfix   = ( "." | "?." ) ( name | integer ) | "(" ( [ name ":" ] expr ) % "," ")" | "!"
           | "{" [ ".." expr "," ] ( [ name ":" ] expr ) % "," "}" | "[" type % "," "]"
           | "[" expr % "," "]" | "[" [ expr ] ".." [ expr ] "]"
-primary   = literal | name | "." name | "(" expr % "," ")" | block | if | jmp | "mem" block
+primary   = literal | name | "$" ( name | integer ) | "." name | "(" expr % "," ")" | block | if | jmp | "mem" block
           | "[" ( [ ".." ] expr ) % "," "]" | "[" range "]" | "[" expr "]" type "{" expr % "," "}"
           | "{" ( expr ":" expr ) % "," "}"
-          | "fun" params [ ":" type ] ( block | "=>" expr )
+          | "fn" params [ ":" type ] ( block | "=>" expr )
           | "@" "(" string ")" | "@str" "(" string ")" | "@gz" "(" string ")" | "@type" "(" expr ")" | "@os" | "@cpu" | "@chip" | "@bare"
-          | "ret" [ expr ] | ( "out" | "skp" ) [ label ]
+          | "ret" [ expr ] | "panic" expr | ( "out" | "skp" ) [ label ]
 if        = "if" [ "|" ( names | pattern ) "|" ] expr block
-            { "lf" [ "|" ( names | pattern ) "|" ] expr block } [ "el" [ "|" name "|" ] block ]
+            { "lf" [ "|" ( names | pattern ) "|" ] expr block } [ "el" [ "|" names "|" ] block ]
 jmp       = "jmp" expr "{" { pattern [ "if" expr ] "=>" ( block [ "," ] | expr "," ) } "}"
 pattern   = one { "|" one }
-one       = "_" | name | "nul" | "|" name "|" | [ Name ] "." name [ "(" pattern % "," ")" ]
+one       = "_" | name | "nul" | "." name [ "(" pattern % "," ")" ]
           | "(" pattern % "," ")" | "[" ( pattern | ".." [ name ] ) % "," "]"
           | expr [ ( ".." | "..=" ) expr ]
 ```

@@ -1,6 +1,6 @@
 # O5Script
 
-A small typed language with three-letter keywords. It starts like a script, runs
+A small typed language with short keywords. It starts like a script, runs
 as machine code, and its compiler is written in itself.
 
 ```o5s
@@ -59,6 +59,9 @@ Io.out("{small} {wat large}"); // => [55, 89, 144] 196418
 - **No surprises in numbers.** A number is an `i32` until you say `i64`, none loses digits
   on its way to a smaller type unless you ask for it, and overflow is an error while you work
   on a program. What `o5s build` makes lets it wrap around. `7 / 2` is `3`, `7 / 2.0` is `3.5`.
+- **One spelling for each thing.** `fn` begins every function and `op` every operator, `$x` is a
+  member of the value itself, `==` compares contents and `===` asks for the same object. What
+  the compiler finds odd it says, and `@shh` in front tells it that you mean it.
 - **No garbage collector.** Memory is taken by moving a pointer. A `mem { }`
   block gives back everything it used, except what is still needed.
 - **Tasks that share nothing.** `asy f(x)` runs beside the rest, on all
@@ -157,6 +160,8 @@ Repeat it with `bin/o5s run bench/run.o5s`; the sources are in [bench](bench).
 `o5s build --bare` makes programs for Linux without a C library, and only what a program uses gets into
 it. The standard library has a window, drawing and sound for small games. `o5s new --game` starts one, and
 [Small programs](docs/small-programs.md) shows what each feature costs.
+[spaceship](examples/spaceship.o5s), a whole game with rocks, shots and sound, is a file of
+1,675 bytes with `--bare --small --squeeze`.
 
 <!-- sizes -->
 Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
@@ -167,11 +172,12 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | `o5s new --game`: a window, a sprite, keys, sound | 21,160 | 11,216 | 8,864 | 5,440 |
 | [snake](examples/snake.o5s) in the terminal | 37,976 | 28,784 | 19,784 | 10,078 |
 | [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 43,720 | 31,584 | 20,952 | 11,615 |
+| [spaceship](examples/spaceship.o5s): a window, lines, sound, only for Linux | 9,612 | 3,300 | 2,932 | 1,701 |
 <!-- end -->
 
 ## The compiler compiles itself
 
-`compiler/*.o5s` is some 15,000 lines of O5Script. `bootstrap/o5.c` is what it
+`compiler/*.o5s` is some 25,000 lines of O5Script. `bootstrap/o5.c` is what it
 made of itself. `bootstrap.sh` builds that file, uses it to compile the sources,
 and uses the result to compile them again. Both have to write the same C, byte
 for byte.
@@ -183,9 +189,9 @@ for byte.
 | `std/` | The standard library |
 | `include/` | `o5script.h`, the C interface for embedding |
 | `src/O5Script/` | The .NET package |
-| `examples/` | Programs to run and change: a chat, a ray tracer, a maze |
+| `examples/` | Programs to run and change: a chat, a ray tracer, a maze, a game of 1.7 KB |
 | `tests/`, `bench/` | Tests and benchmarks |
-| `editors/` | Files for VS Code, Vim and Neovim, see [its page](editors/README.md) |
+| `editors/` | Files for VS Code, Zed, Vim and Neovim, see [its page](editors/README.md) |
 
 ```sh
 bin/o5s run tests/run.o5s bin/o5s        # the language, and programs that must fail

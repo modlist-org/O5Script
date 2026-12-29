@@ -10,7 +10,8 @@
 [Values that may be missing](#values-that-may-be-missing) ·
 [Things that can fail](#things-that-can-fail) ·
 [Cleaning up](#cleaning-up) · [References and copies](#references-and-copies) ·
-[Memory](#memory) · [Tasks](#tasks) · [Modules](#modules) · [Tests](#tests)
+[Memory](#memory) · [Tasks](#tasks) · [Modules](#modules) · [Tests](#tests) ·
+[Warnings and `@` words](#warnings-and--words)
 
 The examples leave out `con Io = @("std.io");`, which the file needs at its top.
 
@@ -109,8 +110,8 @@ Io.out(1 << 10); // => 1024
 - Division by zero and `i64(1e300)` stop the program. So does an overflow with `o5s run`,
   `o5s test` and `o5s build --debug`. A program from `o5s build` does not look for one: there the
   result wraps around in its type, and `200u8 + 100u8` is `44`.
-- Behind `@wrp`, which stands in front of a statement or a function, `+`, `-` and `*` wrap around
-  everywhere, for hashes and the like.
+- Behind [`@wrp`](#warnings-and--words), which stands in front of a statement or a function, `+`, `-`
+  and `*` wrap around everywhere, for hashes and the like.
 
 ```o5s
 let big = 2147483647;
@@ -217,6 +218,7 @@ let hp = 7;
 Io.out("{name} has {hp * 10}%"); // => Ada has 70%
 Io.out("{3.14159:.2}|{hp:3}|{hp:<3}|{hp:03}|{255:x}"); // => 3.14|  7|7  |007|ff
 Io.out("a \{brace} and a \"quote\""); // => a {brace} and a "quote"
+Io.out("\{{name}}"); // => {Ada}
 ```
 
 | Format | Meaning |
@@ -229,8 +231,8 @@ Io.out("a \{brace} and a \"quote\""); // => a {brace} and a "quote"
 | `{x:x}` | Hexadecimal |
 | `{x:b}` | Binary, as in `{x:08b}` |
 
-Escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\{`, `\}`, `\x41` and `\u{1F600}`.
-`{{` and `}}` also stand for single braces. A text may go over several lines.
+Escapes are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\{`, `\x41` and `\u{1F600}`. A `}` needs none.
+A text may go over several lines.
 
 Between backticks everything stays as it is, which is good for paths, patterns
 and other languages:
@@ -582,7 +584,8 @@ Io.out(words.len); // => 0
 - A slice such as `xs[1..3]` is a new list.
 - `let xs = [];` is fine as well: the first `push` decides the type.
 - An index out of range stops the program and names the place.
-- `==` does not work on lists. `a.same(b)` compares the elements.
+- `==` does not work on lists. `a.same(b)` compares the elements, and `a === b` tells whether
+  both are the same list.
 - `[a..b]` is the list of what `lop |i| a..b` counts, also with `..=` and `by`:
 
 ```o5s
@@ -721,10 +724,10 @@ Io.out(Vec.unit().dot(v)); // => 3
 - Type names start with a capital letter.
 - Fields come by name or in order, those in order first. One that is left out gets
   its default, or the empty value of its type.
-- Methods stand in the struct. `slf` is the value before the dot, and `$x` is short
-  for `slf.x`. A method that mentions neither is called on the type: `Vec.unit()`.
-- `==` asks whether two variables mean the same object, and `a.same(b)` whether
-  everything in them is equal.
+- Methods stand in the struct and begin with `fn`. `slf` is the value before the dot, and
+  `$x` its field or method `x`. A method that mentions neither is called on the type:
+  `Vec.unit()`.
+- What follows `=>` ends with a comma in there, as a field does.
 - `..` makes a new one that differs only in the fields that are given:
 
 ```o5s
@@ -734,9 +737,12 @@ let title = Style { ..plain, size: 20, bold: tru };
 Io.out("{title.color} {title.size} {plain.size}"); // => black 20 12
 ```
 
-A method that the language itself uses starts with `op`: `op +` `op -` `op *` `op /`
+### Operators
+
+What the language itself uses starts with `op` instead of `fn`: `op +` `op -` `op *` `op /`
 `op %` for the operators, `op cmp` for `<` and sorting, `op ==`, `op []` and `op []=`,
-`op show` for text, `op next` for loops and `op wait` for `wat`.
+`op show` for text, `op next` for loops and `op wait` for `wat`. `op -()` without a
+parameter is for `-x`.
 
 ```o5s
 stu Money {
@@ -753,6 +759,26 @@ Io.out([price * 3, price].min()); // => $2.50
 Io.out(price + price == price * 2); // => tru
 ```
 
+`op ==` with nothing behind it compares all fields. Without one `==` is an error, for it
+could mean two things. `===` and `!==` ask the other one: whether both sides are the same
+object.
+
+```o5s
+stu Spot { x: i32, y: i32, op ==, }
+let a = Spot { 1, 2 };
+let b = a;
+let c = Spot { 1, 2 };
+Io.out("{a == c} {a === c} {a === b}"); // => tru fls tru
+Io.out([a, c].has(Spot { 1, 2 })); // => tru
+
+stu Plain { x: i32 }
+let p = Plain { 1 };
+Io.out(p.x);
+Io.out(p == p); // error: `Plain` says nothing about `==`
+```
+
+Brackets take as many values as the operator has parameters:
+
 ```o5s
 stu Board {
     cells: []str = [0..9].map(fn(_) => "."),
@@ -765,7 +791,10 @@ b[2, 1] += "!";
 Io.out("{b[1, 1]} {b[2, 1]}"); // => x .!
 ```
 
-Methods can be added to built-in types from outside. `int`, `flo` and `num` stand for all
+### Methods from outside
+
+Methods can be added to built-in types, enums and structs of other files. Those of a struct
+in the same file belong in its braces. `int`, `flo` and `num` stand for all
 numbers of a kind there as well, while `fn i64.name()` is for an `i64` and nothing else:
 
 ```o5s
@@ -825,6 +854,16 @@ fn Ex.simple(): Ex => jmp slf {
 };
 Io.out(Ex.Neg(.Neg(.Mul(.Num(2), .Num(3)))).simple()); // => Num(6)
 if |.Num(v)| Ex.Num(2).simple() { Io.out("just {v}"); } // => just 2
+```
+
+Methods and operators of an enum stand outside of it. One with fields can be compared
+once it has an `op ==`, and `op Name.==;` compares everything that a variant carries:
+
+```o5s
+enm Shape { Dot, Circle(r: f64) }
+op Shape.==;
+op Shape.*(k: f64): Shape => jmp slf { .Dot => .Dot, .Circle(r) => .Circle(r * k) };
+Io.out(Shape.Circle(1) * 2 == .Circle(2)); // => tru
 ```
 
 ## Interfaces
@@ -934,7 +973,8 @@ people.get("Eve")?.pet = Pet { "Tom" }; // there is no Eve
 
 ## Things that can fail
 
-`!i64` is an `i64`, or the reason why there is none. `bad` makes one of those:
+`!i64` is an `i64`, or the reason why there is none. A `!` right in front of a text makes one of
+those, and the text is the reason:
 
 ```o5s
 fn port(text: str): !i64 {
@@ -976,6 +1016,8 @@ port("-") ?? |why| Io.out(why); // => `-` is no number
   reached.
 - The compiler warns when nobody looks at what such a call gives. `save() ?? {};`
   says that it does not matter.
+- `!` takes only the text behind it, so a reason in a variable is `!"{why}"`. In front of a
+  `bool` it is "not".
 - `??`, `!`, `if |x|` and `jmp` work as with `?T`. The variants for `jmp` are
   `.Ok(v)` and `.Bad(why)`.
 - `r.ok()` asks, `r.why()` is the reason, and `r.opt()` a `?T`.
@@ -1016,7 +1058,12 @@ let same = a;
 let copy = |a|;
 same.push(3);
 Io.out("{a} {copy}"); // => [1, 2, 3] [1, 2]
+Io.out("{a === same} {a === copy}"); // => tru fls
 ```
+
+A number, a `bool` or a text has nothing to copy, so `|n|` is an error there; how far a number is
+from 0 says `n.abs()`. Right behind `??` the bars hold [the reason](#things-that-can-fail), and a
+copy needs parentheses: `r ?? (|x|)`.
 
 ## Memory
 
@@ -1237,3 +1284,45 @@ failed one does not hold up the next.
 let hp = 120;
 asr hp <= 100; // error: assertion failed: hp <= 100 (120 <= 100 is false)
 ```
+
+## Warnings and `@` words
+
+A warning is about what compiles but is hardly meant: a variable, parameter, function or type that
+nobody uses, a field that nobody reads, a number that may be cut or overflows.
+[Limits and errors](limits-and-errors.md#warnings) lists all of them. `o5s check` and `o5s build`
+show them.
+
+`@shh` says that it is meant. It stands in front of a declaration, a field, a parameter or a
+statement and holds for all that is inside, best on a line of its own:
+
+```o5s
+stu Header {
+    magic: u32,
+    @shh
+    spare: u32, // the format has it, and this program does not care
+}
+@shh
+fn on_key(key: i32, held: bool) { Io.out("key {key}"); }
+fn on_click(x: i32, y: i32) { Io.out("at {x}"); } // warning: `y` is never used
+fn on_wheel(_: i32, @shh y: i32) { Io.out("wheel"); }
+
+on_key(5, tru); // => key 5
+on_click(1, 2); // => at 1
+on_wheel(1, 2); // => wheel
+Io.out(Header { 7 }.magic); // => 7
+```
+
+`_` in place of a name says the same of a parameter or of a part that is taken out, as often as
+needed. A name such as `_y` is one like any other.
+
+`@wrp` lets `+`, `-` and `*` wrap around in all that is inside, in every build, and nothing is
+said about that either. It does not hold for the functions that are called there, and both
+can stand in front of the same thing:
+
+```o5s
+@wrp
+fn next(seed: u32): u32 => seed * 1664525 + 1013904223;
+Io.out(next(next(1))); // => 1586005467
+```
+
+`@shh;` at the top of a file is about the whole file. Neither of them hides an error.
