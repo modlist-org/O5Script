@@ -304,6 +304,9 @@ stu Gen {
     // that makes them shorter.
     fixed_: {i64: HE},
     uses: {i64: i64},
+    // Local variables that get a number of 32 bits which may have wrapped around. C has as many
+    // for them: with more it has to cut the rest off each time, and the next round waits for that.
+    cut: {i64: bool},
     // The functions that can get back to themselves, see `Hir.deep`, and those of them that
     // are enough to see how deep it goes.
     deep: {i64: bool},
@@ -1726,7 +1729,7 @@ stu Gen {
         jmp h.k {
             .Let(v, e) => {
                 let x = $ex(e);
-                $w("{$vtype(v)} v{v.id} = {$often(v) && $rigid(e) ? "O5_HELD({x})" : x};\n");
+                $w("{$cut.has(v.id) ? $abi(v.ty) : $vtype(v)} v{v.id} = {$often(v) && $rigid(e) ? "O5_HELD({x})" : x};\n");
             }
             .Set(v, e) => {
                 // `hits += 1` for a number that a handler changes as well.
@@ -1896,6 +1899,15 @@ stu Gen {
         jmp h.k { .Var(v) => { $uses.add(v.id, 1); } _ => {} }
         lop |k| Hir.kids(h) { $count_uses(k); }
     }
+    fn find_cut(h: HE) {
+        jmp h.k {
+            .Set(v, e) if v.ty === Hir.I32 || v.ty === Hir.U32 => {
+                jmp e.k { .Fit(_, _, _, _, how) if how == Hir.Room.Wrap && e.note & Range.Sure == 0 => { $cut[v.id] = tru; } _ => {} }
+            }
+            _ => {}
+        }
+        lop |k| Hir.kids(h) { $find_cut(k); }
+    }
     fn fun_(f: Fn) {
         let body = f.body ?? ret;
         $notes = nul;
@@ -1914,6 +1926,7 @@ stu Gen {
             $count_uses(body);
             lop |id, h| $fixed_ { if ($uses.get(id) ?? 0) > 2 { $w("void *g{id} = O5_HELD({$spot(h)});\n"); } }
         }
+        $find_cut(body);
         $st(body);
         $uses = {};
         if f.ret_ === Hir.Never { $w("__builtin_unreachable();\n"); }
