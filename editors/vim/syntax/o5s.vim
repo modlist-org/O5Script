@@ -16,7 +16,7 @@ syn sync fromstart
 " matches and not `syn keyword`, since that would always win, and many of them
 " can be names.
 
-syn cluster o5sCode contains=o5sCall,o5sType,o5sConditional,o5sRepeat,o5sStatement,o5sDeclaration,o5sStorage,o5sConstant,o5sSelf,o5sOperator,o5sNumber,o5sMember,o5sMethodCall,o5sTypeMember,o5sPart,o5sLabel,o5sImport,o5sFieldName,o5sBlock,o5sParens,o5sBrackets,o5sString,o5sRaw,o5sChar,o5sComment
+syn cluster o5sCode contains=o5sCall,o5sType,o5sConditional,o5sRepeat,o5sStatement,o5sDeclaration,o5sStorage,o5sConstant,o5sSelf,o5sOperator,o5sNumber,o5sMember,o5sMethodCall,o5sTypeMember,o5sPart,o5sLabel,o5sAttribute,o5sImport,o5sFieldName,o5sBlock,o5sParens,o5sBrackets,o5sString,o5sRaw,o5sChar,o5sComment
 
 syn match o5sCall "\<\l\k*\ze\s*("
 syn match o5sType "\<\%(\u\k*\|int\|flo\|num\|str\|bool\|[iu]\%(8\|16\|32\|64\)\|siz\|f32\|f64\)\>"
@@ -54,6 +54,7 @@ syn match o5sPart "\%(\%(\k\|[])!]\)?\=\)\@5<=\.\d\+"
 syn match o5sLabel "\$\k\+"
 syn match o5sImport "@\%(str\|gz\|type\)\=\ze\s*("
 syn match o5sConstant "@\%(os\|cpu\|chip\|bare\)\>"
+syn match o5sAttribute "@\%(shh\|wrp\)\>"
 
 " The end of an outer bracket also ends one that somebody has yet to close.
 syn region o5sBlock start="{" end="}" transparent fold contains=@o5sCode
@@ -70,7 +71,7 @@ syn match o5sEnumName "\k\+" contained nextgroup=o5sVariants,o5sEnumTypes skipwh
 syn region o5sStructTypes start="\[" end="\]" contained contains=o5sType nextgroup=o5sFields skipwhite skipempty
 syn region o5sEnumTypes start="\[" end="\]" contained contains=o5sType nextgroup=o5sVariants skipwhite skipempty
 
-syn region o5sFields start="{" end="}" contained fold contains=o5sComment,o5sField,o5sMethod,o5sMethodFun,o5sMethodSign
+syn region o5sFields start="{" end="}" contained fold contains=o5sComment,o5sAttribute,o5sField,o5sMethod,o5sMethodFun,o5sMethodSign
 syn region o5sField matchgroup=o5sFieldName start="\<\k\+\ze\s*:" end="," end="}"me=s-1 contained contains=@o5sCode
 " Ends behind its block, which is not the `{` of a result type like `{str: i64}`.
 syn region o5sMethod matchgroup=o5sFunction start="\<\k\+\ze\s*[([]" start="\%([-+*/%]\|==\|\[\]=\=\)\ze\s*(" end="}\@1<=\%(\_s*\%({\|=>\)\)\@!" end="[,;]" end="}"me=s-1 contained contains=@o5sCode,o5sArrow
@@ -80,7 +81,7 @@ syn match o5sMethodFun "\<op\ze\s*\%([-+*/%]\|==\|\[\]\)" contained
 " `op ==` without a body.
 syn match o5sMethodSign "==\%(\s*(\)\@!" contained
 
-syn region o5sVariants start="{" end="}" contained fold contains=o5sComment,o5sVariant,o5sOperator,o5sNumber,o5sString,o5sRaw,o5sParens
+syn region o5sVariants start="{" end="}" contained fold contains=o5sComment,o5sAttribute,o5sVariant,o5sOperator,o5sNumber,o5sString,o5sRaw,o5sParens
 syn match o5sVariant "\<\d\@!\k\+" contained
 
 " ---- Text ----
@@ -126,6 +127,7 @@ hi def link o5sOr Operator
 hi def link o5sNumber Number
 hi def link o5sLabel Label
 hi def link o5sImport Include
+hi def link o5sAttribute PreProc
 hi def link o5sString String
 hi def link o5sRaw String
 hi def link o5sChar Character
