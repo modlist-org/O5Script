@@ -38,14 +38,17 @@ function connect() {
   });
 }
 
-// `o5s run` or `o5s test` for the file in front. As a task, no shell has to
-// understand the name of the file, and what it printed stays.
-async function start(command) {
-  const doc = vscode.window.activeTextEditor?.document;
+// `o5s run` or `o5s test` for the file in front, or for `one`: the test `name` of
+// the file `uri`. As a task, no shell has to understand the name of the file, and
+// what it printed stays.
+async function start(command, one) {
+  const front = () => vscode.window.activeTextEditor?.document;
+  const same = one && vscode.Uri.parse(one.uri).toString();
+  const doc = one ? vscode.workspace.textDocuments.find(d => d.uri.toString() === same) : front();
   if (doc?.languageId !== 'o5s') return vscode.window.showInformationMessage('O5Script: open an `.o5s` file first.');
   if (doc.isDirty && !await doc.save()) return;
   // A new file has a name only now.
-  const uri = vscode.window.activeTextEditor.document.uri;
+  const uri = (one ? doc : front()).uri;
   if (uri.scheme !== 'file') return;
   const file = uri.fsPath;
   const failed = await new Promise(done => execFile(program(), ['--version'], done));
@@ -53,9 +56,9 @@ async function start(command) {
   const task = new vscode.Task(
     { type: 'process' },
     vscode.workspace.getWorkspaceFolder(uri) ?? vscode.TaskScope.Workspace,
-    `${command} ${path.basename(file)}`,
+    `${command} ${one?.name ?? path.basename(file)}`,
     'o5s',
-    new vscode.ProcessExecution(program(), [command, file], { cwd: path.dirname(file) }),
+    new vscode.ProcessExecution(program(), [command, file, ...one ? ['-f', one.name] : []], { cwd: path.dirname(file) }),
   );
   task.presentationOptions = { clear: true };
   await vscode.tasks.executeTask(task);
@@ -66,7 +69,8 @@ function activate(context) {
   context.subscriptions.push(
     log,
     vscode.commands.registerCommand('o5s.run', () => start('run')),
-    vscode.commands.registerCommand('o5s.test', () => start('test')),
+    // The line above a test says which one. A button of VS Code brings a `Uri`.
+    vscode.commands.registerCommand('o5s.test', (uri, name) => start('test', typeof uri === 'string' && typeof name === 'string' ? { uri, name } : undefined)),
     vscode.workspace.onDidChangeConfiguration(async e => {
       if (!e.affectsConfiguration('o5s.path')) return;
       const old = client;

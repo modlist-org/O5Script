@@ -12,7 +12,11 @@ const Files = { language: 'o5s', scheme: 'file' };
 const position = p => new vscode.Position(p.line, p.character);
 const range = r => new vscode.Range(position(r.start), position(r.end));
 const location = l => new vscode.Location(vscode.Uri.parse(l.uri), range(l.range));
+const locations = r => [].concat(r).map(location);
 const edit = e => new vscode.TextEdit(range(e.range), e.newText);
+// And back.
+const spot = p => ({ line: p.line, character: p.character });
+const span = r => ({ start: spot(r.start), end: spot(r.end) });
 function prose(x) {
   if (x == null) return undefined;
   const text = new vscode.MarkdownString();
@@ -59,6 +63,36 @@ function changes(r) {
   const to = new vscode.WorkspaceEdit();
   for (const [uri, edits] of Object.entries(r.changes ?? {})) to.set(vscode.Uri.parse(uri), edits.map(edit));
   for (const d of r.documentChanges ?? []) to.set(vscode.Uri.parse(d.textDocument.uri), d.edits.map(edit));
+  return to;
+}
+
+function hint(h) {
+  const to = new vscode.InlayHint(position(h.position), h.label, h.kind);
+  to.paddingLeft = h.paddingLeft;
+  to.paddingRight = h.paddingRight;
+  to.textEdits = h.textEdits?.map(edit);
+  return to;
+}
+// `known`: the mistakes that VS Code asks about. It wants those back, and not
+// others that look the same.
+function action(a, known) {
+  const to = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+  to.edit = a.edit && changes(a.edit);
+  to.isPreferred = a.isPreferred;
+  to.diagnostics = known.filter(k => a.diagnostics?.some(d => d.message === k.message && d.range.start.line === k.range.start.line && d.range.start.character === k.range.start.character));
+  return to;
+}
+const folds = { comment: 1, imports: 2, region: 3 };
+const selection = s => new vscode.SelectionRange(range(s.range), s.parent && selection(s.parent));
+function link(l) {
+  const to = new vscode.DocumentLink(range(l.range), vscode.Uri.parse(l.target));
+  to.tooltip = l.tooltip;
+  return to;
+}
+// The server wants its own one back, with what it wrote into `data`.
+function caller(i) {
+  const to = new vscode.CallHierarchyItem(i.kind - 1, i.name, i.detail ?? '', vscode.Uri.parse(i.uri), range(i.range), range(i.selectionRange));
+  to.sent = i;
   return to;
 }
 
@@ -173,7 +207,7 @@ class Client {
       workspaceFolders: folders,
       capabilities: {
         general: { positionEncodings: ['utf-16'] },
-        workspace: { workspaceEdit: { documentChanges: true } },
+        workspace: { workspaceEdit: { documentChanges: true }, symbol: {} },
         textDocument: {
           synchronization: { didSave: true },
           publishDiagnostics: { relatedInformation: true, tagSupport: { valueSet: [1, 2] } },
@@ -182,6 +216,10 @@ class Client {
           signatureHelp: { signatureInformation: { documentationFormat: docs, parameterInformation: { labelOffsetSupport: true }, activeParameterSupport: true } },
           documentSymbol: { hierarchicalDocumentSymbolSupport: true },
           rename: { prepareSupport: true },
+          codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } }, isPreferredSupport: true },
+          semanticTokens: { requests: { full: true, range: true }, tokenTypes: [], tokenModifiers: [], formats: ['relative'], augmentsSyntaxTokens: true },
+          foldingRange: { lineFoldingOnly: true },
+          declaration: {}, typeDefinition: {}, implementation: {}, documentHighlight: {}, inlayHint: {}, selectionRange: {}, documentLink: { tooltipSupport: true }, codeLens: {}, callHierarchy: {},
         },
       },
     });
@@ -225,15 +263,29 @@ class Client {
   provide(can) {
     const l = vscode.languages;
     const file = doc => ({ textDocument: { uri: doc.uri.toString() } });
-    const at = (doc, p) => ({ ...file(doc), position: { line: p.line, character: p.character } });
+    const at = (doc, p) => ({ ...file(doc), position: spot(p) });
     const add = item => this.items.push(item);
+    // What not everything that calls itself VS Code has.
+    const offer = (name, ...more) => { if (l[name]) add(l[name](...more)); };
 
     if (can.hoverProvider) add(l.registerHoverProvider(Files, {
       provideHover: (doc, p, t) => this.look('textDocument/hover', at(doc, p), t, r => new vscode.Hover(prose(r.contents), r.range && range(r.range))),
     }));
     if (can.definitionProvider) add(l.registerDefinitionProvider(Files, {
-      provideDefinition: (doc, p, t) => this.look('textDocument/definition', at(doc, p), t, r => [].concat(r).map(location)),
+      provideDefinition: (doc, p, t) => this.look('textDocument/definition', at(doc, p), t, locations),
     }));
+    if (can.declarationProvider) offer('registerDeclarationProvider', Files, {
+      provideDeclaration: (doc, p, t) => this.look('textDocument/declaration', at(doc, p), t, locations),
+    });
+    if (can.typeDefinitionProvider) offer('registerTypeDefinitionProvider', Files, {
+      provideTypeDefinition: (doc, p, t) => this.look('textDocument/typeDefinition', at(doc, p), t, locations),
+    });
+    if (can.implementationProvider) offer('registerImplementationProvider', Files, {
+      provideImplementation: (doc, p, t) => this.look('textDocument/implementation', at(doc, p), t, locations),
+    });
+    if (can.documentHighlightProvider) offer('registerDocumentHighlightProvider', Files, {
+      provideDocumentHighlights: (doc, p, t) => this.look('textDocument/documentHighlight', at(doc, p), t, r => r.map(h => new vscode.DocumentHighlight(range(h.range), (h.kind ?? 1) - 1))),
+    });
     if (can.referencesProvider) add(l.registerReferenceProvider(Files, {
       provideReferences: (doc, p, context, t) => this.look('textDocument/references', { ...at(doc, p), context }, t, r => r.map(location)),
     }));
@@ -258,6 +310,48 @@ class Client {
         return r.placeholder == null ? range(r.range ?? r) : { range: range(r.range), placeholder: r.placeholder };
       }),
     }));
+    if (can.codeActionProvider) offer('registerCodeActionsProvider', Files, {
+      provideCodeActions: (doc, r, context, t) => this.look('textDocument/codeAction', {
+        ...file(doc),
+        range: span(r),
+        context: { diagnostics: context.diagnostics.map(d => ({ range: span(d.range), message: d.message })), only: context.only && [context.only.value] },
+      }, t, all => all.map(a => action(a, context.diagnostics))),
+    }, { providedCodeActionKinds: [vscode.CodeActionKind?.QuickFix] });
+    if (can.semanticTokensProvider && vscode.SemanticTokensLegend) {
+      const { legend, full, range: part } = can.semanticTokensProvider;
+      const names = new vscode.SemanticTokensLegend(legend.tokenTypes, legend.tokenModifiers);
+      const tokens = r => new vscode.SemanticTokens(new Uint32Array(r.data), r.resultId);
+      if (full) offer('registerDocumentSemanticTokensProvider', Files, {
+        provideDocumentSemanticTokens: (doc, t) => this.look('textDocument/semanticTokens/full', file(doc), t, tokens),
+      }, names);
+      if (part) offer('registerDocumentRangeSemanticTokensProvider', Files, {
+        provideDocumentRangeSemanticTokens: (doc, r, t) => this.look('textDocument/semanticTokens/range', { ...file(doc), range: span(r) }, t, tokens),
+      }, names);
+    }
+    if (can.inlayHintProvider) offer('registerInlayHintsProvider', Files, {
+      provideInlayHints: (doc, r, t) => this.look('textDocument/inlayHint', { ...file(doc), range: span(r) }, t, all => all.map(hint)),
+    });
+    if (can.foldingRangeProvider) offer('registerFoldingRangeProvider', Files, {
+      provideFoldingRanges: (doc, _, t) => this.look('textDocument/foldingRange', file(doc), t, all => all.map(f => new vscode.FoldingRange(f.startLine, f.endLine, folds[f.kind]))),
+    });
+    if (can.selectionRangeProvider) offer('registerSelectionRangeProvider', Files, {
+      provideSelectionRanges: (doc, all, t) => this.look('textDocument/selectionRange', { ...file(doc), positions: all.map(spot) }, t, r => r.map(selection)),
+    });
+    if (can.documentLinkProvider) offer('registerDocumentLinkProvider', Files, {
+      provideDocumentLinks: (doc, t) => this.look('textDocument/documentLink', file(doc), t, all => all.map(link)),
+    });
+    // The command is that of the extension, so a test runs where one can see it.
+    if (can.codeLensProvider) offer('registerCodeLensProvider', Files, {
+      provideCodeLenses: (doc, t) => this.look('textDocument/codeLens', file(doc), t, all => all.map(c => new vscode.CodeLens(range(c.range), c.command))),
+    });
+    if (can.callHierarchyProvider) offer('registerCallHierarchyProvider', Files, {
+      prepareCallHierarchy: (doc, p, t) => this.look('textDocument/prepareCallHierarchy', at(doc, p), t, r => r.map(caller)),
+      provideCallHierarchyIncomingCalls: (i, t) => this.look('callHierarchy/incomingCalls', { item: i.sent }, t, r => r.map(c => new vscode.CallHierarchyIncomingCall(caller(c.from), c.fromRanges.map(range)))),
+      provideCallHierarchyOutgoingCalls: (i, t) => this.look('callHierarchy/outgoingCalls', { item: i.sent }, t, r => r.map(c => new vscode.CallHierarchyOutgoingCall(caller(c.to), c.fromRanges.map(range)))),
+    });
+    if (can.workspaceSymbolProvider) offer('registerWorkspaceSymbolProvider', {
+      provideWorkspaceSymbols: (query, t) => this.look('workspace/symbol', { query }, t, r => r.map(s => new vscode.SymbolInformation(s.name, s.kind - 1, s.containerName ?? '', location(s.location)))),
+    });
   }
 }
 
