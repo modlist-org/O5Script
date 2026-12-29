@@ -150,7 +150,7 @@ stu Opt {
     fn again(pos: i64, outer: i64): i64 {
         let key = pos >> 48 << 24 | outer;
         let tag = $moved.get(key) ?? {
-            let old = $p.inlines[(pos >> 48) - 1];
+            let old = $p.inlines[siz((pos >> 48) - 1)];
             let call = old.pos >> 48 == 0 ? old.pos | outer << 48 : $again(old.pos, outer);
             $p.inlines.push(Hir.Inline { old.n, call, old.at });
             $moved[key] = $p.inlines.len;
@@ -242,7 +242,7 @@ stu Opt {
 
 // Counts the nodes; anything that cannot be moved counts as too many.
 fn count(h: HE, s: Shape): i64 {
-    let n = jmp h.k { .Ret | .Loop | .Mem | .Trap => 1 << 20, .Seq => 0, _ => 1 };
+    let n: i64 = jmp h.k { .Ret | .Loop | .Mem | .Trap => 1 << 20, .Seq => 0, _ => 1 };
     jmp h.k { .Set(v) => { s.assigned[v.id] = tru; } _ => {} }
     lop |k| Hir.kids(h) { n += count(k, s); }
     ret n;
@@ -375,7 +375,7 @@ stu Split {
     // Leaves a whole variable for `pick` to take apart.
     fn go_inner(h: HE): HE => jmp h.k { .Var => h, _ => $go(h) },
     // One field of a struct.
-    fn pick(o: HE, f: i64, h: HE): HE {
+    fn pick(o: HE, f: siz, h: HE): HE {
         jmp o.k {
             .Var(v) => { if |w| $split(v) { ret node(h.ty, h.pos, HK.Var(w.parts[f])); } }
             .New(vals) => {
@@ -398,7 +398,7 @@ stu Split {
     }
     // `let` for the parts of `w`, with the struct `e`, in which nothing can mean them.
     fn begin(w: Whole, e: HE, pos: i64, to: []HE) {
-        let start = fn(i: i64, x: HE) { to.push(node(Hir.Void, pos, HK.Let(w.parts[i], x))); };
+        let start = fn(i: siz, x: HE) { to.push(node(Hir.Void, pos, HK.Let(w.parts[i], x))); };
         if |vals| makes(e) { lop |x, i| vals { start(i, $go(x)); } ret; }
         if |old| $whole(e) { lop |p, i| old.parts { start(i, read(p, pos)); } ret; }
         jmp e.k {
@@ -495,7 +495,7 @@ fn together(h: HE, vals: []HE, t: Type): HE => jmp t.k {
 };
 fn read_again(h: HE): HE => node(h.ty, h.pos, h.k);
 // Part `i`, of the type `ty`, of an object in the variable `t`.
-fn part(t: Var, ty: Type, i: i64, pos: i64): HE {
+fn part(t: Var, ty: Type, i: siz, pos: i64): HE {
     let all = read(t, pos);
     let bit = fn(k: HK) => node(Hir.Bool, pos, k);
     jmp t.ty.k {
@@ -529,7 +529,7 @@ fn plain(h: HE): bool {
 }
 
 pub fn run(p: Hir.Program) {
-    let o = Opt { p: p, ids: 1 << 40 };
+    let o = Opt { p: p, ids: 1i64 << 40 };
     o.calls_in(p.main.body!);
     lop |f| p.fns { if |b| f.body { o.calls_in(b); } }
     lop |h| p.init { o.calls_in(h); }

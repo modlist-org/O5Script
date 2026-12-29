@@ -63,10 +63,10 @@ con Loose = P { 3, 4.5 };
 con Names = ["zero", "one"];
 enm Shape { Square(w: i64), Dot }
 con Shapes = [Shape.Square(3), Shape.Dot];
-con Grown = [7, 8];
+con Grown: []siz = [7, 8];
 sta n = 7;
 sta small: u8 = 9;
-fn more(l: []i64) { l.push(l.len); }
+fn more(l: []siz) { l.push(l.len); }
 more(Grown);
 Loose.x += 1;
 n += 1;
@@ -91,11 +91,11 @@ lop {
 con Mcu = @("std.mcu");
 con Spare = Mcu.Reg { @cpu == "riscv32" ? 0x8000_3000 : 0x2000_3800 };
 sta hits = 0;
-sta total = 0;
+sta total = 0i64;
 sta quick: u32 = 0;
 sta done = fls;
 con Ring = Mcu.Ring[u8].of(8);
-Mcu.on(5, fn() { hits += 1; quick += 2; total += hits * 1_000_000_000_0; let s = "in handler {hits}"; Ring.push(s.len); });
+Mcu.on(5, fn() { hits += 1; quick += 2; total += i64(hits) * 1_000_000_000_0; let s = "in handler {hits}"; Ring.push(u8.wrap(s.len)); });
 Mcu.on(7, fn() { done = tru; });
 lop 0..5 { Mcu.fire(5); }
 Io.out("{hits} {quick} {total} {Ring.len()} {Ring.pop()} {Ring.pop()} {Ring.len()}");
@@ -126,7 +126,7 @@ let x: u8 = 253;
 lop { x += 1; Io.out(x); }
 `),
     ("a place that a list does not have", `con Io = @("std.io");
-fn at(l: []i64, i: i64): i64 => l[i];
+fn at(l: []i64, i: siz): i64 => l[i];
 lop |i| 2..5 { Io.out(at([1, 2, 3], i)); }
 `),
 ];
@@ -176,7 +176,7 @@ fn can(cmd: str): bool => Os.sh("{cmd} --version 2>&1").ok();
 Io.write("{dir}/app.o5s", `con Io = @("std.io");
 con Mcu = @("std.mcu");
 sta seen: []str;
-sta total = 0;
+sta total = 0i64;
 pub fn tick(n: i64, fine: bool): i64 {
     total += fine ? n : -n;
     let junk = "tick {n} {total}".split(" ").map(fn(s) => s + "!");
@@ -185,7 +185,7 @@ pub fn tick(n: i64, fine: bool): i64 {
 }
 pub fn name(who: str, x: f32): str => "hello {who} {x * 1.5:.2} {seen.len}";
 pub fn last(): str => seen.last();
-pub fn at(i: u8): u16 { ret seen[i].len; }
+pub fn at(i: u8): u16 { ret u16(seen[i].len); }
 pub fn list(l: []i64) { total += l.len; }
 pub fn rest(int: i64) { let from = Mcu.us(); Mcu.wait(int); asr Mcu.us() - from >= int * 1000; }
 pub fn safe() { Mcu.alone(fn() { total += 1; }); }
@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 `)!;
-con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-66683334! 20\nwaits 5000\nquiet\nas before 7\n@/app.o5s:13:33: runtime error: index 200 is out of range for length 20\nend 1\nexit 0\n";
+con Told = "ready esp32\n66683334 0.841\nhello you 2.25 20\ntick!-20000!-66683334! 20\nwaits 5000\nquiet\nas before 7\n@/app.o5s:13:37: runtime error: index 200 is out of range for length 20\nend 1\nexit 0\n";
 {
     let made = sh("{o5s} build {dir}/app.o5s --chip esp32,heap=4K --lib");
     must(made.has("app.c") && made.has("a heap of 4 KB"), "a part of a firmware", made);
@@ -315,7 +315,7 @@ let raw = sh("({o5s} build {dir}/blink.o5s --cc '{cc}' -o {dir}/blink.bin; {o5s}
 let bin = (Io.read("{dir}/blink.bin") ?? "").bytes();
 let uf2 = (Io.read("{dir}/blink.uf2") ?? "").bytes();
 let hex = Io.read("{dir}/blink.hex") ?? "";
-fn word(b: []u8, at: i64): i64 => at + 4 > b.len ? -1 : b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24;
+fn word(b: []u8, at: siz): i64 => at + 4 > b.len ? -1 : b[at] | i64(b[at + 1]) << 8 | i64(b[at + 2]) << 16 | i64(b[at + 3]) << 24;
 fn same(bin: []u8, uf2: []u8): bool {
     lop |x, i| bin { if uf2.get(i / 256 * 512 + 32 + i % 256) != x { ret fls; } }
     ret tru;
@@ -323,9 +323,9 @@ fn same(bin: []u8, uf2: []u8): bool {
 must(bin.len > 256 && uf2.len == (bin.len + 255) / 256 * 512 && word(uf2, 0) == 0x0A324655 && word(uf2, 28) == 0xE48BFF56 && same(bin, uf2), "a file for boards that look like a disk", raw);
 // The first program there has to have its sum behind it, and the second one starts
 // with its stack.
-let crc = 0xFFFFFFFF;
+let crc = 0xFFFFFFFFi64;
 lop |v| bin[..252.min(bin.len)] {
-    crc ^= v << 24;
+    crc ^= i64(v) << 24;
     lop 0..8 { crc = (crc & 0x80000000 != 0 ? crc << 1 ^ 0x04C11DB7 : crc << 1) & 0xFFFFFFFF; }
 }
 must(word(bin, 252) == crc && word(bin, 256) == 0x2000_0400, "what a RP2040 looks at first", "{word(bin, 252):x} {crc:x} {word(bin, 256):x}");

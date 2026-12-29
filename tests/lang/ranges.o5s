@@ -1,7 +1,7 @@
 // What range.o5s works out must never leave out a check that is needed, or cut a
 // number down that is larger. Most of these stand at an edge.
-con Most = 9223372036854775807;
-con Least = -Most - 1;
+con Most = i64.max;
+con Least = i64.min;
 
 fn up_to(n: i64): i64 { let k = 0; let i = Most - n; lop i < Most { i += 1; k += 1; } ret k; }
 fn down_to(n: i64): i64 { let k = 0; let i = Least + n; lop i > Least { i -= 1; k += 1; } ret k; }
@@ -18,7 +18,7 @@ tst "loops at the ends" {
     lop |i| Most - 2..=Most - 1 { seen.push(i); }
     asr seen.same([Most - 2, Most - 1, Most - 2, Most - 1]);
     let n = 0;
-    lop |i| 0..1 << 40 by 1 << 38 { n += i >> 38; }
+    lop |i| 0..1i64 << 40 by 1i64 << 38 { n += i >> 38; }
     asr n == 6;
 }
 tst "both signs" {
@@ -31,7 +31,7 @@ tst "both signs" {
 }
 tst "wrapping" {
     asr cut(-1) == (255, -1, 65535, -1, 4294967295, -1);
-    asr cut(1 << 31) == (0, 0, 0, 0, 2147483648, i32.min);
+    asr cut(1i64 << 31) == (0, 0, 0, 0, 2147483648, i32.min);
     asr cut(0x1234_5678_9ABC_DEF0) == (0xF0, -16, 0xDEF0, -8464, 0x9ABCDEF0, -1698898192);
     let h: u32 = 2166136261;
     lop |c| "ranges".bytes() { h = (h ^ c) *% 16777619; }
@@ -47,7 +47,7 @@ tst "u64" {
     asr large(top, 3) == "fls 6148914691236517205 0 9223372036854775807 tru tru";
     asr large(top - 1, top) == "tru 0 18446744073709551614 9223372036854775807 tru tru";
     asr large(5, 7) == "tru 0 5 2 fls fls";
-    let x: u64 = 1 << 62;
+    let x = 1u64 << 62;
     asr x + x == 1u64 << 63 && x * 3 > x + x && (x + x) >> 62 == 2;
     asr u64.fit(-1) == nul && i64.fit(top) == nul && i64.fit(top >> 1)! == Most;
     let k = top;
@@ -60,7 +60,7 @@ tst "u64" {
 stu Box { n: i64, small: i64, more: ?Box,
     fn grow(by: i64) { $n += by; $small = $small % 10; }
 }
-sta total = 0;
+sta total = 0i64;
 sta calls = 0;
 fn note(v: i64) { total += v; calls += 1; }
 enm Shape { Dot, Line(from: i64, to: i64), Far(at: i64) }
@@ -69,14 +69,14 @@ tst "what several places write" {
     let b = Box { 1, 25, nul };
     let same = b;
     lop 60 { same.grow(b.n); }
-    asr b.n == 1 << 60 && b.small == 5;
+    asr b.n == 1i64 << 60 && b.small == 5;
     b.more = Box { Least, -1, nul };
     asr b.more!.n + Most == -1 && b.more!.small == -1;
     note(Most);
     note(-1);
     note(Least + 2);
     asr total == 0 && calls == 3;
-    asr [Shape.Dot, Shape.Line(-5, 1 << 33), Shape.Far(-1)].map(fn(s) => s.size()).same([0, (1 << 33) + 5, -1]);
+    asr [Shape.Dot, Shape.Line(-5, 1i64 << 33), Shape.Far(-1)].map(fn(s) => s.size()).same([0, (1i64 << 33) + 5, -1]);
 }
 
 // A function that is a value gets anything.
@@ -84,9 +84,9 @@ fn twice(f: fn(i64): i64, v: i64): i64 => f(f(v));
 fn plus(v: i64): i64 => v + 1;
 tst "through a value" {
     asr plus(1) == 2;
-    asr twice(plus, Most - 2) == Most && twice(fn(x) => x * 3, 1 << 40) == 9 << 40;
-    let by = 1 << 35;
-    asr [1, 2].map(fn(x) => x * by).same([1 << 35, 1 << 36]);
+    asr twice(plus, Most - 2) == Most && twice(fn(x) => x * 3, 1i64 << 40) == 9i64 << 40;
+    let by = 1i64 << 35;
+    asr [1, 2].map(fn(x) => x * by).same([1i64 << 35, 1i64 << 36]);
 }
 
 fn pick(k: i64, v: i64): i64 {
@@ -105,7 +105,7 @@ fn until(list: []i64, x: i64): i64 {
     ret at;
 }
 tst "ways that meet" {
-    asr pick(0, 1 << 40) == 1 << 40 && pick(2, 7) == -7 && pick(9, 7) == 14 && pick(-3, 0) == -2 && pick(1 << 50, 0) == 1 << 50;
+    asr pick(0, 1i64 << 40) == 1i64 << 40 && pick(2, 7) == -7 && pick(9, 7) == 14 && pick(-3, 0) == -2 && pick(1i64 << 50, 0) == 1i64 << 50;
     asr until([5, -1, 7], 7) == 2 && until([5, -1], 9) == -1 && until([], 0) == -1;
     let a = [1, 2, 3];
     let i = 0;
@@ -144,10 +144,10 @@ tst "elements have the range of their type" {
     let a: []u32 = [u32.max, 1];
     let b: []i8 = [-128, 127];
     let c: []i64 = [Most - 1, Least];
-    asr a[0] + a[0] == 8589934590 && b[0] * b[0] == 16384 && b[0] - 1 == -129;
+    asr i64(a[0]) + a[0] == 8589934590 && i32(b[0]) * b[0] == 16384 && i32(b[0]) - 1 == -129 && b[0] + 127 == -1;
     asr c[0] + 1 == Most;
     let d = [2]u16{ 65535 };
-    asr d[1] * d[0] == 4294836225;
+    asr i64(d[1]) * d[0] == 4294836225;
 }
 // Nothing else in this file gives a `?i64` or a `?u8`, so what is known of them comes
 // from the map alone.
@@ -158,10 +158,10 @@ tst "what a map gives" {
     let small: {i64: u8};
     small[1] = 200;
     asr (small.get(1) ?? 0) == 200 && (small.get(2) ?? 0) == 0;
-    if |x| small.get(1) { asr x + 100 == 300; } el { asr fls; }
+    if |x| small.get(1) { asr x + 55 == 255; } el { asr fls; }
 }
 // An index that was compared with a length is not checked again, until something changes.
-stu Reader { s: str, at: i64, list: []i64,
+stu Reader { s: str, at: siz, list: []i64,
     fn skip() { lop $at < $s.len && $s[$at] == ' ' { $at += 1; } }
     fn cut() { $list.pop(); }
 }
@@ -196,9 +196,9 @@ tst "sums in a loop whose rounds are known" {
     let (s, k) = (Most - 45, 0);
     lop |i| 10 { s += i; k += 7; }
     asr s == Most && k == 70;
-    let down = 1 << 40;
-    lop 40 { down -= 1 << 33; }
-    asr down == (1 << 40) - (40 << 33);
+    let down = 1i64 << 40;
+    lop 40 { down -= 1i64 << 33; }
+    asr down == (1i64 << 40) - (40i64 << 33);
     let few = [16]i64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     let at = 0;
     lop 5 { at += 3; asr few[at] == at; }

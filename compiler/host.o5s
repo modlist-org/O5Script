@@ -26,8 +26,11 @@ ext fn h_code(h: i64, code: []u8, data: []u8, names: []str, relocs: []i64, types
 ext fn h_places(h: i64, init: i64, funs: []i64, inputs: []i64, roots: []i64, sites: []i64);
 
 // As in o5script.h.
-fn type_no(t: Type): i64 => jmp t.k { .Int => 1, .Num => 2, .Bool => 3, .Str => 4, _ => 0 };
+fn type_no(t: Type): i64 => jmp t.k { .Num => 2, .Bool => 3, .Str => 4, _ => Hir.whole(t) ? 1 : 0 };
+// What a host can give, and what it can take: a whole number becomes an `i64` on
+// the way out, as it does in a script, but one on the way in may have no room.
 fn fits(t: Type): bool => Check.plain(t) || t === Hir.Void || t === Hir.Never;
+fn goes(t: Type): bool => fits(t) || Hir.whole(t) && t !== Hir.U64;
 
 pub fn compile(h: i64, name: str, text: str): bool {
     let p = Check.check_in_host(name, text, Lib.library());
@@ -36,7 +39,7 @@ pub fn compile(h: i64, name: str, text: str): bool {
     if p != nul {
         let keep: []Fn;
         lop |f, i| p!.exports {
-            let bad = fits(f.ret_) ? nul : f.ret_;
+            let bad = goes(f.ret_) ? nul : f.ret_;
             lop |v| f.ps { if !fits(v.ty) { bad = v.ty; } }
             if bad == nul && f.ps.len <= 32 { keep.push(f); skp; }
             if bad == nul { tell(p!, f, "a host cannot call `{f.n}`: it has more than 32 parameters", tru); skp; }
@@ -49,7 +52,7 @@ pub fn compile(h: i64, name: str, text: str): bool {
             f.at = at;
             at += 1;
             if !fits(f.ret_) { tell(p!, f, "`{f.n}` can only return `i64`, `f64`, `bool` or `str`", fls); }
-            lop |v| f.ps { if !fits(v.ty) { tell(p!, f, "`{f.n}` can only take `i64`, `f64`, `bool` and `str`", fls); } }
+            lop |v| f.ps { if !goes(v.ty) { tell(p!, f, "`{f.n}` can only take `i64`, `f64`, `bool` and `str`", fls); } }
             if f.ps.len > 32 { tell(p!, f, "`{f.n}` has more than 32 parameters", fls); }
         }
     }
@@ -62,7 +65,7 @@ pub fn compile(h: i64, name: str, text: str): bool {
     if ok { make(h, p!); }
     ret ok;
 }
-fn tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, what, warn); }
+fn tell(p: Hir.Program, f: Fn, what: str, warn: bool) { Lex.note(p.srcs[siz(f.pos >> 32)], f.pos & 0xFFFFFFFF, what, warn); }
 
 fn make(h: i64, p: Hir.Program) {
     let inputs = p.globals.keep(fn(v) => v.k == Hir.VarKind.Input);
@@ -129,9 +132,9 @@ fn outside(p: Hir.Program) {
     lop more {
         more = fls;
         lop |f| p.fns {
-            if !w.bad[f.id] && f.body != nul && p.srcs[f.pos >> 32].path.starts("std.") && w.calls(f.body!, fls) { w.bad[f.id] = tru; more = tru; }
+            if !w.bad[f.id] && f.body != nul && p.srcs[siz(f.pos >> 32)].path.starts("std.") && w.calls(f.body!, fls) { w.bad[f.id] = tru; more = tru; }
         }
     }
-    lop |f| p.fns { if f.body != nul && !p.srcs[f.pos >> 32].path.starts("std.") { w.calls(f.body!, tru); } }
+    lop |f| p.fns { if f.body != nul && !p.srcs[siz(f.pos >> 32)].path.starts("std.") { w.calls(f.body!, tru); } }
     lop |x| p.init { w.calls(x, tru); }
 }

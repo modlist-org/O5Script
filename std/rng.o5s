@@ -4,8 +4,8 @@ con Mat = @("std.mat");
 ext fn o5_num_bits(x: f64): i64;
 ext fn sys_random(n: i64): str;
 
-con Start = -7046029254386353131;
-fn low(x: i64, n: i64): i64 => x >> n & (1 << 64 - n) - 1;
+con Start = -7046029254386353131i64;
+fn low(x: i64, n: i64): i64 => x >> n & (1i64 << 64 - n) - 1;
 
 // A sequence of its own, for parts of a program that should not disturb each
 // other. The functions below are the same with a shared one.
@@ -25,12 +25,14 @@ pub stu Gen {
     fn next(): f64 => low($bits(), 11) / 9007199254740992.0,
     // `lo` or more, less than `hi`.
     fn range(lo: f64, hi: f64): f64 => lo + (hi - lo) * $next(),
-    // A whole number from `lo` to `hi`, both included.
-    fn between(lo: i64, hi: i64): i64 => hi -% lo >> 53 == 0 ? lo + i64($next() * (hi - lo + 1)) : $far(lo, hi),
-    // The same where an `f64` cannot tell all of them apart.
-    fn far(lo: i64, hi: i64): i64 {
-        if hi < lo { ret lo + i64($next() * (hi - lo + 1)); }
-        let n = hi -% lo;
+    // A whole number from `lo` to `hi`, both included. It has the type of these.
+    fn between[T](lo: T, hi: T): T {
+        // How far the two are apart, without a sign.
+        let n = i64.wrap(hi) -% i64.wrap(lo);
+        ret T.wrap(i64.wrap(lo) +% (n >> 53 == 0 || hi < lo ? i64($next() * (n + 1)) : $far(n)));
+    }
+    // A number from 0 to `n` where an `f64` cannot tell all of them apart.
+    fn far(n: i64): i64 {
         // As many bits as `n` has, until they are not more than it. Both count
         // without a sign.
         let mask = n;
@@ -38,7 +40,7 @@ pub stu Gen {
         lop |k| [1, 2, 4, 8, 16, 32] { mask = mask | mask >> k; }
         lop {
             let x = $bits() & mask;
-            if x ^ Mat.int_min <= n ^ Mat.int_min { ret lo +% x; }
+            if x ^ Mat.int_min <= n ^ Mat.int_min { ret x; }
         }
     }
     // `tru` in `p` of all cases: 0.25 is one of four.
@@ -49,7 +51,7 @@ pub stu Gen {
     fn pick(list) => list[$between(0, list.len - 1)],
     // An index that comes up as often as the number there says: `[3, 1]` gives
     // 0 in three of four cases.
-    fn weighted(weights): i64 {
+    fn weighted(weights): siz {
         let x = $next() * weights.sum();
         lop |w, i| weights { x -= w; if x < 0 { ret i; } }
         ret weights.len - 1;
@@ -59,7 +61,7 @@ pub stu Gen {
         lop |i| list.len - 1..0 by -1 { list.swap(i, $between(0, i)); }
     }
     // `n` different elements in any order; all of them when there are fewer.
-    fn sample(list, n: i64) {
+    fn sample(list, n: siz) {
         let l = list[..];
         lop |i| n.min(l.len) { l.swap(i, $between(i, l.len - 1)); }
         ret l.take(n);
@@ -81,17 +83,17 @@ pub fn seed_any() {
 pub fn bits(): i64 => all.bits();
 pub fn next(): f64 => all.next();
 pub fn range(lo: f64, hi: f64): f64 => all.range(lo, hi);
-pub fn between(lo: i64, hi: i64): i64 => all.between(lo, hi);
+pub fn between[T](lo: T, hi: T): T => all.between(lo, hi);
 pub fn chance(p: f64): bool => all.chance(p);
 pub fn normal(mean: f64 = 0.0, dev: f64 = 1.0): f64 => all.normal(mean, dev);
 pub fn pick(list) => all.pick(list);
-pub fn weighted(weights): i64 => all.weighted(weights);
+pub fn weighted(weights): siz => all.weighted(weights);
 pub fn shuffle(list) { all.shuffle(list); }
-pub fn sample(list, n: i64) => all.sample(list, n);
+pub fn sample(list, n: siz) => all.sample(list, n);
 
 // Bytes that nobody can guess, for keys and the like. They come from the
 // system, not from a seed.
-pub fn secret(n: i64): str => sys_random(n);
+pub fn secret(n: siz): str => sys_random(n);
 // A name that no other one is equal to: "3f0c9a5e-6b1d-4c2e-9a7f-...".
 pub fn uuid(): str {
     let b = sys_random(16).bytes();

@@ -32,8 +32,8 @@ pub enm Tok {
 pub stu Token {
     k: Tok,
     // Byte offsets into the source.
-    pos: i64,
-    end: i64,
+    pos: siz,
+    end: siz,
     s: str,
     i: i64,
     f: f64,
@@ -45,16 +45,16 @@ pub stu Token {
 pub stu Source {
     path: str,
     text: str,
-    id: i64,
+    id: siz,
     // Offsets just past each newline, made when first needed.
-    lines: ?[]i64,
+    lines: ?[]siz,
 
     // Where line `n` starts, counted from 1, and where it ends.
-    fn start(n: i64): i64 => n < 2 ? 0 : $ends()[n - 2],
-    fn stop(n: i64): i64 => n - 1 < $ends().len ? $ends()[n - 1] - 1 : $text.len,
-    fn ends(): []i64 {
+    fn start(n: siz): siz => n < 2 ? 0 : $ends()[n - 2],
+    fn stop(n: siz): siz => n - 1 < $ends().len ? $ends()[n - 1] - 1 : $text.len,
+    fn ends(): []siz {
         if $lines == nul {
-            let made: []i64;
+            let made: []siz;
             lop |i| $text.len { if $text[i] == '\n' { made.push(i + 1); } }
             $lines = made;
         }
@@ -63,7 +63,7 @@ pub stu Source {
     // 1-based line of a byte offset.
     fn line(at: i64): i64 {
         let lines = $ends();
-        let lo = 0;
+        let lo: siz = 0;
         let hi = lines.len;
         lop lo < hi {
             let mid = (lo + hi) / 2;
@@ -74,7 +74,7 @@ pub stu Source {
     // 1-based column, counting characters.
     fn col(at: i64): i64 {
         let n = 1;
-        lop |i| $start($line(at))..at.min($text.len) { if ($text[i] & 0xC0) != 0x80 { n += 1; } }
+        lop |i| $start(siz($line(at)))..at.min($text.len) { if ($text[siz(i)] & 0xC0) != 0x80 { n += 1; } }
         ret n;
     }
     // Line and column in one number, the way the runtime takes them.
@@ -84,19 +84,19 @@ pub stu Source {
     // and a marker under it.
     fn report(at: i64, kind: str, what: str): str {
         let beg = at < $text.len ? at : $text.len;
-        lop beg > 0 && $text[beg - 1] != '\n' { beg -= 1; }
+        lop beg > 0 && $text[siz(beg - 1)] != '\n' { beg -= 1; }
         let end = beg;
-        lop end < $text.len && $text[end] != '\n' { end += 1; }
+        lop end < $text.len && $text[siz(end)] != '\n' { end += 1; }
         let mark: []u8;
         let col = 1;
         lop |i| beg..(at < end ? at : end) {
-            let c = $text[i];
+            let c = $text[siz(i)];
             if c == '\t' { mark.push('\t'); }
             // Count characters, not the bytes that continue one.
             lf (c & 0xC0) != 0x80 { mark.push(' '); }
             if (c & 0xC0) != 0x80 { col += 1; }
         }
-        ret "{$path}:{$line(at)}:{col}: {kind}: {what.replace("\n", "\\n")}\n    {$text[beg..end]}\n    {mark.str()}^";
+        ret "{$path}:{$line(at)}:{col}: {kind}: {what.replace("\n", "\\n")}\n    {$text[siz(beg)..siz(end)]}\n    {mark.str()}^";
     }
 }
 
@@ -128,7 +128,7 @@ pub fn is_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && 
 // for all types of a kind, as in `op stu.cmp(o: slf): i64`.
 pub fn is_far_op(t: Token, a: Tok, b: Tok): bool => t.k == Tok.Id && t.s == "op" && jmp a { .Id => tru, .Stu | .Enm | .Itf => b == Tok.Dot, _ => fls };
 // How many tokens the sign behind an `op` has, as in `[]=`, or 0 when it is none.
-pub fn sign_len(a: Tok, b: Tok, c: Tok): i64 => jmp a {
+pub fn sign_len(a: Tok, b: Tok, c: Tok): siz => jmp a {
     .Plus | .Minus | .Star | .Slash | .Percent | .EqEq => 1,
     .LBrack => b != Tok.RBrack ? 0 : c == Tok.Eq ? 3 : 2,
     _ => 0,
@@ -183,14 +183,14 @@ pub fn push_utf8(to: []u8, c: i64) {
 stu Lexer {
     src: Source,
     text: str,
-    at: i64,
+    at: siz,
     toks: []Token,
     // Where the number begins that is being read, or -1.
-    number_at: i64 = -1,
+    number_at: siz = -1,
     // For every open `{`: whether it belongs to a string.
     braces: []bool,
 
-    fn peek(n: i64): i64 => $at + n < $text.len ? $text[$at + n] : 0,
+    fn peek(n: siz): i64 => $at + n < $text.len ? $text[$at + n] : 0,
 
     // Whether the last token ends right here and may be a value.
     fn behind_value(): bool {
@@ -200,7 +200,7 @@ stu Lexer {
         if n > 1 && $toks[n - 1].k == Tok.Quest && $toks[n - 2].end == $toks[n - 1].pos { ret tru; }
         ret jmp $toks.last().k { .Id | .Label | .RParen | .RBrack | .Bang => tru, _ => fls };
     }
-    fn add(k: Tok, pos: i64) { $toks.push(Token { k: k, pos: pos, end: $at }); }
+    fn add(k: Tok, pos: siz) { $toks.push(Token { k: k, pos: pos, end: $at }); }
 
     // One character after a backslash, already skipped.
     fn escape(to: []u8) {
@@ -221,7 +221,7 @@ stu Lexer {
                 to.push(a * 16 + b);
             }
             'u' => {
-                let v = 0;
+                let v: i64 = 0;
                 if $peek(0) != '{' || hex_value($peek(1)) > 15 { fail($src, at, "write \\u\{1F600}"); }
                 $at += 1;
                 lop $peek(0) != '}' {
@@ -242,7 +242,7 @@ stu Lexer {
 
     // Text up to the closing quote or the next `{`. `first`: right after the
     // opening quote.
-    fn string(pos: i64, first: bool) {
+    fn string(pos: siz, first: bool) {
         let to: []u8;
         lop tru {
             if $at >= $text.len { fail($src, pos, "this string is never closed", $brace()); }
@@ -275,7 +275,7 @@ stu Lexer {
         let base = $peek(0) != '0' ? 10 : jmp $peek(1) | 32 { 'x' => 16, 'b' => 2, 'o' => 8, _ => 10 };
         if base != 10 {
             $at += 2;
-            let v = 0;
+            let v = 0i64;
             let n = 0;
             let bits = base == 16 ? 4 : base == 8 ? 3 : 1;
             lop $peek(0) == '_' || hex_value($peek(0)) < base {
@@ -328,14 +328,14 @@ stu Lexer {
         t.f = text.num() ?? 0.0;
         t.of = of;
         if t.k == Tok.Int {
-            t.i = text.int() ?? {
+            t.i = text.i64() ?? {
                 let at = 0;
                 lop at < digits.len && digits[at] == '0' { at += 1; }
                 let large = text[at..];
                 let most = "18446744073709551615";
                 if large.len > most.len || large.len == most.len && large > most { fail($src, pos, "this integer does not fit in 64 bits"); }
                 if of == "" { t.of = "10"; }
-                let v = 0;
+                let v = 0i64;
                 lop |c| large { v = v *% 10 +% (c - '0'); }
                 v
             };
@@ -482,14 +482,14 @@ stu Lexer {
     }
 
     // 'a' is the number of that character.
-    fn char(pos: i64) {
+    fn char(pos: siz) {
         $at += 1;
         let to: []u8;
         if $peek(0) == '\\' { $at += 1; $escape(to); }
         el { lop $at < $text.len && $peek(0) != '\'' && to.len < 5 { to.push($peek(0)); $at += 1; } }
         if $peek(0) != '\'' || to.len == 0 { fail($src, pos, "a character needs exactly one character between quotes"); }
         $at += 1;
-        let v = to[0];
+        let v = i32(to[0]);
         if v >= 0xC0 && to.len > 1 {
             v = v & (v >= 0xF0 ? 7 : v >= 0xE0 ? 15 : 31);
             lop |i| 1..to.len { v = v << 6 | to[i] & 63; }

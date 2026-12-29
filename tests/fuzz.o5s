@@ -10,11 +10,11 @@ con Os = @("std.os");
 con Rng = @("std.rng");
 
 sta o5s = Io.args().len > 0 ? Io.args()[0] : "bin/o5s";
-fn roll(n: i64): i64 => Rng.between(0, n - 1);
-fn chance(percent: i64): bool => roll(100) < percent;
+fn roll(n: siz): siz => Rng.between(0, n - 1);
+fn chance(percent: siz): bool => roll(100) < percent;
 
-enm Ty { Int, Num, Bool, Str, Pt, Ints, Strs, Map, Opt, Fun, Two, Box, U8, I16, U32, I32, U64, F32, Shorts, Floats, Regs, Res, Word }
-con Types = 23;
+enm Ty { Int, Num, Bool, Str, Pt, Ints, Strs, Map, Opt, Fun, Two, Box, U8, I16, U32, I32, U64, F32, Shorts, Floats, Regs, Res, Word, Siz }
+con Types = 24;
 // Those that the variables of this program have. With only a few of them the compiler can
 // find out more about each.
 sta kinds: []Ty;
@@ -24,21 +24,23 @@ fn Ty.text(): str => jmp slf {
     .Map => "\{i64: i64}", .Opt => "?i64", .Fun => "fn(i64): i64", .Two => "(i64, str)", .Box => "Box[i64]",
     .Shorts => "[]i16", .Floats => "[]f32", .Regs => "Regs", .Res => "!i64", .Word => "!str", _ => "{slf}".lower(),
 };
-fn Ty.small(): bool => slf == .U8 || slf == .I16 || slf == .U32 || slf == .I32;
-fn a_small(): Ty => [Ty.U8, Ty.I16, Ty.U32, Ty.I32][roll(4)];
+fn Ty.small(): bool => slf == .U8 || slf == .I16 || slf == .U32 || slf == .I32 || slf == .Siz;
+fn a_small(): Ty => [Ty.U8, Ty.I16, Ty.U32, Ty.I32, Ty.Siz][roll(5)];
+// How far one of these can move for certain.
+fn Ty.bits(): siz => jmp slf { .U8 => 8, .I16 => 16, _ => 32 };
 stu V { n: str, t: Ty, fixed: bool }
 // From parameter `own` on they have values of their own.
-stu F { n: str, ps: []Ty, own: i64, ret_: Ty }
+stu F { n: str, ps: []Ty, own: siz, ret_: Ty }
 
 stu Gen {
     o: []u8,
     vars: []V,
     funs: []F,
-    names: i64,
-    loops: i64,
+    names: i32,
+    loops: i32,
     // How much more a function may grow.
-    left: i64,
-    pad: i64,
+    left: i32,
+    pad: siz,
     ret_: Ty,
     // Inside a function as a value, which calls nothing unknown: chains of
     // those would take forever.
@@ -58,7 +60,7 @@ stu Gen {
     }
 
     // An expression, in parentheses where that matters.
-    fn ex(t: Ty, deep: i64): str {
+    fn ex(t: Ty, deep: siz): str {
         $left -= 1;
         let v = $old(t, fls);
         if v != "" && (deep <= 0 || chance(30)) { ret v; }
@@ -74,12 +76,16 @@ stu Gen {
             };
         }
         ret jmp t {
-            .U8 | .I16 | .U32 | .I32 => jmp roll(9) {
+            .U8 | .I16 | .U32 | .I32 | .Siz => jmp roll(11) {
+                // Most of these fit, and few of those behind them.
+                9 => "(({$ex(t, d)} & 7) {["+", "*"][roll(2)]} ({$ex(t, d)} & 15))",
+                10 => chance(75) ? $ex(t, d) : "({$ex(t, d)} {["+", "-", "*", "/", "%"][roll(5)]} {$ex(t, d)})",
                 0 | 1 => "({$ex(t, d)} {["+%", "-%", "*%", "&", "|", "^"][roll(6)]} {$ex(t, d)})",
                 2 | 3 => "{t.text()}.wrap({$ex([Ty.Int, Ty.Int, Ty.U64, a_small()][roll(4)], d)})",
                 4 => "(~{$ex(t, d)})",
-                5 => "({$ex(t, d)} >> {roll(33)})",
+                5 => "({$ex(t, d)} >> {roll(t.bits())})",
                 6 => "{t.text()}({$ex([Ty.Int, a_small()][roll(2)], d)} & 0x7F)",
+                7 if t == .Siz => "{$ex(Ty.Str, d)}.len",
                 7 => "{$ex(Ty.Regs, d)}.{jmp t { .U8 => "a", .I16 => "b", .U32 => "c", _ => "d" }}",
                 _ => $call(t, d),
             },
@@ -99,7 +105,7 @@ stu Gen {
                 4 => "f32({$ex([Ty.Int, Ty.Num, Ty.Num, a_small()][roll(4)], d)})",
                 5 => "{$ex(Ty.Regs, d)}.f",
                 6 => "{$ex(t, d)}.{["min", "max"][roll(2)]}({$ex(t, d)})",
-                7 => { let l = $ex(Ty.Floats, 0); "({l}.len > 0 ? {l}[({$ex(Ty.Int, d)} & 0xFFFFFF) % {l}.len] : {$ex(t, 0)})" }
+                7 => { let l = $ex(Ty.Floats, 0); "({l}.len > 0 ? {l}[siz(({$ex(Ty.Int, d)} & 0xFFFFFF) % {l}.len)] : {$ex(t, 0)})" }
                 _ => $call(t, d),
             },
             .Shorts => "[{$ex(Ty.I16, d)}, {$ex(Ty.I16, d)}]",
@@ -114,14 +120,14 @@ stu Gen {
                 35 => "blend({$ex(t, d)}, {$ex(Ty.I32, d)}, {$ex(Ty.U8, d)})",
                 36 => "word({$ex(t, d)})",
                 37 => "turn({$ex(t, d)}, {$ex(t, d)})",
-                38 => "size({$ex(Ty.Str, d)})",
-                39 => "wide[({$ex(t, d)} & 0xFFFFFF) % 40]",
+                38 => "i64(size({$ex(Ty.Str, d)}))",
+                39 => "i64(wide[siz(({$ex(t, d)} & 0xFFFFFF) % 40)])",
                 28 | 29 => "({$ex(Ty.Res, d)} ?? {$ex(t, d)})",
-                22 | 23 => "({$ex(a_small(), d)} {["+", "-", "*"][roll(3)]} {$ex(a_small(), d)})",
+                22 | 23 => "i64({$ex(a_small(), d)} {["+", "-", "*"][roll(3)]} {$ex(a_small(), d)})",
                 24 => "i64.wrap({$ex(Ty.U64, d)})",
                 25 => "i64({$ex(a_small(), d)})",
-                26 => "{$ex(Ty.Shorts, 0)}.sum()",
-                27 => { let l = $ex(Ty.Shorts, 0); "({l}.len > 0 ? {l}[({$ex(t, d)} & 0xFFFFFF) % {l}.len] : 5)" }
+                26 => "i64({$ex(Ty.Shorts, 0)}.sum())",
+                27 => { let l = $ex(Ty.Shorts, 0); "i64({l}.len > 0 ? {l}[siz(({$ex(t, d)} & 0xFFFFFF) % {l}.len)] : 5)" }
                 19 => "{$ex(Ty.Two, d)}.0",
                 20 => "{$ex(Ty.Box, d)}.v",
                 21 => "[{$ex(Ty.Two, d)}, {$ex(Ty.Two, d)}].fold({$ex(t, d)}, fn(a, (b, s)) => a *% 31 +% b - s.len)",
@@ -133,9 +139,9 @@ stu Gen {
                 6 => "({$ex(t, d)} {["/", "%"][roll(2)]} ({$ex(t, d)} & 31 | 1))",
                 7 => "({$ex(t, d)} {["<<", ">>"][roll(2)]} ({$ex(t, d)} & 63))",
                 8 => "(0 -% {$ex(t, d)})",
-                9 => "{$ex(Ty.Str, d)}.len",
+                9 => "i64({$ex(Ty.Siz, d)})",
                 10 => "i64({$ex(Ty.Num, d)}.clamp(-1e9, 1e9))",
-                11 => { let l = $ex(Ty.Ints, 0); "({l}.len > 0 ? {l}[({$ex(t, d)} & 0xFFFFFF) % {l}.len] : {$ex(t, 0)})" }
+                11 => { let l = $ex(Ty.Ints, 0); "({l}.len > 0 ? {l}[siz(({$ex(t, d)} & 0xFFFFFF) % {l}.len)] : {$ex(t, 0)})" }
                 12 => "({$ex(Ty.Opt, d)} ?? {$ex(t, d)})",
                 13 => "{$ex(Ty.Ints, 0)}.fold({$ex(t, d)}, fn(a, b) => a *% 31 +% b)",
                 14 => "{$ex(t, d)}.{["min", "max"][roll(2)]}({$ex(t, d)})",
@@ -181,7 +187,7 @@ stu Gen {
                 0 | 1 => "\"{$word()}\{{$ex([Ty.Int, Ty.Num, Ty.Bool, Ty.Str][roll(4)], d)}}{$word()}\"",
                 2 => "({$ex(t, d)} + {$ex(t, d)}).cut_to({roll(40)})",
                 3 => "\"\{{$ex(Ty.Num, d)}.clamp(-1e6, 1e6):{[".2", "10.3", "08.1"][roll(3)]}}\"",
-                4 => { let l = $ex(Ty.Strs, 0); "({l}.len > 0 ? {l}[({$ex(Ty.Int, d)} & 255) % {l}.len] : {$ex(t, 0)})" }
+                4 => { let l = $ex(Ty.Strs, 0); "({l}.len > 0 ? {l}[siz(({$ex(Ty.Int, d)} & 255) % {l}.len)] : {$ex(t, 0)})" }
                 _ => $call(t, d),
             },
             .Pt => jmp roll(3) {
@@ -201,11 +207,11 @@ stu Gen {
             .Fun => chance(80) ? "({$fun_ex(d)})" : $call(t, d),
             .Res => "firm({$ex(Ty.Int, d)}, {$ex(Ty.Bool, d)})",
             .Word => "said({$ex(Ty.Str, d)}, {$ex(Ty.Bool, d)})",
-            .Opt => chance(50) ? "{$ex(Ty.Map, 0)}.get({$ex(Ty.Int, d)} & 7)" : "{$ex(Ty.Ints, 0)}.find({$ex(Ty.Int, d)})",
+            .Opt => chance(50) ? "{$ex(Ty.Map, 0)}.get({$ex(Ty.Int, d)} & 7)" : "{$ex(Ty.Ints, 0)}.find({$ex(Ty.Int, d)}).map(fn(i) => i64(i))",
         };
     }
     // Uses whatever variables there are around it.
-    fn fun_ex(d: i64): str {
+    fn fun_ex(d: siz): str {
         let n = $name();
         $vars.push(V { n, Ty.Int, tru });
         let saved = $calm;
@@ -217,10 +223,11 @@ stu Gen {
     }
     fn word(): str => ["", "a", "xy", "한", "-", "0"][roll(6)],
     fn lit(t: Ty): str => jmp t {
-        .Int => ["0", "1", "2", "7", "100", "255", "65536", "(-1)", "(-9)", "1000000007", "4294967296", "(-9223372036854775807)", "9223372036854775807"][roll(13)],
+        .Int => "({["0", "1", "2", "7", "100", "255", "65536", "-1", "-9", "1000000007", "4294967296", "-9223372036854775807", "9223372036854775807"][roll(13)]}i64)",
+        .Siz => "({[0, 1, -1, 5, 65536, -2147483648, 2147483647][roll(7)]}siz)",
         .U8 => "{[0, 1, 7, 128, 200, 255][roll(6)]}u8",
         .I16 => "({[0, 1, -1, 300, -32768, 32767][roll(6)]}i16)",
-        .U32 => "{[0, 1, 7, 65536, 2147483648, 4294967295][roll(6)]}u32",
+        .U32 => "{["0", "1", "7", "65536", "2147483648", "4294967295"][roll(6)]}u32",
         .I32 => "({[0, 1, -1, 65536, -2147483648, 2147483647][roll(6)]}i32)",
         .U64 => "{["0", "1", "9", "4294967296", "9223372036854775808", "18446744073709551615"][roll(6)]}u64",
         .F32 => ["0f32", "1f32", "0.1f32", "(-2.5f32)", "1e10f32", "16777216f32"][roll(6)],
@@ -231,17 +238,17 @@ stu Gen {
         .Bool => chance(50) ? "tru" : "fls",
         .Str => "\"{$word()}{roll(100)}\"",
         .Pt => "(Pt \{ x: {$lit(Ty.Num)}, y: {$lit(Ty.Num)}, k: {roll(9)} })",
-        .Ints => "[{roll(50)}, {roll(50)}, {roll(50)}]",
+        .Ints => "[{roll(50)}i64, {roll(50)}, {roll(50)}]",
         .Strs => "[\"{roll(50)}\", \"b\"]",
         .Map => "ones({roll(9)})",
         .Opt => "some({roll(9)}, {roll(3)} > 0)",
         .Fun => chance(50) ? "adder({roll(9)})" : "next",
         .Res => "firm({roll(9)}, {roll(3)} > 0)",
         .Word => "said(\"{$word()}\", {roll(3)} > 0)",
-        .Two => "({roll(9)}, \"{$word()}\")",
-        .Box => "(Box \{ {roll(9)} })",
+        .Two => "({roll(9)}i64, \"{$word()}\")",
+        .Box => "(Box \{ {roll(9)}i64 })",
     },
-    fn call(t: Ty, d: i64): str {
+    fn call(t: Ty, d: siz): str {
         let fit = $funs.keep_ret(t);
         if fit.len == 0 || $calm { ret $lit(t); }
         let f = fit[roll(fit.len)];
@@ -255,7 +262,7 @@ stu Gen {
         ret "{f.n}({list.join(", ")})";
     }
 
-    fn block(size: i64) {
+    fn block(size: siz) {
         let mark = $vars.len;
         $pad += 1;
         lop size { $st(); }
@@ -271,8 +278,8 @@ stu Gen {
                 // Mostly inside of the array, and sometimes the last round is not.
                 if $loops > 1 { ret; }
                 let i = $name();
-                $vars.push(V { i, Ty.Int, tru });
-                $line("lop |{i}| {steps()} \{ wide[{i} + {roll(13)}] = i32.wrap(wide[{i}] +% {$ex(Ty.Int, 1)}); }");
+                $vars.push(V { i, Ty.Siz, tru });
+                $line("lop |{i}| {steps("siz")} \{ wide[{i} + {roll(13)}] = i32.wrap(wide[{i}] +% {$ex(Ty.Int, 1)}); }");
                 $vars.pop();
             }
             23 => {
@@ -291,7 +298,7 @@ stu Gen {
             }
             26 => {
                 let l = $old(Ty.Shorts, fls);
-                if l != "" { $line("if {l}.len < 40 \{ {l}.push({$ex(Ty.Int, 2)}); }"); }
+                if l != "" { $line("if {l}.len < 40 \{ {l}.push(i16.wrap({$ex(Ty.Int, 2)})); }"); }
                 let f = $old(Ty.Floats, fls);
                 if f != "" { $line("if {f}.len < 40 \{ {f}.push({$ex(Ty.F32, 2)}); } el \{ {f}.pop(); }"); }
             }
@@ -352,8 +359,9 @@ stu Gen {
             16 | 17 => {
                 if $loops > 1 { ret; }
                 let i = $name();
-                $line(chance(70) ? "lop |{i}| {2 + roll(9)} \{" : "lop |{i}| {steps()} \{");
-                $vars.push(V { i, Ty.Int, tru });
+                let t = [Ty.Int, Ty.Int, Ty.I32, Ty.Siz][roll(4)];
+                $line(chance(70) ? "lop |{i}| {2 + roll(9)}{t.text()} \{" : "lop |{i}| {steps(t.text())} \{");
+                $vars.push(V { i, t, tru });
                 $loops += 1;
                 $block(1 + roll(5));
                 if chance(30) { $line("    if {$ex(Ty.Bool, 2)} \{ {chance(50) ? "out" : "skp"}; }"); }
@@ -367,7 +375,7 @@ stu Gen {
                 $line("}");
             }
             29 | 30 => {
-                let at = fn(): str => chance(60) ? "dots[{$ex(Ty.Int, 1)} & 3]" : "pairs[{$ex(Ty.Int, 1)} & 1][{$ex(Ty.Int, 1)} & 1]";
+                let at = fn(): str => chance(60) ? "dots[{$ex([Ty.Siz, Ty.I32][roll(2)], 1)} & 3]" : "pairs[{$ex(Ty.Siz, 1)} & 1][{$ex(Ty.Siz, 1)} & 1]";
                 $line(jmp roll($loose ? 6 : 5) {
                     0 => "{at()}.n = {$ex(Ty.I32, 2)};",
                     1 => "{at()}.s = {$ex(Ty.Str, 2)};",
@@ -380,7 +388,7 @@ stu Gen {
             _ => { if chance(30) && !$in_fin { $line("if {$ex(Ty.Bool, 2)} \{ ret {$ex($ret_, 2)}; }"); } }
         }
     }
-    fn fun_(i: i64) {
+    fn fun_(i: siz) {
         let f = F { n: "f{i}", ret_: a_type() };
         $vars = [V { "g0", Ty.Int }, V { "g1", Ty.Num }, V { "g2", Ty.Str }, V { "g3", Ty.Ints }, V { "g4", Ty.Strs }, V { "g5", Ty.Fun }, V { "g6", Ty.Regs }, V { "g7", Ty.U32 }, V { "g8", Ty.Floats }];
         $left = 120;
@@ -405,11 +413,12 @@ stu Gen {
         $funs.push(f);
     }
 }
-// From somewhere below 9 to somewhere below 29 or back, or no round at all.
-fn steps(): str {
+// From somewhere below 9 to somewhere below 29 or back, or no round at all, as numbers of
+// the type `t`.
+fn steps(t: str): str {
     let (a, b, k) = (roll(9), 20 + roll(9), 1 + roll(5));
     let to = chance(40) ? "..=" : "..";
-    ret chance(50) ? "{a}{to}{b} by {k}" : chance(90) ? "{b}{to}{a} by -{k}" : "{b}{to}{a} by {k}";
+    ret chance(50) ? "{a}{t}{to}{b} by {k}" : chance(90) ? "{b}{to}{a}{t} by -{k}" : "{b}{t}{to}{a} by {k}";
 }
 fn str.wrap(): str => "({slf})";
 fn list.keep_type(t: Ty, change: bool): []str {
@@ -442,8 +451,8 @@ fn said(s: str, yes: bool): !str \{ if !yes \{ ret !\"\{s}?\"; } ret s + \"!\"; 
 fn via(f: fn(i64): i64): fn(i64): i64 => f;
 fn next(x: i64): i64 => x +% 1;
 fn adder(k: i64): fn(i64): i64 => fn(x) => x +% k;
-fn str.cut_to(n: i64): str => $len > n ? slf[0..n] : slf;
-sta g0 = 1;
+fn str.cut_to(n: siz): str => $len > n ? slf[0..n] : slf;
+sta g0 = 1i64;
 sta g1 = 0.5;
 sta g2 = \"g\";
 sta g3: []i64;
@@ -460,15 +469,15 @@ sta halves = [2]f64\{0.5, -0.0};
 sta marks: [7]bool;
 sta wide: [40]i32;
 // Nobody changes these, but some change what is a copy of them.
-con Primes = [2, 3, 5, 7];
+con Primes = [2i64, 3, 5, 7];
 sta lasting = [4]i64\{4, 3, 2, 1};
 // So do those, with their elements side by side, unless one of them is replaced.
 stu Dot \{ n: i32, s: str, to: ?Dot }
 sta dots: [4]Dot;
 sta pairs: [2][2]Dot;
-fn spin(n: i64): i64 \{ let i = n & 3; row[i + 1] = row[i] +% n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] +% c[1] +% c[0] +% few[..].len; }
-fn weave(n: i64): i64 \{ let (y, x) = (n & 1, n >> 1 & 3); grid[y + 1][x] = u8.wrap(grid[y][x] +% n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] +% i64(halves[0] * 4.0) +% (marks[y] ? 1 : 0); }
-fn primes(n: i64): i64 \{ let l = |Primes|; l[n & 3] = n; l.push(l[0]); let a = |lasting|; a[n >> 2 & 3] = n; ret l.fold(a[1], fn(a, b) => a *% 31 +% b) +% Primes[n & 3] +% lasting[n >> 2 & 3]; }
+fn spin(n: i64): i64 \{ let i = siz(n & 3); row[i + 1] = row[i] +% n; few[i % 3] = i16.wrap(n); let c = |few|; c[0] = 9; ret row[4] +% c[1] +% c[0] +% few[..].len; }
+fn weave(n: i64): i64 \{ let (y, x) = (siz(n & 1), siz(n >> 1 & 3)); grid[y + 1][x] = u8.wrap(grid[y][x] +% n); marks[x] = !marks[x + 1]; halves[y] = halves[1 - y] * 0.5 + x; ret grid[2][x] +% i64(halves[0] * 4.0) +% (marks[y] ? 1 : 0); }
+fn primes(n: i64): i64 \{ let (i, k) = (siz(n & 3), siz(n >> 2 & 3)); let l = |Primes|; l[i] = n; l.push(l[0]); let a = |lasting|; a[k] = n; ret l.fold(a[1], fn(a, b) => a *% 31 +% b) +% Primes[i] +% lasting[k]; }
 fn down(n: i64, s: i64): i64 => n <= 0 ? s : down(n - 1, s *% 31 +% n);
 fn odd(n: i64): i64 => n <= 1 ? 1 : even(n - 1) +% odd(n - 2); fn even(n: i64): i64 => n <= 0 ? 2 : odd(n - 1) *% 3;
 {Plain.join("\n")}
@@ -477,15 +486,15 @@ fn odd(n: i64): i64 => n <= 1 ? 1 : even(n - 1) +% odd(n - 2); fn even(n: i64): 
 con Plain = [
     "fn blend(a: i64, b: i32, c: u8): i64 => (a ^ b) +% c;",
     "fn turn(a: i64, n: i64): i64 => i64.wrap(u64.wrap(a) << (n & 63) | u64.wrap(a) >> 64 - (n & 63));",
-    "fn size(s: str): i64 => s.len;",
+    "fn size(s: str): siz => s.len;",
     "fn beyond(a: i64, b: i64): bool => a > b;",
-    "fn word(i: i64): i64 => row[i & 3];",
-    "fn put(i: i64, v: i64) \{ row[i & 3] = v; }",
+    "fn word(i: i64): i64 => row[siz(i & 3)];",
+    "fn put(i: i64, v: i64) \{ row[siz(i & 3)] = v; }",
 ];
 con Close = [
     "asm fn blend(a: i64, b: i32, c: u8): i64 => \"movsxd rax, esi\\nxor rax, rdi\\nmovzx edx, dl\\nadd rax, rdx\\nret\";",
     "asm fn turn(a: i64, n: i64): i64 => \"mov rcx, rsi\\nmov rax, rdi\\nrol rax, cl\\nret\";",
-    "asm fn size(s: str): i64 => \"xor eax, eax\\n1: cmp byte ptr [rdi+rax], 0\\nje 2f\\ninc rax\\njmp 1b\\n2:\\nret\";",
+    "asm fn size(s: str): siz => \"xor eax, eax\\n1: cmp byte ptr [rdi+rax], 0\\nje 2f\\ninc rax\\njmp 1b\\n2:\\nret\";",
     "asm fn beyond(a: i64, b: i64): bool => \"xor eax, eax\\ncmp rdi, rsi\\nsetg al\\nret\";",
     "asm fn load(at: i64): i64 => \"mov rax, [rdi]\\nret\"; fn word(i: i64): i64 => load(Sys.at(row) + (i & 3) * 8);",
     "asm fn store(at: i64, v: i64) => \"mov [rdi], rsi\\nret\"; fn put(i: i64, v: i64) \{ store(Sys.at(row) + (i & 3) * 8, v); }",

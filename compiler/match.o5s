@@ -13,7 +13,7 @@ pub enm Pt {
     // Of texts and fractions it is only known when two are written the same.
     One(what: str),
     Nul, Some(p: Pt),
-    Variant(v: i64, ps: []Pt),
+    Variant(v: siz, ps: []Pt),
     Parts(ps: []Pt),
     // `[a, .., z]`: `tail` of them come after the dots, -1 without any.
     List(ps: []Pt, tail: i64),
@@ -35,7 +35,7 @@ fn pieces(col: []Pt, lo: i64, hi: i64): []Way {
 }
 fn lists(col: []Pt, e: Type): []Way {
     let most = 0;
-    lop |p| col { most = most.max(jmp p { .List(ps) => ps.len, _ => 0 }); }
+    lop |p| col { most = most.max(i32(jmp p { .List(ps) => ps.len, _ => 0 })); }
     ret [0..most + 2].map(fn(n) => Way { Pt.List([], n), [0..n].map(fn(_) => e) });
 }
 fn words(col: []Pt): []Way {
@@ -59,7 +59,7 @@ fn ways(col: []Pt, ty: Type): []Way => jmp ty.k {
     .Bool => [Way { Pt.Span(0, 0), [] }, Way { Pt.Span(1, 1), [] }],
     .Int | .Small => pieces(col, Hir.lo(ty), Hir.hi(ty)),
     // Those have the top bit turned around, for the order.
-    .U64 => pieces(col, 1 << 63, ~(1 << 63)),
+    .U64 => pieces(col, 1i64 << 63, ~(1i64 << 63)),
     .List(e) => lists(col, e),
     _ => words(col),
 };
@@ -75,9 +75,9 @@ fn take(p: Pt, w: Way): ?[]Pt => jmp p {
     .List(ps, tail) => {
         let more = w.tys.len - ps.len;
         if more < 0 || more > 0 && tail < 0 { nul } el {
-            let to = ps[..ps.len - tail.max(0)];
+            let to = ps[..siz(ps.len - tail.max(0))];
             lop more { to.push(Pt.All("")); }
-            to.append(ps[ps.len - tail.max(0)..]);
+            to.append(ps[siz(ps.len - tail.max(0))..]);
             to
         }
     }
@@ -87,7 +87,7 @@ fn show(w: Way, parts: []str, ty: Type, last: bool): str => jmp w.p {
     .Span(lo, hi) => jmp ty.k {
         .Enm(d) => ".{d.vars.keep(fn(v) => v.val == lo)[0].n}",
         .Bool => lo == 0 ? "fls" : "tru",
-        .U64 => lo == hi && lo < 0 ? "{lo ^ 1 << 63}" : "_",
+        .U64 => lo == hi && lo < 0 ? "{lo ^ 1i64 << 63}" : "_",
         _ => lo == Hir.lo(ty) && hi > lo ? (hi == Hir.hi(ty) ? "_" : "{hi}") : "{lo}",
     },
     .One(s) => s == "" ? "_" : s,

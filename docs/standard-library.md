@@ -1417,7 +1417,7 @@ a number from 0 to 2^64 - 1.
 ```o5s
 con Bit = @("std.bit");
 let x = 0x1234_5678u32;
-Io.out("{Bit.rotl(x, 8):x} {Bit.swap(x):x} {Bit.lead(1u8)} {Bit.lead(1)}"); // => 34567812 78563412 7 63
+Io.out("{Bit.rotl(x, 8):x} {Bit.swap(x):x} {Bit.lead(1u8)} {Bit.lead(1i64)}"); // => 34567812 78563412 7 63
 ```
 
 ## std.rng

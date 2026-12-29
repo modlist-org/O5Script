@@ -17,7 +17,7 @@ con Speed = 12;
 // The keys 0 to F as they lie on a keyboard of today.
 con Keys = "x123qweasdzc4rfv";
 // The shapes of the digits 0 to F, 4 points wide and 5 high.
-con Digits = [
+con Digits: []u8 = [
     0xF0, 0x90, 0x90, 0x90, 0xF0, 0x20, 0x60, 0x20, 0x20, 0x70, 0xF0, 0x10, 0xF0, 0x80, 0xF0, 0xF0, 0x10, 0xF0, 0x10, 0xF0,
     0x90, 0x90, 0xF0, 0x10, 0x10, 0xF0, 0x80, 0xF0, 0x10, 0xF0, 0xF0, 0x80, 0xF0, 0x90, 0xF0, 0xF0, 0x10, 0x20, 0x40, 0x40,
     0xF0, 0x90, 0xF0, 0x90, 0xF0, 0xF0, 0x90, 0xF0, 0x10, 0xF0, 0xF0, 0x90, 0xF0, 0x90, 0x90, 0xE0, 0x90, 0xE0, 0x90, 0xE0,
@@ -35,18 +35,18 @@ con Ball = [
 
 stu Machine {
     mem: [4096]u8,
-    v: [16]i64,
+    v: [16]i32,
     // Where in memory it reads shapes, and the next instruction.
-    i: i64,
-    at: i64 = Start,
-    calls: []i64,
+    i: i32,
+    at: i32 = Start,
+    calls: []i32,
     // Both count down to 0, 60 times a second.
-    delay: i64,
-    sound: i64,
+    delay: i32,
+    sound: i32,
     points: [W * H]bool,
     // For how many more pictures each key counts as held: a terminal tells when
     // a key goes down, but not when it comes up.
-    held: [16]i64,
+    held: [16]i32,
 
     fn new(program: []u8): Machine {
         let m = Machine { };
@@ -58,7 +58,7 @@ stu Machine {
     fn step(): str {
         if $at < 0 || $at > 4094 { ret "the program ran out of memory at {$at:03x}"; }
         let from = $at;
-        let op = $mem[from] << 8 | $mem[from + 1];
+        let op = i32($mem[from]) << 8 | $mem[from + 1];
         $at += 2;
         let x = op >> 8 & 15;
         let y = op >> 4 & 15;
@@ -92,7 +92,7 @@ stu Machine {
     }
     fn skip(yes: bool) { if yes { $at += 2; } }
     // Two registers. The last one gets what does not fit.
-    fn math(n: i64, x: i64, y: i64): bool {
+    fn math(n: i32, x: i32, y: i32): bool {
         let (a, b) = ($v[x], $v[y]);
         let (to, flag) = jmp n {
             0 => (b, -1),
@@ -111,11 +111,11 @@ stu Machine {
         ret tru;
     }
     // Clocks, keys and memory.
-    fn more(kk: i64, x: i64): bool {
+    fn more(kk: i32, x: i32): bool {
         jmp kk {
             0x07 => { $v[x] = $delay; }
             // Waits for a key: the same instruction again until there is one.
-            0x0A => { if |k| $held.find_by(fn(n) => n > 0) { $v[x] = k; $held[k] = 0; } el { $at -= 2; } }
+            0x0A => { if |k| $held.find_by(fn(n) => n > 0) { $v[x] = i32(k); $held[k] = 0; } el { $at -= 2; } }
             0x15 => { $delay = $v[x]; }
             0x18 => { $sound = $v[x]; }
             0x1E => { $i = $i + $v[x] & 0xFFF; }
@@ -127,10 +127,10 @@ stu Machine {
         }
         ret tru;
     }
-    fn put(k: i64, b: i64) { $mem[$i + k & 0xFFF] = b; }
+    fn put(k: siz, b: i32) { $mem[$i + k & 0xFFF] = u8(b); }
     // Turns over the points of a shape. The last register tells whether one of
     // them went out, which is how games notice that things touch.
-    fn draw(x: i64, y: i64, rows: i64) {
+    fn draw(x: i32, y: i32, rows: i32) {
         $v[15] = 0;
         lop |r| rows.min(H - y) {
             let bits = $mem[$i + r & 0xFFF];
@@ -151,7 +151,7 @@ stu Machine {
         ret "";
     }
     // Two rows of points in each line, `left` columns from the side.
-    fn text(left: i64 = 0): str {
+    fn text(left: siz = 0): str {
         let to: []u8;
         lop |y| 0..H by 2 {
             if y > 0 { to.push('\n'); }
@@ -164,9 +164,9 @@ stu Machine {
         ret to.str();
     }
 }
-fn bytes(words: []i64): []u8 {
+fn bytes(words: []i32): []u8 {
     let to: []u8;
-    lop |w| words { to.push(w >> 8); to.push(w); }
+    lop |w| words { to.push(u8(w >> 8)); to.push(u8.wrap(w)); }
     ret to;
 }
 
@@ -218,7 +218,7 @@ if !Ter.is_tty() {
 }
 
 // A machine that has run so many instructions of a program.
-fn after(steps: i64, words: []i64): Machine {
+fn after(steps: i32, words: []i32): Machine {
     let m = Machine.new(bytes(words));
     lop steps { asr m.step() == ""; }
     ret m;

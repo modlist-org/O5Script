@@ -40,7 +40,8 @@ pub fn Hit(good: bool) { if !good { beep(220); } }
 - `pub fn` is a function the host can call.
 - What stands outside of functions is the main program. Its last expression is
   its value.
-- `i64`, `f64`, `bool` and `str` can cross the border.
+- `i64`, `f64`, `bool` and `str` can cross the border. A `pub fn` may give any other whole
+  number but a `u64` as well, and the host gets it as an `i64`.
 
 ## Scripts in a .NET program
 
@@ -189,15 +190,15 @@ file that needs C code brings it along, so whoever imports it notices nothing.
 A function of a C library can be declared with its library in front of `fn`:
 
 ```text
-ext "c" fn strlen(s: str): i64;     // libc, linked anyway
+ext "c" fn strlen(s: str): siz;     // libc, linked anyway
 ext "m" fn cos(x: f64): f64;        // libm, linked as -lm
 ext "GL" fn glClear(mask: i64);     // libGL, linked as -lGL
 ```
 
 The library name is what goes behind `-l` for the C compiler; a name with `.so`
-or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `i64` is a 64-bit C integer,
-`f64` is a `double`, `bool` is a 64-bit 0 or 1, and `str` is passed as a
-NUL-terminated `char *` (the bytes behind the text). A `str` that comes back
+or a path with `/` goes to the compiler as it is. `"c"` adds nothing. Arguments and the result use the C ABI: `i32` is an `int`, `i64` an `int64_t`, `siz` a
+`size_t`, which is never below 0, `f32` a `float`, `f64` a `double`, `bool` a 64-bit 0 or 1,
+and `str` is passed as a NUL-terminated `char *` (the bytes behind the text). A `str` that comes back
 from C is copied into a new O5Script text, and a null pointer becomes `""`.
 Other types are refused. Calls are made by the C compiler, so a program with
 one always takes the `--native` way.

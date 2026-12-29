@@ -21,10 +21,10 @@ something is missing.
 ## What it looks like
 
 ```o5s
-fn primes(limit: i64): []i64 {
+fn primes(limit: siz): []siz {
     let composite: []bool;
     composite.resize(limit + 1, fls);
-    let found: []i64;
+    let found: []siz;
     lop |n| 2..=limit {
         if composite[n] { skp; }
         found.push(n);

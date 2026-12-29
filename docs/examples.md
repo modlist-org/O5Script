@@ -48,7 +48,7 @@ con Io = @("std.io");
 con Fs = @("std.fs");
 con Tsk = @("std.tsk");
 
-fn count(path: str): {str: i64} {
+fn count(path: str): {str: siz} {
     let text = Fs.read(path)!;
     ret text.lower().words().map(fn(w) => w.trim_of(".,!?")).tally();
 }
@@ -58,7 +58,7 @@ let dir = Fs.temp_dir()!;
 fin Fs.remove_all(dir)!;
 lop |i| 200 { Fs.write("{dir}/{i}.txt", "Day {i}. The sun, the sea, and the wind!\n".times(50))!; }
 
-let total: {str: i64};
+let total: {str: siz};
 lop |one| Tsk.map(Fs.glob("{dir}/*.txt"), count) {
     lop |word, n| one { total.add(word, n); }
 }
@@ -234,14 +234,14 @@ con Io = @("std.io");
 
 stu Parser {
     text: str,
-    at: i64,
+    at: siz,
 
     // The next byte, without spaces, or 0 at the end.
-    fn peek(): i64 {
+    fn peek(): u8 {
         lop $at < $text.len && $text[$at] == ' ' { $at += 1; }
         ret $at < $text.len ? $text[$at] : 0;
     }
-    fn eat(c: i64): bool {
+    fn eat(c: u8): bool {
         if $peek() != c { ret fls; }
         $at += 1;
         ret tru;

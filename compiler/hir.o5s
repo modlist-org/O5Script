@@ -10,7 +10,7 @@ pub enm TyKind {
     // `Small`: whole numbers of 8, 16 or 32 bits, `neg` when they can be negative.
     // `U64` and `Int` are kept in the same 64 bits. `Siz` is one of the two, see there.
     Void, Never, Nul, Int, Num, Bool, Small(bits: i64, neg: bool), U64, F32, Str,
-    List(e: Type), Array(n: i64, e: Type), Map(k: Type, v: Type), Opt(e: Type),
+    List(e: Type), Array(n: siz, e: Type), Map(k: Type, v: Type), Opt(e: Type),
     Stu(d: StuT), Enm(d: EnmT), Fun(ps: []Type, r: Type),
     // Any type with certain methods. A value is an object with the code of each, and
     // behind those what it was made of.
@@ -30,7 +30,7 @@ pub stu FieldT { n: str, ty: Type, init: ?Ast.Ex, gone: bool }
 // `opt`: it stands for a `?T`, and `res`: for a `!T`, see flat.o5s.
 pub stu StuT { n: str, d: Ast.StuD, args: []Type, fields: []FieldT, mut: bool, lit: ?Ast.FunD, caps: []CapT, binds: {str: Type}, opt: bool, res: bool }
 // `at` is -1 for a function: its type says everything. `wide` and `pos` as in Var.
-pub stu CapT { n: str, ty: Type, at: i64, wide: str, pos: i64 }
+pub stu CapT { n: str, ty: Type, at: siz, wide: str, pos: i64 }
 // `sum`: some variant carries fields, so values are references to objects
 // whose first word is the variant's index.
 // `res`: it is a `!T`, that is the `Res[T]` of `std/core.o5s`.
@@ -47,23 +47,21 @@ pub stu Var {
     ty: Type,
     k: VarKind,
     con_: bool,
-    // Started from an integer literal and may still turn into an `f64`: the
-    // key under which that decision is kept.
+    // A list or a map that began empty, so that what is in it shows later: the key under
+    // which that is kept.
     wide: str,
     // How many `mem` blocks it was declared inside of.
-    region: i64,
+    region: siz,
     assigned: bool,
     // Where a `let` is, for the warning when nothing reads it.
     pos: i64,
     used: bool,
     // The value of a `con` that is known while compiling.
     known: ?HE,
-    // The small type of the place that a `con` was read from.
-    from: ?Type,
     // Stands for field `at` of the object `env`: a copy of a variable from
     // around this function, or in `lop |name, x| value { }` the field itself.
     env: ?Var,
-    at: i64,
+    at: siz,
     field: bool,
     // A global that each task may change for itself.
     own: bool,
@@ -103,17 +101,21 @@ pub fn fun_ref(f: Fn): HK { f.ref = tru; ret HK.FunRef(f); }
 // `pos` is the file's number shifted left by 32, plus the byte offset.
 // `fx` and `call` are notes of the generators: 0 not known yet, 1 no, 2 yes.
 // Code that opt.o5s put in place of a call has its number in the bits above.
-// `note` is what range.o5s has found out.
+// `note` is what range.o5s has found out, and before that `Free`.
 pub stu HE { ty: Type, pos: i64, k: HK, fx: i64, call: i64, note: i64 }
+
+// A note of the checker: a number that is written down without a type, as in `x + 1`, so that
+// it takes the one of what stands beside it.
+pub con Free = 1i64 << 40;
 
 pub enm HK {
     Int(v: i64), Num(v: f64), Bool(v: bool), Str(v: str), Nul,
     // A new empty list or map.
     Empty,
     Var(v: Var), FunRef(f: Fn),
-    // Both sides have the same type, and that says how it is done. `Lt` and friends
-    // work on i64, u64, f64, f32 and str. A node of a small whole type may stand
-    // where an i64 is wanted: its value is the same.
+    // Both sides have the same type, and that says how it is done: whole numbers are worked
+    // out with 64 bits, and a `Fit` around it looks whether the result has room in a smaller
+    // type. A node of such a type may stand where an i64 is wanted: its value is the same.
     Bin(op: Tok, l: HE, r: HE),
     And(l: HE, r: HE), Or(l: HE, r: HE), Not(e: HE), Neg(e: HE), BitNot(e: HE),
     // `ToInt` also takes a bool or a plain enum, and gives an `i64` or a `u64`.
@@ -125,23 +127,23 @@ pub enm HK {
     // Joins ints, nums, bools, strings and enum names to one string.
     Fmt(parts: []FmtPart),
     Let(v: Var, e: HE), Set(v: Var, e: HE), SetField(o: HE, f: i64, e: HE), SetIndex(o: HE, i: HE, e: HE),
-    Field(o: HE, f: i64), Len(o: HE), Slice(o: HE, a: HE, b: HE),
+    Field(o: HE, f: siz), Len(o: HE), Slice(o: HE, a: HE, b: HE),
     // The index into an array was checked before, by `Check`.
     Index(o: HE, i: HE), Check(i: HE, n: i64),
     // One row of an array of arrays; exists only until it is indexed.
     Row(o: HE, i: HE),
-    New(vals: []HE), NewVariant(v: i64, vals: []HE), List(items: []HE), Array(items: []HE),
+    New(vals: []HE), NewVariant(v: siz, vals: []HE), List(items: []HE), Array(items: []HE),
     Map(keys: []HE, vals: []HE),
     // An array of `n` elements, each from evaluating `e` again.
     Fill(n: i64, e: HE),
     // The index and the fields of a sum value whose variant is known.
-    Tag(e: HE), Payload(e: HE, v: i64, f: i64),
+    Tag(e: HE), Payload(e: HE, v: siz, f: i64),
     // T to ?T, and back with or without a check.
     Some(e: HE), Unwrap(e: HE, check: bool), IsNul(e: HE),
     // A function as a value is an object that starts with the address of the
     // code. The code gets the object as its first argument. Of a value that has more
     // than one, `at` says which.
-    Call(f: Fn, args: []HE), CallRef(f: HE, args: []HE, at: i64),
+    Call(f: Fn, args: []HE), CallRef(f: HE, args: []HE, at: siz),
     // What the runtime does: list.push and the like.
     Op(op: Rt, args: []HE),
     Seq(sts: []HE, val: ?HE),
@@ -212,16 +214,16 @@ pub stu Need { v: Var, how: Share }
 pub stu TestFn { n: str, f: Fn }
 // A function whose body replaced the call at `pos`. `at`: where it was declared.
 pub stu Inline { n: str, pos: i64, at: i64 }
-pub fn file_of(pos: i64): i64 => pos >= 1 << 62 ? 1 << 30 : pos >> 32 & 0xFFFF;
+pub fn file_of(pos: i64): siz => siz(pos >= 1i64 << 62 ? 1 << 30 : pos >> 32 & 0xFFFF);
 // The file, line and column in code that is not of the standard library, as the
 // runtime has them, or 0.
 pub fn place(p: Program, at: i64): i64 {
     let pos = at;
     lop file_of(pos) < p.srcs.len {
         let src = p.srcs[file_of(pos)];
-        if !src.path.starts("std.") { ret file_of(pos) << 32 | src.place(pos & 0xFFFFFFFF); }
+        if !src.path.starts("std.") { ret i64(file_of(pos)) << 32 | src.place(pos & 0xFFFFFFFF); }
         if pos >> 48 == 0 { ret 0; }
-        pos = p.inlines[(pos >> 48) - 1].pos;
+        pos = p.inlines[siz((pos >> 48) - 1)].pos;
     }
     ret 0;
 }
@@ -229,7 +231,7 @@ pub fn place(p: Program, at: i64): i64 {
 // the next, so that a place has room in 32 bits.
 pub fn lines(p: Program): []i64 {
     if p.lines.len != p.srcs.len {
-        let n = 0;
+        let n: siz = 0;
         p.lines = [];
         lop |s| p.srcs {
             p.lines.push(n);
@@ -240,7 +242,7 @@ pub fn lines(p: Program): []i64 {
 }
 // A file << 32 | line << 10 | column in this way.
 pub fn short(p: Program, at: i64): i64 {
-    let line = at == 0 ? 0 : lines(p)[at >> 32] + (at >> 10 & 0x3FFFFF);
+    let line = at == 0 ? 0 : lines(p)[siz(at >> 32)] + (at >> 10 & 0x3FFFFF);
     ret line >> 22 != 0 ? 0 : line << 10 | at & 1023;
 }
 // The same for a call of `f` that may wait for other tasks: when it fails, that
@@ -281,9 +283,20 @@ pub fn number(name: str): ?Type => jmp name {
     "u8" => U8, "u16" => U16, "u32" => U32, "u64" => U64, "i8" => I8, "i16" => I16, "i32" => I32, "siz" => Siz, "f32" => F32,
     _ => nul,
 };
-// What a type of values is called that had another name once. Methods still belong to `int`
-// and `num`, which are all whole numbers and all with a fraction.
-pub fn renamed(name: str): ?str => jmp name { "int" => "i64", "num" => "f64", _ => nul };
+// The names that stand for several types of numbers: only a parameter can have one, and
+// methods can belong to it.
+pub con Loose = ["int", "flo", "num"];
+// Whether `t` is one of the types that such a name stands for.
+pub fn stands(name: str, t: Type): bool => name != "flo" && whole(t) || name != "int" && real(t);
+// What there is to say about such a name where a value needs an exact type.
+pub fn inexact(name: str): str {
+    let (what, ones) = jmp name {
+        "int" => ("whole number", "`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` or `siz`"),
+        "flo" => ("number with a fraction", "`f32` or `f64`"),
+        _ => ("number", "`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `siz`, `f32` or `f64`"),
+    };
+    ret "`{name}` stands for any {what}, which works for a parameter and for the type that a method belongs to; here it has to be exact: {ones}";
+}
 pub con Numbers = ["i64", "f64", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "siz", "f32"];
 // A whole number of fewer than 64 bits.
 pub fn small(t: Type): bool => jmp t.k { .Small => tru, _ => fls };
@@ -297,12 +310,12 @@ pub fn same_bits(h: HE, ty: Type): HE {
 pub fn whole(t: Type): bool => jmp t.k { .Int | .U64 | .Small => tru, _ => fls };
 pub fn real(t: Type): bool => t === Num || t === F32;
 // The least and the largest value of a whole type, as far as an `i64` has them.
-pub fn lo(t: Type): i64 => jmp t.k { .Small(bits, neg) => neg ? -(1 << bits - 1) : 0, .U64 => 0, _ => 1 << 63 };
-pub fn hi(t: Type): i64 => jmp t.k { .Small(bits, neg) => (1 << (neg ? bits - 1 : bits)) - 1, _ => ~(1 << 63) };
+pub fn lo(t: Type): i64 => jmp t.k { .Small(bits, neg) => neg ? -(1i64 << bits - 1) : 0, .U64 => 0, _ => 1i64 << 63 };
+pub fn hi(t: Type): i64 => jmp t.k { .Small(bits, neg) => (1i64 << (neg ? bits - 1 : bits)) - 1, _ => ~(1i64 << 63) };
 // A list or an array of nothing but numbers, one behind the other as C has them.
 pub fn row(t: Type): bool => jmp t.k { .List(e) => whole(e) || real(e), .Array(n, e) => whole(e) || real(e) || jmp e.k { .Array => row(e), _ => fls }, _ => fls };
 // How many bytes an element of a list or array takes.
-pub fn width(t: Type): i64 => jmp t.k { .Small(bits) => bits / 8, .Bool => 1, .F32 => 4, _ => 8 };
+pub fn width(t: Type): siz => siz(jmp t.k { .Small(bits) => bits / 8, .Bool => 1, .F32 => 4, _ => 8 });
 
 ext fn o5_num_bits(v: f64): i64;
 ext fn o5_bits_num(v: i64): f64;
@@ -311,21 +324,21 @@ pub fn f32_bits(v: f64): i64 {
     let b = o5_num_bits(v);
     let sign = b >> 32 & 0x80000000;
     let e = b >> 52 & 0x7FF;
-    let m = b & (1 << 52) - 1;
+    let m = b & (1i64 << 52) - 1;
     if e == 0x7FF { ret sign | 0x7F800000 | (m == 0 ? 0 : 0x400000); }
     // How many bits at the end there is no room for: more in the smallest ones,
     // which have no exponent.
-    let drop = 29;
+    let drop: i64 = 29;
     e -= 1023 - 127;
     if e <= 0 {
         drop += 1 - e;
         e = 0;
         if drop > 60 { ret sign; }
-        m |= 1 << 52;
+        m |= 1i64 << 52;
     }
     let r = m >> drop;
-    let rest = m & (1 << drop) - 1;
-    let half = 1 << drop - 1;
+    let rest = m & (1i64 << drop) - 1;
+    let half = 1i64 << drop - 1;
     if rest > half || rest == half && r & 1 == 1 { r += 1; }
     // One more may be the next power of two; that is how the bits are laid out.
     r += e << 23;
@@ -336,17 +349,17 @@ pub fn round(v: f64): f64 {
     let sign = (b & 0x80000000) << 32;
     let e = b >> 23 & 0xFF;
     let m = b & 0x7FFFFF;
-    if e == 255 { ret o5_bits_num(sign | 0x7FF << 52 | m << 29); }
+    if e == 255 { ret o5_bits_num(sign | 0x7FFi64 << 52 | m << 29); }
     // 2 to the power of -149.
-    if e == 0 { ret m * o5_bits_num(sign | (1023 - 149) << 52); }
+    if e == 0 { ret m * o5_bits_num(sign | (1023i64 - 149) << 52); }
     ret o5_bits_num(sign | (e - 127 + 1023) << 52 | m << 29);
 }
 
 // How many words a struct takes that nobody can tell from its value, and that
 // is therefore passed and stored as one; 0 for every other type.
-pub fn val_words(t: Type): i64 => jmp t.k {
+pub fn val_words(t: Type): siz => jmp t.k {
     .Stu(s) => {
-        let n = 0;
+        let n: siz = 0;
         if s.mut { ret 0; }
         lop |f| s.fields {
             let w = jmp f.ty.k { .Int | .Num | .Bool | .Small | .U64 | .F32 => 1, .Enm(e) => e.sum && !s.res ? 0 : 1, .Stu => val_words(f.ty), _ => 0 };
@@ -360,10 +373,10 @@ pub fn val_words(t: Type): i64 => jmp t.k {
 };
 
 // How many words a field takes in its object.
-pub fn room(f: FieldT): i64 => f.gone ? 0 : val_words(f.ty).max(1);
+pub fn room(f: FieldT): siz => f.gone ? 0 : val_words(f.ty).max(1);
 
 // The type of the function that is number `at` of a value of the type `t`.
-pub fn code_type(t: Type, at: i64): Type => jmp t.k { .Itf(d) => d.funs[at], _ => t };
+pub fn code_type(t: Type, at: siz): Type => jmp t.k { .Itf(d) => d.funs[at], _ => t };
 
 pub fn is_ref(t: Type): bool => jmp t.k {
     .Str | .List | .Map | .Array | .Stu | .Opt | .Nul | .Fun | .Itf => tru,

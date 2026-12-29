@@ -25,24 +25,24 @@ con Funs: {str: fn(f64): f64} = {
     "floor": fn(x) => Mat.floor(x),
 };
 
-enm Token { Num(v: f64), Name(s: str), Sign(c: i64), End }
+enm Token { Num(v: f64), Name(s: str), Sign(c: u8), End }
 enm Tree {
     Num(v: f64),
-    Name(s: str, at: i64),
+    Name(s: str, at: siz),
     Neg(x: Tree),
-    Pair(op: i64, a: Tree, b: Tree),
-    Call(name: str, x: Tree, at: i64),
+    Pair(op: u8, a: Tree, b: Tree),
+    Call(name: str, x: Tree, at: siz),
 }
 // What came out, or what is wrong and at which byte.
-enm Result[T] { Ok(v: T), Bad(why: str, at: i64) }
+enm Result[T] { Ok(v: T), Bad(why: str, at: siz) }
 
-fn is_digit(c: i64): bool => c >= '0' && c <= '9' || c == '.';
-fn is_letter(c: i64): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
+fn is_digit(c: u8): bool => c >= '0' && c <= '9' || c == '.';
+fn is_letter(c: u8): bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_';
 
 // The tokens of a formula, each with its place.
-fn tokens(s: str): Result[[](Token, i64)] {
-    let to: [](Token, i64);
-    let i = 0;
+fn tokens(s: str): Result[[](Token, siz)] {
+    let to: [](Token, siz);
+    let i: siz = 0;
     lop i < s.len {
         let from = i;
         let c = s[i];
@@ -76,23 +76,23 @@ fn tokens(s: str): Result[[](Token, i64)] {
 }
 
 stu Parser {
-    list: [](Token, i64),
-    i: i64,
+    list: [](Token, siz),
+    i: siz,
     // The first mistake; everything after it is only a consequence.
     why: str,
-    at: i64,
+    at: siz,
 
     fn fail(why: str): Tree {
         if $why == "" { $why = why; $at = $list[$i].1; }
         ret .Num(0);
     }
-    fn eat(c: i64): bool {
+    fn eat(c: u8): bool {
         let hit = jmp $list[$i].0 { .Sign(s) => s == c, _ => fls };
         if hit { $i += 1; }
         ret hit;
     }
     // The first of these signs that comes next, or 0.
-    fn any(signs: []i64): i64 => signs.first_by(fn(c) => $eat(c)) ?? 0,
+    fn any(signs: []u8): u8 => signs.first_by(fn(c) => $eat(c)) ?? 0,
 
     fn sum(): Tree {
         let a = $product();
@@ -155,7 +155,7 @@ fn solve(t: Tree, vars: {str: f64}): Result[f64] => jmp t {
         .Ok(jmp op { '+' => x + y, '-' => x - y, '*' => x * y, '/' => x / y, '%' => x % y, _ => Mat.pow(x, y) })
     }
 };
-fn unknown(name: str, all: []str, at: i64): Result[f64] {
+fn unknown(name: str, all: []str, at: siz): Result[f64] {
     let near = Txt.nearest(name, all);
     ret .Bad("there is no `{name}`{near == nul ? "" : "; did you mean `{near!}`?"}", at);
 }
@@ -178,7 +178,7 @@ fn calc(s: str, vars: {str: f64}): Result[f64] {
 
 // Shows the answer to a line, or a mistake below its place, which is `indent`
 // columns further to the right.
-fn answer(s: str, vars: {str: f64}, indent: i64): bool {
+fn answer(s: str, vars: {str: f64}, indent: siz): bool {
     jmp calc(s, vars) {
         .Ok(v) => { Io.out(v); ret tru; }
         .Bad(why, at) => { Io.err("{" ".times(indent + Txt.width(s[..at]))}{Ter.red("^")} {why}"); ret fls; }

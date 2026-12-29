@@ -6,46 +6,46 @@ con Bit = @("std.bit");
 
 // 32-bit FNV-1a: 0 to 4294967295.
 pub fn fnv(s: str): i64 {
-    let h = 2166136261;
+    let h = 2166136261i64;
     lop |c| s { h = (h ^ c) *% 16777619 & 0xFFFFFFFF; }
     ret h;
 }
 // The same with 64 bits, so it can be negative.
 pub fn fnv64(s: str): i64 {
-    let h = -3750763034362895579;
+    let h = -3750763034362895579i64;
     lop |c| s { h = (h ^ c) *% 1099511628211; }
     ret h;
 }
 // The checksum of zip, gzip and PNG.
 pub fn crc32(s: str): i64 {
-    let c = 0xFFFFFFFF;
-    let i = 0;
+    let c = 0xFFFFFFFFi64;
+    let i: siz = 0;
     // Eight bytes at once, each with a table that also takes it past those
     // behind it.
     lop i + 8 <= s.len {
-        c = c ^ (s[i] | s[i + 1] << 8 | s[i + 2] << 16 | s[i + 3] << 24);
-        c = crc[1792 | c & 255] ^ crc[1536 | c >> 8 & 255] ^ crc[1280 | c >> 16 & 255] ^ crc[1024 | c >> 24]
-            ^ crc[768 | s[i + 4]] ^ crc[512 | s[i + 5]] ^ crc[256 | s[i + 6]] ^ crc[s[i + 7]];
+        c = c ^ (s[i] | i64(s[i + 1]) << 8 | i64(s[i + 2]) << 16 | i64(s[i + 3]) << 24);
+        c = crc[siz(1792 | c & 255)] ^ crc[siz(1536 | c >> 8 & 255)] ^ crc[siz(1280 | c >> 16 & 255)] ^ crc[siz(1024 | c >> 24)]
+            ^ crc[768 | i32(s[i + 4])] ^ crc[512 | i32(s[i + 5])] ^ crc[256 | i32(s[i + 6])] ^ crc[s[i + 7]];
         i += 8;
     }
-    lop |k| i..s.len { c = crc[(c ^ s[k]) & 255] ^ c >> 8; }
+    lop |k| i..s.len { c = crc[siz((c ^ s[k]) & 255)] ^ c >> 8; }
     ret c ^ 0xFFFFFFFF;
 }
 con crc = crc_table();
 fn crc_table(): [2048]i64 {
     let t = [2048]i64{ 0 };
     lop |i| 256 {
-        let c = i;
+        let c = i64(i);
         lop 8 { c = c & 1 == 1 ? c >> 1 ^ 0xEDB88320 : c >> 1; }
         t[i] = c;
     }
-    lop |i| 256..2048 { let c = t[i - 256]; t[i] = t[c & 255] ^ c >> 8; }
+    lop |i| 256..2048 { let c = t[i - 256]; t[i] = t[siz(c & 255)] ^ c >> 8; }
     ret t;
 }
 // The checksum of zlib: weaker, for old formats.
 pub fn adler32(s: str): i64 {
-    let a = 1;
-    let b = 0;
+    let a = 1i64;
+    let b = 0i64;
     // The sums have room for many bytes before they need the remainder.
     lop |from| 0..s.len by 65536 {
         lop |i| from..(from + 65536).min(s.len) { a += s[i]; b += a; }
@@ -66,8 +66,8 @@ pub fn sha512(s: str): str => hex(sha512_words(s), 8, fls);
 pub fn hmac256(key: str, s: str): str {
     let k = (key.len > 64 ? bytes(sha256_words(key), 4, fls) : key).bytes();
     k.resize(64, 0);
-    let inner = bytes(sha256_words(k.map(fn(c) => c ^ 0x36).packed().str() + s), 4, fls);
-    ret sha256(k.map(fn(c) => c ^ 0x5C).packed().str() + inner);
+    let inner = bytes(sha256_words(k.map(fn(c) => c ^ 0x36).str() + s), 4, fls);
+    ret sha256(k.map(fn(c) => c ^ 0x5C).str() + inner);
 }
 // Compares two secrets in a time that does not tell where they differ.
 pub fn equal(a: str, b: str): bool {
@@ -76,34 +76,29 @@ pub fn equal(a: str, b: str): bool {
     ret d == 0;
 }
 
-fn list.packed(): []u8 {
+fn bytes(words: []i64, size: i32, little: bool): str {
     let to: []u8;
-    lop |c| slf { to.push(c); }
-    ret to;
-}
-fn bytes(words: []i64, size: i64, little: bool): str {
-    let to: []u8;
-    lop |w| words { lop |i| size { to.push(w >> (little ? i : size - 1 - i) * 8); } }
+    lop |w| words { lop |i| size { to.push(u8.wrap(w >> (little ? i : size - 1 - i) * 8)); } }
     ret to.str();
 }
-fn hex(words: []i64, size: i64, little: bool): str {
+fn hex(words: []i64, size: i32, little: bool): str {
     let to: []u8;
     lop |c| bytes(words, size, little) { to.push("0123456789abcdef"[c >> 4]); to.push("0123456789abcdef"[c & 15]); }
     ret to.str();
 }
 // The text, a 1 bit, zeros and the length in bits, to whole blocks.
-fn padded(s: str, block: i64, little: bool): []u8 {
+fn padded(s: str, block: siz, little: bool): []u8 {
     let b = s.bytes();
     b.push(0x80);
     // The length takes an eighth of the block: 16 bytes in the large ones.
     lop b.len % block != block - block / 8 { b.push(0); }
     lop block / 8 - 8 { b.push(0); }
-    lop |i| 8 { b.push(s.len * 8 >> (little ? i : 7 - i) * 8); }
+    lop |i| 8 { b.push(u8.wrap(i64(s.len) * 8 >> (little ? i : 7 - i) * 8)); }
     ret b;
 }
-fn word(b: []u8, at: i64): i64 => b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3];
+fn word(b: []u8, at: siz): i64 => i64(b[at]) << 24 | i64(b[at + 1]) << 16 | i64(b[at + 2]) << 8 | b[at + 3];
 
-con Low = 0xFFFFFFFF;
+con Low = 0xFFFFFFFFi64;
 con Md5Turns = [16]i64{ 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
 con sines = md5_table();
 ext fn o5_sin(x: f64): f64;
@@ -114,7 +109,7 @@ fn md5_table(): [64]i64 {
 }
 fn md5_words(s: str): []i64 {
     let m = padded(s, 64, tru);
-    let h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476];
+    let h = [0x67452301i64, 0xEFCDAB89, 0x98BADCFE, 0x10325476];
     lop |at| 0..m.len by 64 {
         let a = h[0];
         let b = h[1];
@@ -129,7 +124,7 @@ fn md5_words(s: str): []i64 {
             };
             let g = jmp i >> 4 { 0 => i, 1 => i * 5 + 1 & 15, 2 => i * 3 + 5 & 15, _ => i * 7 & 15 };
             let j = at + g * 4;
-            let x = f + a + sines[i] + (m[j] | m[j + 1] << 8 | m[j + 2] << 16 | m[j + 3] << 24) & Low;
+            let x = f + a + sines[i] + (m[j] | i64(m[j + 1]) << 8 | i64(m[j + 2]) << 16 | i64(m[j + 3]) << 24) & Low;
             a = d;
             d = c;
             c = b;
@@ -144,7 +139,7 @@ fn md5_words(s: str): []i64 {
 }
 fn sha1_words(s: str): []i64 {
     let m = padded(s, 64, fls);
-    let h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let h = [0x67452301i64, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
     let w = [80]i64{ 0 };
     lop |at| 0..m.len by 64 {
         lop |i| 16 { w[i] = word(m, at + i * 4); }
@@ -187,7 +182,7 @@ con K512 = [80]i64{
 };
 fn sha256_words(s: str): []i64 {
     let m = padded(s, 64, fls);
-    let h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let h = [0x6a09e667i64, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let w = [64]i64{ 0 };
     let v = [8]i64{ 0 };
     lop |at| 0..m.len by 64 {
@@ -213,7 +208,7 @@ fn sha256_words(s: str): []i64 {
 }
 fn sha512_words(s: str): []i64 {
     let m = padded(s, 128, fls);
-    let h = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
+    let h = [0x6a09e667f3bcc908i64, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179];
     let w = [80]i64{ 0 };
     let v = [8]i64{ 0 };
     lop |at| 0..m.len by 128 {

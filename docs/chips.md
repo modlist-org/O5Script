@@ -175,11 +175,10 @@ The RAM has the stack first, then the variables, and all the rest is for objects
 - When there is no more, the program ends with `out of memory`, and with `stack
   overflow` when calls go too deep. Neither writes over something else.
 
-An `i64` has 64 bits, which takes a chip two or more steps. The compiler goes through
-the whole program and keeps what never gets that large in 32: counters, indexes,
-lengths and all that is worked out from small numbers. For one that only you know to be
-small, such as a counter that runs for years, say so with
-[`i32`, `u32` and the like](language-guide.md#numbers). Use `f32` instead of `f64`: few
+A plain number is an `i32`, and a length or an index a `siz`, which has 32 bits there. An
+`i64` takes a chip two or more steps, so take one only for what gets large, such as a time in
+microseconds. Where the compiler can tell that an `i64` never does, it keeps it in 32 bits as
+well. Use `f32` instead of `f64`: few
 chips calculate with `f64` by themselves. `std.mat` gives an `f32` for an `f32`.
 
 ## Text

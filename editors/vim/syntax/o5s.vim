@@ -19,7 +19,7 @@ syn sync fromstart
 syn cluster o5sCode contains=o5sCall,o5sType,o5sConditional,o5sRepeat,o5sStatement,o5sDeclaration,o5sStorage,o5sConstant,o5sSelf,o5sOperator,o5sNumber,o5sMember,o5sMethodCall,o5sTypeMember,o5sPart,o5sLabel,o5sImport,o5sFieldName,o5sBlock,o5sParens,o5sBrackets,o5sString,o5sRaw,o5sChar,o5sComment
 
 syn match o5sCall "\<\l\k*\ze\s*("
-syn match o5sType "\<\%(\u\k*\|int\|num\|str\|bool\|[iu]\%(8\|16\|32\|64\)\|f32\|f64\)\>"
+syn match o5sType "\<\%(\u\k*\|int\|flo\|num\|str\|bool\|[iu]\%(8\|16\|32\|64\)\|siz\|f32\|f64\)\>"
 
 syn match o5sConditional "\<\%(if\|lf\|el\|jmp\)\>"
 syn match o5sRepeat "\<lop\>"
@@ -40,10 +40,10 @@ syn match o5sFieldName "\%(^\s*\|[{,]\s*\)\@<=\<\%(asr\|asy\|con\|el\|enm\|ext\|
 
 syn match o5sOperator "[-+*/%&|^~=!<>?]"
 syn match o5sOperator "=>\|??\|\.\.=\="
-syn match o5sNumber "\<\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\)\|f32\|f64\)\>\)\="
-syn match o5sNumber "\<0[xX][0-9A-Fa-f_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
-syn match o5sNumber "\<0[bB][01_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
-syn match o5sNumber "\<0[oO][0-7_]\+\%([iu]\%(8\|16\|32\|64\)\>\)\="
+syn match o5sNumber "\<\d[0-9_]*\%(\.\d[0-9_]*\)\=\%([eE][+-]\=\d[0-9_]*\)\=\%(\%([iu]\%(8\|16\|32\|64\)\|siz\|f32\|f64\)\>\)\="
+syn match o5sNumber "\<0[xX][0-9A-Fa-f_]\+\%(\%([iu]\%(8\|16\|32\|64\)\|siz\)\>\)\="
+syn match o5sNumber "\<0[bB][01_]\+\%(\%([iu]\%(8\|16\|32\|64\)\|siz\)\>\)\="
+syn match o5sNumber "\<0[oO][0-7_]\+\%(\%([iu]\%(8\|16\|32\|64\)\|siz\)\>\)\="
 
 " After a dot every word is a name, and behind a value `.0` is a part of it.
 syn match o5sMember "\.\_s*\d\@!\k\+"

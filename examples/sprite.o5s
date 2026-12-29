@@ -12,11 +12,11 @@ con Zip = @("std.zip");
 
 con Signs = "0123456789abcdef";
 // The four bytes at `i` as a number, the high one first.
-fn long(s: str, i: i64): i64 => s[i] << 24 | s[i + 1] << 16 | s[i + 2] << 8 | s[i + 3];
+fn long(s: str, i: siz): i64 => i64(s[i]) << 24 | i64(s[i + 1]) << 16 | i64(s[i + 2]) << 8 | s[i + 3];
 
 fn ppm(s: str): !Draw.Pen {
-    let at = 2;
-    let head: []i64;
+    let at: siz = 2;
+    let head: []siz;
     lop head.len < 3 {
         lop at < s.len && s[at] <= ' ' { at += 1; }
         if at < s.len && s[at] == '#' { at = s.find("\n", at) ?? s.len; skp; }
@@ -26,22 +26,22 @@ fn ppm(s: str): !Draw.Pen {
     }
     let d = Draw.sheet(head[0], head[1]);
     if head[2] != 255 || s.len < at + 1 + d.pixels.len * 3 { ret !"it is cut off, or has not one byte for each part of a color"; }
-    lop |i| d.pixels.len { d.pixels[i] = long(s, at + i * 3) & 0xFFFFFF; }
+    lop |i| d.pixels.len { d.pixels[i] = u32(long(s, at + i * 3) & 0xFFFFFF); }
     ret d;
 }
 
 fn png(s: str): !Draw.Pen {
     let parts: []str;
     let (colors, clear) = ("", "");
-    let at = 8;
+    let at: siz = 8;
     lop at + 12 <= s.len {
-        let end = at + 8 + long(s, at);
+        let end = at + 8 + siz(long(s, at));
         if end > s.len { ret !"it is cut off"; }
         jmp s[at + 4..at + 8] { "PLTE" => { colors = s[at + 8..end]; } "tRNS" => { clear = s[at + 8..end]; } "IDAT" => parts.push(s[at + 8..end]), _ => {} }
         at = end + 4;
     }
     if s.len < 33 || s[28] != 0 { ret !"an interlaced PNG"; }
-    let d = Draw.sheet(long(s, 16), long(s, 20));
+    let d = Draw.sheet(siz(long(s, 16)), siz(long(s, 20)));
     let (bits, kind) = (s[24], s[25]);
     let each = jmp kind { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
     let (step, wide) = ((each * bits / 8).max(1), (d.width * each * bits + 7) / 8);
@@ -60,7 +60,7 @@ fn png(s: str): !Draw.Pen {
             row[i] = data[from + 1 + i - step] + guess & 255;
         }
         // The part `k` of a color, in 8 bits but for the number of one.
-        let get = fn(x: i64, k: i64): i64 {
+        let get = fn(x: siz, k: siz): i32 {
             let i = (x * each + k) * bits;
             if bits >= 8 { ret row[step + i / 8]; }
             let most = (1 << bits) - 1;
@@ -70,8 +70,8 @@ fn png(s: str): !Draw.Pen {
             let v = get(x, 0);
             let alpha = jmp kind { 3 => v < clear.len ? clear[v] : 255, 4 => get(x, 1), 6 => get(x, 3), _ => 255 };
             if kind == 3 && v * 3 + 2 >= colors.len { ret !"a color is missing"; }
-            let color = jmp kind { 3 => colors[v * 3] << 16 | colors[v * 3 + 1] << 8 | colors[v * 3 + 2], 2 | 6 => v << 16 | get(x, 1) << 8 | get(x, 2), _ => v * 0x010101 };
-            d.pixels[y * d.width + x] = alpha < 128 ? Draw.Clear : color;
+            let color = jmp kind { 3 => i32(colors[v * 3]) << 16 | i32(colors[v * 3 + 1]) << 8 | colors[v * 3 + 2], 2 | 6 => v << 16 | get(x, 1) << 8 | get(x, 2), _ => v * 0x010101 };
+            d.pixels[y * d.width + x] = u32.wrap(alpha < 128 ? Draw.Clear : color);
         }
     }
     ret d;
@@ -96,7 +96,7 @@ fn code(d: Draw.Pen): !str {
 fn main(args: []str): !str {
     if args.len != 1 && args.len != 5 { ret !"which picture? `o5s sprite.o5s ship.png`, and `x y width height` for a part of it"; }
     let all = read(try Fs.read(args[0])) ?? |why| ret !"`{args[0]}`: {why}";
-    let n = args.len == 1 ? [0, 0, all.width, all.height] : args[1..].map(fn(a) => a.int() ?? 0);
+    let n = args.len == 1 ? [0, 0, all.width, all.height] : args[1..].map(fn(a) => a.siz() ?? 0);
     let part = Draw.sheet(n[2], n[3]);
     part.clear(Draw.Clear);
     lop |i| part.pixels.len {

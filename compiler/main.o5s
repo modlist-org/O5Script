@@ -71,7 +71,7 @@ ext fn cli_stop();
 ext fn cli_run(cmd: str): i64;
 // Work for all processors, see `spread`.
 ext fn cli_split(n: i64): bool;
-ext fn cli_next(): i64;
+ext fn cli_next(): siz;
 ext fn cli_tell(i: i64, x: f64, last: bool);
 ext fn cli_told(i: i64): f64;
 // Files that go at the end, and the test that runs from now on.
@@ -190,7 +190,7 @@ fn help_for(name: str) {
     Io.out("");
 }
 // The flag itself stands out, and its value does not.
-fn flag(f: Flag, w: i64) {
+fn flag(f: Flag, w: siz) {
     let (name, val) = f.n.split_once(" <") ?? (f.n, "");
     if val != "" { val = " <{val}"; }
     let text = Ui.rich ? Txt.wrap(f.text, Ui.cols() - w - 6).replace("\n", "\n{" ".times(w + 5)}") : f.text;
@@ -221,7 +221,7 @@ fn colors(when: str) {
 }
 
 // Where the arguments go on after any `--color <when>` at `at`.
-fn behind_color(args: []str, at: i64): i64 {
+fn behind_color(args: []str, at: siz): siz {
     let i = at;
     lop i + 1 < args.len && args[i] == "--color" { colors(args[i + 1]); i += 2; }
     ret i;
@@ -232,7 +232,7 @@ fn behind_color(args: []str, at: i64): i64 {
 stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
-    from: i64, rest: i64,
+    from: siz, rest: i64,
     watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, squeeze: bool, terse: bool, check: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: i64,
@@ -241,7 +241,7 @@ stu Opts {
     named: str,
 }
 
-fn options(cmd: Cmd, args: []str, from: i64): Opts {
+fn options(cmd: Cmd, args: []str, from: siz): Opts {
     let o = Opts { rounds: 10, from: from, rest: args.len };
     let i = from;
     let plain = fls;
@@ -351,7 +351,7 @@ fn load(path: str, tests: bool, warn: bool): Hir.Program {
     }
     if warn { Diag.show(Lex.diags, fls); Diag.summary(Lex.diags); }
     if |f| Exec.missing(p!) {
-        Lex.note(p!.srcs[f.pos >> 32], f.pos & 0xFFFFFFFF, "nothing here provides `{f.n}`; it takes a host that does, or a C file: `ext \"file.c\";`", fls);
+        Lex.note(p!.srcs[siz(f.pos >> 32)], f.pos & 0xFFFFFFFF, "nothing here provides `{f.n}`; it takes a host that does, or a C file: `ext \"file.c\";`", fls);
         Diag.show(Lex.diags.keep(fn(d) => !d.warn), fls);
         Io.exit(1);
     }
@@ -556,7 +556,7 @@ fn smallest(at: Check.Target, cc: str, c: str, src: str, to: str, how: str, libs
     let ways = Target.ways(at, cc, c, obj, to, temp, libs, debug);
     lop |way, i| ways {
         let last = i == ways.len - 1;
-        let code = 0;
+        let code: i64 = 0;
         lop |cmd| way { if code == 0 { code = last ? quiet(cmd, say) : cli_run("{cmd} > {nowhere()} 2>&1"); } }
         if code == 0 && (last || Target.sound(at, to)) || code == 130 || last { ret code; }
     }
@@ -634,8 +634,8 @@ fn run(o: Opts, args: []str) {
     let checked = Io.clock();
     let rest = (o.rest + 1).min(args.len);
     if o.profile { needs_jit("--profile", o, p); }
-    if o.native || !Exec.jits(p) { run_native(p, args[rest..], o, t); }
-    let l = Exec.make(p, o.profile) ?? run_native(p, args[rest..], o, t);
+    if o.native || !Exec.jits(p) { run_native(p, args[siz(rest)..], o, t); }
+    let l = Exec.make(p, o.profile) ?? run_native(p, args[siz(rest)..], o, t);
     // The program sees its own name first, as usual.
     Exec.args(l, rest);
     if o.profile { Prof.run(l, o.stacks, o.save); }
@@ -720,7 +720,7 @@ fn for_pack(o: Opts) {
 // What `Pack.in_turn` gives, but where the system can copy this process all processors work on it. Which
 // one is ready first changes nothing: they get the numbers in their order, so before the
 // first result that is good enough there is no other.
-fn spread(n: i64, stop: f64, f: fn(i64): f64): []f64 {
+fn spread(n: siz, stop: f64, f: fn(siz): f64): []f64 {
     if cli_split(n) { lop {
         let i = cli_next();
         let x = f(i);
@@ -825,7 +825,7 @@ fn build(o: Opts) {
         lop |f| p.fns {
             let own = f.cabi == "" || f.cabi == "c" && p.cs.len > 0 || f.cabi.ends(".a") || f.cabi.ends(".o");
             if !own { die("`{f.n}` comes from the library `{f.cabi}`, which is not on a chip", "a C file of the program can have it with `ext \"file.c\";`, or a library for the chip with `ext \"file.a\" fn`"); }
-            if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[f.pos >> 32].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
+            if f.ext_ && f.cabi == "" && f.asm_ == nul && (needs_system(f.n) || needs_files(f.n)) { die("`{p.srcs[siz(f.pos >> 32)].path}` needs a system for `{f.n.split("_")[1..].join(" ")}`, and a chip has none", "`std.mcu` is what there is instead"); }
         }
     } lf o.bare { Bare.refuse(p, Check.target!.os); }
     if chip != nul && o.lib { firmware(p, chip!, file, target(o.output == "" ? "{base}.c" : o.output), t, o); ret; }
@@ -872,7 +872,7 @@ fn files(from: []str, tests: bool): []str {
 }
 fn within(o: Opts): str => o.files.len == 0 ? "here" : "in `{o.files.join(" ")}`";
 fn has_tests(text: str): bool {
-    let at = 0;
+    let at: siz = 0;
     lop {
         at = (text.find("tst", at) ?? ret fls) + 3;
         lop at < text.len && text[at] <= ' ' { at += 1; }
@@ -894,7 +894,7 @@ fn check(o: Opts, args: []str) {
     let list = files(o.files, fls);
     if list.len == 0 { die("there are no `.o5s` files {within(o)}", ""); }
     let t = Io.clock();
-    let errors = 0;
+    let errors: i64 = 0;
     let all: []Lex.Diag;
     Check.only_looks = tru;
     lop |f| list {
@@ -934,8 +934,8 @@ fn test(o: Opts, args: []str) {
     let brief = Ui.rich && list.len > 1;
     let w = 0;
     if brief {
-        lop |f| list { w = w.max(Ui.width(Ui.plain(f))); }
-        w = w.min((Ui.cols() - 22).max(8));
+        lop |f| list { w = w.max(i32(Ui.width(Ui.plain(f)))); }
+        w = w.min(i32((Ui.cols() - 22).max(8)));
         Io.err("");
     }
     lop |f| list {
@@ -978,7 +978,7 @@ fn share(s: Sum): str {
     let n = 40;
     let all = (s.passed + s.failed).max(1);
     let bad = s.failed == 0 ? 0 : i64(f64(s.failed * n) / all + 0.5).clamp(1, n);
-    ret Ui.meter(1, n - bad, Ui.Good) + (Ui.color ? Ui.red("━".times(bad)) : "");
+    ret Ui.meter(1, n - bad, Ui.Good) + (Ui.color ? Ui.red("━".times(siz(bad))) : "");
 }
 // Runs the tests in this process. `title`: the file, if only failures are of
 // interest.
@@ -1059,7 +1059,7 @@ fn tests_native(p: Hir.Program, all: i64, o: Opts, title: str, sum: Sum) {
         Io.err_put(Io.read(log) ?? "");
         Io.remove(log) ?? {};
     }
-    if bad < 0 { Io.err("o5s: a test ended the program, so all of them count as failed"); bad = all; }
+    if bad < 0 { Io.err("o5s: a test ended the program, so all of them count as failed"); bad = i32(all); }
     sum.failed += bad;
     sum.passed += all - bad;
 }
@@ -1076,7 +1076,7 @@ fn format(o: Opts) {
     if list.len == 0 { die("there are no `.o5s` files {within(o)}", ""); }
     let t = Io.clock();
     let changed = 0;
-    let errors = 0;
+    let errors: i64 = 0;
     lop |f| list {
         let text = source(f);
         Lex.diags = [];
@@ -1198,7 +1198,7 @@ fn bench(o: Opts) {
     let best = rows[0].mean;
     let worst = best;
     let w = 0;
-    lop |r| rows { best = best.min(r.mean); worst = worst.max(r.mean); w = w.max(Ui.width(r.n)); }
+    lop |r| rows { best = best.min(r.mean); worst = worst.max(r.mean); w = w.max(i32(Ui.width(r.n))); }
     Io.out("\n  {head()}  {Ui.dim("{o.files.len == 1 ? "{o.files[0]}, " : ""}{Ui.count(o.rounds, "round")}")}\n");
     let n = (Ui.cols() - w - 38).clamp(10, 40);
     lop |r, i| rows {

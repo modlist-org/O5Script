@@ -1,6 +1,7 @@
 // Tokens to syntax tree: plain recursive descent.
 con Lex = @("lex.o5s");
 con Ast = @("ast.o5s");
+con Hir = @("hir.o5s");
 con Tok = Lex.Tok;
 con Token = Lex.Token;
 con Source = Lex.Source;
@@ -90,7 +91,7 @@ fn sign_of(n: str): str => jmp n {
 stu Parser {
     src: Source,
     toks: []Token,
-    at: i64,
+    at: siz,
     t: Token,
     m: Module,
     // Set where `name {` starts a body, not a struct: `if x == y { }`.
@@ -113,7 +114,7 @@ stu Parser {
         $at += 1;
         $t = $toks[$at];
     }
-    fn ahead(n: i64): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn ahead(n: siz): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
     fn is(k: Tok): bool => $t.k == k,
     fn eat(k: Tok): bool {
         if $t.k != k { ret fls; }
@@ -258,7 +259,7 @@ stu Parser {
 
     // ---- Expressions ----
 
-    fn ex(pos: i64, k: ExK): Ex => Ex { pos: pos, k: k },
+    fn ex(pos: siz, k: ExK): Ex => Ex { pos: pos, k: k },
 
     fn expr(): Ex {
         $deeper();
@@ -392,7 +393,7 @@ stu Parser {
         }
     }
     // The body of a function without a name; `d.names` has those of its head.
-    fn lambda(pos: i64, d: FunD): Ex {
+    fn lambda(pos: siz, d: FunD): Ex {
         let saved = $gives;
         let names = $names;
         $gives = fls;
@@ -571,7 +572,7 @@ stu Parser {
             .Out => { $adv(); ret $ex(pos, ExK.Out($label())); }
             .Skp => { $adv(); ret $ex(pos, ExK.Skp($label())); }
             _ => {
-                let twice = fn(k: Tok, a: i64, b: i64) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
+                let twice = fn(k: Tok, a: siz, b: siz) => a >= 0 && $toks[a].k == k && $toks[b].k == k && $toks[a].end == $toks[b].pos;
                 if twice(Tok.Plus, $at - 1, $at) || twice(Tok.Plus, $at, $at + 1) || twice(Tok.Minus, $at - 2, $at - 1) { $fail(pos, "there is no `++` and no `--`; write `x += 1;`"); }
                 $fail(pos, "expected an expression but found {$found()}{$abroad()}");
             }
@@ -680,7 +681,7 @@ stu Parser {
     // Looks for a type and `{` after the matching bracket.
     fn typed_array(): bool => !$no_new && $ahead($after_type(0)) == Tok.LBrace,
     // How far ahead a type that begins at `n` would end.
-    fn after_type(n: i64): i64 => jmp $ahead(n) {
+    fn after_type(n: siz): siz => jmp $ahead(n) {
         .Quest => $after_type(n + 1),
         .LBrack => $after_type($after_pair(n)),
         .LBrace | .LParen => $after_pair(n),
@@ -691,7 +692,7 @@ stu Parser {
         _ => n,
     },
     // How far ahead the bracket at `n` is closed.
-    fn after_pair(n: i64): i64 {
+    fn after_pair(n: siz): siz {
         let from = $ahead(n);
         let to = from == Tok.LParen ? Tok.RParen : from == Tok.LBrace ? Tok.RBrace : Tok.RBrack;
         let open = 0;
@@ -875,7 +876,7 @@ stu Parser {
     }
     fn list_pattern(): PatK {
         let ps: []Pat;
-        let from = -1;
+        let from: siz = -1;
         let rest = "";
         $need(Tok.LBrack);
         lop !$is(Tok.RBrack) {
@@ -1034,16 +1035,19 @@ stu Parser {
             let what = types_only ? Param { n: $name() } : $new_name();
             let n = what.n;
             let ty = $eat(Tok.Colon) ? $type() : nul;
+            // Each such parameter has a type of its own.
+            let loose = types_only || ty == nul ? "" : jmp ty!.k { .Name(mod, n, args) => mod == "" && args.len == 0 && Hir.Loose.has(n) ? n : "", _ => "" };
+            if loose != "" { ty = nul; }
             if types_only && ty == nul { $fail(pos, "`{n}` needs a type"); }
             let init = $eat(Tok.Eq) ? $expr() : nul;
             if init == nul && ps.len > 0 && ps.last().init != nul { $fail(pos, "`{n}` needs a value of its own too, as the one before it has"); }
-            ps.push(Param { pos, n, con_, ty, init, what.parts });
+            ps.push(Param { pos, n, con_, ty, init, what.parts, loose });
             if !$eat(Tok.Comma) { out; }
         }
         $need(Tok.RParen);
         ret ps;
     }
-    fn fun_head(pos: i64, recv: str, n: str, pub_: bool, ext_: bool): FunD {
+    fn fun_head(pos: siz, recv: str, n: str, pub_: bool, ext_: bool): FunD {
         let d = FunD { pos: pos, n: n, recv: recv, m: $m, pub_: pub_, ext_: ext_, ps: $params(ext_) };
         if $eat(Tok.Colon) { d.ret_ = $type(); }
         ret d;
@@ -1051,13 +1055,10 @@ stu Parser {
     // From the parameter list on.
     // `virt` is that of FunD, for one that may be without a body.
     // `inside`: it stands in the braces of its type.
-    fn fun_rest(pos: i64, recv: str, n: str, pub_: bool, ext_: bool, virt: i64 = 0, op: bool = fls, inside: bool = fls): FunD {
+    fn fun_rest(pos: siz, recv: str, n: str, pub_: bool, ext_: bool, virt: i64 = 0, op: bool = fls, inside: bool = fls): FunD {
         let saved = $slf_;
         $slf_ = fls;
         $gives = fls;
-        // The same types by other names.
-        if recv == "i64" { recv = "int"; }
-        if recv == "f64" { recv = "num"; }
         $names = [];
         let types = $type_names();
         let d = $fun_head(pos, recv, n, pub_, ext_);
@@ -1072,7 +1073,7 @@ stu Parser {
             if inside { $ends_member(); } el { $need(Tok.Semi); }
         } lf $is(Tok.LBrace) { d.body = $block(); }
         lf virt > 0 && ($is(Tok.Comma) || $is(Tok.RBrace)) {
-            lop |p| d.ps { if p.ty == nul { $fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
+            lop |p| d.ps { if p.loose != "" { $fail(p.pos, Hir.inexact(p.loose)); } if p.ty == nul { $fail(p.pos, "`{p.n}` needs a type, because each type has a function of its own for this"); } }
             if types.len > 0 { $fail(pos, "a method without a body cannot have type names"); }
             d.virt = virt;
             $slf_ = tru;
@@ -1148,7 +1149,7 @@ stu Parser {
         }
     }
     // `op +(o: V): V => ...`, from the sign on. `inside`: it stands in its type.
-    fn op_(pos: i64, recv: str, inside: bool, virt: i64 = 0): FunD {
+    fn op_(pos: siz, recv: str, inside: bool, virt: i64 = 0): FunD {
         let n = $op_name();
         if n != "op ==" || $is(Tok.LParen) { ret $fun_rest(pos, recv, n, tru, fls, virt, tru, inside); }
         // Without a body it compares all fields.
@@ -1161,7 +1162,7 @@ stu Parser {
     }
     // `asm fn name(x: i64): i64 => "mov rax, x; ret";`. The text is one
     // string of assembly, assembled by the C compiler with the program.
-    fn asm_fun(pos: i64, n: str, pub_: bool): FunD {
+    fn asm_fun(pos: siz, n: str, pub_: bool): FunD {
         let d = FunD { pos: pos, n: n, m: $m, pub_: pub_, ext_: tru };
         let types = $type_names();
         if types.len > 0 { $fail(pos, "an `asm fn` cannot have type names"); }

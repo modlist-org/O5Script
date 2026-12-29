@@ -77,7 +77,7 @@ stu Look {
         $fns = [];
         $reach_fn(f, std);
         let first = $list.len;
-        lop |g| $fns { let n = $need(g); if n >= 0 { first = first.min(n); } }
+        lop |g| $fns { let n = $need(g); if n >= 0 { first = first.min(siz(n)); } }
         ret first < $list.len ? $list[first].why : "";
     }
     // Notes the calls in code of the program that do not work. What a struct of the library
@@ -101,21 +101,21 @@ stu Look {
     fn named(f: Fn, pos: i64): Bad {
         let text = $p.srcs[Hir.file_of(pos)].text;
         let from = pos & 0xFFFFFFFF;
-        let back = fn(at: i64): i64 { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
-        if f.n == "tsk_go" { lop from > 0 && !text[from..].starts("asy") { from -= 1; } }
+        let back = fn(at: siz): i64 { let i = at; lop i > 0 && Lex.is_word(text[i - 1]) { i -= 1; } ret i; };
+        if f.n == "tsk_go" { lop from > 0 && !text[siz(from)..].starts("asy") { from -= 1; } }
         // `Tsk.chan[i64](1)`
-        lf from < text.len && text[from] == '[' { from = back(from); if from > 0 && text[from - 1] == '.' { from -= 1; } }
+        lf from < text.len && text[siz(from)] == '[' { from = back(siz(from)); if from > 0 && text[siz(from - 1)] == '.' { from -= 1; } }
         let to = from;
         let method = fls;
-        if from < text.len && text[from] == '.' {
+        if from < text.len && text[siz(from)] == '.' {
             to += 1;
             // Only a module says more about it, and those begin with a capital letter.
-            from = back(from);
-            if text[from] < 'A' || text[from] > 'Z' { from = to; method = tru; }
+            from = back(siz(from));
+            if text[siz(from)] < 'A' || text[siz(from)] > 'Z' { from = to; method = tru; }
         }
-        lop to < text.len && Lex.is_word(text[to]) { to += 1; }
-        let calls = f.n == "tsk_go" || to < text.len && (text[to] == '(' || text[to] == '[') || text[from..to].has(".");
-        ret Bad { (pos >> 32 << 32) + from, to > from ? text[from..to] : f.n, "", !method && calls };
+        lop to < text.len && Lex.is_word(text[siz(to)]) { to += 1; }
+        let calls = f.n == "tsk_go" || to < text.len && (text[siz(to)] == '(' || text[siz(to)] == '[') || text[siz(from)..siz(to)].has(".");
+        ret Bad { (pos >> 32 << 32) + from, to > from ? text[siz(from)..siz(to)] : f.n, "", !method && calls };
     }
 }
 
@@ -148,7 +148,7 @@ pub fn refuse(p: Hir.Program, os: str) {
     lop |f| p.fns { if l.own(f) { let b = f.body ?? skp; l.find(b, b); } }
     lop |h| begin { if !l.std(h.pos) { l.find(h, h); } }
     // Only something that the library does on its own.
-    if l.bad.len == 0 { let f = none[0]; l.bad.push(Bad { f.pos, f.n, l.list[l.need(f)].why, tru }); }
+    if l.bad.len == 0 { let f = none[0]; l.bad.push(Bad { f.pos, f.n, l.list[siz(l.need(f))].why, tru }); }
     let list = l.bad.keep(fn(b) => b.first || !l.bad.any(fn(x) => x.first && x.why == b.why));
     list.sort_on(fn(b) => b.pos);
     lop |b| list { mistake(p, b.pos, "`{b.name}` {b.why}"); }
@@ -197,7 +197,7 @@ pub stu Ways {
 
     fn of(h: ?HE): i64 {
         let e = h ?? ret 0;
-        let sum = 0;
+        let sum: i64 = 0;
         lop |k| jmp e.k { .If(c) => [c], .Switch(x) => [x], _ => Hir.kids(e) } { sum += $of(k); }
         if sum > 0 && ends(e) { $last = $last.max(sum); ret 0; }
         sum += jmp e.k {

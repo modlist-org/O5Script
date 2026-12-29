@@ -71,16 +71,16 @@ enm How { Passed, Named, Dotted }
 con Quotes = `"""`;
 stu Scan {
     s: str,
-    at: i64,
+    at: siz,
     // How many tables and lists are around this place.
     deep: i64,
     bad: str,
 
     fn fail(what: str) { $bad = "{Chr.place($s, $at)}: {what}"; }
     // The same about a place further up.
-    fn fail_at(at: i64, what: str) { $at = at; $fail(what); }
-    fn byte(i: i64): i64 => i < $s.len ? $s[i] : 0,
-    fn here(): i64 => $at < $s.len ? $s[$at] : 0,
+    fn fail_at(at: siz, what: str) { $at = at; $fail(what); }
+    fn byte(i: siz): i32 => i < $s.len ? $s[i] : 0,
+    fn here(): i32 => $at < $s.len ? $s[$at] : 0,
     fn next_is(w: str): bool {
         lop |c, i| w { if $byte($at + i) != c { ret fls; } }
         ret tru;
@@ -302,13 +302,13 @@ stu Scan {
         let s = $s[from..$at];
         ret real ? Toml.Num(s.replace("_", "").num() ?? 0) : $whole(from, s, 10);
     }
-    fn whole(from: i64, s: str, base: i64): ?Toml {
-        if |v| s.replace("_", "").int(base) { ret Toml.Int(v); }
+    fn whole(from: siz, s: str, base: i32): ?Toml {
+        if |v| s.replace("_", "").i64(base) { ret Toml.Int(v); }
         $fail_at(from, "this number has more than 64 bits");
         ret nul;
     }
     // Some digits, with single `_` between them.
-    fn digits(base: i64): bool {
+    fn digits(base: i32): bool {
         lop {
             let from = $at;
             lop (Chr.digit($here()) ?? 99) < base { $at += 1; }
@@ -319,9 +319,9 @@ stu Scan {
     }
 
     // `n` digits after `sign`, or a number that is too large for anything here.
-    fn part(sign: i64, n: i64): i64 {
+    fn part(sign: i32, n: i32): i64 {
         if sign != 0 { if $here() != sign { ret 9999; } $at += 1; }
-        let v = 0;
+        let v = 0i64;
         lop n {
             if !Chr.is_digit($here()) { ret 9999; }
             v = v * 10 + $here() - '0';
@@ -435,14 +435,15 @@ stu Scan {
             '"' | '\\' => to.push(c),
             'u' | 'U' => {
                 let n = c == 'u' ? 4 : 8;
-                let v = 0;
+                // Eight digits have 32 bits, one more than an `i32` can count.
+                let v = 0i64;
                 lop |i| n {
                     let c = $byte($at + 2 + i);
                     if !Chr.is_hex(c) { $fail("`\\{Chr.text(n == 4 ? 'u' : 'U')}` needs {n} digits"); ret fls; }
                     v = v << 4 | Chr.digit(c)!;
                 }
                 if v > 0x10FFFF || v >= 0xD800 && v < 0xE000 { $fail("there is no character with this number"); ret fls; }
-                Chr.put(to, v);
+                Chr.put(to, i32(v));
                 $at += n;
             }
             ' ' | '\t' | '\r' | '\n' => {
@@ -555,7 +556,7 @@ fn options[T](): []T => T.all();
 
 // The entry of a table, or the element of a list.
 fn Toml.get(name: str): ?Toml => jmp slf { .Map(m) => m.get(name), _ => nul };
-fn Toml.at(i: i64): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Toml.at(i: siz): ?Toml => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `t.path("servers.0.name")`.
 fn Toml.path(names: str): ?Toml {
     let t = slf;
@@ -693,7 +694,7 @@ fn quote(to: []u8, text: str) {
     // Bytes that are no text could not be read again.
     let s = Chr.valid(text) ? text : Chr.join(text.chars());
     to.push('"');
-    let from = 0;
+    let from: siz = 0;
     lop |c, i| s {
         if c >= ' ' && c != '"' && c != '\\' && c != 127 { skp; }
         to.append(s[from..i]);

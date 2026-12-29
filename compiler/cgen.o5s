@@ -24,7 +24,7 @@ con Fn = Hir.Fn;
 // How many arguments the system calls of Linux on x86-64 take, by their numbers: it never
 // looks at more. 6 for those that are not here.
 con Takes = "3331222336321440344332150533333312022130433366332323345550031421666666663211223211221221232233312";
-fn takes(n: i64): i64 => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
+fn takes(n: siz): i64 => n >= 0 && n < Takes.len ? Takes[n] - '0' : jmp n { 228 => 2, 230 => 4, 231 => 1, 232 | 233 | 257 | 288 => 4, 290 | 319 => 2, 291 => 1, 318 => 3, _ => 6 };
 // Statements, and the expression that is left after them.
 // More bytes than that are no part of a program.
 con Most = 1 << 26;
@@ -38,9 +38,9 @@ stu Known { n: str, cells: []str }
 // Where two tables of the same length are different, if it is worth it to store those
 // words. They have to be numbers or outside of the table: the others say where in it
 // something is.
-fn apart(a: []str, b: []str): ?[]i64 {
+fn apart(a: []str, b: []str): ?[]siz {
     let free = fn(x: str): bool => !x.starts("O5_INSIDE") && !x.starts("MKHDR");
-    let list: []i64 = [];
+    let list: []siz = [];
     lop |x, i| a {
         if x == b[i] { skp; }
         list.push(i);
@@ -121,7 +121,7 @@ fn wide(p: Hir.FmtPart): ?Hir.Spec => if |s| p.spec { s.width > 0 ? s : nul } el
 fn templates(p: Hir.Program): (i64, i64, i64) {
     let most = 1;
     let others = 0;
-    let parts = 0;
+    let parts: siz = 0;
     let left = p.init[..];
     if |b| p.main.body { left.push(b); }
     lop |x| p.fns { if |b| x.body { left.push(b); } }
@@ -129,7 +129,7 @@ fn templates(p: Hir.Program): (i64, i64, i64) {
         let h = left.pop();
         left.append(Hir.kids(h));
         jmp h.k {
-            .Fmt(ps) => { others += 1; most = most.max(args_of(ps)).min(4); }
+            .Fmt(ps) => { others += 1; most = most.max(i32(args_of(ps))).min(4); }
             .Call(f, xs) => {
                 let (g, ys) = jmp (passed_on(f, xs) ?? h).k { .Call(g, ys) => (g, ys), _ => skp };
                 if !writes(g) { skp; }
@@ -175,7 +175,7 @@ fn words(fs: []Hir.FieldT): i64 => fs.sum_by(Hir.room);
 con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_add32", "o5_sub32", "o5_mul32", "o5_addu32", "o5_subu32", "o5_mulu32", "o5_in", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
 fn quiet(s: str): bool {
     if s.starts("goto ") || s.starts("break") || s.starts("return") { ret fls; }
-    let from = 0;
+    let from: siz = 0;
     lop |c, i| s {
         if Lex.is_word(c) { skp; }
         if c == '\{' || c == '}' || c == ':' || c == '(' && i > from && !Quiet.has(s[from..i]) { ret fls; }
@@ -231,7 +231,7 @@ fn c_num(v: f64): str {
 ext fn o5_num_bits(x: f64): i64;
 ext fn o5_bits_num(x: i64): f64;
 fn c_int(v: i64): str {
-    if v == -9223372036854775807 - 1 { ret "(-9223372036854775807 - 1)"; }
+    if v == i64.min { ret "(-9223372036854775807 - 1)"; }
     ret v < 0 ? "({v})" : v > 2147483647 ? "{v}ll" : "{v}";
 }
 
@@ -260,7 +260,7 @@ stu Gen {
     thin: bool,
     // Where the last object says how much memory it asks for, and how much that is, or
     // -1 when it cannot ask for the next one as well, see `heap`.
-    room: i64,
+    room: siz,
     taken: i64,
     // See there.
     // What `--hot` says about functions, by their ids.
@@ -365,7 +365,7 @@ stu Gen {
         if t === Hir.U8 { ret "b"; }
         ret jmp t.k { .Bool => "b", .Small(bits, neg) => "{neg ? "i" : "u"}{bits}", .F32 => "f", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
     }
-    fn esize(t: Type): i64 => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
+    fn esize(t: Type): siz => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
     fn eclass(t: Type): str => $ref(t) ? "T_REFS" : "T_RAW",
     // A value as the 64-bit word a map or a box holds, and back.
     fn to_word(t: Type, x: str): str {
@@ -411,7 +411,7 @@ stu Gen {
     // See `why`.
     fn note(s: str) {
         let to = $notes ?? ret;
-        let from = 0;
+        let from: siz = 0;
         lop |i| s.len + 1 {
             if i < s.len && Lex.is_word(s[i]) { skp; }
             if i > from { to.get_or_set(s[from..i], $here); }
@@ -496,7 +496,7 @@ stu Gen {
         let file = h.pos >> 32;
         if file >= $p.srcs.len { ret "0"; }
         $failing[file] = tru;
-        ret "{Hir.short($p, file << 32 | $p.srcs[file].place(h.pos & 0xFFFFFFFF))}u";
+        ret "{Hir.short($p, i64(file) << 32 | $p.srcs[siz(file)].place(h.pos & 0xFFFFFFFF))}u";
     }
     fn at(h: HE): str {
         let at = $pos(h);
@@ -570,10 +570,10 @@ stu Gen {
     }
     // The runtime type of an object: `at` words, then these fields.
     fn obj(fs: []Hir.FieldT, at: i64): str {
-        let bits = 0;
+        let bits: i64 = 0;
         let n = at;
         lop |f| fs {
-            if $ref(f.ty) && !f.gone { bits |= 1 << n; }
+            if $ref(f.ty) && !f.gone { bits |= 1i64 << n; }
             n += Hir.room(f);
         }
         ret $rt(n, bits);
@@ -592,7 +592,7 @@ stu Gen {
         }
         ret n;
     }
-    fn variant_name(t: Type, v: i64): str {
+    fn variant_name(t: Type, v: siz): str {
         let n = "V{t.id}_{v}";
         if $first(n) {
             jmp t.k {
@@ -640,9 +640,9 @@ stu Gen {
     // put in a variable first.
     fn args(hs: []HE): []str {
         // The last ones that change something, differ from look to look, and fail.
-        let fx = -1;
-        let loose = -1;
-        let fails = -1;
+        let fx: siz = -1;
+        let loose: siz = -1;
+        let fails: siz = -1;
         lop |h, i| hs {
             if Hir.fixed(h) { skp; }
             loose = i;
@@ -692,8 +692,8 @@ stu Gen {
             .Some(e) => [e],
             _ => { ret (1, 1); }
         };
-        let all = 1;
-        let holes = 0;
+        let all: i64 = 1;
+        let holes: i64 = 0;
         lop |k| below {
             let (a, b) = $count(k);
             all += a;
@@ -702,7 +702,7 @@ stu Gen {
         ret (all, holes);
     }
     // Room for one more object; gives the place of its first word.
-    fn object(k: Table, type: str, words: i64): i64 {
+    fn object(k: Table, type: str, words: i64): siz {
         k.cells.push("MKHDR({type}, {words * 8})");
         let at = k.cells.len;
         lop |i| words { k.cells.push("0"); }
@@ -715,7 +715,7 @@ stu Gen {
     }
     // Puts `h` in the words from `at` on, and what it refers to behind all others. `c`
     // is the C type of a field.
-    fn lay(k: Table, at: i64, h: HE, c: str = "") {
+    fn lay(k: Table, at: siz, h: HE, c: str = "") {
         let t = h.ty;
         jmp h.k {
             .Int(v) => { k.cells[at] = c_int(v); }
@@ -767,7 +767,7 @@ stu Gen {
                 let n = words(fs).max(1);
                 let to = $object(k, $obj(fs, 0), n * items.len);
                 k.cells[at] = $inside(to);
-                lop |x, i| items { jmp x.k { .New(vals) => $lay_all(k, to + i * n, e, -1, vals, fs), _ => {} } }
+                lop |x, i| items { jmp x.k { .New(vals) => $lay_all(k, siz(to + i * n), e, -1, vals, fs), _ => {} } }
             }
             .Some(e) => {
                 let known = jmp e.k { .Int | .Num | .Bool => tru, .New => Hir.val_words(e.ty) > 0, _ => fls };
@@ -776,7 +776,7 @@ stu Gen {
             _ => { $hole(k, c == "" ? $ctype(t) : c, at * 8, h); }
         }
     }
-    fn lay_all(k: Table, at: i64, t: Type, v: i64, vals: []HE, fs: []Hir.FieldT) {
+    fn lay_all(k: Table, at: siz, t: Type, v: i64, vals: []HE, fs: []Hir.FieldT) {
         let to = at;
         lop |x, i| vals {
             if !fs[i].gone { $lay(k, to, x, $ftype(t, v, i, x.ty)); }
@@ -784,7 +784,7 @@ stu Gen {
         }
     }
     // One word, with an object of its own for what takes more, or for any value.
-    fn lay_word(k: Table, at: i64, h: HE, box: bool) {
+    fn lay_word(k: Table, at: siz, h: HE, box: bool) {
         let n = Hir.val_words(h.ty);
         if n == 0 && !box { $lay(k, at, h); ret; }
         let to = $object(k, "T_RAW", n.max(1));
@@ -800,9 +800,9 @@ stu Gen {
         }
         // Several in a word.
         let per = 8 / size;
-        let word = 0;
+        let word: i64 = 0;
         lop |x, i| items {
-            let v = jmp x.k { .Int(v) => v & (1 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => i64(v), _ => { $hole(k, $ectype(e), to * 8 + i * size, x); 0 } };
+            let v = jmp x.k { .Int(v) => v & (1i64 << size * 8) - 1, .Num(v) => Hir.f32_bits(v), .Bool(v) => i64(v), _ => { $hole(k, $ectype(e), to * 8 + i * size, x); 0 } };
             word |= v << i % per * size * 8;
             if i % per == per - 1 || i == items.len - 1 { k.cells[to + i / per] = c_int(word); word = 0; }
         }
@@ -825,7 +825,7 @@ stu Gen {
     }
     // The name of a table for `k`, and which words are different in it. What a program
     // starts with and what it starts over with are often the same but for a few numbers.
-    fn like(k: Table): (str, []i64) {
+    fn like(k: Table): (str, []siz) {
         let all = $tables.get_or_set(k.cells.len, []);
         lop |t| all[(all.len - 20).max(0)..] { if |other| apart(k.cells, t.cells) { ret (t.n, other); } }
         let n = $cells(k);
@@ -1042,7 +1042,7 @@ stu Gen {
             .Seq(sts, val) => { lop |s| sts { $st(s); } $make(to, val!, began); }
             .New(vals) => {
                 let left: []HE;
-                let at: []i64;
+                let at: []siz;
                 lop |x, i| vals { if !zero(x) && ($side.has(x) || !began || $known(x) == nul) { left.push(x); at.push(i); } }
                 let a = $args(left);
                 let fs = jmp e.ty.k { .Stu(d) => d.fields, _ => [] };
@@ -1064,7 +1064,7 @@ stu Gen {
         jmp h.k {
             .Array(items) => {
                 if beside { lop |x, i| items { $make("{at}[{i}]", x, began); } ret; }
-                let left: []i64;
+                let left: []siz;
                 lop |x, i| items { if !zero(x) && !(began && $known(x) != nul) { left.push(i); } }
                 let a = $few(left.map(fn(i) => items[i]));
                 lop |i, k| left { let v = k < a.len ? a[k] : $ex(items[i]); $w("{at}[{i}].v = {v};\n"); }
@@ -1298,10 +1298,10 @@ stu Gen {
                 if |x| $bare ? $asked(f, list) ?? handed_on(f, list) : nul { ret $ex(x); }
                 // What a system call has no use for need not be there.
                 if $bare && f.ext_ && f.n == "o5_syscall" {
-                    let most = jmp list[0].k { .Int(n) => takes(n), _ => 6 };
-                    lop most < list.len - 1 && !list[most + 1..].all(fn(x) => is_zero(x)) { most += 1; }
+                    let most = jmp list[0].k { .Int(n) => takes(siz(n)), _ => 6 };
+                    lop most < list.len - 1 && !list[siz(most + 1)..].all(fn(x) => is_zero(x)) { most += 1; }
                     if most < 5 {
-                        ret $called(t, "o5_kernel{most}({$args(list[..most + 1]).join(", ")})");
+                        ret $called(t, "o5_kernel{most}({$args(list[..siz(most + 1)]).join(", ")})");
                     }
                 }
                 // A page looks for the length in front of a text; nobody else does.
@@ -1552,7 +1552,7 @@ stu Gen {
     }
 
     fn part(how: []u8, k: Part) {
-        $parts |= 1 << i64(k);
+        $parts |= 1i64 << i64(k);
         how.push(i64(k));
         $note("F_{k}".upper());
     }
@@ -1587,7 +1587,7 @@ stu Gen {
             }
             let (k, x, prec) = $kind(p, a[at]);
             at += 1;
-            $parts |= 1 << i64(k);
+            $parts |= 1i64 << i64(k);
             let n = "{k}".lower();
             if prec >= 0 { x += ", {prec}"; }
             $w(if |c| wide(p) { "o5_queue_wide(o5_{n}_part({x}), {i64(c.left) + 2 * i64(c.zero)}, {c.width});\n" } el { "o5_queue_{n}({x});\n" });
@@ -1623,7 +1623,7 @@ stu Gen {
             // A constant needs no argument, unless it has a width.
             if p.spec == nul {
                 if |s| jmp p.e.k { .Str(s) => s, _ => nul } {
-                    let at = 0;
+                    let at: siz = 0;
                     lop at < s.len {
                         let n = (s.len - at).min(127);
                         how.push(128 + n);
@@ -1960,7 +1960,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     Flat.run(p);
     if bare && chip == "" && !lib && !p.tasks && p.cs.len == 0 { Dead.run(p, opens); }
     if chip != "" { Reach.rounds(p); }
-    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1 << 48, lib || opens), page: page, terse: terse, small: small && bare && chip == "", bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
+    let g = Gen { p: p, tasks: p.tasks, thin: chip != "", marks: Hot.marks(p, hot), rg: Range.look(p, chip != "" ? 0x7FFFFFFF : 1i64 << 48, lib || opens), page: page, terse: terse, small: small && bare && chip == "", bare: bare && chip == "", alone: bare && chip == "" && !p.tasks && p.cs.len == 0 };
     let sure = Range.shallow(p, g.rg);
     g.deep = Hir.deep(p, sure);
     g.gates = Hir.gates(p, sure, g.deep);
@@ -2009,7 +2009,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     let ready: {i64: str};
     let init: {i64: str};
     let sets: {i64: i64};
-    let room = Most;
+    let room: i64 = Most;
     if g.bare && !g.tasks && !lib {
         each(p, fn(h) { jmp h.k { .Set(v) => { sets.add(v.id, 1); } _ => {} } });
         if g.alone { g.side = Side.look(p, room / 2, small); }
@@ -2147,7 +2147,7 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
     if g.tasks { all.append(Lib.text(Lib.Tsk)); }
     // A program may bring these itself, as the compiler does.
     let add = fn(packed: str) { let c = Lib.text(packed); if !p.cs.has(c) { all.append(c); } };
-    let sql = p.fns.any(fn(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[f.pos >> 32].path == "std.sql" && f.n.starts("sql_"));
+    let sql = p.fns.any(fn(f) => f.ext_ && f.cabi == "" && f.asm_ == nul && p.srcs[siz(f.pos >> 32)].path == "std.sql" && f.n.starts("sql_"));
     if bare && chip == "" && os == "linux" && sys { add(Lib.Posix); }
     if sql || calls("con_") || sys || calls("net_") { add(Lib.Sys); }
     if calls("win_") { add(Lib.Screen); }
@@ -2164,9 +2164,9 @@ pub fn emit(p: Hir.Program, rt: str, lib: bool, bare: bool = fls, chip: str = ""
             if !bare || g.failing.has(i) { all.append(x); } lf g.failing_heap.has(i) { all.append(either("", x)); }
         }
     };
-    named(fn(i) => quote(p.srcs[i].path).str());
+    named(fn(i) => quote(p.srcs[siz(i)].path).str());
     all.append("};\n{hid}const uint32_t o5_lines[] = \{");
-    named(fn(i) => "{Hir.lines(p)[i]}");
+    named(fn(i) => "{Hir.lines(p)[siz(i)]}");
     all.append("0xFFFFFFFF};\n{hid}const O5Type o5_types[] = \{O5_BASE_TYPES");
     all.append(g.rt_text);
     all.append("};\n");

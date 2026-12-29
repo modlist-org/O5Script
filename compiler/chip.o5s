@@ -89,7 +89,7 @@ fn hex(s: str): ?i64 => s.starts("0x") || s.starts("0X") ? s[2..].int(16) : s.in
 pub fn size(s: str): ?i64 {
     let by = jmp s == "" ? ' ' : s[s.len - 1] { 'K' | 'k' => 1 << 10, 'M' | 'm' => 1 << 20, _ => 1 };
     let n = hex(by == 1 ? s : s[..s.len - 1]) ?? ret nul;
-    ret n < 0 || n > 1 << 31 ? nul : n * by;
+    ret n < 0 || n > 1i64 << 31 ? nul : n * by;
 }
 // `64M` for a speed is a round number.
 fn speed(s: str): ?i64 {
@@ -267,9 +267,9 @@ pub fn extra(c: Chip): str => (c.has("boot2") ? "__asm__({quoted(Boot2)});\n" : 
 
 // CRC-32 with the highest bit first, as the RP2040 checks it.
 fn crc(b: []u8): i64 {
-    let x = 0xFFFFFFFF;
+    let x = 0xFFFFFFFFi64;
     lop |v| b {
-        x ^= v << 24;
+        x ^= i64(v) << 24;
         lop 0..8 { x = (x & 0x80000000 != 0 ? x << 1 ^ 0x04C11DB7 : x << 1) & 0xFFFFFFFF; }
     }
     ret x;
@@ -280,10 +280,10 @@ fn crc(b: []u8): i64 {
 // What of an ELF file goes into the chip: where, and the bytes there. Also how much
 // memory it takes.
 // `elf` is the file itself, when something in it had to be put right.
-pub stu Image { at: i64, b: []u8, flash: i64, ram: i64, elf: ?[]u8 }
+pub stu Image { at: siz, b: []u8, flash: i64, ram: i64, elf: ?[]u8 }
 pub fn le(b: []u8, at: i64, n: i64): i64 {
-    let v = 0;
-    lop |i| 0..n { v |= b[at + i] << i * 8; }
+    let v = 0i64;
+    lop |i| n { v = v | i64(b[siz(at + i)]) << i * 8; }
     ret v;
 }
 pub fn read(path: str, c: Chip): ?Image {
@@ -291,7 +291,7 @@ pub fn read(path: str, c: Chip): ?Image {
     if b.len < 52 || b[4] != 1 { ret nul; }
     let im = Image { at: -1 };
     let end = 0;
-    let parts: [](i64, i64, i64);
+    let parts: [](siz, siz, siz);
     lop |i| 0..le(b, 44, 2) {
         let p = le(b, 28, 4) + i * le(b, 42, 2);
         if le(b, p, 4) != 1 { skp; }
@@ -299,9 +299,9 @@ pub fn read(path: str, c: Chip): ?Image {
         let at = le(b, p + 8, 4);
         if at >= c.ram && at < c.ram + c.ram_size && c.flash_size > 0 { im.ram = im.ram.max(at + all - c.ram); }
         if n == 0 { skp; }
-        parts.push((to, from, n));
-        if im.at < 0 || to < im.at { im.at = to; }
-        end = end.max(to + n);
+        parts.push((siz(to), siz(from), siz(n)));
+        if im.at < 0 || to < im.at { im.at = siz(to); }
+        end = end.max(i32(to + n));
     }
     if im.at < 0 { ret nul; }
     im.b.resize(end - im.at, 0xFF);
@@ -318,14 +318,14 @@ pub fn read(path: str, c: Chip): ?Image {
 // Intel's format, which every tool takes.
 pub fn hex_file(im: Image): str {
     let to: []str;
-    let high = -1;
+    let high: siz = -1;
     let line = fn(kind: i64, at: i64, b: []u8): str {
         let sum = b.len + (at >> 8 & 0xFF) + (at & 0xFF) + kind;
         let s = ":{b.len:02x}{at & 0xFFFF:04x}{kind:02x}";
         lop |x| b { s += "{x:02x}"; sum += x; }
         ret "{s}{-sum & 0xFF:02x}".upper();
     };
-    let i = 0;
+    let i: siz = 0;
     lop i < im.b.len {
         let at = im.at + i;
         if at >> 16 != high { high = at >> 16; to.push(line(4, 0, [high >> 8 & 0xFF, high & 0xFF])); }
@@ -342,7 +342,7 @@ pub fn uf2_file(im: Image, family: i64): []u8 {
     let word = fn(v: i64) { lop |i| 0..4 { to.push(v >> i * 8 & 0xFF); } };
     let n = (im.b.len + 255) / 256;
     lop |i| 0..n {
-        lop |v| [0x0A324655, 0x9E5D5157, 0x2000, im.at + i * 256, 256, i, n, family] { word(v); }
+        lop |v| [0x0A324655i64, 0x9E5D5157, 0x2000, im.at + i * 256, 256, i, n, family] { word(v); }
         lop |k| 0..476 { let at = i * 256 + k; to.push(k < 256 && at < im.b.len ? im.b[at] : 0); }
         word(0x0AB16F30);
     }

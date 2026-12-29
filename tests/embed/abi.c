@@ -161,7 +161,7 @@ static void state(void) {
 static void failures(void) {
     o5s_program *p = make(
         "ext I: i64;\nsta kept = 0;\n"
-        "fn get(l: []i64): i64 => l[I];\n"
+        "fn get(l: []i64): i64 => l[siz(I)];\n"
         "pub fn Get(): i64 { kept += 1; ret get([1, 2, 3]); }\n"
         "pub fn Kept(): i64 => kept;\n"
         "pub fn Loop() { lop { } }\n"
@@ -214,7 +214,7 @@ static void notes(void) {
     CHECK(note("let a = 1;\nlet b = nope;\n", "nope", 2, 9, 1));
     CHECK(note("let a = 1;\nlet b = 2;\na", "`b` is never used", 2, 5, 0));
     CHECK(note("con Io = @(\"std.io\");\nlet s = Io.read(\"/etc/passwd\") ?? \"\"; s", "`read` reaches outside", 2, 11, 1));
-    CHECK(note("ext fn o5_system(cmd: str): i64;\nlet f = [1];\nf", "the value of the program is a `[]i64`", 3, 1, 1));
+    CHECK(note("ext fn o5_system(cmd: str): i64;\nlet f = [1];\nf", "the value of the program is a `[]i32`", 3, 1, 1));
     CHECK(note("con A = @(\"other.o5s\");\nA.x()", "is one file", 1, 9, 1));
     CHECK(note("let s = @str(\"/etc/passwd\"); s", "cannot read files", 1, 9, 1));
     CHECK(note("ext \"evil.c\";\n1", "C files", 1, 5, 1));
@@ -393,7 +393,7 @@ static void stacks(void) {
 // program when they differ. .NET on Windows asks for that. A failure leaves many calls
 // at once, so it has to put both back.
 static void *guarded(void *none) {
-    o5s_program *p = make("ext I: i64; fn down(n: i64): i64 => n == 0 ? [1, 2][I] : down(n - 1) + 1; pub fn F(n: i64): i64 => down(n);");
+    o5s_program *p = make("ext I: i64; fn down(n: i64): i64 => n == 0 ? [1, 2][siz(I)] : down(n - 1) + 1; pub fn F(n: i64): i64 => down(n);");
     o5s_value *in = o5s_input_values(p), n = {0}, v;
     int fine = 1;
     for (n.i = 1; n.i < 3000; n.i = n.i * 3 + 1) {

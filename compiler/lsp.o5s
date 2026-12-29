@@ -102,7 +102,7 @@ pub fn serve(): i64 {
     ret stopped ? 0 : 1;
 }
 fn states() {
-    let peak = 0;
+    let peak: i64 = 0;
     let none: []Lex.Diag;
     let nothing: []str;
     lop !ended {
@@ -260,7 +260,7 @@ fn path_of(uri: str): str {
     let to: []u8;
     let i = s.find("/") ?? 0;
     lop i < s.len {
-        let c = s[i] == '%' && i + 3 <= s.len ? s[i + 1..i + 3].int(16) : nul;
+        let c = s[i] == '%' && i + 3 <= s.len ? s[i + 1..i + 3].u8(16) : nul;
         to.push(c ?? s[i]);
         i += c == nul ? 1 : 3;
     }
@@ -304,13 +304,13 @@ fn library(path: str): ?str => now!.lib.get(path).map(fn(z) => Lib.text(z));
 fn text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
 
 // The byte at a position of the protocol.
-fn offset(src: Source, p: ?Json): i64 {
+fn offset(src: Source, p: ?Json): siz {
     let line = ((p ?? ret 0).get("line") ?? ret 0).int() ?? 0;
     let left = (p!.get("character") ?? ret 0).int() ?? 0;
     if line < 0 { ret 0; }
     if line > src.ends().len { ret src.text.len; }
-    let i = src.start(line + 1);
-    let end = last_of(src, line + 1);
+    let i = src.start(siz(line + 1));
+    let end = last_of(src, siz(line + 1));
     lop i < end && left > 0 {
         let c = src.text[i];
         let n = c < 0xC0 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
@@ -320,15 +320,15 @@ fn offset(src: Source, p: ?Json): i64 {
     ret i.min(end);
 }
 // Where line `n` ends, without what ends it.
-fn last_of(src: Source, n: i64): i64 {
+fn last_of(src: Source, n: siz): siz {
     let end = src.stop(n);
     ret end > src.start(n) && src.text[end - 1] == '\r' ? end - 1 : end;
 }
 fn spot(src: Source, at: i64): str {
     let line = src.line(at);
     let n = 0;
-    lop |i| src.start(line)..at.min(src.text.len) {
-        let c = src.text[i];
+    lop |i| src.start(siz(line))..at.min(src.text.len) {
+        let c = src.text[siz(i)];
         if bytes { n += 1; } lf c & 0xC0 != 0x80 { n += c < 0xF0 ? 1 : 2; }
     }
     ret "\{\"line\":{line - 1},\"character\":{n}}";
@@ -411,8 +411,8 @@ fn look(path: str, text: str): View {
 // in there.
 fn mended(src: Source): ?(Source, []Lex.Diag) {
     let at = (lsp_kept("edit:{src.path}") ?? ret nul).int() ?? ret nul;
-    let line = src.line(at.min(src.text.len));
-    let (from, end) = (src.start(line), last_of(src, line));
+    let line = src.line(at.min(i32(src.text.len)));
+    let (from, end) = (src.start(siz(line)), last_of(src, siz(line)));
     let fixed = Source { src.path, src.text[..from] + " ".times(end - from) + src.text[end..] };
     Lex.diags = [];
     Lex.some(fixed);
@@ -472,11 +472,11 @@ fn publish(path: str, always: bool) {
     tell("textDocument/publishDiagnostics", obj([("uri", quote(uri_of(path))), ("version", open ? lsp_kept("ver:{path}") ?? "" : ""), ("diagnostics", "[{text}]")]));
 }
 fn marked(src: Source, at: i64): str {
-    let end = last_of(src, src.line(at));
+    let end = last_of(src, siz(src.line(at)));
     let from = at.min(end);
     // For a member, the name and not the dot.
-    if from + 1 < end && src.text[from] == '.' && Lex.is_word(src.text[from + 1]) { from += 1; }
-    ret range(src, from, (from + Diag.span(src.text[from..end], 0)).min(end));
+    if from + 1 < end && src.text[siz(from)] == '.' && Lex.is_word(src.text[siz(from + 1)]) { from += 1; }
+    ret range(src, from, (from + Diag.span(src.text[siz(from)..end], 0)).min(end));
 }
 fn diag(d: Lex.Diag): str {
     let more = "";
@@ -508,7 +508,7 @@ fn names(path: str): ?Names.Names {
 fn def_of(p: Place): ?Def => p.id < 0 ? nul : (names(p.path) ?? ret nul).all.get(p.id);
 fn use_at(n: Names.Names, at: i64): ?Use {
     let (lo, hi) = (0, n.uses.len);
-    lop lo < hi { let mid = (lo + hi) / 2; if n.uses[mid].pos <= at { lo = mid + 1; } el { hi = mid; } }
+    lop lo < hi { let mid = (lo + hi) / 2; if n.uses[mid].pos <= at { lo = i32(mid + 1); } el { hi = mid; } }
     // Right between two names, as in `a.b`, the one that starts there counts.
     let u = lo > 0 && at <= n.uses[lo - 1].end ? n.uses[lo - 1] : ret nul;
     // The `$` of `$name` belongs to the name.
@@ -641,7 +641,7 @@ fn goto(a: Ask, far: bool): str {
 
 // Text in one line, with single spaces.
 fn flat(s: str): str => s.words().join(" ");
-fn crop(s: str, n: i64): str {
+fn crop(s: str, n: siz): str {
     if s.len <= n { ret s; }
     let end = n;
     lop end > 0 && s[end] & 0xC0 == 0x80 { end -= 1; }
@@ -651,10 +651,10 @@ fn crop(s: str, n: i64): str {
 fn doc_of(src: Source, d: Def): str {
     let line = src.line(d.from);
     // Not the one of a line that starts with something else.
-    if src.text[src.start(line)..d.from].trim() != "" { ret ""; }
+    if src.text[src.start(siz(line))..d.from].trim() != "" { ret ""; }
     let first = line;
-    lop first > 1 && src.text[src.start(first - 1)..src.stop(first - 1)].trim_start().starts("//") { first -= 1; }
-    ret prose(src, first, line);
+    lop first > 1 && src.text[src.start(siz(first - 1))..src.stop(siz(first - 1))].trim_start().starts("//") { first -= 1; }
+    ret prose(src, siz(first), siz(line));
 }
 // What a file says about itself.
 fn doc_of_file(src: Source): str {
@@ -663,7 +663,7 @@ fn doc_of_file(src: Source): str {
     ret prose(src, 1, end);
 }
 // The comments in the lines from `from` up to `to`.
-fn prose(src: Source, from: i64, to: i64): str {
+fn prose(src: Source, from: siz, to: siz): str {
     let list: []str;
     lop |i| from..to {
         let s = src.text[src.start(i)..src.stop(i)].trim()[2..];
@@ -691,7 +691,7 @@ fn type_of(v: View, d: Def): str {
 fn returned(v: View, d: Def, src: Source): str {
     let p = v.c.p ?? ret "";
     let m = src.path == v.path ? v.m : v.c.mods.get(src.path);
-    let pos = (m ?? ret "").id << 32 | d.id;
+    let pos = i64((m ?? ret "").id) << 32 | d.id;
     lop |f| p.fns { if f.pos == pos && f.ret_ !== Hir.Void && f.ret_ !== Hir.Never { ret ": {f.ret_.name}"; } }
     ret "";
 }
@@ -733,21 +733,21 @@ fn head_of(src: Source, d: Def, t: str = ""): str {
 // What the compiler brings itself, which is declared nowhere.
 stu Native { of: str, n: str, head: str, text: str }
 con Natives = [
-    Native { "str", "len", "str.len: i64", "How many bytes it has." },
+    Native { "str", "len", "str.len: siz", "How many bytes it has." },
     Native { "str", "bytes", "fn str.bytes(): []u8", "A copy that can change." },
-    Native { "list", "len", "list.len: i64", "How many elements it has." },
+    Native { "list", "len", "list.len: siz", "How many elements it has." },
     Native { "list", "push", "fn list.push(x)", "Adds `x` at the end." },
     Native { "list", "pop", "fn list.pop()", "Takes the last element away and gives it. An empty list stops the program." },
     Native { "list", "append", "fn list.append(other)", "Adds all elements of another list. A `[]u8` also takes a `str`." },
     Native { "list", "clear", "fn list.clear()", "Drops everything." },
-    Native { "list", "resize", "fn list.resize(n: i64, x)", "Makes it `n` long; new places get `x`." },
-    Native { "map", "len", "map.len: i64", "How many entries it has." },
+    Native { "list", "resize", "fn list.resize(n: siz, x)", "Makes it `n` long; new places get `x`." },
+    Native { "map", "len", "map.len: siz", "How many entries it has." },
     Native { "map", "get", "fn map.get(k)", "The value at `k`, or `nul`." },
     Native { "map", "has", "fn map.has(k): bool", "Whether there is an entry `k`." },
     Native { "map", "del", "fn map.del(k): bool", "Takes the entry `k` out, and tells whether it was there." },
     Native { "map", "clear", "fn map.clear()", "Drops everything." },
     Native { "enm", "all", "fn enm.all()", "All variants, if none of them has fields." },
-    Native { "", "i64", "fn i64(x): i64", "A whole number from another number, a `bool` or an enum; drops the fraction." },
+    Native { "", "i64", "fn i64(x): i64", "A whole number from another number, a `bool` or an enum; drops the fraction. Every other type of number has the same, and what does not fit stops the program." },
     Native { "", "f64", "fn f64(x): f64", "A number with a fraction." },
     Native { "", "panic", "panic x", "Ends the program with `x` as the reason, or only the task that does it. Can stand wherever a value is wanted." },
 ];
@@ -872,16 +872,16 @@ fn edits(src: Source, new: str): []str {
 // ---- While writing ----
 
 // Where the word before `at` starts, and where it ends.
-fn word_at(text: str, at: i64): (i64, i64) {
+fn word_at(text: str, at: i64): (siz, siz) {
     let (from, to) = (at, at);
-    lop from > 0 && Lex.is_word(text[from - 1]) { from -= 1; }
-    lop to < text.len && Lex.is_word(text[to]) { to += 1; }
-    ret (from, to);
+    lop from > 0 && Lex.is_word(text[siz(from - 1)]) { from -= 1; }
+    lop to < text.len && Lex.is_word(text[siz(to)]) { to += 1; }
+    ret (siz(from), siz(to));
 }
 fn ends_value(k: Tok): bool => jmp k { .Id | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang | .Tru | .Fls | .Nul => tru, _ => fls };
 // The names in the text before `at`, so that their end is the cursor. Gives nul
 // in a comment or a text, where there is nothing to complete.
-fn before(path: str, text: str, at: i64): ?Names.Names {
+fn before(path: str, text: str, at: siz): ?Names.Names {
     let src = Source { path, text[..at] };
     Lex.diags = [];
     let toks = Lex.some(src);
@@ -893,7 +893,7 @@ fn before(path: str, text: str, at: i64): ?Names.Names {
 // The program as it would be if the code around the cursor were complete, with a
 // name from `from` to `to`: what helps depends on how far the writing has got.
 // `needs` is what the code before it asks for.
-fn finished(path: str, text: str, needs: []str, from: i64, to: i64): View {
+fn finished(path: str, text: str, needs: []str, from: siz, to: siz): View {
     let start = text[..from] + "o5_here";
     let line_end = text.find("\n", to) ?? text.len;
     let rest = text[to..line_end].trim();
@@ -906,7 +906,7 @@ fn finished(path: str, text: str, needs: []str, from: i64, to: i64): View {
     lop next < text.len && !fresh(text, next) { next = text.find("\n", next + 1) ?? text.len; }
     tries.push(start + needs.reversed().join("") + ";" + text[next..]);
     let best = tries[0];
-    let least = 1 << 30;
+    let least: siz = 1 << 30;
     Parse.lax = tru;
     lop |t| tries {
         Lex.diags = [];
@@ -917,7 +917,7 @@ fn finished(path: str, text: str, needs: []str, from: i64, to: i64): View {
     ret look(path, best);
 }
 // Whether something is declared behind the line end at `at`.
-fn fresh(text: str, at: i64): bool {
+fn fresh(text: str, at: siz): bool {
     if at >= text.len { ret fls; }
     // Only as much as it takes: this looks at every line of the file.
     let word = text[at + 1..(at + 5).min(text.len)];
@@ -947,7 +947,7 @@ fn place_item(p: Place, sort: str, t: str = ""): str {
 fn complete(a: Ask): str {
     let (v, at) = asked(a) ?? ret "null";
     let text = now!.open[v.path];
-    let line = text[(text[..at].rfind("\n") ?? -1) + 1..at];
+    let line = text[(text[..siz(at)].rfind("\n") ?? -1) + 1..siz(at)];
     if |i| line.rfind("@(\"") { if !line[i + 3..].has("\"") { ret paths(v.path, line[i + 3..], range(Source { v.path, text }, at - line.len + i + 3, at)); } }
     let (from, to) = word_at(text, at);
     if from < at && Lex.is_digit(text[from]) { ret "null"; }
@@ -1002,14 +1002,14 @@ fn paths(path: str, start: str, at: str): str {
     ret arr(to);
 }
 // What can follow the dot at the end of `n`.
-fn behind_dot(v: View, n: Names.Names, text: str, from: i64, to: i64): []str {
+fn behind_dot(v: View, n: Names.Names, text: str, from: siz, to: siz): []str {
     let i = n.toks.len - 2;
     // Whether there is something left of it.
     let value = i > 0 && ends_value(n.toks[i - 1].k);
     ret members(v, n, text, n.toks[i].pos, value, from, to);
 }
 // The same for a dot, or the `$` of `$name`, at `dot`.
-fn members(v: View, n: Names.Names, text: str, dot: i64, value: bool, from: i64, to: i64): []str {
+fn members(v: View, n: Names.Names, text: str, dot: siz, value: bool, from: siz, to: siz): []str {
     let i = n.toks.len - 2;
     let e = noted(v, dot);
     if is_none(e) && value && text[dot] == '.' && n.uses.len > 0 && n.uses.last().end == n.toks[i - 1].end { e = ent(v, n.uses.last()); }
@@ -1052,10 +1052,15 @@ fn members(v: View, n: Names.Names, text: str, dot: i64, value: bool, from: i64,
         _ => { ret []; }
     }
 }
-// The methods in `m` of the type `name`. `free`: those without a `slf`.
-fn methods(m: Ast.Module, name: str, free: bool): []str {
+// The methods in `m` of the type `name`. `free`: those without a `slf`. `had`: the
+// names that are there already.
+fn methods(m: Ast.Module, name: str, free: bool, had: {str: bool} = {}): []str {
     let list: []str;
-    lop |k, d| m.methods { if d.slf_ != free && !Ast.sign(d) && k.starts("{name}.") { list.push(place_item(place_of(m, d.pos), name[0] < 'a' ? "1" : "2")); } }
+    lop |k, d| m.methods {
+        if d.slf_ == free || Ast.sign(d) || !k.starts("{name}.") || had.has(d.n) { skp; }
+        had[d.n] = tru;
+        list.push(place_item(place_of(m, d.pos), name[0] < 'a' ? "1" : "2"));
+    }
     ret list;
 }
 fn all_methods(v: View, t: Type, free: bool): []str {
@@ -1068,14 +1073,19 @@ fn all_methods(v: View, t: Type, free: bool): []str {
     if k == "" { ret list; }
     if !free { lop |x| Natives { if x.of == k { list.push(item(x.n, x.n == "len" ? 5 : 2, x.head, x.text, "2")); } } }
     lf k == "enm" { list.push(item("all", 2, "fn enm.all()", native("enm", "all")!.text, "2")); }
-    lf k == "int" || k == "num" {
+    lf k == "int" || k == "flo" {
         list.push(item("min", 21, "{t.name}.min: {t.name}", "The least number of this type.", "1"));
         list.push(item("max", 21, "{t.name}.max: {t.name}", "The greatest number of this type.", "1"));
-        list.push(item("bits", 21, "{t.name}.bits: i64", "How many bits it has.", "1"));
+        list.push(item("bits", 21, "{t.name}.bits: i32", "How many bits it has.", "1"));
         if k == "int" { list.push(item("wrap", 3, "fn {t.name}.wrap(x): {t.name}", "The lowest bits of a whole number.", "1")); }
     }
-    list.append(methods(m, k, free));
-    if v.c.core != nul && v.c.core! !== m { list.append(methods(v.c.core!, k, free)); }
+    // `fn i32.f()` comes before `fn int.f()`, and that before `fn num.f()`.
+    let nums = k == "int" || k == "flo";
+    let had: {str: bool};
+    lop |x| nums ? [t.name, k, "num"] : [k] {
+        list.append(methods(m, x, free, had));
+        if v.c.core != nul && v.c.core! !== m { list.append(methods(v.c.core!, x, free, had)); }
+    }
     ret list;
 }
 fn is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
@@ -1150,7 +1160,7 @@ fn signed(head: str, text: str, ps: []str, at: i64): str {
 // ---- All places ----
 
 // A name in a file.
-stu Hit { path: str, pos: i64, end: i64 }
+stu Hit { path: str, pos: siz, end: siz }
 // `errors`: how many mistakes each file has that was looked at. `unsure`: a place
 // with the same name of which nobody knows what it stands for.
 stu Search { p: Place, n: str, hits: []Hit, errors: {str: i64}, broken: str, unsure: str }
@@ -1259,7 +1269,7 @@ fn rename(a: Ask): str {
     lop |path, hits| by {
         let old = text_of(path)!;
         let to: []u8;
-        let from = 0;
+        let from: siz = 0;
         lop |h| hits {
             to.append(old[from..h.pos]);
             want.push(Hit { path, to.len, to.len + new.len });

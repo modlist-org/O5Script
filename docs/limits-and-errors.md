@@ -47,7 +47,7 @@ Text and numbers do not add up. Use braces:
 
 ```o5s
 let n = 3;
-Io.out("n = " + n); // error: `+` joins two texts, but one side is `i64`
+Io.out("n = " + n); // error: `+` joins two texts, but one side is `i32`
 ```
 
 A value that may be `nul` has to be looked at first:

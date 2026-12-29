@@ -49,7 +49,7 @@ pub fn back(r: i64, g: i64, b: i64, s: str): str => style("48;2;{r};{g};{b}", s)
 // Text without colours and other commands to the terminal.
 pub fn plain(s: str): str {
     let to: []u8;
-    let i = 0;
+    let i: siz = 0;
     lop i < s.len {
         if s[i] != 27 { to.push(s[i]); i += 1; skp; }
         i += 1;
@@ -61,11 +61,11 @@ pub fn plain(s: str): str {
 
 // ---- The screen ----
 
-pub stu Size { cols: i64, rows: i64, op == }
+pub stu Size { cols: siz, rows: siz, op == }
 // How many columns and rows there are: 80 and 24 without a terminal.
 pub fn size(): Size {
     let s = sys_size();
-    ret s == 0 ? Size { 80, 24 } : Size { s >> 32, s & 0xFFFFFFFF };
+    ret s == 0 ? Size { 80, 24 } : Size { siz(s >> 32), siz(s & 0xFFFFFFFF) };
 }
 // Commands as text, to be printed with `Io.put`. Places count from 1.
 pub con Clear = "\x1b[2J\x1b[H";
@@ -80,8 +80,8 @@ pub fn move(col: i64, row: i64): str => "\x1b[{row};{col}H";
 pub fn up(n: i64): str => n > 0 ? "\x1b[{n}A" : "";
 
 // A bar that is filled from 0 to 1: "█████▌    ".
-pub fn bar(part: f64, width: i64 = 24): str {
-    let n = i64(part.clamp(0, 1) * width * 8);
+pub fn bar(part: f64, width: siz = 24): str {
+    let n = siz(part.clamp(0, 1) * width * 8);
     let rest = n % 8 == 0 ? "" : ["▏", "▎", "▍", "▌", "▋", "▊", "▉"][n % 8 - 1];
     ret "█".times(n / 8) + rest + " ".times(width - n / 8 - (rest == "" ? 0 : 1));
 }
@@ -127,10 +127,10 @@ pub fn named(c: i64): str {
         27 => { ret escape(); }
         _ => {}
     }
-    if c < 32 { ret "ctrl_{Chr.text(c < 27 ? c + 96 : c + 64)}"; }
+    if c < 32 { ret "ctrl_{(c < 27 ? c + 96 : c + 64).char()}"; }
     let to: []u8;
-    to.push(c);
-    lop (c < 0xC0 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3) { to.push(sys_key(100).max(0)); }
+    to.push(u8.wrap(c));
+    lop (c < 0xC0 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3) { to.push(u8.wrap(sys_key(100).max(0))); }
     ret to.str();
 }
 fn escape(): str {
@@ -140,8 +140,8 @@ fn escape(): str {
     let code: []u8;
     lop {
         let k = sys_key(30);
-        if k < 0 { ret code.len == 0 ? "alt_{Chr.text(c)}" : "unknown"; }
-        if k < '@' { code.push(k); skp; }
+        if k < 0 { ret code.len == 0 ? "alt_{c.char()}" : "unknown"; }
+        if k < '@' { code.push(u8.wrap(k)); skp; }
         if code.len > 0 && code[0] == '<' { ret click(code[1..].str().split(";"), k == 'M'); }
         ret jmp k {
             'A' => "up",
@@ -170,11 +170,11 @@ con Codes = " 1 home 2 insert 3 delete 4 end 5 page_up 6 page_down 7 home 8 end 
 // "click", "right_click", "wheel_up" and "wheel_down".
 pub con Mouse = "\x1b[?1000h\x1b[?1006h";
 pub con NoMouse = "\x1b[?1006l\x1b[?1000l";
-asy sta spot = (1, 1);
+asy sta spot: (siz, siz) = (1, 1);
 // The column and row of the last click. They count from 1.
-pub fn mouse(): (i64, i64) => spot;
+pub fn mouse(): (siz, siz) => spot;
 fn click(at: []str, down: bool): str {
-    let n = at.map(fn(s) => s.int() ?? 0);
+    let n = at.map(fn(s) => s.siz() ?? 0);
     if n.len != 3 || !down { ret "unknown"; }
     spot = (n[1], n[2]);
     // The bits in between are Shift, Alt and Ctrl.

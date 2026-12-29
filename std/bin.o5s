@@ -13,8 +13,8 @@ pub stu Writer {
 
     // The lowest `n` bytes of a number; `u8` to `i64` are 1, 2, 4 and 8 of
     // them. `f32` and `f64` keep an `f64`, the first with some 7 digits only.
-    fn int(x: i64, n: i64) { lop |i| n { $to.push(x >> ($big ? n - 1 - i : i) * 8); } }
-    fn u8(x: i64) { $to.push(x); }
+    fn int(x: i64, n: i32) { lop |i| n { $to.push(u8.wrap(x >> ($big ? n - 1 - i : i) * 8)); } }
+    fn u8(x: i64) { $to.push(u8.wrap(x)); }
     fn u16(x: i64) { $int(x, 2); }
     fn u32(x: i64) { $int(x, 4); }
     fn i64(x: i64) { $int(x, 8); }
@@ -23,14 +23,14 @@ pub stu Writer {
     // Small numbers take fewer bytes: 7 bits in each, and a sign.
     fn var(x: i64) {
         let v = x << 1 ^ x >> 63;
-        lop v < 0 || v > 127 { $to.push(v & 127 | 128); v = v >> 7 & 0x1FFFFFFFFFFFFFF; }
-        $to.push(v);
+        lop v < 0 || v > 127 { $to.push(u8.wrap(v & 127 | 128)); v = v >> 7 & 0x1FFFFFFFFFFFFFF; }
+        $to.push(u8.wrap(v));
     }
     // The bytes alone; and with their number as a `var` in front.
     fn raw(s: str) { $to.append(s); }
     fn text(s: str) { $var(s.len); $to.append(s); }
     // Zeros until the length is a multiple of `n`.
-    fn align(n: i64) { lop $to.len % n != 0 { $to.push(0); } }
+    fn align(n: siz) { lop $to.len % n != 0 { $to.push(0); } }
     // Everything that was written.
     fn done(): str => $to.str()
 }
@@ -42,21 +42,22 @@ pub stu Reader {
     // next thing starts.
     from: str,
     big: bool,
-    at: i64,
+    at: siz,
     ok: bool = tru,
 
     // How many bytes are left.
-    fn left(): i64 => $from.len - $at,
+    fn left(): siz => $from.len - $at,
     // Skips `n` bytes. `fls` when there are not that many.
+    // It may be a number out of the text, so any.
     fn take(n: i64): bool {
         if n < 0 || n > $left() || !$ok { $ok = fls; ret fls; }
-        $at += n;
+        $at += siz(n);
         ret tru;
     }
     // A number of `n` bytes, never below 0 up to 7 of them.
-    fn int(n: i64): i64 {
+    fn int(n: i32): i64 {
         if !$take(n) { ret 0; }
-        let v = 0;
+        let v = 0i64;
         lop |i| n { v = v << 8 | $from[$big ? $at - n + i : $at - 1 - i]; }
         ret v;
     }
@@ -72,7 +73,7 @@ pub stu Reader {
     fn f32(): f64 => o5_bits_small($int(4)),
     fn f64(): f64 => o5_bits_num($int(8)),
     fn var(): i64 {
-        let v = 0;
+        let v = 0i64;
         let shift = 0;
         lop {
             let b = $u8();
@@ -84,10 +85,10 @@ pub stu Reader {
         ret v >> 1 & 0x7FFFFFFFFFFFFFFF ^ -(v & 1);
     }
     // The next `n` bytes; and as many as the number in front of them says.
-    fn raw(n: i64): str => $take(n) ? $from[$at - n..$at] : "",
+    fn raw(n: i64): str => $take(n) ? $from[$at - siz(n)..$at] : "",
     fn text(): str => $raw($var()),
     // Goes on at the next multiple of `n`.
-    fn align(n: i64) { lop $at % n != 0 && $ok { $take(1); } }
+    fn align(n: siz) { lop $at % n != 0 && $ok { $take(1); } }
 }
 // One that starts empty, and one for the bytes in `s`.
 pub fn writer(): Writer => Writer { };

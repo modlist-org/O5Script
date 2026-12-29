@@ -36,7 +36,34 @@ public class ProgramTests {
         Assert.Equal(O5Type.None, O5ScriptEngine.Eval("let _ = 1;").Type);
         Assert.Equal("", O5ScriptEngine.Eval("\"\"").Str);
         Assert.Equal("한글 😀", O5ScriptEngine.Eval("\"한글 😀\"").Str);
-        Assert.Equal(long.MinValue, O5ScriptEngine.Eval("-9223372036854775807 - 1").Int);
+        Assert.Equal(long.MinValue, O5ScriptEngine.Eval("i64.min").Int);
+    }
+
+    [Fact]
+    public void Whole_Numbers_Of_Any_Size_Arrive_As_Int() {
+        Assert.Equal(new O5Value(2147483647), O5ScriptEngine.Eval("i32.max"));
+        Assert.Equal(new O5Value(-128), O5ScriptEngine.Eval("i8.min"));
+        Assert.Equal(new O5Value(4294967295), O5ScriptEngine.Eval("u32.max"));
+        Assert.Equal(new O5Value(3), O5ScriptEngine.Eval("\"abc\".len"));
+        using var p = O5ScriptEngine.Compile("""
+            ext Title: str;
+            ext fn seen(n: i64): i64;
+            sta count = 0;
+            pub fn Length(): siz => Title.len;
+            pub fn Count(): i32 { count += 1; ret count; }
+            pub fn Ask(): i64 => seen(count) + 1;
+            """);
+        long got = 0;
+        p.Bind("seen", a => { got = a[0].Int; return a[0].Int * 2; });
+        p.SetInput("Title", "four");
+        Assert.Equal((O5Type.Int, 4), (p.Call("Length").Type, p.Call("Length").Int));
+        p.Call("Count");
+        Assert.Equal(2, p.Call("Count").Int);
+        Assert.Equal(5, p.Call("Ask").Int);
+        Assert.Equal(2, got);
+        // What comes in is an `i64`, and nothing else has room for a `u64`.
+        using var q = O5ScriptEngine.Compile("pub fn In(n: i32): i32 => n;\npub fn Out(): u64 => 1;");
+        Assert.Equal(["a host cannot call `In`: `i32` is not `i64`, `f64`, `bool` or `str`", "a host cannot call `Out`: `u64` is not `i64`, `f64`, `bool` or `str`"], q.Warnings.Select(w => w.Text));
     }
 
     [Fact]
@@ -176,7 +203,7 @@ public class ProgramTests {
     public void Failures_Say_Why_And_Where() {
         using var p = O5ScriptEngine.Compile("""
             ext I: i64;
-            fn get(l: []i64): i64 => l[I];
+            fn get(l: []i64): i64 => l[siz(I)];
             pub fn Get(): i64 => get([1, 2, 3]);
             pub fn Loop() { lop { } }
             """, "hud.o5s");

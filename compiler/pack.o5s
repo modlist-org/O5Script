@@ -62,7 +62,7 @@ con HereAt = 7;
 con InputAt = 7;
 con BitAt = 4;
 // How much memory Linux gives a program that begins like this, once.
-con Span = 0x3E0002;
+con Span = 0x3E0002i64;
 
 // The parts in front of the input, one after another. `loop_`: what is done for each bit, without
 // its last jump, and `texts` for each byte.
@@ -97,7 +97,7 @@ fn join(names: {str: i64}, list: []u8, header: []u8, loop_: []str, texts: []str,
 // All of it once, in the order of unpack.s, for the test that compares the two.
 pub fn all(names: {str: i64}): []u8 {
     let list: []u8;
-    list.resize(names["CONTEXTS"], 0x80);
+    list.resize(siz(names["CONTEXTS"]), 0x80);
     let step: []u8;
     put(step, names["STEP"], 2);
     names["FACTORS2"] = names["FACTORS"] + 0x400;
@@ -111,7 +111,7 @@ fn fill(text: str, names: {str: i64}): []u8 {
         if Chr.is_upper(w[0]) {
             let (name, n) = w.split_once("/") ?? (w, "4");
             let v = names.get(name) ?? 0;
-            lop |i| n.int()! { to.push(v >> i * 8); }
+            lop |i| n.int()! { to.push(u8.wrap(v >> i * 8)); }
             skp;
         }
         lop |i| 0..w.len by 2 { to.push(w[i..i + 2].int(16)!); }
@@ -155,9 +155,12 @@ fn stub(list: []Segment, room: i64, set: Set, runs: bool): []u8 {
     if set.ways != .Plain { texts.push(set.ways == .Calls ? Calls : Places); }
     lop |s, i| full[1..] { texts.push(fill_in(Part, { "ENDS": full[i].at + full[i].b.len, "BEGINS": s.at })); }
     let ends = [];
-    lop |s| list {
+    lop |s, i| list {
         if s.rights & 2 != 0 { skp; }
         let size = s.at + s.all - down(s.at);
+        // An empty page behind it is there as well, and nobody may write to that either.
+        let next = i + 1 < list.len ? down(list[i + 1].at) - down(s.at) : 0;
+        if next > up(size) { size = next; }
         let how = "{down(s.at) == base(list) ? "" : At} {Rights} {size > Page ? Size : OnePage} {Protect}";
         ends.push(fill_in(how, { "PART": down(s.at), "SIZE": size, "RIGHTS": s.rights >> 2 | (s.rights & 1) << 2 }));
     }
@@ -172,17 +175,17 @@ fn fill_in(text: str, names: {str: i64}): str => fill(text, names).map(fn(x) => 
 // ---- What packs ----
 
 // Whether the unpacker takes the four bytes that end at `i` for an address.
-fn address(b: []u8, i: i64, ways: Ways): bool => b[i - 4] == 0xE8 || ways == .Places && b[i - 5] & 0x45 == 1 && b[i - 4] & 0xC7 == 5;
-fn add(b: []u8, i: i64, x: i64) {
+fn address(b: []u8, i: siz, ways: Ways): bool => b[i - 4] == 0xE8 || ways == .Places && b[i - 5] & 0x45 == 1 && b[i - 4] & 0xC7 == 5;
+fn add(b: []u8, i: siz, x: i64) {
     let v = x;
-    lop |k| 4 { v += b[i - 3 + k] << k * 8; }
-    lop |k| 4 { b[i - 3 + k] = v >> k * 8; }
+    lop |k| 4 { v += i64(b[i - 3 + k]) << k * 8; }
+    lop |k| 4 { b[i - 3 + k] = u8.wrap(v >> k * 8); }
 }
 // The odds of a 1 and a 0 that are the same, with 127 * 2^23 for the logarithm.
 con Same = 1065353216.0;
 // How fast the factors learn: the upper half of a float, as `Set.speed` is one.
 con Step = 0x1AAB;
-con Max = 0xFFFFFFFF;
+con Max = 0xFFFFFFFFi64;
 // The closest whole number, and of two that are as close the even one.
 fn whole(x: f64): f64 => x + 4503599627370496.0 - 4503599627370496.0;
 
@@ -191,7 +194,7 @@ fn whole(x: f64): f64 => x + 4503599627370496.0 - 4503599627370496.0;
 pub stu Costs { at: i64, bits: []f32, front: i64,
     fn of(at: i64, n: i64): f64 {
         let sum = 0.0;
-        lop |i| (at - $at).max(0)..(at - $at + n).min($bits.len) { sum += $bits[i]; }
+        lop |i| (at - $at).max(0)..(at - $at + n).min($bits.len) { sum += $bits[siz(i)]; }
         ret sum;
     }
 }
@@ -205,18 +208,18 @@ fn code(list: []Segment, set: Set, table: []f32, entry: i64, costs: ?Costs = nul
     // The program with the addresses as they are packed: what the unpacker does behind each byte,
     // the last one first, backwards.
     let new: []u8;
-    new.resize(end - from, 0);
-    lop |s| list { lop |x, k| s.b { new[s.at - from + k] = x; } }
+    new.resize(siz(end - from), 0);
+    lop |s| list { lop |x, k| s.b { new[siz(s.at - from + k)] = x; } }
     if set.ways != .Plain { lop |n| list.len - 1..=0 by -1 {
         let s = list[n];
-        lop |i| s.at - from + s.b.len - 1..=s.at - from by -1 { if address(new, i, set.ways) { add(new, i, from + i + 1); } }
+        lop |i| s.at - from + s.b.len - 1..=s.at - from by -1 { if address(new, siz(i), set.ways) { add(new, siz(i), from + i + 1); } }
     } }
     // The memory as the program will find it.
     let mem_: []u8;
-    mem_.resize(end - from, 0);
+    mem_.resize(siz(end - from), 0);
     // For each place how much more likely a 0 is, as a logarithm, and how wrong that was so far.
     table.clear();
-    table.resize(2 << set.bits, 0.0);
+    table.resize(siz(2 << set.bits), 0.0);
     let shift = 32 - set.bits;
     let hash = set.hash;
     let n = set.contexts.len;
@@ -226,47 +229,47 @@ fn code(list: []Segment, set: Set, table: []f32, entry: i64, costs: ?Costs = nul
     let factors: []f32;
     factors.resize(512, 0.0);
     // How far back the bytes are that each context looks at.
-    let back: []i64;
+    let back: []siz;
     let backs = [0];
     lop |c| set.contexts {
         lop |i| 8 { if c >> 7 - i & 1 == 1 { back.push(i + 1); } }
         backs.push(back.len);
     }
-    let place: []i64;
+    let place: []siz;
     place.resize(n + 1, 0);
     let to: []u8;
-    let low = 0;
-    let range = 1;
+    let low = 0i64;
+    let range = 1i64;
     // The first byte has the 1 in front of its bits among them.
     let first = 8;
-    if |x| costs { x.at = from; x.bits.resize(end - from, 0); }
+    if |x| costs { x.at = from; x.bits.resize(siz(end - from), 0); }
     lop |s| list { lop |k| s.b.len {
         let at = s.at - from + k;
-        let byte = new[at] | 0x100;
+        let byte = i32(new[siz(at)]) | 0x100;
         let c = first == 8 ? 0 : 1;
         lop |i| first..=0 by -1 {
             let sum = set.large ? 0.0 : Same;
-            mem_[at] = c;
+            mem_[siz(at)] = u8.wrap(c);
             lop |w| n..=1 by -1 {
                 let h = (w ^ c << 8) *% hash & Max;
-                lop |j| backs[w - 1]..backs[w] { h = (h ^ mem_[at - back[j]] << 8) *% hash & Max; }
+                lop |j| backs[w - 1]..backs[w] { h = (h ^ i64(mem_[siz(at - back[j])]) << 8) *% hash & Max; }
                 let p = (h >> shift) * 2;
-                place[w] = p;
-                sum += table[p];
+                place[w] = siz(p);
+                sum += table[siz(p)];
             }
             let plain = sum;
-            if set.large { sum = (f64(factors[mem_[at - 1]]) + factors[256 + c]) * plain + plain + Same; }
+            if set.large { sum = (f64(factors[mem_[siz(at - 1)]]) + factors[256 + c]) * plain + plain + Same; }
             let x = whole(sum);
             // More than any `float` can be. No program that is one gets here.
             if x < 0.0 || x >= 2139095040.0 { ret !"its bytes are too strange"; }
-            lop range < 1 << 31 {
-                to.push(low >> 31);
+            lop range < 1i64 << 31 {
+                to.push(u8.wrap(low >> 31));
                 low = low << 1 & Max;
                 range = range << 1;
             }
             let bound = i64(whole(range / (1.0 + o5_bits_small(i64(x)))));
             let bit = byte >> i & 1;
-            if |x| costs { x.bits[at] += -Mat.log2(f64(bit == 1 ? bound : range - bound) / range); }
+            if |x| costs { x.bits[siz(at)] += -Mat.log2(f64(bit == 1 ? bound : range - bound) / range); }
             let wrong = bound;
             if bit == 1 { wrong = bound - range - 1; range = bound; } el {
                 range -= bound;
@@ -280,7 +283,7 @@ fn code(list: []Segment, set: Set, table: []f32, entry: i64, costs: ?Costs = nul
             let size = e.abs();
             if set.large {
                 let d = plain * e * step;
-                lop |f| [i64(mem_[at - 1]), 256 + c] { factors[f] = f32(d + factors[f]); }
+                lop |f| [i64(mem_[siz(at - 1)]), 256 + c] { factors[siz(f)] = f32(d + factors[siz(f)]); }
             }
             // Two contexts can share a place, so the order counts.
             lop |w| 1..=n {
@@ -292,14 +295,14 @@ fn code(list: []Segment, set: Set, table: []f32, entry: i64, costs: ?Costs = nul
             c = c << 1 | bit;
         }
         first = 7;
-        mem_[at] = byte;
-        if set.ways != .Plain && address(mem_, at, set.ways) { add(mem_, at, -(from + at + 1)); }
+        mem_[siz(at)] = u8.wrap(byte);
+        if set.ways != .Plain && address(mem_, siz(at), set.ways) { add(mem_, siz(at), -(from + at + 1)); }
     } }
     // Any number from `low` on that is less than `range` away would do.
     if entry >= range { ret !"its bytes are too strange"; }
     let v = low + entry;
     if v > Max { carry(to); }
-    lop |i| 31..=0 by -1 { to.push(v >> i & 1); }
+    lop |i| 31..=0 by -1 { to.push(u8.wrap(v >> i & 1)); }
     // The first 32 are those from before there was a range.
     ret to[32..];
 }
@@ -312,11 +315,11 @@ fn carry(to: []u8) {
 // ---- The files ----
 
 fn le(b: str, at: i64, n: i64): i64 {
-    let v = 0;
-    lop |i| n { v = v | b[at + i] << i * 8; }
+    let v = 0i64;
+    lop |i| n { v = v | i64(b[siz(at + i)]) << i * 8; }
     ret v;
 }
-fn put(to: []u8, x: i64, n: i64) { lop |i| n { to.push(x >> i * 8); } }
+fn put(to: []u8, x: i64, n: i64) { lop |i| n { to.push(u8.wrap(x >> i * 8)); } }
 con Load = 1;
 con Stack = 0x6474E551;
 
@@ -337,9 +340,9 @@ fn read(elf: str): !Program {
         if kind != Load || le(elf, h + 40, 8) == 0 { skp; }
         let (at, to, size) = (le(elf, h + 8, 8), le(elf, h + 16, 8), le(elf, h + 32, 8));
         if size > 0 && at + size > elf.len { ret !"the end of it is missing"; }
-        let s = Segment { to, size == 0 ? [] : elf[at..at + size].bytes(), le(elf, h + 40, 8), rights };
+        let s = Segment { to, size == 0 ? [] : elf[siz(at)..siz(at + size)].bytes(), le(elf, h + 40, 8), rights };
         // Nobody reads the headers when it runs.
-        if at == 0 && size >= from + n * 56 { s.at += from + n * 56; s.all -= from + n * 56; s.b = s.b[from + n * 56..]; }
+        if at == 0 && size >= from + n * 56 { s.at += from + n * 56; s.all -= from + n * 56; s.b = s.b[siz(from + n * 56)..]; }
         if rights & 3 == 3 { ret !"some of it can be both written and executed"; }
         if p.list.len > 0 && down(s.at) < up(p.list.last().at + p.list.last().all) { ret !"its parts are not in order, or share a page"; }
         p.list.push(s);
@@ -355,7 +358,7 @@ con Small = [0x20, 0x88, 0xC0, 0xA0, 0x50, 0x40, 0x00, 0x80, 0x49, 0x80, 0x90, 0
 con Large = [0x20, 0x88, 0x49, 0xC0, 0xC4, 0xA0, 0x40, 0xA1, 0x00, 0x80, 0x60, 0x80, 0x90, 0x15];
 // Better than `Large`, but that takes half as long again to unpack.
 con Wide = [0x20, 0x88, 0x49, 0xC0, 0xC0, 0xC4, 0xA0, 0x40, 0x83, 0xA1, 0x00, 0x80, 0x50, 0x80, 0x64, 0x90, 0x0D, 0x60];
-con Hash = 0x9E3779B1;
+con Hash = 0x9E3779B1i64;
 // How fast each of these learns.
 con Speeds = [0x467F, 0x464B, 0x460A];
 // How large the table is: nearly every context of a large program gets a place of its own,
@@ -372,10 +375,10 @@ stu Search { set: Set, bits: f64, most: i64, seed: i64,
         let s = $set.copy();
         let k = $upto(16);
         let at = $upto(s.contexts.len);
-        if k < 4 { s.contexts[at] = s.contexts[at] ^ 1 << $upto(8); }
-        lf k < 8 { s.contexts[at] = $context(); }
-        lf k < 10 && s.contexts.len < $most { s.contexts.insert(at, $context()); }
-        lf k < 12 && s.contexts.len > 4 { s.contexts.remove(at); }
+        if k < 4 { s.contexts[siz(at)] = s.contexts[siz(at)] ^ 1 << $upto(8); }
+        lf k < 8 { s.contexts[siz(at)] = $context(); }
+        lf k < 10 && s.contexts.len < $most { s.contexts.insert(siz(at), $context()); }
+        lf k < 12 && s.contexts.len > 4 { s.contexts.remove(siz(at)); }
         lf k < 14 { s.speed += $upto(25) - 12; }
         el { s.hash = $upto(1 << 30) * 4 + 1; }
         ret s;
@@ -383,7 +386,7 @@ stu Search { set: Set, bits: f64, most: i64, seed: i64,
 }
 
 // `f` of 0, 1, 2 and so on below `n`, up to the first one that is less than `stop`.
-pub fn in_turn(n: i64, stop: f64, f: fn(i64): f64): []f64 {
+pub fn in_turn(n: siz, stop: f64, f: fn(siz): f64): []f64 {
     let all: []f64;
     lop |i| n {
         all.push(f(i));
@@ -395,7 +398,7 @@ pub fn in_turn(n: i64, stop: f64, f: fn(i64): f64): []f64 {
 // the addresses in code. `tries`: how many bytes go through the model to find what fits this
 // program. `costs`: gets those of the one that it gives.
 // `each`: what calls a function for some numbers, as `in_turn` does.
-pub fn pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: i64 = Tries, costs: ?Costs = nul, each: fn(i64, f64, fn(i64): f64): []f64 = in_turn): !str => mem {
+pub fn pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: i64 = Tries, costs: ?Costs = nul, each: fn(siz, f64, fn(siz): f64): []f64 = in_turn): !str => mem {
     let p = try read(elf);
     let full = p.list.keep(fn(s) => s.b.len > 0);
     let last = p.list.last();
@@ -404,7 +407,7 @@ pub fn pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: i64 = Tri
     let small = n < 8000;
     let first = small ? [0] : tries > Tries ? [1, 2] : [1];
     // Half of what 32 bits can say, as an address in an instruction can be negative.
-    if base(p.list) + (Span << more(p.list, room, bits_for(n))) >= 1 << 31 { ret !"it takes more than 1 GB of memory"; }
+    if base(p.list) + (Span << more(p.list, room, bits_for(n))) >= 1i64 << 31 { ret !"it takes more than 1 GB of memory"; }
     let why = [""];
     let table: []f32;
     let best: ?Search;
@@ -415,7 +418,7 @@ pub fn pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: i64 = Tri
     };
     // To share the work takes longer than what is done in some milliseconds.
     let sizes = fn(sets: []Set, stop: f64): []f64 {
-        let one = fn(i: i64): f64 => size(sets[i]);
+        let one = fn(i: siz): f64 => size(sets[i]);
         ret sets.len * n > 50000 ? each(sets.len, stop, one) : in_turn(sets.len, stop, one);
     };
     // The factors can make a guess so certain that nothing else can be said any more.
@@ -455,16 +458,16 @@ pub fn pack(elf: str, ways: []Ways = [.Plain, .Calls, .Places], tries: i64 = Tri
     let bits = try code(full, b.set, table, p.entry, costs);
     let front = stub(p.list, room, b.set, p.runs);
     if |x| costs { x.front = front.len; }
-    file(front, bits, (Span << more(p.list, room, b.set.bits)) >> 3 & 3).str()
+    file(front, bits, siz((Span << more(p.list, room, b.set.bits)) >> 3 & 3)).str()
 };
 // `off`: how far in front of the input the first four bytes begin that are read of it.
-fn file(front: []u8, bits: []u8, off: i64): []u8 {
+fn file(front: []u8, bits: []u8, off: siz): []u8 {
     let to = front[..];
     let from = to.len;
     lop |i| 0..bits.len by 8 {
         let x = 0;
-        lop |k| 8 { if i + k < bits.len { x |= bits[i + k] << k; } }
-        to.push(x);
+        lop |k| 8 { if i + k < bits.len { x |= i32(bits[i + k]) << k; } }
+        to.push(u8.wrap(x));
     }
     // Behind the end of a file the rest of the page is zeros. The input is read four
     // bytes at a time, and must not end just in front of a page that is not there.
@@ -473,6 +476,6 @@ fn file(front: []u8, bits: []u8, off: i64): []u8 {
     lop n > from && to[n - 1] == 0 { n -= 1; }
     to.resize(up(n) >= end ? n : end, 0);
     // How much of the file is loaded: once in a header, and once in the other.
-    lop |i| 2 { to[Pages + i] = 1 + (to.len >> 16) >> i * 8; to[Pages + 8 + i] = to[Pages + i]; }
+    lop |i| 2 { to[Pages + i] = u8.wrap(1 + (to.len >> 16) >> i * 8); to[Pages + 8 + i] = to[Pages + i]; }
     ret to;
 }

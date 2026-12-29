@@ -2,8 +2,8 @@
 // a generic function per set of argument types, and rewrites sugar into the
 // few node kinds of hir.o5s.
 //
-// A decision that turns out wrong halfway (`let x = 0;` that later gets a
-// `f64`) is written down in `wide` or `rets`, and the function or the whole
+// A decision that turns out wrong halfway (`let xs = [];` that later gets an
+// `f64`) is written down in `lets` or `rets`, and the function or the whole
 // program is checked again. Until that restart every expression is `dead`,
 // whose type fits anywhere, so nothing else is reported.
 con Lex = @("lex.o5s");
@@ -73,7 +73,7 @@ pub stu Session {
     fresh: {str: Var},
     m: ?Module,
 }
-stu Saved { deep: i64, cx: Ctx, vars: []Var, laps: []LoopC, fins: []FinC, fin_n: i64, in_fin: bool, locals: i64, loops: i64, mems: i64, depth: i64, floor: i64, alias: i64, building: i64, told: i64 }
+stu Saved { deep: i64, cx: Ctx, vars: []Var, laps: []LoopC, fins: []FinC, fin_n: siz, in_fin: bool, locals: siz, loops: siz, mems: siz, depth: i64, floor: i64, alias: i64, building: i64, told: i64 }
 // A piece of a program: a declared function, or one as a value and its type `t`,
 // a block with its function, or a global.
 stu Part { d: ?FunD, t: ?Type, f: ?Fn, b: ?Ast.Block, v: ?Ast.VarD }
@@ -109,13 +109,13 @@ stu Open {
     plain: {str: HE},
 }
 
-stu Inst { f: Fn, d: FunD, recv: ?Type, key: str, tys: []Type, binds: {str: Type}, running: bool, depth: i64, known: bool, early: bool }
+stu Inst { f: Fn, d: FunD, recv: ?Type, key: str, tys: []Type, binds: {str: Type}, gives: ?Type, running: bool, depth: i64, known: bool, early: bool }
 stu GlobalV { v: Var, running: bool }
 // In a loop over fields, `next` is the block that `skp` leaves.
 // `fins`: how many there were outside of it.
 stu LoopC { id: i64, label: str, left: bool, next: i64, skipped: bool, fins: i64, empty: bool }
 // `fin e;`, and how many variables there were at that place.
-stu FinC { e: Ex, locals: i64, seen: bool }
+stu FinC { e: Ex, locals: siz, seen: bool }
 stu MemC { roots: []Var }
 
 // The function that uses variables from around it, if `t` is one.
@@ -175,9 +175,7 @@ fn unify(a: Type, b: Type): ?Type {
     if a === b || b === Hir.Never { ret a; }
     if a === Hir.Never { ret b; }
     if is_numeric(a) && is_numeric(b) {
-        if a === Hir.Num || b === Hir.Num { ret Hir.Num; }
-        if a === Hir.F32 || b === Hir.F32 { ret Hir.F32; }
-        ret joins(a, b) ? Hir.U64 : Hir.Int;
+        ret widens(a, b) ? b : widens(b, a) ? a : mixed(a, b);
     }
     if is_open(a) && fits(a, b) { ret b; }
     if is_open(b) && fits(b, a) { ret a; }
@@ -202,8 +200,7 @@ fn as_type(m: Module, e: Ex): TyEx => TyEx { e.pos, jmp e.k {
 } };
 // Whether a value of type `a` can be used where `b` is wanted.
 fn fits(a: Type, b: Type): bool {
-    if a === b || a === Hir.Never { ret tru; }
-    if is_numeric(b) && (Hir.whole(a) || Hir.real(a) && Hir.real(b)) { ret tru; }
+    if a === b || a === Hir.Never || widens(a, b) { ret tru; }
     ret jmp b.k {
         .Opt(x) => a === Hir.Nul || fits(a, x),
         .Fun => jmp a.k { .Item => tru, .Stu(s) => s.lit != nul, _ => fls },
@@ -219,45 +216,86 @@ fn fits(a: Type, b: Type): bool {
 fn is_open(t: Type): bool => jmp t.k { .List(e) => e === Hir.Never, .Map(k, v) => k === Hir.Never, _ => fls };
 // The same, also somewhere inside.
 fn unclear(t: Type): bool => jmp t.k { .Never => tru, .List(e) => unclear(e), .Map(k, v) => unclear(v), .Opt(e) => unclear(e), .Array(n, e) => unclear(e), _ => fls };
-// What an element of this type is outside of its list: small whole numbers only
-// save room there.
-fn elem_type(e: Type): Type => Hir.small(e) ? Hir.Int : e;
-// The number type of `h`, or a smaller one where it was read from that: what comes
-// out of a `[]u8` or a text is an `i64`, but fits in a `u8`.
-fn exact(h: HE): Type => jmp h.k {
-    .Index(o, i) => jmp o.ty.k {
-        .Str => Hir.U8,
-        .List(e) => Hir.small(e) ? e : h.ty,
-        .Array(n, e) => Hir.small(e) ? e : h.ty,
-        _ => h.ty,
-    },
-    .Var(v) => Hir.small(h.ty) ? h.ty : v.from ?? h.ty,
-    _ => h.ty,
-};
-fn small_from(h: HE): ?Type { let t = exact(h); ret h.ty === Hir.Int && Hir.small(t) ? t : nul; }
-// Whether each number of the type `a` is one of the type `b` too.
-fn inside(a: Type, b: Type): bool => Hir.whole(a) && Hir.whole(b) && a !== Hir.U64 && Hir.lo(a) >= Hir.lo(b) && Hir.hi(a) <= Hir.hi(b);
-// Whether `slf` is a part of the type.
-fn has_slf(t: TyEx): bool => jmp t.k {
-    .Slf => tru,
-    .Name(mod, n, args) => args.any(has_slf),
-    .List(e) => has_slf(e),
-    .Opt(e) => has_slf(e),
-    .Array(n, e) => has_slf(e),
-    .Map(k, v) => has_slf(k) || has_slf(v),
-    .Fun(ps, r) => ps.any(has_slf) || r != nul && has_slf(r!),
-    .Tuple(list) => list.any(has_slf),
-    .Res(e) => e != nul && has_slf(e!),
-    .Never => fls,
-};
-// What `slf` is in the method `d` of a number. A small one is an `i64` there, which
-// has room for what `d` makes of it, unless `d` says `slf` where a type is.
-fn stands_for(t: Type, d: FunD): Type {
-    if !Hir.small(t) || d.recv != "int" { ret t; }
-    ret d.ret_ != nul && has_slf(d.ret_!) || d.ps.any(fn(p) => p.ty != nul && has_slf(p.ty!)) ? t : Hir.Int;
+// Whether a number of the type `a` becomes one of the type `b` by itself: there is room for
+// all of them, or `b` has a fraction and at least as many digits as `a`, if that has one too.
+// It is the same for every target, however large a `siz` is there.
+fn widens(a: Type, b: Type): bool {
+    if a === b { ret is_numeric(a); }
+    if Hir.real(b) { ret Hir.whole(a) || a === Hir.F32; }
+    if !Hir.whole(a) || !Hir.whole(b) { ret fls; }
+    if a === Hir.Siz { ret b === Hir.Int; }
+    if b === Hir.Siz { ret Hir.small(a) && a !== Hir.U32; }
+    ret a !== Hir.U64 && Hir.lo(a) >= Hir.lo(b) && Hir.hi(a) <= Hir.hi(b);
 }
-// `a` or `b` is a `u64`, and all values of the other one are some of its own.
-fn joins(a: Type, b: Type): bool => a === Hir.U64 && Hir.lo(b) == 0 || b === Hir.U64 && Hir.lo(a) == 0;
+// Whether `a` would be a `b` if it had been told so where it was made: only the numbers in it
+// are others, and those become the ones of `b` by themselves.
+fn grows(a: Type, b: Type): bool => a === b || jmp (a.k, b.k) {
+    (.Opt(x), .Opt(y)) | (.List(x), .List(y)) => grows(x, y),
+    (.Map(k, v), .Map(l, w)) => grows(k, l) && grows(v, w),
+    (.Enm(x), .Enm(y)) => x.res && y.res && grows(x.args[0], y.args[0]),
+    (.Stu(x), .Stu(y)) => is_tuple(a) && is_tuple(b) && x.fields.len == y.fields.len && [0..x.fields.len].all(fn(i) => grows(x.fields[i].ty, y.fields[i].ty)),
+    _ => widens(a, b),
+};
+// The type of numbers for what is worked out from two others: the smallest one of at least 32
+// bits that has room for both. A `u64` and one with a sign have none.
+fn mixed(a: Type, b: Type): ?Type {
+    if a === b { ret a; }
+    if Hir.real(a) || Hir.real(b) { ret a === Hir.Num || b === Hir.Num ? Hir.Num : Hir.F32; }
+    ret [Hir.I32, Hir.U32, Hir.Siz, Hir.Int, Hir.U64].first_by(fn(t) => widens(a, t) && widens(b, t));
+}
+// Whether the whole number `v` of the type `from` is one of the type `to` too. Below 0 a `u64`
+// is one that nothing else has room for.
+fn room(v: i64, from: Type, to: Type): bool => v < 0 && (from === Hir.U64 || to === Hir.U64) ? from === to : v >= Hir.lo(to) && v <= Hir.hi(to);
+// Whether `h` is nothing but numbers without a type of their own, see `Hir.Free`.
+fn free(h: HE): bool => h.note & Hir.Free != 0 || is_numeric(h.ty) && jmp h.k {
+    .If(c, a, b) => b != nul && (free(a) || a.ty === Hir.Never) && (free(b!) || b!.ty === Hir.Never),
+    .Seq(sts, val) => val != nul && free(val!),
+    _ => fls,
+};
+// From here on `h` has the type that it has now.
+fn typed(h: HE): HE {
+    if h.note & Hir.Free != 0 { h.note = 0; }
+    jmp h.k {
+        .If(c, a, b) => { typed(a); if b != nul { typed(b!); } }
+        .Seq(sts, val) => { if val != nul { typed(val!); } }
+        _ => {}
+    }
+    ret h;
+}
+// The number `v` of the type `from` as one with a fraction.
+fn as_real(v: i64, from: Type, to: Type): f64 {
+    let x = from === Hir.U64 && v < 0 ? f64(v >> 1 & Hir.hi(Hir.Int) | v & 1) * 2.0 : f64(v);
+    ret to === Hir.F32 ? Hir.round(x) : x;
+}
+// `h`, which is `free`, as a number of the type `t`; nul when that has no room for it.
+fn taken(h: HE, t: Type): ?HE {
+    if h.ty === Hir.Never { ret h; }
+    let k = jmp h.k {
+        .Int(v) => Hir.real(t) ? HK.Num(as_real(v, h.ty, t)) : room(v, h.ty, t) ? h.k : ret nul,
+        .Num(v) => Hir.real(t) ? HK.Num(t === Hir.F32 ? Hir.round(v) : v) : ret nul,
+        .If(c, a, b) => HK.If(c, taken(a, t) ?? ret nul, taken(b!, t) ?? ret nul),
+        .Seq(sts, val) => HK.Seq(sts, taken(val!, t) ?? ret nul),
+        _ => ret nul,
+    };
+    ret HE { ty: t, pos: h.pos, k: k, note: h.note & Hir.Free };
+}
+// The number in `h` that `t` has no room for.
+fn misfit(h: HE, t: Type): HE => jmp h.k {
+    .If(c, a, b) => misfit(taken(a, t) == nul ? a : b!, t),
+    .Seq(sts, val) => misfit(val!, t),
+    _ => h,
+};
+// A number as it stands in the source, which says nothing about its type.
+fn digits_only(e: Ex): bool => jmp e.k {
+    .Int | .Num => tru,
+    .Sized(v, f, of) => Hir.number(of) == nul,
+    .Un(op, x) => op != Tok.Bang && digits_only(x),
+    _ => fls,
+};
+// One that has no room in an `i32`.
+fn wide(e: Ex): bool => jmp e.k { .Int(v) => i32.wrap(v) != v, .Un(op, x) => op == Tok.Minus && wide(x), _ => fls };
+// What is in a list, an array or an optional, if that is a number.
+fn part_of(t: ?Type): ?Type => jmp (t ?? ret nul).k { .List(e) | .Array(_, e) | .Opt(e) => is_numeric(e) ? e : nul, _ => nul };
 fn is_key(t: Type): bool => Hir.whole(t) || jmp t.k { .Str | .Bool => tru, .Enm(e) => !e.sum, _ => fls };
 fn is_opt(t: Type): bool => jmp t.k { .Opt => tru, _ => fls };
 // Types that can have methods of their own for operators.
@@ -269,8 +307,6 @@ fn own_name(op: Tok): str => jmp op {
     .Lt | .Le | .Gt | .Ge => "cmp",
     _ => "",
 };
-// A number type that has to be named to get it.
-fn is_sized(t: Type): bool => is_numeric(t) && t !== Hir.Int && t !== Hir.Num;
 fn is_numeric(t: Type): bool => Hir.whole(t) || Hir.real(t);
 
 // Where methods of a built-in type are declared: `fn list.sum()`.
@@ -279,7 +315,7 @@ fn family(t: Type): str => jmp t.k {
     .Map => "map",
     .Str => "str",
     .Int | .Small | .U64 => "int",
-    .Num | .F32 => "num",
+    .Num | .F32 => "flo",
     .Bool => "bool",
     _ => "",
 };
@@ -394,6 +430,30 @@ fn again(h: HE): HE => node(h.ty, h.pos, jmp h.k {
     .Seq(sts, val) => sts.len == 0 && val != nul ? again(val!).k : h.k,
     _ => h.k,
 });
+// `a op b` for two constants; nul when an `i64` has no room for it.
+fn folded(op: Tok, a: i64, b: i64): ?i64 {
+    let v = jmp op {
+        .Plus | .PlusW => a +% b,
+        .Minus | .MinusW => a -% b,
+        .Star | .StarW => a *% b,
+        .Slash => b == 0 || b == -1 && a == Hir.lo(Hir.Int) ? ret nul : a / b,
+        .Percent => b == 0 || b == -1 ? (b == 0 ? ret nul : 0) : a % b,
+        .Amp => a & b,
+        .Pipe => a | b,
+        .Caret => a ^ b,
+        .Shl => a << b,
+        .Shr => a >> b,
+        _ => ret nul,
+    };
+    let fits = jmp op {
+        // Both have the other sign than what came out.
+        .Plus => (a ^ v) & (b ^ v) >= 0,
+        .Minus => (a ^ b) & (a ^ v) >= 0,
+        .Star => a == 0 || (a != -1 || b != Hir.lo(Hir.Int)) && (b != -1 || a != Hir.lo(Hir.Int)) && v / a == b,
+        _ => tru,
+    };
+    ret fits ? v : nul;
+}
 fn is_spread(e: Ex): bool => jmp e.k { .Spread => tru, _ => fls };
 fn simple(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef => tru,
@@ -403,7 +463,7 @@ fn simple(h: HE): bool => jmp h.k {
 fn digits(v: i64, t: Type): str {
     if v >= 0 || t !== Hir.U64 { ret "{v}"; }
     // Half of it fits, and with that so does a tenth.
-    let tenth = (v >> 1 & ~(1 << 63)) / 5;
+    let tenth = (v >> 1 & ~(1i64 << 63)) / 5;
     ret "{tenth}{v -% tenth *% 10}";
 }
 // The name of a type with an article.
@@ -411,7 +471,7 @@ fn a(t: Type): str => "{t.name[0] == 'i' || Hir.real(t) ? "an" : "a"} `{t.name}`
 // The last value of `a..b by k`, or of `a..=b by k`; nul when there is none, and when it is so
 // far out that one more step would not fit in an `i64`.
 fn last(a: i64, b: i64, k: i64, incl: bool): ?i64 {
-    let far = 1 << 61;
+    let far = 1i64 << 61;
     if k == 0 || [a, b, k].any(fn(x) => x < -far || x > far) { ret nul; }
     let way = k > 0 ? b - a : a - b;
     if way < 0 || way == 0 && !incl { ret nul; }
@@ -444,6 +504,8 @@ fn bare(e: Ex): bool => jmp e.k {
     .Do(b) => b.sts.len == 0 && b.tail == nul,
     _ => fls,
 };
+// The same with numbers, which take the type that is wanted.
+fn constant(e: Ex): bool => bare(e) || digits_only(e) || jmp e.k { .List(x) | .Tuple(x) => x.all(constant), _ => fls };
 
 // What can cross the border to a host.
 pub fn plain(t: Type): bool => jmp t.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
@@ -503,7 +565,6 @@ pub stu Checker {
     types: {str: Type},
     shows: {i64: FunD},
     // Decisions for the next pass.
-    wide: {str: bool},
     rets: {str: Type},
     // What `let xs = [];` turned out to hold.
     lets: {str: Type},
@@ -587,7 +648,7 @@ pub stu Checker {
         ret e;
     }
     fn saw_value(pos: i64, ty: Type) { if $look != nul { $saw(pos, Ent.Var(Var { ty: ty })); } }
-    fn at(pos: i64): i64 => $cx.m.id << 32 | pos,
+    fn at(pos: i64): i64 => i64($cx.m.id) << 32 | pos,
     fn node(ty: Type, pos: i64, k: HK): HE => HE { ty, $at(pos), k },
     fn save(): Saved => Saved { $cx.deep, $cx, $cx.locals, $cx.loops, $cx.fins, $cx.fins.len, $cx.in_fin, $cx.locals.len, $cx.loops.len, $cx.mems.len, $depth, $floor, $alias, $building, Lex.told },
     fn recover(s: Saved) {
@@ -766,7 +827,7 @@ pub stu Checker {
     }
     // Without anything known about what is in it, it is just `[]` or `{}`.
     fn list_of(e: Type): Type => $intern("[]{e.id}", e === Hir.Never ? "[]" : "[]{e.name}", TyKind.List(e)),
-    fn array_of(n: i64, e: Type): Type => $intern("[{n}]{e.id}", "[{n}]{e.name}", TyKind.Array(n, e)),
+    fn array_of(n: siz, e: Type): Type => $intern("[{n}]{e.id}", "[{n}]{e.name}", TyKind.Array(n, e)),
     fn opt_of(e: Type): Type => is_opt(e) || e === Hir.Never ? e : $intern("?{e.id}", "?{e.name}", TyKind.Opt(e)),
     fn res_of(e: Type): Type => jmp $decl($core!, "Res") { .GEnm(d) => $enm_type(d, [e]), _ => panic "std.core has no Res" },
     // One type for values of both, which may have to be made: a `T` and `nul` are a `?T`,
@@ -858,7 +919,7 @@ pub stu Checker {
         let s = EnmT { n: d.n, d: d, args: args, res: d.m === $core! && d.n == "Res" };
         lop |v| d.vars { if v.fields.len > 0 { s.sum = tru; } }
         let t = $intern(key, s.res ? "!{args[0] === Hir.Void ? "()" : args[0] === Hir.Never ? "_" : args[0].name}" : "{d.n}{$names(args)}", TyKind.Enm(s));
-        let next = 0;
+        let next: i64 = 0;
         $building += 1;
         lop |v, i| d.vars {
             let val = v.val ?? next;
@@ -940,11 +1001,11 @@ pub stu Checker {
                         if v < 1 { $fail(n.pos, "an array has at least one element"); }
                         let row = $type(e);
                         // Together with those of the arrays in it, so that the size fits.
-                        let each = 1;
+                        let each: i64 = 1;
                         let inner = row;
                         lop { jmp inner.k { .Array(m, x) => { each *= m; inner = x; } _ => { out; } } }
-                        if v > (1 << 32) / each { $fail(n.pos, "an array has at most {1 << 32} elements"); }
-                        ret $array_of(v, row);
+                        if v > (1i64 << 32) / each { $fail(n.pos, "an array has at most {1i64 << 32} elements"); }
+                        ret $array_of(siz(v), row);
                     }
                     _ => { $fail(n.pos, "the length of an array has to be a constant; `[]` makes a list that can grow"); }
                 }
@@ -968,7 +1029,7 @@ pub stu Checker {
                         ret r;
                     }
                     .None => {
-                        if |x| Hir.renamed(n) { $fail(t.pos, "`{n}` is written `{x}`"); }
+                        if Hir.Loose.has(n) { $fail(t.pos, Hir.inexact(n)); }
                         $fail(t.pos, "there is no type `{n}`{Lex.here(n).map(fn(x) => "; it is `{x}` here") ?? $similar($cx.m, n)}");
                     }
                     .GStu | .GEnm => {
@@ -1085,11 +1146,11 @@ pub stu Checker {
     }
     fn match_arg(o: Open, t: TyEx, h: HE) {
         let n = jmp t.k { .Name(mod, n) => mod == "" ? n : "", _ => "" };
-        let plain = h.ty === Hir.Int && jmp h.k { .Int => tru, _ => fls };
+        let plain = free(h);
         if n != "" && is_numeric(h.ty) {
             if |old| o.to.get(n) {
-                if plain && is_numeric(old) && $literal(h, old).ty === old { ret; }
-                if |first| o.plain.get(n) { if $literal(first, h.ty).ty === h.ty { o.to[n] = h.ty; } }
+                if plain && is_numeric(old) && taken(h, old) != nul { ret; }
+                if |first| o.plain.get(n) { if taken(first, h.ty) != nul { o.to[n] = h.ty; } }
             } lf plain { o.plain[n] = h; }
             if !plain { o.plain.del(n); }
         }
@@ -1105,7 +1166,7 @@ pub stu Checker {
     // `o` are is read from them, and then from `want` where `ret_` is written.
     fn solve(o: Open, tys: []?TyEx, args: []Ex, ret_: ?TyEx, want: ?Type, what: str, pos: i64): []HE {
         let hs: []HE;
-        let late: []i64;
+        let late: []siz;
         lop |e, i| args {
             let t = tys[i] ?? { hs.push($value(e, nul)); skp; };
             let known = $settled(o, t);
@@ -1171,39 +1232,41 @@ pub stu Checker {
         if unclear(want) { $fail(h.pos & 0xFFFFFFFF, "what the {family(want) == "map" ? "map" : "list"} for this holds is not known here; write its type down, as in `let x: []i64;`"); }
         $fail(h.pos & 0xFFFFFFFF, "expected `{want.name}`, but this is `{h.ty.name}`{$hint(h.ty, want)}", $goal(want));
     }
-    // The same for numbers; nul for one with a fraction where a whole one is wanted.
+    // The same for numbers. Nul when that takes a cast, because not all of them fit.
     fn to_number(h: HE, want: Type): ?HE {
         let from = h.ty;
-        if Hir.whole(want) {
-            if !Hir.whole(from) { ret nul; }
-            jmp h.k {
-                .Int(v) => {
-                    // Below 0 a `u64` is one that nothing else has room for.
-                    let ok = v < 0 && (from === Hir.U64 || want === Hir.U64) ? from === want : v >= Hir.lo(want) && v <= Hir.hi(want);
-                    if !ok { $no_fit(h, want); }
-                }
-                _ => {
-                    let lo = Hir.lo(want);
-                    let hi = Hir.hi(want);
-                    // A `u64` that is too large for an `i64` looks like less than 0.
-                    if from === Hir.U64 { lo = 0; }
-                    let all = from !== Hir.U64 && lo <= Hir.lo(from) && hi >= Hir.hi(from);
-                    if !all && !inside(exact(h), want) { ret node(want, h.pos, HK.Fit(h, lo, hi, want, fls)); }
-                }
-            }
-            ret Hir.same_bits(h, want);
+        if free(h) {
+            if |x| taken(h, want) { ret x; }
+            if Hir.whole(from) { $no_fit(misfit(h, want), want); }
+            ret nul;
         }
         jmp h.k {
-            .Num(v) => { ret node(want, h.pos, HK.Num(want === Hir.F32 ? Hir.round(v) : v)); }
             .Int(v) => {
-                let x = from === Hir.U64 && v < 0 ? f64(v >> 1 & Hir.hi(Hir.Int) | v & 1) * 2.0 : f64(v);
-                ret node(want, h.pos, HK.Num(want === Hir.F32 ? Hir.round(x) : x));
+                if Hir.real(want) { ret node(want, h.pos, HK.Num(as_real(v, from, want))); }
+                if !room(v, from, want) { $no_fit(h, want); }
+                ret node(want, h.pos, h.k);
             }
+            .Num(v) => { if Hir.real(want) { ret node(want, h.pos, HK.Num(want === Hir.F32 ? Hir.round(v) : v)); } }
             _ => {}
         }
-        if want === Hir.Num { ret node(want, h.pos, HK.ToNum(h)); }
-        ret node(want, h.pos, HK.ToF32(from === Hir.Num ? h : node(Hir.Num, h.pos, HK.ToNum(h))));
+        if !widens(from, want) { ret nul; }
+        if Hir.whole(want) { ret Hir.same_bits(h, want); }
+        ret node(want, h.pos, want === Hir.Num ? HK.ToNum(h) : HK.ToF32(node(Hir.Num, h.pos, HK.ToNum(h))));
     }
+    // `h` as a number of the type `want`, also when that may have no room for it: then it
+    // fails. `over`: it was worked out for that type, so this is an overflow.
+    fn cast(h: HE, want: Type, over: bool): HE {
+        let from = h.ty;
+        if from === Hir.Num && want === Hir.F32 && !is_const(h) { ret node(want, h.pos, HK.ToF32(h)); }
+        if !Hir.whole(from) || !Hir.whole(want) || widens(from, want) || is_const(h) || free(h) { ret $to(h, want); }
+        let lo = Hir.lo(want);
+        let hi = Hir.hi(want);
+        // A `u64` that is too large for an `i64` looks like less than 0.
+        if from === Hir.U64 { lo = 0; } lf lo <= Hir.lo(from) && hi >= Hir.hi(from) { ret Hir.same_bits(h, want); }
+        ret node(want, h.pos, HK.Fit(h, lo, hi, want, over));
+    }
+    // What `x += e` and the like have worked out, as a number of the type of `x` again.
+    fn back(h: HE, want: Type): HE => is_numeric(h.ty) && is_numeric(want) ? $cast(h, want, tru) : h,
     fn no_fit(h: HE, want: Type): ! {
         let v = jmp h.k { .Int(v) => v, _ => 0 };
         let least = want === Hir.Int ? "-9223372036854775808" : "{Hir.lo(want)}";
@@ -1212,13 +1275,16 @@ pub stu Checker {
     }
     // `h` as an element of a list or array of `want`, which keeps the lowest bits
     // of a small one.
-    fn cell(h: HE, want: Type): HE => Hir.small(want) && Hir.whole(h.ty) ? Hir.same_bits(h, Hir.Int) : $to(h, want),
+    fn cell(h: HE, want: Type): HE {
+        if !Hir.small(want) || want === Hir.Siz || !Hir.whole(h.ty) { ret $to(h, want); }
+        ret Hir.same_bits(h, Hir.Int);
+    }
     // The lowest bits of `h` as a number of the type `want`.
     fn wrap(h: HE, want: Type, pos: i64): HE {
         let x = Hir.same_bits(h, Hir.Int);
         ret jmp want.k {
             .Small(bits, neg) => {
-                if Hir.whole(h.ty) && h.ty !== Hir.U64 && Hir.lo(h.ty) >= Hir.lo(want) && Hir.hi(h.ty) <= Hir.hi(want) { ret node(want, h.pos, h.k); }
+                if h.ty !== Hir.U64 && Hir.lo(h.ty) >= Hir.lo(want) && Hir.hi(h.ty) <= Hir.hi(want) { ret node(want, h.pos, h.k); }
                 let far = $int_node(64 - bits, pos);
                 let y = neg ? $fold_int(Tok.Shr, $fold_int(Tok.Shl, x, far, pos), far, pos) : $fold_int(Tok.Amp, x, $int_node(Hir.hi(want), pos), pos);
                 node(want, y.pos, y.k)
@@ -1226,13 +1292,17 @@ pub stu Checker {
             _ => Hir.same_bits(h, want),
         };
     }
-    // A number that says its type itself.
+    // A number that says its type itself, or one that is too large for an `i64`.
     fn sized(v: i64, f: f64, of: str, neg: bool, want: ?Type, pos: i64): HE {
         let t = Hir.number(of) ?? {
-            // One that is too large for an `i64`. In hexadecimal it shows its bits.
-            if !neg && want != nul && $inner(want!) === Hir.U64 { ret $node(Hir.U64, pos, HK.Int(v)); }
-            if of == "10" && !(neg && v == Hir.lo(Hir.Int)) { $fail(pos, "this does not fit in an `i64`; a `u64` has room for it: `{$cx.m.src.text[pos + (neg ? 1 : 0)..$number_end(pos + (neg ? 1 : 0))]}u64`"); }
-            ret $int_node(neg ? 0 -% v : v, pos);
+            let x = neg ? 0 -% v : v;
+            // In hexadecimal it shows its bits.
+            let fits = neg && v == Hir.lo(Hir.Int) || of == "0x" && want != nul && $aim(want!) === Hir.Int;
+            if neg && !fits {
+                if want == nul || !Hir.real($aim(want!)) { $fail(pos, "this integer does not fit in 64 bits"); }
+                ret $literal($node(Hir.Num, pos, HK.Num(f)), want);
+            }
+            ret $literal($node(fits ? Hir.Int : Hir.U64, pos, HK.Int(x)), want);
         };
         if Hir.real(t) { ret $node(t, pos, HK.Num(t === Hir.F32 ? Hir.round(f) : f)); }
         if t === Hir.U64 {
@@ -1245,42 +1315,44 @@ pub stu Checker {
         if !ok { $no_fit(node(neg && v >= 0 ? Hir.Int : Hir.U64, pos, HK.Int(neg && v >= 0 ? -v : v)), t); }
         ret $node(t, pos, HK.Int(neg ? 0 -% v : v));
     }
-    fn number_end(at: i64): i64 {
-        let text = $cx.m.src.text;
-        lop at < text.len && (Lex.is_digit(text[at]) || text[at] == '_') { at += 1; }
-        ret at;
-    }
-    // A number without a type becomes what is wanted, if that has room for it.
+    // A number without a type becomes what is wanted, if that has room for it. Nothing else
+    // that happens to it later changes what it is.
     fn literal(h: HE, want: ?Type): HE {
-        let t = want == nul ? ret h : $inner(want!);
-        if t === h.ty || !is_numeric(t) || Hir.whole(t) && !Hir.whole(h.ty) { ret h; }
-        let ok = jmp h.k { .Int(v) => !Hir.whole(t) || v >= Hir.lo(t) && v <= Hir.hi(t), _ => tru };
-        ret ok ? $to(h, t) : h;
+        h.note = Hir.Free;
+        let t = want == nul ? Hir.Void : $aim(want!);
+        if is_numeric(t) { if |x| taken(h, t) { ret x; } }
+        let v = jmp h.k { .Int(v) => v, _ => ret h };
+        if |x| taken(h, Hir.I32) { ret x; }
+        // Whoever wants it tells how large it can be.
+        if Hir.whole(t) { ret h; }
+        let pos = h.pos & 0xFFFFFFFF;
+        let text = $cx.m.src.text;
+        let from = pos;
+        lop from < text.len && !Lex.is_digit(text[siz(from)]) { from += 1; }
+        let end = from;
+        lop end < text.len && Lex.is_word(text[siz(end)]) { end += 1; }
+        let of = room(v, h.ty, Hir.Int) ? Hir.Int : Hir.U64;
+        $fail(pos, "this does not fit in an `i32`; {a(of)} has room for it: `{v < 0 && of === Hir.Int ? "-" : ""}{text[siz(from)..siz(end)]}{of.name}`");
     }
-    // Both sides of an operator as the same type of number, `i64` for small ones.
-    // A constant takes the type of the other side.
-    fn pair(op: Tok, l: HE, r: HE, pos: i64): []HE {
+    // The type in which `op` works on `l` and `r`. A number without one takes that of the
+    // other side.
+    fn meet(op: Tok, l: HE, r: HE, pos: i64): Type {
         let a = l.ty;
         let b = r.ty;
-        if Hir.whole(a) && Hir.whole(b) {
-            if a !== Hir.U64 && b !== Hir.U64 { ret [node(Hir.Int, l.pos, l.k), node(Hir.Int, r.pos, r.k)]; }
-            if a !== b && !joins(a, b) {
-                let x = a === Hir.U64 ? r : l;
-                if !is_const(x) { $fail(pos, "`{op}` needs the same type on both sides, but here they are `{a.name}` and `{b.name}`: {a === Hir.U64 ? "the right" : "the left"} one can be below 0; `u64(x)` checks that, `u64.wrap(x)` keeps the bits"); }
-            }
-            ret [$to(l, Hir.U64), $to(r, Hir.U64)];
-        }
-        let t = a !== Hir.F32 && b !== Hir.F32 || a === Hir.Num && !is_const(l) || b === Hir.Num && !is_const(r) ? Hir.Num : Hir.F32;
-        ret [$to(l, t), $to(r, t)];
+        if a === b { ret a; }
+        let first = free(l);
+        if first != free(r) {
+            let own = first ? a : b;
+            let other = first ? b : a;
+            if Hir.whole(own) || Hir.real(other) { ret other; }
+        } lf first && Hir.whole(a) && Hir.whole(b) { ret Hir.I32; }
+        // A constant that is not below 0 fits in a `u64` as well.
+        ret mixed(a, b) ?? if is_const(a === Hir.U64 ? r : l) { Hir.U64 } el { $fail(pos, "`{op}` needs one type for both sides, but none has room for all of `{a.name}` and `{b.name}`: {a === Hir.U64 ? "the right" : "the left"} one can be below 0; `u64(x)` checks that, `u64.wrap(x)` keeps the bits") };
     }
-    // The small type that `&` and the like stay in: that of one side, if everything
-    // on the other fits in there.
-    fn narrow(l: HE, r: HE): ?Type {
-        lop |(a, b)| [(l, r), (r, l)] {
-            let t = a.ty;
-            if Hir.small(t) && jmp b.k { .Int(v) => b.ty !== Hir.U64 && v >= Hir.lo(t) && v <= Hir.hi(t), _ => inside(exact(b), t) } { ret t; }
-        }
-        ret nul;
+    // Both sides of an operator as the same type of number.
+    fn pair(op: Tok, l: HE, r: HE, pos: i64): []HE {
+        let t = $meet(op, l, r, pos);
+        ret [$to(l, t), $to(r, t)];
     }
 
     // The function `h` as a value of the type `want`, see HK.CallRef.
@@ -1346,7 +1418,7 @@ pub stu Checker {
                 let m = $method(t, Ast.key(g), g.op) ?? $fail(pos, "{a(t)} is no `{want.name}`, because it has no {g.op ? "" : "method "}`{Ast.title(g)}`", $made(g));
                 let ps: []Type = jmp d.funs[k].k { .Fun(ps) => ps, _ => [] };
                 let r = jmp d.funs[k].k { .Fun(ps, r) => r, _ => Hir.Void };
-                let own = stands_for(t, m);
+                let own = t;
                 let i = $inst_as(m, own, "{t.name}.{g.n}", "{want.name}.{g.n}", ps, r, pos);
                 if $stopped() { ret dead(); }
                 let f = Fn { id: $id(), n: Hir.Way, ret_: r, pos: i.f.pos };
@@ -1391,7 +1463,10 @@ pub stu Checker {
             if d.ret_ != nul && r !== Hir.Void { $match(o, d.ret_!, r, pos); }
             lop |n| d.types { if !o.to.has(n) { $fail(pos, "what `{n}` is in `{d.n}` is not clear here"); } }
         }
-        let i = $inst(d, own, $open_types(d, ps, own == nul ? o.to : $binds_of(own), pos), d.types.map(fn(n) => o.to[n]));
+        let tys = $open_types(d, ps, own == nul ? o.to : $binds_of(own), pos);
+        let i = $inst(d, own, tys, d.types.map(fn(n) => o.to[n]));
+        // One that does not say what it returns, and only its numbers are others: `fn() => [1]`.
+        if d.n == "fn" && d.ret_ == nul && !fits(i.f.ret_, r) && grows(i.f.ret_, r) { i = $inst(d, own, tys, [], r); }
         if !$stopped() && r !== Hir.Void && !fits(i.f.ret_, r) { $fail(pos, "`{name}` returns `{i.f.ret_.name}`, but `{r.name}` is wanted"); }
         ret i;
     }
@@ -1425,7 +1500,9 @@ pub stu Checker {
             if |t| p.ty {
                 let ty = $type_with(d.m, nul, binds, t);
                 if !fits(ps[i], ty) { $fail(pos, "parameter `{p.n}` of `{d.n}` is `{ty.name}`, not `{ps[i].name}`"); }
-            } el { tys.push(ps[i]); }
+            } lf p.loose == "" || Hir.stands(p.loose, ps[i]) { tys.push(ps[i]); }
+            lf p.loose == "flo" && Hir.whole(ps[i]) { tys.push(Hir.Num); }
+            el { $fail(pos, "parameter `{p.n}` of `{d.n}` is `{p.loose}`, not `{ps[i].name}`"); }
         }
         ret tys;
     }
@@ -1437,6 +1514,8 @@ pub stu Checker {
             _ => {}
         }
         if Hir.real(from) && Hir.whole(want) { ret "; `{want.name}(x)` drops the fraction"; }
+        if from === Hir.Num && want === Hir.F32 { ret "; `f32(x)` rounds it"; }
+        if Hir.whole(from) && Hir.whole(want) { ret ", which can be too {Hir.lo(want) == 0 && Hir.lo(from) < 0 && Hir.hi(want) >= Hir.hi(from) ? "small" : "large"} for that; `{want.name}(x)` checks it"; }
         if want === Hir.Str { ret "; write \"\{x}\"{Hir.whole(from) ? ", or `x.char()` for a character" : jmp from.k { .List(x) => x === Hir.U8, _ => fls } ? ", or `x.str()` for the text in it" : ""}"; }
         if want === Hir.Bool && res(from) != nul { ret "; `.ok()` tells whether it worked"; }
         if want === Hir.Bool && is_numeric(from) { ret "; compare it, as in `x != 0`"; }
@@ -1460,7 +1539,8 @@ pub stu Checker {
     }
     fn get(v: Var, pos: i64): HE {
         if |e| v.env { ret node(v.ty, pos, v.at < 0 ? HK.Int(0) : HK.Field(node(e.ty, pos, HK.Var(e)), v.at)); }
-        ret v.known ?? node(v.ty, pos, HK.Var(v));
+        let h = v.known ?? ret node(v.ty, pos, HK.Var(v));
+        ret HE { ty: h.ty, pos: pos, k: h.k, note: h.note & Hir.Free };
     }
     // Stores `h` in a fresh variable, so that it can be used twice.
     fn hold(h: HE, sts: []HE): HE {
@@ -1484,11 +1564,6 @@ pub stu Checker {
     },
     fn set(v: Var, h: HE, pos: i64): HE {
         let e = h;
-        if v.wide != "" && v.ty === Hir.Int && Hir.real(e.ty) {
-            $wide[v.wide] = tru;
-            if v.k == VarKind.Local && !v.wide.starts("param") { $again_fn = tru; } el { $again = tru; }
-            ret dead();
-        }
         if is_open(v.ty) && !is_open(e.ty) && v.wide != "" && family(v.ty) == family(e.ty) { $learn(v, e.ty); ret dead(); }
         $for_var = v;
         e = $to(e, v.ty);
@@ -1528,7 +1603,6 @@ pub stu Checker {
     }
     fn global_value(g: GlobalV, d: Ast.VarD) {
         let v = g.v;
-        let key = "{d.m.id}:{d.pos}";
         if |t| d.ty { v.ty = $type(t); }
         if d.ext_ {
             if !plain(v.ty) { $fail(d.pos, "a host can only give `i64`, `f64`, `bool` or `str`, not `{v.ty.name}`"); }
@@ -1538,12 +1612,8 @@ pub stu Checker {
         }
         el {
             let h = d.init == nul ? $zero(v.ty, d.pos) : $value(d.init!, d.ty == nul ? nul : v.ty);
-            if d.ty != nul { h = $to(h, v.ty); }
+            if d.ty != nul { h = typed($to(h, v.ty)); }
             lf h.ty === Hir.Nul || is_bad(h.ty) { $fail(d.pos, "`{d.n}` needs a type, as in `{d.n}: {h.ty === Hir.Nul ? "?" : "!"}str`"); }
-            if d.ty == nul && !d.con_ && is_const(h) && h.ty === Hir.Int {
-                v.wide = "global {key}";
-                if $wide.has(v.wide) { h = $to(h, Hir.Num); }
-            }
             v.ty = h.ty;
             if d.con_ && is_const(h) { v.known = h; }
             el {
@@ -1588,7 +1658,7 @@ pub stu Checker {
         }
         ret HK.Fill(total, $zero(inner, pos));
     }
-    fn field_default(s: StuT, i: i64, pos: i64): HE {
+    fn field_default(s: StuT, i: siz, pos: i64): HE {
         let f = s.fields[i];
         let init = f.init ?? ret $zero(f.ty, pos);
         $called(pos);
@@ -1602,10 +1672,12 @@ pub stu Checker {
     // ---- Functions ----
 
     // `types`: what the names in `d.types` stand for.
-    fn inst(d: FunD, recv: ?Type, tys: []Type, types: []Type): Inst {
+    // `gives` is what it has to return, if it does not say that itself.
+    fn inst(d: FunD, recv: ?Type, tys: []Type, types: []Type, gives: ?Type = nul): Inst {
         let key = "{d.m.id}:{d.pos}:{d.n}{$ids(types)}";
         if |r| recv { key += "/{r.id}"; }
         lop |t| tys { key += ",{t.id}"; }
+        if |t| gives { key += ">{t.id}"; }
         if |i| $insts.get(key) {
             if i.running {
                 if i.depth <= $floor { $fail_at(d.m, d.pos, "`{d.n}` runs while a global that it needs is still being set up"); }
@@ -1617,7 +1689,7 @@ pub stu Checker {
             let same = $insts.vals().count(fn(i) => i.running && i.d === d);
             $fail_at(d.m, d.pos, same > 100 ? "`{d.n}` calls itself with ever new types" : "a thousand functions wait here for what `{d.n}` returns; write down what some of them return");
         }
-        let f = Fn { id: $id(), n: d.recv == "" ? d.n : "{d.recv}.{Ast.sign(d) ? d.n[3..] : d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: d.m.src.id << 32 | d.pos, cabi: d.cabi, asm_: d.asm_ };
+        let f = Fn { id: $id(), n: d.recv == "" ? d.n : "{d.recv}.{Ast.sign(d) ? d.n[3..] : d.n}", ext_: d.ext_, pub_: d.pub_, ret_: Hir.Void, pos: i64(d.m.src.id) << 32 | d.pos, cabi: d.cabi, asm_: d.asm_ };
         f.host = d.ext_ && d.cabi == "" && d.asm_ == nul && $host && !d.m.src.path.starts("std.");
         let binds = $binds_of(recv);
         if types.len > 0 {
@@ -1627,7 +1699,7 @@ pub stu Checker {
             lop |n, k| d.types { more[n] = types[k]; }
             binds = more;
         }
-        let i = Inst { f: f, d: d, recv: recv, key: key, tys: tys, binds: binds };
+        let i = Inst { f: f, d: d, recv: recv, key: key, tys: tys, binds: binds, gives: gives };
         $insts[key] = i;
         $prog().fns.push(f);
         $work_out(i);
@@ -1696,14 +1768,11 @@ pub stu Checker {
             el {
                 v.ty = tys[open];
                 open += 1;
-                if v.ty === Hir.Int {
-                    v.wide = "param {i.key} {open}";
-                    if $wide.has(v.wide) { v.ty = Hir.Num; }
-                }
             }
             f.ps.push(v);
         }
         if |t| d.ret_ { cx.ret_ = $type(t); cx.fixed = tru; }
+        lf i.gives != nul { cx.ret_ = i.gives; cx.fixed = tru; }
         lf d.ext_ || !gives(d) { cx.ret_ = Hir.Void; cx.fixed = tru; }
         lf $rets.has(i.key) { cx.ret_ = $rets[i.key]; }
         if |r| cx.ret_ { f.ret_ = r; i.known = tru; }
@@ -1733,7 +1802,7 @@ pub stu Checker {
         if d.virt > 0 {
             let at = $at(d.pos);
             let all = f.ps.map(fn(v) => node(v.ty, at, HK.Var(v)));
-            let h = node(f.ret_, at, HK.CallRef(all[0], all[1..], d.virt - 1));
+            let h = node(f.ret_, at, HK.CallRef(all[0], all[1..], siz(d.virt - 1)));
             f.body = f.ret_ === Hir.Void || f.ret_ === Hir.Never ? node(f.ret_, at, HK.Seq([h], nul)) : node(Hir.Never, at, HK.Ret(h));
             ret;
         }
@@ -1844,7 +1913,7 @@ pub stu Checker {
         lop |a, i| args {
             jmp a.k {
                 .Named(n, e) => {
-                    let at = -1;
+                    let at: siz = -1;
                     lop |p, k| d.ps { if p.n == n { at = k; } }
                     if at < 0 { $fail(a.pos, "`{d.n}` has no parameter `{n}`; it takes {d.ps.len == 0 ? "none" : d.ps.map(fn(p) => "`{p.n}`").join(", ")}", $made(d)); }
                     if to[at] != nul { $fail(a.pos, "`{n}` is there twice"); }
@@ -1862,7 +1931,7 @@ pub stu Checker {
             $fail(pos, "`{d.n}` takes {least < to.len ? "{least} {least + 1 == to.len ? "or" : "to"} " : ""}{many(to.len, "argument")}, but gets {args.len}", $made(d));
         }
         let all: []Ex;
-        lop |p, i| d.ps { all.push(to[i] ?? Ex { pos, ExK.Own(p.init ?? $fail(pos, "`{d.n}` needs `{p.n}`", $made(d)), d.m) }); }
+        lop |p, i| d.ps { all.push(to[i] ?? Ex { siz(pos), ExK.Own(p.init ?? $fail(pos, "`{d.n}` needs `{p.n}`", $made(d)), d.m) }); }
         ret all;
     }
     // A call of something with type names that may still have to be found out.
@@ -1875,7 +1944,8 @@ pub stu Checker {
         lop |p, i| d.ps {
             if p.ty != nul { skp; }
             if hs[i].ty === Hir.Nul { $fail(args[i].pos, "`{p.n}` has no type here; give the parameter one"); }
-            tys.push(elem_type(hs[i].ty));
+            hs[i] = $loose(p, hs[i]);
+            tys.push(hs[i].ty);
         }
         let all: []HE;
         if |r| recv { all.push(r); }
@@ -1888,29 +1958,82 @@ pub stu Checker {
         lop |n, t| $binds_of(rt) { to[n] = t; }
         ret Open { m: d.m, names: d.types, to: to, recv: rt };
     }
+    // `h` for a parameter that takes all numbers of a kind, or anything at all.
+    fn loose(p: Ast.Param, h: HE): HE {
+        if p.loose == "" || h.ty === Hir.Never || Hir.stands(p.loose, h.ty) { ret h; }
+        if p.loose == "flo" && Hir.whole(h.ty) { ret $to(h, Hir.Num); }
+        $fail(h.pos & 0xFFFFFFFF, "`{p.n}` takes any {jmp p.loose { "int" => "whole number", "flo" => "number with a fraction", _ => "number" }}, but this is `{h.ty.name}`{$hint(h.ty, p.loose == "int" ? Hir.I32 : Hir.Num)}");
+    }
+    // `h`, a value in brackets, as one of the type `t`, which only differs in its numbers:
+    // `(1, "a")` as an `(i64, str)`. nul when it is not like that.
+    fn alike(h: HE, t: Type): ?HE {
+        if h.ty === t { ret h; }
+        if is_numeric(h.ty) && is_numeric(t) { ret is_const(h) ? taken(h, t) : widens(h.ty, t) ? $to(h, t) : nul; }
+        ret jmp h.k {
+            .New(vals) => {
+                if !is_tuple(h.ty) || !is_tuple(t) { ret nul; }
+                let fs = jmp t.k { .Stu(s) => s.fields, _ => ret nul };
+                if vals.len != fs.len { ret nul; }
+                let to: []HE;
+                lop |v, i| vals { to.push($alike(v, fs[i].ty) ?? ret nul); }
+                node(t, h.pos, HK.New(to))
+            }
+            .List(vals) => {
+                let e = jmp t.k { .List(e) => e, _ => ret nul };
+                let to: []HE;
+                lop |v| vals { to.push($cell($alike(v, e) ?? ret nul, e)); }
+                node(t, h.pos, HK.List(to))
+            }
+            .Map(keys, vals) => {
+                let (kt, vt) = jmp t.k { .Map(k, v) => (k, v), _ => ret nul };
+                let ks = keys[..];
+                let vs = vals[..];
+                lop |k, i| keys { ks[i] = $alike(k, kt) ?? ret nul; vs[i] = $alike(vals[i], vt) ?? ret nul; }
+                node(t, h.pos, HK.Map(ks, vs))
+            }
+            _ => nul,
+        };
+    }
+    // `h` for a parameter without a type of a method that belongs to the type `of`. Numbers
+    // in brackets become those of an element, as in `list.has((1, 2))`, or of another one
+    // like the whole, as in `list.same([(1, 2)])`.
+    fn given(h: HE, of: ?Type): HE {
+        let all = jmp (of ?? ret h).k { .List(t) | .Array(_, t) => [t, $list_of(t)], .Map(k, v) => [k, v, of!], .Opt(t) => [t], _ => ret h };
+        lop |t| all { ret $alike(h, t) ?? skp; }
+        ret h;
+    }
     // `rt` is the type a method belongs to, also when it is called without a value.
     fn call(d: FunD, recv: ?HE, rt: ?Type, args: []Ex, want: ?Type, pos: i64): HE {
         if d.types.len > 0 { ret $call_open(d, recv, $open(d, rt), args, want, pos); }
         args = $arrange(d, args, pos);
         let hs: []HE;
         let tys: []Type;
+        // `8.min(list.len)`: a number without a type takes the one that is in the brackets.
+        let early: []HE;
+        if recv != nul && is_numeric(recv!.ty) && free(recv!) && d.ps.len > 0 && d.ps.all(fn(p) => p.ty != nul && jmp p.ty!.k { .Slf => tru, _ => fls }) {
+            lop |a| args { early.push($value(a, nul)); }
+            let t = $numbers(early) ?? recv!.ty;
+            if !early.all(free) && Hir.stands(d.recv, t) { if |r| taken(recv!, t) { recv = r; rt = t; } }
+        }
         if |r| recv { hs.push(r); }
         lop |p, i| d.ps {
             if |t| p.ty {
                 let want = $type_in(d.m, rt, t);
                 let code = d.ext_ && jmp want.k { .Fun => tru, _ => fls };
                 if code { hs.push($code_of(args[i], want)); skp; }
-                let h = $value(args[i], want);
+                let h = early.len > 0 ? early[i] : $value(args[i], want);
                 $for_par = p;
                 $for_fun = d;
                 hs.push($to(h, want));
                 $for_par = nul;
             }
             el {
-                let h = $value(args[i], nul);
+                // `colors.fill(0xFF336699)`: too large for the type that it would have by itself.
+                let h = $value(args[i], p.loose == "flo" ? Hir.Num : p.loose == "" && wide(args[i]) ? part_of(rt) : nul);
                 if h.ty === Hir.Nul { $fail(args[i].pos, "`{p.n}` has no type here; give the parameter one"); }
+                h = $loose(p, p.loose == "" && !is_numeric(h.ty) ? $given(h, rt) : h);
                 hs.push(h);
-                tys.push(elem_type(h.ty));
+                tys.push(h.ty);
             }
         }
         if |h| $never(hs) { ret h; }
@@ -1920,7 +2043,11 @@ pub stu Checker {
     }
     fn invoke(i: Inst, hs: []HE, pos: i64): HE {
         if $stopped() { ret dead(); }
-        lop |p, k| i.f.ps { hs[k] = $to(hs[k], p.ty); }
+        lop |p, k| i.f.ps {
+            hs[k] = $to(hs[k], p.ty);
+            // What C calls a `size_t` is never below 0.
+            if p.ty === Hir.Siz && i.d.cabi != "" { hs[k] = $sizes(hs[k]); }
+        }
         if !i.known {
             // Fine as a statement, where nobody wants the value.
             let h = $node(Hir.Void, pos, HK.Call(i.f, hs));
@@ -1928,6 +2055,14 @@ pub stu Checker {
             ret h;
         }
         ret $node(i.f.ret_, pos, HK.Call(i.f, hs));
+    }
+    fn sizes(h: HE): HE {
+        jmp h.k {
+            .Int(v) => { if v < 0 { $fail(h.pos & 0xFFFFFFFF, "{v} does not fit in a `size_t`, which is never below 0"); } ret h; }
+            .Len => { ret h; }
+            _ => {}
+        }
+        ret node(h.ty, h.pos, HK.Fit(h, 0, Hir.hi(Hir.Siz), Hir.SizeT, fls));
     }
     // An operand that never finishes takes its parent along.
     fn never(hs: []HE): ?HE {
@@ -1944,7 +2079,7 @@ pub stu Checker {
         let sts: []HE;
         let ends = fls;
         // How many statements can run.
-        let live = 0;
+        let live: siz = 0;
         $cx.deep += 1;
         lop |s| b.sts {
             if $stopped() { out; }
@@ -1983,7 +2118,7 @@ pub stu Checker {
             if v.pos > 0 && !v.used && v.n[0] != '_' && !$stopped() && !src.path.starts("std.") && !$elsewhere($cx.m, v.n) {
                 // Past the word `let`.
                 let at = v.pos + 3;
-                lop src.text[at] <= ' ' { at += 1; }
+                lop src.text[siz(at)] <= ' ' { at += 1; }
                 Lex.note(src, at, "`{v.n}` is never used; a name that starts with `_` may be", tru);
             }
         }
@@ -2062,7 +2197,7 @@ pub stu Checker {
                 if init == nul && ty == nul { $fail(pos, "`{n}` needs a type or a value: `let {n}: i64;`"); }
                 let h = init == nul ? $zero(ty!, pos) : $is_map(init!) && ty == nul ? $node($map_of(Hir.Never, Hir.Never), pos, HK.Empty) : $value(init!, ty);
                 if $stopped() { ret dead(); }
-                if ty != nul { h = $to(h, ty!); }
+                if ty != nul { h = typed($to(h, ty!)); }
                 if h.ty === Hir.Never { ret h; }
                 if h.ty === Hir.Nul { $fail(pos, "`{n}` needs a type to start as `nul`: `let {n}: ?str;`"); }
                 if is_bad(h.ty) { $fail(pos, "`{n}` needs a type to start as a failure, as in `let {n}: !str = !\"...\";`"); }
@@ -2074,11 +2209,6 @@ pub stu Checker {
                     if |known| $lets.get(v.wide) { v.ty = known; h = $to(h, known); }
                 }
                 if con_ && is_const(h) { v.known = h; }
-                if con_ { v.from = small_from(h); }
-                if !con_ && ty == nul && h.ty === Hir.Int && is_const(h) {
-                    v.wide = "{$key()} {pos}";
-                    if $wide.has(v.wide) { h = $to(h, Hir.Num); v.ty = Hir.Num; }
-                }
                 $cx.locals.push(v);
                 $saw(pos, Ent.Var(v));
                 ret $begin(v, h, pos);
@@ -2174,7 +2304,7 @@ pub stu Checker {
                         let m = $left(o, k, sts);
                         if |h| $never([m, k]) { ret seq(sts, h); }
                         if bin != Tok.Eof { k = $hold(k, sts); }
-                        let v = bin == Tok.Eof ? $value(r, vt) : $binary(bin, $node(vt, l.pos, HK.Op(Rt.MapAt, [m, k])), $value(r, nul), pos);
+                        let v = bin == Tok.Eof ? $value(r, vt) : $changed(bin, $node(vt, l.pos, HK.Op(Rt.MapAt, [m, k])), r, pos);
                         if |h| $never([m, k, v]) { ret seq(sts, h); }
                         sts.push($node(Hir.Void, pos, HK.Op(Rt.MapSet, [m, k, $to(v, vt)])));
                         ret $node(Hir.Void, pos, HK.Seq(sts, nul));
@@ -2187,7 +2317,7 @@ pub stu Checker {
                     .Index(eo, ei) => {
                         let base = bin == Tok.Eof ? eo : $left(eo, ei, sts);
                         let at = bin == Tok.Eof ? ei : $hold(ei, sts);
-                        let v = bin == Tok.Eof ? $value(r, e.ty) : $binary(bin, node(e.ty, e.pos, HK.Index(base, at)), $value(r, nul), pos);
+                        let v = bin == Tok.Eof ? $value(r, e.ty) : $changed(bin, node(e.ty, e.pos, HK.Index(base, at)), r, pos);
                         if |h| $never([base, at, v]) { ret seq(sts, h); }
                         sts.push($node(Hir.Void, pos, HK.SetIndex(base, at, $cell(v, $element(base.ty)))));
                         ret $node(Hir.Void, pos, HK.Seq(sts, nul));
@@ -2206,7 +2336,7 @@ pub stu Checker {
                     let f = $field(o, n, l.pos);
                     let ty = jmp o.ty.k { .Stu(s) => { s.mut = tru; s.fields[f].ty } _ => o.ty };
                     if bin != Tok.Eof { o = $hold(o, sts); }
-                    let v = bin == Tok.Eof ? $value(r, ty) : $binary(bin, $node(ty, l.pos, HK.Field(o, f)), $value(r, nul), pos);
+                    let v = bin == Tok.Eof ? $value(r, ty) : $changed(bin, $node(ty, l.pos, HK.Field(o, f)), r, pos);
                     if |h| $never([o, v]) { ret seq(sts, h); }
                     sts.push($node(Hir.Void, pos, HK.SetField(o, f, $to(v, ty))));
                     ret $node(Hir.Void, pos, HK.Seq(sts, nul));
@@ -2221,7 +2351,7 @@ pub stu Checker {
                     .Tuple(rs) => {
                         if rs.len != items.len { $fail(r.pos, "there are {items.len} places for {rs.len} values"); }
                         all.append(rs);
-                        lop |e| rs { vals.push(bare(e) ? $int_node(0, e.pos) : $value(e, nul)); }
+                        lop |e| rs { vals.push(constant(e) ? $int_node(0, e.pos) : $value(e, nul)); }
                     }
                     _ => {
                         let h = $value(r, nul);
@@ -2235,7 +2365,7 @@ pub stu Checker {
                 if |h| $never(vals) { ret h; }
                 let mark = $cx.locals.len;
                 lop |h, i| vals {
-                    if bare(all[i]) { skp; }
+                    if constant(all[i]) { skp; }
                     let v = $local("({$id()}", h.ty);
                     v.con_ = tru;
                     sts.push(node(Hir.Void, pos, HK.Let(v, h)));
@@ -2253,20 +2383,30 @@ pub stu Checker {
                 if v.field {
                     let o = $node(v.env!.ty, pos, HK.Var(v.env!));
                     jmp o.ty.k { .Stu(s) => { s.mut = tru; } _ => {} }
-                    let h = $to(bin == Tok.Eof ? $value(r, v.ty) : $binary(bin, $get(v, $at(l.pos)), $value(r, nul), pos), v.ty);
+                    let h = $to(bin == Tok.Eof ? $value(r, v.ty) : $changed(bin, $get(v, $at(l.pos)), r, pos), v.ty);
                     ret $never([h]) ?? $node(Hir.Void, pos, HK.SetField(o, v.at, h));
                 }
                 if v.env != nul { $fail(l.pos, "this function has a copy of `{v.n}`, so it cannot change it for the code around it; use a `sta`, or a field of a struct", $born(v, "`{v.n}` belongs to the code around it")); }
                 // Its first value was a mistake.
                 if v.ty === Hir.Never { ret dead(); }
                 if v.con_ { $fail(l.pos, "`{v.n}` cannot change{v.k != VarKind.Local ? "; declare it with `sta`" : v.pos > 0 ? "; declare it with `let`" : ""}", $born(v, "it is a `con`")); }
-                let h = bin == Tok.Eof ? $value(r, v.ty) : $binary(bin, $get(v, $at(l.pos)), $value(r, nul), pos);
+                let h = bin == Tok.Eof ? $value(r, v.ty) : $changed(bin, $get(v, $at(l.pos)), r, pos, v);
                 if |x| $never([h]) { ret x; }
                 ret $set(v, h, pos);
             }
             .None => { ret $expr(l, nul); }
             _ => { $fail(l.pos, "this cannot be assigned to"); }
         }
+    }
+
+    // What `x += r` and the like put into `x`, which is `l` here: a number keeps its type.
+    // `v`: the variable, if it is one.
+    fn changed(op: Tok, l: HE, r: Ex, pos: i64, v: ?Var = nul): HE {
+        let h = $binary(op, l, $value(r, is_numeric(l.ty) ? l.ty : nul), pos);
+        $for_var = v;
+        h = $back(h, l.ty);
+        $for_var = nul;
+        ret h;
     }
 
     // ---- Loops ----
@@ -2308,11 +2448,11 @@ pub stu Checker {
     fn int_node(v: i64, pos: i64): HE => $node(Hir.Int, pos, HK.Int(v)),
     // `v` counts from `a` while it is below `b`.
     fn count(v: Var, a: HE, b: HE, sts: []HE, l: Ast.LopD, c: LoopC, first: []HE, pos: i64): HE {
-        let i = node(Hir.Int, a.pos, HK.Var(v));
+        let i = node(v.ty, a.pos, HK.Var(v));
         sts.push(node(Hir.Void, a.pos, HK.Let(v, a)));
         let test = node(Hir.Bool, b.pos, HK.Bin(Tok.Lt, i, b));
         let body = $round(l, c, first);
-        let next = node(Hir.Int, a.pos, HK.Bin(Tok.PlusW, i, $int_node(1, pos)));
+        let next = node(v.ty, a.pos, HK.Bin(Tok.PlusW, i, $node(v.ty, pos, HK.Int(1))));
         ret $node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, a.pos, HK.Set(v, next))));
     }
     fn loop_kind(l: Ast.LopD, c: LoopC, sts: []HE, pos: i64): HE {
@@ -2320,44 +2460,63 @@ pub stu Checker {
         let from = $value(a, nul);
         if |h| $never([from]) { ret h; }
         c.empty = is_open(from.ty);
-        if Hir.whole(from.ty) { from = $to(from, Hir.Int); }
         if l.k == Ast.LopK.Range || l.k == Ast.LopK.RangeIncl {
-            from = $to(from, Hir.Int);
-            let to = $need(l.b!, Hir.Int);
+            let to = $value(l.b!, from.ty);
             if |h| $never([from, to]) { ret h; }
+            // The variable has the type that both of them have room in.
+            if !Hir.whole(from.ty) { from = $to(from, Hir.I32); }
+            if !Hir.whole(to.ty) { to = $to(to, Hir.I32); }
+            let ty = $meet(Tok.DotDot, from, to, pos);
+            from = $to(from, ty);
+            to = $to(to, ty);
             let incl = l.k == Ast.LopK.RangeIncl;
             let step = $int_node(1, pos);
             if |e| l.by { step = $need(e, Hir.Int); }
             if |h| $never([from, to, step]) { ret h; }
             let by = jmp step.k { .Int(v) => v, _ => 0 };
             if by == 0 && is_const(step) { $fail(l.by!.pos, "a step of 0 never ends"); }
-            if by == 1 && incl { to = $binary(Tok.Plus, to, $int_node(1, l.b!.pos), l.b!.pos); }
+            if by != 1 && ty === Hir.U64 { $fail(l.by!.pos, "`by` goes both ways, so it works on numbers with a sign; `i64(x)` makes one of a `u64`"); }
+            // The end belongs to it, so one more has to have room: in the type itself, or else
+            // in a counter beside the variable.
+            let more = fls;
+            if by == 1 && incl {
+                let known = jmp to.k { .Int(v) => v != Hir.hi(ty), _ => fls };
+                more = !known && Hir.small(ty);
+                if !more { to = $binary(Tok.Plus, to, $node(ty, l.b!.pos, HK.Int(1)), l.b!.pos); }
+            }
             // Bounds are evaluated in order, before the first round.
             from = $keep(from, sts);
             to = $keep(to, sts);
-            let v = $local(l.v, Hir.Int);
+            let v = $local(l.v, ty);
             v.con_ = tru;
+            if more {
+                let i = $var("i", Hir.Int);
+                let end = $node(Hir.Int, l.b!.pos, HK.Bin(Tok.Plus, Hir.same_bits(to, Hir.Int), $int_node(1, l.b!.pos)));
+                let first = [node(Hir.Void, from.pos, HK.Let(v, node(ty, from.pos, HK.Var(i))))];
+                ret $count(i, Hir.same_bits(from, Hir.Int), $keep(end, sts), sts, l, c, first, pos);
+            }
             if by == 1 { ret $count(v, from, to, sts, l, c, [], pos); }
             let ends = jmp from.k { .Int(a) => jmp to.k { .Int(b) => last(a, b, by, incl), _ => nul }, _ => nul };
+            if ends != nul && !room(ends! + by, Hir.Int, ty) { ends = nul; }
+            let i = node(ty, from.pos, HK.Var(v));
+            let on = node(Hir.Void, step.pos, HK.Set(v, node(ty, step.pos, HK.Bin(Tok.PlusW, i, step))));
             if |z| ends {
                 // All of it is known, and with it the last value: `i` needs no count beside it.
-                let i = node(Hir.Int, from.pos, HK.Var(v));
                 sts.push(node(Hir.Void, from.pos, HK.Let(v, from)));
-                let test = node(Hir.Bool, to.pos, HK.Bin(by > 0 ? Tok.Le : Tok.Ge, i, $int_node(z, to.pos)));
+                let test = node(Hir.Bool, to.pos, HK.Bin(by > 0 ? Tok.Le : Tok.Ge, i, $node(ty, to.pos, HK.Int(z))));
                 let body = $round(l, c, []);
-                ret $node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, step.pos, HK.Set(v, node(Hir.Int, step.pos, HK.Bin(Tok.PlusW, i, step))))));
+                ret $node(Hir.Void, pos, HK.Loop(c.id, test, body, on));
             }
             // Other steps count the rounds, so `i` never passes the end.
             step = $keep(step, sts);
             let left = $var("n", Hir.Int);
             let n = node(Hir.Int, to.pos, HK.Var(left));
-            let i = node(Hir.Int, from.pos, HK.Var(v));
-            sts.push(node(Hir.Void, to.pos, HK.Let(left, node(Hir.Int, step.pos, HK.Op(Rt.Steps, [from, to, step, node(Hir.Bool, pos, HK.Bool(incl))])))));
+            sts.push(node(Hir.Void, to.pos, HK.Let(left, node(Hir.Int, step.pos, HK.Op(Rt.Steps, [Hir.same_bits(from, Hir.Int), Hir.same_bits(to, Hir.Int), step, node(Hir.Bool, pos, HK.Bool(incl))])))));
             sts.push(node(Hir.Void, from.pos, HK.Let(v, from)));
             let test = node(Hir.Bool, to.pos, HK.Bin(Tok.Gt, n, $int_node(0, pos)));
             let body = $round(l, c, []);
             let next = [
-                node(Hir.Void, step.pos, HK.Set(v, node(Hir.Int, step.pos, HK.Bin(Tok.PlusW, i, step)))),
+                on,
                 node(Hir.Void, step.pos, HK.Set(left, node(Hir.Int, step.pos, HK.Bin(Tok.MinusW, n, $int_node(1, pos))))),
             ];
             ret $node(Hir.Void, pos, HK.Loop(c.id, test, body, node(Hir.Void, step.pos, HK.Seq(next, nul))));
@@ -2368,33 +2527,28 @@ pub stu Checker {
                 if jmp from.k { .Bool(v) => v, _ => fls } { ret $forever(l, c, pos); }
                 ret $node(Hir.Void, pos, HK.Loop(c.id, from, $round(l, c, []), nul));
             }
-            .Int => {
+            .Int | .Small | .U64 => {
                 jmp a.k { .Int(v) => { if v == 1 { $fail(a.pos, "this runs once; an endless loop is `lop \{ }`"); } } _ => {} }
                 if l.v2 != "" { $fail(pos, "a counting loop has one variable"); }
                 let end = $keep(from, sts);
-                let v = $local(l.v, Hir.Int);
+                let v = $local(l.v, from.ty);
                 v.con_ = tru;
-                ret $count(v, $int_node(0, a.pos), end, sts, l, c, [], pos);
+                ret $count(v, $node(v.ty, a.pos, HK.Int(0)), end, sts, l, c, [], pos);
             }
             .List | .Array | .Str => {
                 jmp from.ty.k { .Array(n, e) => { jmp e.k { .Array => { $fail(a.pos, "loop over the indexes of an array of arrays: `lop |i| {n}`"); } _ => {} } } _ => {} }
                 let o = $keep(from, sts);
                 let first: []HE;
-                let i = l.v2 == "" ? $var("i", Hir.Int) : $local(l.v2, Hir.Int);
+                let i = l.v2 == "" ? $var("i", Hir.Siz) : $local(l.v2, Hir.Siz);
                 i.con_ = tru;
                 if l.v != "" && l.v != "_" {
-                    let at = node(Hir.Int, o.pos, HK.Var(i));
-                    let x = jmp o.ty.k {
-                        .List(e) => node(elem_type(e), o.pos, HK.Index(o, at)),
-                        .Array(n, e) => node(elem_type(e), o.pos, HK.Index(o, at)),
-                        _ => node(Hir.Int, o.pos, HK.Index(o, at)),
-                    };
+                    let e = jmp o.ty.k { .List(e) => e, .Array(n, e) => e, _ => Hir.U8 };
+                    let x = node(e, o.pos, HK.Index(o, node(Hir.Siz, o.pos, HK.Var(i))));
                     let v = $local(l.v, x.ty);
                     v.con_ = tru;
-                    v.from = small_from(x);
                     first.push(node(Hir.Void, o.pos, HK.Let(v, x)));
                 }
-                ret $count(i, $int_node(0, a.pos), $len(o), sts, l, c, first, pos);
+                ret $count(i, $node(Hir.Siz, a.pos, HK.Int(0)), $len(o), sts, l, c, first, pos);
             }
             .Map(kt, vt) => {
                 let o = $keep(from, sts);
@@ -2493,6 +2647,14 @@ pub stu Checker {
         if !c.left { ret $node(ends ? Hir.Never : Hir.Void, pos, HK.Seq(all, nul)); }
         if !ends { all.push(node(Hir.Never, pos, HK.Out(c.id))); }
         ret $node(Hir.Void, pos, HK.Loop(c.id, nul, node(Hir.Never, pos, HK.Seq(all, nul)), nul));
+    }
+    // The type of what is in `[a..b]`: that of the variable of such a loop. For that both
+    // ends are looked at once more.
+    fn span_type(l: Ast.LopD, pos: i64): Type {
+        let a = $value(l.a!, nul);
+        let b = $value(l.b!, a.ty);
+        if |x| $never([a, b]) { ret x.ty; }
+        ret Hir.whole(a.ty) && Hir.whole(b.ty) ? $meet(Tok.DotDot, a, b, pos) : Hir.I32;
     }
     fn find_loop(label: str, pos: i64): LoopC {
         let i = $cx.loops.len;
@@ -2607,8 +2769,8 @@ pub stu Checker {
                     _ => $fail(pos, "`{o.ty.name}` cannot be sliced"),
                 };
                 if b == nul { o = $hold(o, sts); }
-                let lo = a == nul ? $int_node(0, pos) : $need(a!, Hir.Int);
-                let hi = b == nul ? $len(o) : $need(b!, Hir.Int);
+                let lo = a == nul ? $node(Hir.Siz, pos, HK.Int(0)) : $need(a!, Hir.Siz);
+                let hi = b == nul ? $len(o) : $need(b!, Hir.Siz);
                 if |h| $never([o, lo, hi]) { ret seq(sts, h); }
                 lop |e| [lo, hi] { jmp e.k { .Int(v) => { if v < 0 { $fail(e.pos & 0xFFFFFFFF, "both ends count from the start; the end without the last {-v} is `x[..x.len - {-v}]`"); } } _ => {} } }
                 ret seq(sts, $node(ty, pos, HK.Slice(o, lo, hi)));
@@ -2631,6 +2793,8 @@ pub stu Checker {
                 ret $never(pair) ?? $binary(op, pair[0], pair[1], pos);
             }
             .Un(op, x) => {
+                // The least number of a type is only one together with its sign.
+                jmp x.k { .Int(v) => { if op == Tok.Minus && v != 0 { ret $literal($node(Hir.Int, pos, HK.Int(-v)), want); } } _ => {} }
                 let h = $value(x, op == Tok.Bang ? Hir.Bool : want);
                 if |n| $never([h]) { ret n; }
                 if op == Tok.Bang {
@@ -2642,21 +2806,28 @@ pub stu Checker {
                 }
                 if op == Tok.Tilde {
                     let t = h.ty;
-                    if !Hir.whole(t) { h = $to(h, Hir.Int); }
+                    if !Hir.whole(t) { h = $to(h, Hir.I32); }
                     let x = jmp h.k { .Int(v) => $int_node(~v, pos), _ => $node(Hir.Int, pos, HK.BitNot(h)) };
                     // It stays in its type: `~0xF0u8` is `0x0Fu8`.
-                    ret $wrap(x, t, pos);
+                    ret $as_free($wrap(x, t, pos), free(h));
                 }
                 if own_type(h.ty) {
                     if |d| $method(h.ty, Ast.Neg) { if d.slf_ && d.ps.len == 0 { ret $call(d, h, h.ty, [], want, pos); } }
                 }
                 if !is_numeric(h.ty) { $fail(pos, "`-` needs a number, but this is `{h.ty.name}`"); }
-                if h.ty === Hir.U64 { $fail(pos, "a `u64` is never below 0, so it has no `-`; `0 -% x` wraps around"); }
-                if Hir.small(h.ty) { h = $to(h, Hir.Int); }
+                let t = h.ty;
+                if Hir.real(t) {
+                    ret jmp h.k { .Num(v) => $as_free($node(t, pos, HK.Num(-v)), free(h)), _ => $node(t, pos, HK.Neg(h)) };
+                }
+                if free(h) { jmp h.k { .Int(v) => { ret $literal($node(Hir.Int, pos, HK.Int(0 -% v)), want); } _ => {} } }
+                if Hir.lo(t) == 0 {
+                    let more = t === Hir.U64 ? "" : "`-{t === Hir.U32 ? "i64" : "i32"}(x)` is one that can be, and ";
+                    $fail(pos, "{a(t)} is never below 0, so it has no `-`; {more}`0 -% x` wraps around");
+                }
+                let known = jmp h.k { .Int(v) => v != Hir.lo(t), _ => fls };
                 ret jmp h.k {
-                    .Int(v) => $int_node(0 -% v, pos),
-                    .Num(v) => $node(h.ty, pos, HK.Num(-v)),
-                    _ => $node(h.ty, pos, HK.Neg(h)),
+                    .Int(v) if known => $node(t, pos, HK.Int(-v)),
+                    _ => $kept($node(Hir.Int, pos, HK.Neg(h)), t),
                 };
             }
             .Unwrap(x) => {
@@ -2691,7 +2862,7 @@ pub stu Checker {
             .Do(b) => {
                 if b.sts.len == 0 && b.tail == nul {
                     // `{}` is an empty map where one is wanted.
-                    if |w| want { if family($inner(w)) == "map" { ret $node($inner(w), pos, HK.Empty); } }
+                    if |w| want { if family($aim(w)) == "map" { ret $node($aim(w), pos, HK.Empty); } }
                 }
                 ret $block(b, want);
             }
@@ -2706,18 +2877,22 @@ pub stu Checker {
             .Spread => { $fail(pos, "`..` takes a list apart inside of `[ ]`, and only there"); }
             .List(items) => {
                 let want_e: ?Type;
-                if |w| want { want_e = jmp $inner(w).k { .List(t) => t, _ => nul }; }
+                if |w| want { want_e = jmp $aim(w).k { .List(t) => t, _ => nul }; }
                 if items.any(is_spread) { ret $spread_list(items, want_e, pos); }
                 let hs: []HE;
-                // `[Color.Red, .Blue]`: the first one tells which enum it is.
-                lop |x| items { hs.push($value(x, want_e ?? (hs.len > 0 && (kind(hs[0].ty) == "enm" || is_sized(hs[0].ty)) ? hs[0].ty : nul))); }
+                // `[Color.Red, .Blue]`: the first one tells which enum it is, and in
+                // `[(1i64, "a"), (2, "b")]` which numbers.
+                lop |x| items { hs.push($value(x, want_e ?? (hs.len > 0 && (kind(hs[0].ty) == "enm" || is_numeric(hs[0].ty) && !free(hs[0])) ? hs[0].ty : nul))); }
+                if want_e == nul { lop |i| 1..hs.len { hs[i] = $alike(hs[i], hs[0].ty) ?? hs[i]; } }
                 if |h| $never(hs) { ret h; }
                 let ty = want_e ?? (hs.len == 0 ? Hir.Never : $common(hs, "elements"));
                 lop |h, i| hs { hs[i] = $cell(h, ty); }
                 ret $node($list_of(ty), pos, hs.len == 0 ? HK.Empty : HK.List(hs));
             }
             .Span(l) => {
-                let of = want == nul ? Hir.Int : jmp $inner(want!).k { .List(t) => is_numeric(t) ? t : Hir.Int, _ => Hir.Int };
+                let told = want == nul ? nul : jmp $aim(want!).k { .List(t) => is_numeric(t) ? t : nul, _ => nul };
+                let of = told ?? $span_type(l, pos);
+                if $stopped() || of === Hir.Never { ret dead(); }
                 let mark = $cx.locals.len;
                 let v = $local(Parse.Fill, $list_of(of));
                 let h = $loop(l, pos);
@@ -2730,7 +2905,7 @@ pub stu Checker {
                 let vs: []HE;
                 let kw: ?Type;
                 let vw: ?Type;
-                if |w| want { jmp $inner(w).k { .Map(kt, vt) => { kw = kt; vw = vt; } _ => {} } }
+                if |w| want { jmp $aim(w).k { .Map(kt, vt) => { kw = kt; vw = vt; } _ => {} } }
                 lop |k, i| keys {
                     ks.push($value(k, kw));
                     vs.push($value(vals[i], vw));
@@ -2783,7 +2958,7 @@ pub stu Checker {
             }
             .Tuple(items) => {
                 // Each part may be told what to be.
-                let ws = want == nul ? nul : jmp $inner(want!).k { .Stu(s) => s.n[0] == '(' && s.fields.len == items.len ? s.fields : nul, _ => nul };
+                let ws = want == nul ? nul : jmp $aim(want!).k { .Stu(s) => s.n[0] == '(' && s.fields.len == items.len ? s.fields : nul, _ => nul };
                 let hs: []HE;
                 lop |e, i| items {
                     let h = ws == nul ? $value(e, nul) : $need(e, ws![i].ty);
@@ -2838,7 +3013,7 @@ pub stu Checker {
         };
         if |x| $never(args) { ret x; }
         // The object that the task starts with: its code, then the arguments.
-        let s = StuT { n: "fn", d: Ast.StuD { pos: pos, n: "fn", m: $cx.m }, mut: tru, fields: [Hir.FieldT { "code", Hir.Int, nul }] };
+        let s = StuT { n: "fn", d: Ast.StuD { pos: siz(pos), n: "fn", m: $cx.m }, mut: tru, fields: [Hir.FieldT { "code", Hir.Int, nul }] };
         let key = "task";
         let vals: []HE;
         lop |a| args {
@@ -2888,12 +3063,15 @@ pub stu Checker {
     fn element(t: Type): Type => jmp t.k { .List(e) => e, .Array(n, e) => $element(e), _ => t },
     // `T` of `?T`.
     fn inner(t: Type): Type => jmp t.k { .Opt(x) => x, _ => t },
+    // What a value has to be that goes to a `T`, a `?T`, a `!T` or a `!?T`.
+    fn aim(t: Type): Type => $inner(res(t) ?? t),
     // `h` is unwrapped right away, so a map can lend its slot.
     fn peek(h: HE): HE => jmp h.k {
         .Op(op, args) => op == Rt.MapGet ? node(h.ty, h.pos, HK.Op(Rt.MapPeek, args)) : h,
         _ => h,
     },
     fn common(hs: []HE, what: str): Type {
+        if |t| $numbers(hs) { ret t; }
         let ty = hs[0].ty;
         lop |h| hs {
             ty = $joined(ty, h.ty) ?? $fail(h.pos & 0xFFFFFFFF, "{what} have one type; the first is `{ty.name}`, this is `{h.ty.name}`{two_funs(ty, h.ty)}");
@@ -2911,17 +3089,17 @@ pub stu Checker {
             .None => {
                 // The word behind the sign at `at`, as in `$x` and `self.x`.
                 let text = $cx.m.src.text;
-                let behind = fn(at: i64, sign: i64): str {
+                let behind = fn(at: siz, sign: i64): str {
                     if at >= text.len || text[at] != sign { ret ""; }
                     let end = at + 1;
                     lop end < text.len && Lex.is_word(text[end]) { end += 1; }
                     ret text[at + 1..end];
                 };
                 if n == "slf" {
-                    let x = behind(pos, '$');
+                    let x = behind(siz(pos), '$');
                     $fail(pos, x == "" ? "`slf` only exists in methods" : "`${x}` belongs to `slf`, which only exists in methods");
                 }
-                if Lex.is_self(n) { let x = behind(pos + n.len, '.'); if x != "" { $fail(pos, "there is no `{n}`; `{n}.{x}` is `${x}` here"); } }
+                if Lex.is_self(n) { let x = behind(siz(pos + n.len), '.'); if x != "" { $fail(pos, "there is no `{n}`; `{n}.{x}` is `${x}` here"); } }
                 // The likeliest reason inside a function.
                 lop |s| $cx.m.main.sts {
                     let there = jmp s.k { .Let(m) => m == n, .Lets(names) => names.any(fn(p) => p.n == n), _ => fls };
@@ -2931,12 +3109,12 @@ pub stu Checker {
                     }
                 }
                 if $std.has("std.{n.lower()}") { $absent(n, pos); }
-                if |x| Hir.renamed(n) { $fail(pos, "`{n}` is written `{x}`"); }
+                if Hir.Loose.has(n) { $fail(pos, Hir.inexact(n)); }
                 $fail(pos, "there is no `{n}`{Lex.here(n).map(fn(x) => "; it is `{x}` here") ?? $similar($cx.m, n)}");
             }
         }
     }
-    fn field(o: HE, n: str, pos: i64): i64 {
+    fn field(o: HE, n: str, pos: i64): siz {
         jmp o.ty.k {
             .Stu(s) => {
                 if s.lit != nul { $fail(pos, "a function has no fields"); }
@@ -2954,10 +3132,10 @@ pub stu Checker {
         }
     }
     fn len(o: HE): HE => jmp o.k {
-        .Str(v) => node(Hir.Int, o.pos, HK.Int(v.len)),
+        .Str(v) => node(Hir.Siz, o.pos, HK.Int(v.len)),
         _ => jmp o.ty.k {
-            .Array(n, e) => seq(simple(o) ? [] : $row_effects(o), node(Hir.Int, o.pos, HK.Int(n))),
-            _ => node(Hir.Int, o.pos, HK.Len(o)),
+            .Array(n, e) => seq(simple(o) ? [] : $row_effects(o), node(Hir.Siz, o.pos, HK.Int(n))),
+            _ => node(Hir.Siz, o.pos, HK.Len(o)),
         },
     },
     fn row_effects(o: HE): []HE => jmp o.k { .Row(x, i) => [x, i], _ => [o] },
@@ -3013,7 +3191,7 @@ pub stu Checker {
     fn places(i: Ex): []Ex => jmp i.k { .List(items) => items.len > 0 && items[0].pos == i.pos ? items : [i], _ => [i] },
     // `o[i] = r` by way of `op []` and `op []=`.
     fn set_own(o: HE, i: Ex, bin: Tok, r: Ex, pos: i64, at: i64): HE {
-        if $method(o.ty, "op []=") == nul { $fail(at, "{a(o.ty)} has no `op []=`, so nothing can be put in with `[ ]`"); }
+        let d = $method(o.ty, "op []=") ?? $fail(at, "{a(o.ty)} has no `op []=`, so nothing can be put in with `[ ]`");
         let args = $places(i)[..];
         let sts: []HE;
         let mark = $cx.locals.len;
@@ -3022,12 +3200,13 @@ pub stu Checker {
             let v = $local(n, h.ty);
             v.con_ = tru;
             sts.push(node(Hir.Void, h.pos, HK.Let(v, h)));
-            ret Ex { h.pos & 0xFFFFFFFF, ExK.Name(n) };
+            ret Ex { siz(h.pos & 0xFFFFFFFF), ExK.Name(n) };
         };
         if bin != Tok.Eof {
             o = $keep(o, sts);
             lop |x, k| args {
-                let h = $value(x, nul);
+                let t = k < d.ps.len && d.types.len == 0 ? d.ps[k].ty : nul;
+                let h = $value(x, t == nul ? nul : $type_in(d.m, o.ty, t!));
                 if |n| $never([h]) { $cx.locals.cut(mark); ret seq(sts, n); }
                 if !is_const(h) { args[k] = once(h, "[{k}"); }
             }
@@ -3054,14 +3233,14 @@ pub stu Checker {
             }
             _ => {}
         }
-        let at = $need(i, Hir.Int);
+        let at = $need(i, Hir.Siz);
         // A row alone is nothing that could be worked out.
         if at.ty === Hir.Never { let all = $row_effects(o); all.push(at); ret $never(all)!; }
         if |h| $never([o]) { ret h; }
         jmp at.k { .Int(v) => { if v < 0 && (o.ty === Hir.Str || family(o.ty) == "list") { $fail(i.pos, "an index counts from 0 at the start; the last element is `x.last()`, or `x[x.len - 1]`"); } } _ => {} }
         jmp o.ty.k {
-            .Str => { ret $node(Hir.Int, pos, HK.Index(o, at)); }
-            .List(e) => { ret $node(elem_type(e), pos, HK.Index(o, at)); }
+            .Str => { ret $node(Hir.U8, pos, HK.Index(o, at)); }
+            .List(e) => { ret $node(e, pos, HK.Index(o, at)); }
             .Array(n, e) => {
                 let base = o;
                 let flat = jmp at.k {
@@ -3081,7 +3260,7 @@ pub stu Checker {
                 }
                 ret jmp e.k {
                     .Array => $node(e, pos, HK.Row(base, flat)),
-                    _ => $node(elem_type(e), pos, HK.Index(base, flat)),
+                    _ => $node(e, pos, HK.Index(base, flat)),
                 };
             }
             .Opt => { $fail(pos, "this may be `nul`: use `!`, `??` or `if |x| value \{ }` first"); }
@@ -3098,58 +3277,76 @@ pub stu Checker {
             let b = $value(r, nul);
             ret [$value(l, b.ty), b];
         }
+        // By how many bits something moves says nothing about what it is.
+        if op == Tok.Shl || op == Tok.Shr { ret [$value(l, nul), $value(r, nul)]; }
+        // `3_000_000_000 - x`: only the other side tells which type that number has.
+        if digits_only(l) && !digits_only(r) {
+            let b = $value(r, nul);
+            ret [$value(l, is_numeric(b.ty) ? b.ty : nul), b];
+        }
         let a = $value(l, nul);
         // Such as a variable whose value has a mistake, which is told already.
         if a.ty === Hir.Never { ret [a]; }
-        let b = $value(r, a.ty);
-        // `0xFFFF_FFFF_FFFF_FFFF & x`: only the other side tells that it is a `u64`.
-        if b.ty === Hir.U64 && a.ty !== Hir.U64 { jmp l.k { .Sized(v, f, of) => { if of == "0x" || of == "10" { a = $value(l, b.ty); } } _ => {} } }
-        ret [a, b];
+        ret [a, $value(r, a.ty)];
     }
+    // Worked out with 64 bits. What has no room there stays as it is.
     fn fold_int(op: Tok, l: HE, r: HE, pos: i64): HE {
         jmp l.k {
-            .Int(a) => {
-                jmp r.k {
-                    .Int(b) => {
-                        let small = a < 1 << 31 && a > -(1 << 31) && b < 1 << 31 && b > -(1 << 31);
-                        jmp op {
-                            .PlusW => { ret $int_node(a +% b, pos); }
-                            .MinusW => { ret $int_node(a -% b, pos); }
-                            .StarW => { ret $int_node(a *% b, pos); }
-                            .Plus => { if small { ret $int_node(a + b, pos); } }
-                            .Minus => { if small { ret $int_node(a - b, pos); } }
-                            .Star => { if small { ret $int_node(a * b, pos); } }
-                            .Slash => { if small && b != 0 { ret $int_node(a / b, pos); } }
-                            .Percent => { if small && b != 0 { ret $int_node(a % b, pos); } }
-                            .Amp => { ret $int_node(a & b, pos); }
-                            .Pipe => { ret $int_node(a | b, pos); }
-                            .Caret => { ret $int_node(a ^ b, pos); }
-                            .Shl => { ret $int_node(a << b, pos); }
-                            .Shr => { ret $int_node(a >> b, pos); }
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            .Int(a) => { jmp r.k { .Int(b) => { if |v| folded(op, a, b) { ret $int_node(v, pos); } } _ => {} } }
             _ => {}
         }
         ret $node(Hir.Int, pos, HK.Bin(op, l, r));
     }
-    // An operator on two whole numbers. `&` and the like stay in a small type that
-    // both sides have, and `+%` wraps around in it; everything else gives an `i64`.
+    // An operator on two whole numbers: both sides become the same type, and what comes out
+    // has it too.
     fn whole_op(op: Tok, l: HE, r: HE, pos: i64): HE {
-        let shift = op == Tok.Shl || op == Tok.Shr;
-        if shift && l.ty === Hir.U64 { ret $fold_u64(op, l, node(Hir.Int, r.pos, r.k), pos); }
-        let t: ?Type = shift ? (op == Tok.Shr && Hir.small(l.ty) ? l.ty : nul) : $narrow(l, r);
-        let two = shift ? [node(Hir.Int, l.pos, l.k), node(Hir.Int, r.pos, r.k)] : $pair(op, l, r, pos);
-        if two[0].ty === Hir.U64 { ret $fold_u64(op, two[0], two[1], pos); }
+        let none = free(l) && free(r);
+        if op == Tok.Shl || op == Tok.Shr { ret $as_free($shift(op, l, r, pos), free(l)); }
+        let two = $pair(op, l, r, pos);
+        let t = two[0].ty;
+        if t === Hir.U64 { ret $as_free($fold_u64(op, two[0], two[1], pos), none); }
         let h = $fold_int(op, two[0], two[1], pos);
-        ret jmp op {
-            .Amp | .Pipe | .Caret | .Shr => t == nul ? h : node(t!, h.pos, h.k),
-            .PlusW | .MinusW | .StarW => t == nul ? h : $wrap(h, t!, pos),
-            _ => h,
-        };
+        ret $as_free(jmp op {
+            .Amp | .Pipe | .Caret | .Percent => node(t, h.pos, h.k),
+            .PlusW | .MinusW | .StarW => $wrap(h, t, pos),
+            .Slash => {
+                // Only the least number by -1 has no room for what comes out.
+                let safe = Hir.lo(t) == 0 || jmp two[1].k { .Int(v) => v != -1, _ => fls };
+                safe ? node(t, h.pos, h.k) : $kept(h, t)
+            }
+            _ => {
+                let out_ = jmp h.k { .Int(v) => !room(v, Hir.Int, t), _ => fls };
+                $kept(out_ ? $node(Hir.Int, pos, HK.Bin(op, two[0], two[1])) : h, t)
+            }
+        }, none);
+    }
+    // `h`, a constant, as one without a type if `none`.
+    fn as_free(h: HE, none: bool): HE { if none && is_const(h) { h.note = Hir.Free; } ret h; }
+    // `h`, which was worked out with 64 bits from numbers of the type `t`, as one of these: it
+    // fails when there is no room.
+    fn kept(h: HE, t: Type): HE {
+        if !Hir.small(t) || is_const(h) { ret node(t, h.pos, h.k); }
+        ret node(t, h.pos, HK.Fit(h, Hir.lo(t), Hir.hi(t), t, tru));
+    }
+    // The left side of `<<` and `>>` says which type it is. What `<<` moves out of it is lost.
+    fn shift(op: Tok, l: HE, r: HE, pos: i64): HE {
+        let t = l.ty;
+        // A `siz` has no more on some targets.
+        let bits = t === Hir.Siz ? 32 : jmp t.k { .Small(bits) => bits, _ => 64 };
+        jmp r.k {
+            .Int(v) => {
+                if v < 0 { $fail(r.pos & 0xFFFFFFFF, "`{op}` moves by a number of bits, and {digits(v, r.ty)} is none"); }
+                if v >= bits {
+                    let more = bits < 64 && v < 64 ? "; {free(l) && is_const(l) ? "with `i64` behind the number, as in `1i64`, it" : "`i64(x)`"} has 64" : "";
+                    $fail(pos, "{a(t)} has {t === Hir.Siz ? "only 32 bits on some chips" : "{bits} bits"}, and this moves all of them out{more}");
+                }
+            }
+            _ => {}
+        }
+        let by = Hir.same_bits(r, Hir.Int);
+        if t === Hir.U64 { ret $fold_u64(op, l, by, pos); }
+        let h = $fold_int(op, Hir.same_bits(l, Hir.Int), by, pos);
+        ret op == Tok.Shr ? node(t, h.pos, h.k) : $wrap(h, t, pos);
     }
     fn fold_u64(op: Tok, l: HE, r: HE, pos: i64): HE {
         jmp l.k {
@@ -3236,13 +3433,12 @@ pub stu Checker {
     },
     // Calls an operator that takes nothing.
     fn run_op(d: FunD, o: HE, want: ?Type, pos: i64): HE {
-        let as = stands_for(o.ty, d);
-        ret $call(d, $to(o, as), as, [], want, pos);
+        ret $call(d, o, o.ty, [], want, pos);
     }
     // Calls a method with a value that is known already.
     fn apply(d: FunD, o: HE, x: HE, pos: i64): HE {
         let tys: []Type;
-        if |t| d.ps[0].ty { x = $to(x, $type_in(d.m, o.ty, t)); } el { tys.push(elem_type(x.ty)); }
+        if |t| d.ps[0].ty { x = $to(x, $type_in(d.m, o.ty, t)); } el { x = $loose(d.ps[0], x); tys.push(x.ty); }
         $called(pos);
         ret $invoke($inst(d, o.ty, tys, []), [o, x], pos);
     }
@@ -3264,7 +3460,7 @@ pub stu Checker {
             }
             .Plus | .Minus | .Star | .Slash | .Percent => {
                 if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op, l, r, pos); }
-                if is_numeric(a) && is_numeric(b) { let two = $pair(op, l, r, pos); ret $fold_num(op, two[0], two[1], pos); }
+                if is_numeric(a) && is_numeric(b) { let two = $pair(op, l, r, pos); ret $as_free($fold_num(op, two[0], two[1], pos), free(l) && free(r)); }
                 if op == Tok.Plus && a === Hir.Str && b === Hir.Str {
                     let parts: []FmtPart;
                     $show(l, nul, parts);
@@ -3275,12 +3471,12 @@ pub stu Checker {
             }
             .PlusW | .MinusW | .StarW => {
                 if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op, l, r, pos); }
-                if is_numeric(a) && is_numeric(b) { $fail(pos, "`{op}` works on whole numbers; `i64(x)` makes one"); }
+                if is_numeric(a) && is_numeric(b) { $fail(pos, "`{op}` works on whole numbers; `i32(x)` makes one"); }
             }
             _ => {
                 if Hir.whole(a) && Hir.whole(b) { ret $whole_op(op, l, r, pos); }
                 if a === Hir.Bool && b === Hir.Bool { $fail(pos, op == Tok.Caret ? "use `!=` on bools" : "use `{op}{op}` on bools"); }
-                if is_numeric(a) && is_numeric(b) { $fail(pos, "`{op}` works on whole numbers; `i64(x)` makes one"); }
+                if is_numeric(a) && is_numeric(b) { $fail(pos, "`{op}` works on whole numbers; `i32(x)` makes one"); }
             }
         }
         let bad = is_opt(a) ? a : is_opt(b) ? b : Hir.Void;
@@ -3449,7 +3645,7 @@ pub stu Checker {
             $dropped(b, r.pos);
             ret seq(sts, $node(Hir.Void, pos, HK.If(m.no, b, nul)));
         }
-        let u = $joined(t, b.ty) ?? $fail(r.pos, "the fallback is `{b.ty.name}`, but the value is `{t.name}`");
+        let u = $either(m.val, b, want) ?? $fail(r.pos, "the fallback is `{b.ty.name}`, but the value is `{t.name}`");
         ret seq(sts, $node(u, pos, HK.If(m.no, $to(b, u), $to(m.val, u))));
     }
 
@@ -3498,7 +3694,7 @@ pub stu Checker {
         if $stopped() { ret dead(); }
         let none = want != nul && want! === Hir.Void || x.ty === Hir.Void || y.ty === Hir.Void;
         let ty = x.ty === Hir.Never && y.ty === Hir.Never ? Hir.Never : none ? Hir.Void
-            : $joined(x.ty, y.ty) ?? $fail(e.pos, "one branch gives `{x.ty.name}`, the other `{y.ty.name}`{two_funs(x.ty, y.ty)}");
+            : $either(x, y, want) ?? $fail(e.pos, "one branch gives `{x.ty.name}`, the other `{y.ty.name}`{two_funs(x.ty, y.ty)}");
         if ty !== Hir.Void { x = $to(x, ty); y = $to(y, ty); }
         ret seq(sts, $node(ty, pos, HK.If(test, x, y)));
     }
@@ -3511,7 +3707,7 @@ pub stu Checker {
                 let lo = $const_int(a, ty);
                 let hi = $const_int(b, ty);
                 // With the top bit the other way round they have the right order.
-                let flip = ty === Hir.U64 ? 1 << 63 : 0;
+                let flip = ty === Hir.U64 ? 1i64 << 63 : 0;
                 if incl ? (lo ^ flip) > (hi ^ flip) : (lo ^ flip) >= (hi ^ flip) { $fail(p.pos, "this range is empty"); }
                 if !incl { hi = hi -% 1; }
                 ret Span { lo, hi };
@@ -3531,7 +3727,7 @@ pub stu Checker {
         }
     }
     // Which variant of `ty` the pattern `tn.n` means.
-    fn variant_of(tn: str, n: str, ty: Type, d: EnmT, pos: i64): i64 {
+    fn variant_of(tn: str, n: str, ty: Type, d: EnmT, pos: i64): siz {
         if tn != "" && tn != "!" {
             let type = jmp $saw(pos, $lookup(tn)) { .Ty | .GStu | .GEnm => tru, _ => fls };
             $fail(pos, type ? "a pattern names only the variant: `.{n}`" : "`{tn}.{n}` is no variant of `{ty.name}`");
@@ -3547,7 +3743,7 @@ pub stu Checker {
             _ => $fail(e.pos, "a pattern has to be a constant"),
         };
     }
-    fn find_variant(d: EnmT, n: str, pos: i64): i64 {
+    fn find_variant(d: EnmT, n: str, pos: i64): siz {
         lop |v, i| d.vars { if v.n == n { ret i; } }
         let near = "";
         lop |v| d.vars { if close(v.n, n) { near = "; did you mean `{v.n}`?"; } }
@@ -3606,7 +3802,7 @@ pub stu Checker {
         let tests: []HE;
         let vals: [][]Span;
         let taken: []Span;
-        let other = -1;
+        let other: siz = -1;
         lop |a, i| arms {
             if other >= 0 { $fail(a.pos, "`_` before this already takes everything"); }
             let mark = $cx.locals.len;
@@ -3663,12 +3859,38 @@ pub stu Checker {
         let on = sum ? node(Hir.Int, x.pos, HK.Tag(x)) : x;
         ret seq(sts, $node(res, pos, HK.Switch(on, list, last)));
     }
+    // `want`, if that is a `!T` and all of `hs` become one. With only a reason in some of them
+    // they do not say themselves what the `T` is.
+    fn aimed(hs: []HE, want: ?Type): ?Type {
+        let t = want ?? ret nul;
+        ret res(t) != nul && hs.any(fn(h) => is_bad(h.ty)) && hs.all(fn(h) => fits(h.ty, t)) ? t : nul;
+    }
+    // The type for `a` and `b`, of which only one is used in the end, see `joined`.
+    fn either(a: HE, b: HE, want: ?Type): ?Type {
+        if |t| $aimed([a, b], want) { ret t; }
+        if is_numeric(a.ty) && is_numeric(b.ty) && free(a) != free(b) {
+            let other = free(a) ? b.ty : a.ty;
+            if taken(free(a) ? a : b, other) != nul { ret other; }
+        }
+        ret $joined(a.ty, b.ty);
+    }
+    // The type of all numbers in `hs`; nul when something else is there too. Those without
+    // a type take the one of the others, if they fit.
+    fn numbers(hs: []HE): ?Type {
+        if !hs.any(fn(h) => is_numeric(h.ty)) || !hs.all(fn(h) => is_numeric(h.ty) || h.ty === Hir.Never) { ret nul; }
+        let ty = Hir.Never;
+        lop |h| hs { if !free(h) { ty = unify(ty, h.ty) ?? ret nul; } }
+        lop |h| hs { if free(h) && (ty === Hir.Never || taken(h, ty) == nul) { ty = unify(ty, h.ty) ?? ret nul; } }
+        ret ty;
+    }
     // Gives all arms the same type, and says which.
     fn together(bodies: []HE, want: ?Type): Type {
         let none = want != nul && want! === Hir.Void;
         let res = Hir.Never;
         lop |b| bodies { if b.ty === Hir.Void { none = tru; } }
-        let first = 0;
+        if !none { if |t| $numbers(bodies) { lop |b, i| bodies { bodies[i] = $to(b, t); } ret t; } }
+        if |t| $aimed(bodies, want) { lop |b, i| bodies { bodies[i] = $to(b, t); } ret t; }
+        let first: i64 = 0;
         lop |b| bodies {
             if res === Hir.Never { first = b.pos & 0xFFFFFFFF; }
             res = none ? (b.ty === Hir.Never ? res : Hir.Void)
@@ -3740,7 +3962,7 @@ pub stu Checker {
         ret seq(sts, $switched(x, all, bodies, res, pos) ?? $chained(all, bodies, [0..all.len], nul, res));
     }
     // One arm after the other. Without `last` the last one takes what is left.
-    fn chained(all: []Case, bodies: []HE, some: []i64, last: ?HE, res: Type): HE {
+    fn chained(all: []Case, bodies: []HE, some: []siz, last: ?HE, res: Type): HE {
         let i = some.len;
         let h = last ?? {
             i -= 1;
@@ -3757,8 +3979,8 @@ pub stu Checker {
     // The same by way of a switch over the variants; nul when that is not possible.
     fn switched(x: HE, all: []Case, bodies: []HE, res: Type, pos: i64): ?HE {
         let d = jmp x.ty.k { .Enm(d) => d.sum ? d : ret nul, _ => ret nul };
-        let other = -1;
-        let by: {i64: []i64};
+        let other: siz = -1;
+        let by: {i64: []siz};
         lop |c, i| all {
             if c.only.len > 0 { lop |v| c.only { by.get_or_set(v, []).push(i); } } lf c.other && !c.when && i == all.len - 1 { other = i; } el { ret nul; }
         }
@@ -3771,7 +3993,7 @@ pub stu Checker {
         lop |v, some| by {
             let rows: [][]Match.Pt;
             lop |k| some { rows.append(all[k].rows); }
-            if Match.gap(rows, [Match.Pt.Variant(v, d.vars[v].fields.map(fn(_) => Match.Pt.All("")))], [x.ty]) != nul { all[some.last()].falls = tru; open += 1; }
+            if Match.gap(rows, [Match.Pt.Variant(siz(v), d.vars[siz(v)].fields.map(fn(_) => Match.Pt.All("")))], [x.ty]) != nul { all[some.last()].falls = tru; open += 1; }
         }
         let falls = open > 1;
         let id = $id();
@@ -3901,7 +4123,7 @@ pub stu Checker {
             .Tuple(ps) => {
                 let fs = jmp ty.k { .Stu(s) => s.lit == nul ? s.fields : [], _ => [] };
                 if fs.len != ps.len { $fail(p.pos, fs.len == 0 ? "{a(ty)} has no parts" : "{a(ty)} has {many(fs.len, "part")}, not {ps.len}"); }
-                let of = fn(i: i64): HE => jmp x.k { .New(vals) => again(vals[i]), _ => node(fs[i].ty, x.pos, HK.Field(again(x), i)) };
+                let of = fn(i: siz): HE => jmp x.k { .New(vals) => again(vals[i]), _ => node(fs[i].ty, x.pos, HK.Field(again(x), i)) };
                 ret $sub_patterns(ps, m, of).map(fn(r) => Match.Pt.Parts(r));
             }
             .List(ps, tail, rest) => {
@@ -3911,7 +4133,7 @@ pub stu Checker {
                 let front = ps.len - tail.max(0);
                 let of = fn(i: i64): HE {
                     let at = i < front ? $int_node(i, p.pos) : $node(Hir.Int, p.pos, HK.Bin(Tok.Minus, len(), $int_node(ps.len - i, p.pos)));
-                    ret node(elem_type(e), x.pos, HK.Index(again(x), at));
+                    ret node(e, x.pos, HK.Index(again(x), at));
                 };
                 let rows = $sub_patterns(ps, m, of);
                 if rest != "" {
@@ -3930,7 +4152,7 @@ pub stu Checker {
                         if d.sum {
                             test(is(HK.Bin(Tok.EqEq, node(Hir.Int, x.pos, HK.Tag(again(x))), $int_node(v, p.pos))));
                             let own = m.deep == 1 ? m.tests.len : -1;
-                            let rows = $sub_patterns(ps, m, fn(i: i64): HE => node(fs[i].ty, x.pos, HK.Payload(again(x), v, i)));
+                            let rows = $sub_patterns(ps, m, fn(i: siz): HE => node(fs[i].ty, x.pos, HK.Payload(again(x), v, i)));
                             if own >= 0 { m.inner = $all_of(m.tests[own..].map(fn(t) => again(t)), p.pos); }
                             ret rows.map(fn(r) { lop fs.len - r.len { r.push(Match.Pt.All("")); } ret Match.Pt.Variant(v, r); });
                         }
@@ -3951,19 +4173,19 @@ pub stu Checker {
                 if ty === Hir.Bool { test(r.lo == 1 ? of : is(HK.Not(of))); }
                 lf r.lo == r.hi { test(to(Tok.EqEq, r.lo)); }
                 el { test(is(HK.And(to(Tok.Ge, r.lo), to(Tok.Le, r.hi)))); }
-                let flip = ty === Hir.U64 ? 1 << 63 : 0;
+                let flip = ty === Hir.U64 ? 1i64 << 63 : 0;
                 ret [Match.Pt.Span(r.lo ^ flip, r.hi ^ flip)];
             }
             .Num | .F32 | .Str => {
                 test($chain_test(p, again(x)));
-                ret [Match.Pt.One(jmp p.k { .One(e) => $src_of(e), .Range(a, b, incl) => "{$src_of(a)}{incl ? "..=" : ".."}{$src_of(b)}", _ => "a constant" })];
+                ret [Match.Pt.One(jmp p.k { .One(e) => $src_of(e, ty), .Range(a, b, incl) => "{$src_of(a, ty)}{incl ? "..=" : ".."}{$src_of(b, ty)}", _ => "a constant" })];
             }
             _ => { $fail(p.pos, "{a(ty)} cannot be compared with a constant"); }
         }
     }
-    fn sub_patterns(ps: []Ast.Pat, m: Taken, of: fn(i64): HE): [][]Match.Pt {
+    fn sub_patterns(ps: []Ast.Pat, m: Taken, of: fn(siz): HE): [][]Match.Pt {
         let all: [][]Match.Pt;
-        let n = 1;
+        let n: siz = 1;
         lop |p, i| ps {
             all.push($pattern(p, of(i), m));
             n *= all.last().len;
@@ -3972,7 +4194,7 @@ pub stu Checker {
         ret Match.cross(all);
     }
     // A constant as it is shown in messages.
-    fn src_of(e: Ex): str => jmp $value(e, nul).k { .Str(s) => "\"{s}\"", .Num(v) => "{v}", .Int(v) => "{v}", _ => "a constant" },
+    fn src_of(e: Ex, ty: Type): str => jmp $value(e, ty).k { .Str(s) => "\"{s}\"", .Num(v) => "{v}", .Int(v) => "{v}", _ => "a constant" },
     fn chain_test(p: Ast.Pat, x: HE): HE {
         jmp p.k {
             .One(e) => {
@@ -3998,14 +4220,14 @@ pub stu Checker {
                 if ps.len == 0 { ret; }
                 let binds = ps.map(fn(p) => jmp p.k { .Name(n) => n, _ => "_" });
                 let d = jmp x.ty.k { .Enm(d) => d, _ => $fail(p.pos, "`{x.ty.name}` has no variants") };
-                let fields = d.sum ? d.vars[v].fields : [];
+                let fields = d.sum ? d.vars[siz(v)].fields : [];
                 if binds.len > fields.len { $fail(p.pos, "`{n}` has {many(fields.len, "field")}, not {binds.len}"); }
                 lop |b, i| binds {
                     if b == "_" { skp; }
                     let f = $local(b, fields[i].ty);
                     f.con_ = tru;
                     $saw(ps[i].pos, Ent.Var(f));
-                    sts.push($node(Hir.Void, p.pos, HK.Let(f, $node(f.ty, p.pos, HK.Payload(x, v, i)))));
+                    sts.push($node(Hir.Void, p.pos, HK.Let(f, $node(f.ty, p.pos, HK.Payload(x, siz(v), i)))));
                 }
             }
             _ => {}
@@ -4022,7 +4244,7 @@ pub stu Checker {
                 }
             }
             .Bool => {
-                let seen = 0;
+                let seen: siz = 0;
                 lop |list| vals { seen += list.len; }
                 if seen < 2 { missing.push("tru or fls"); }
             }
@@ -4106,7 +4328,7 @@ pub stu Checker {
             .Ty(x) => x,
             .None => $expr(t, nul).ty,
             .GStu(d) => {
-                let w = want == nul ? Hir.Void : $inner(want!);
+                let w = want == nul ? Hir.Void : $aim(want!);
                 if $parts(e, w).len > 0 { w }
                 el {
                     let o = Open { m: d.m, names: d.types, gen: e };
@@ -4154,14 +4376,14 @@ pub stu Checker {
         lop |p, k| place { if k > 0 && p < place[k - 1] { lop |h, i| hs { hs[i] = $hold(h, sts); } out; } }
         let all: []HE;
         lop |f, i| s.fields {
-            let at = -1;
+            let at: siz = -1;
             lop |p, k| place { if p == i { at = k; } }
             all.push(at >= 0 ? hs[at] : old != nul ? node(f.ty, $at(pos), HK.Field(again(old!), i)) : $field_default(s, i, pos));
         }
         ret seq(sts, $node(ty, pos, HK.New(all)));
     }
     fn array(ty: Type, items: []Ex, pos: i64): HE {
-        let total = 1;
+        let total: siz = 1;
         let inner = ty;
         lop { jmp inner.k { .Array(n, e) => { total *= n; inner = e; } _ => { out; } } }
         if inner === ty { $fail(pos, "`{ty.name}` is not an array; a list is written as `[1, 2]`"); }
@@ -4201,9 +4423,10 @@ pub stu Checker {
     // The one that all types like `t` share, from the module `m` or the library.
     fn shared_by(t: Type, n: str, m: Module, op: bool): ?FunD {
         let f = kind(t);
-        // A fixed array has some of its own, and so has each size of number.
-        let one = jmp t.k { .Array => "arr", .Small | .U64 | .F32 => t.name, _ => "" };
-        lop |of| [one, f == "" ? t.name : f] {
+        // A fixed array has some of its own, and so has each type of number.
+        let nums = is_numeric(t);
+        let one = nums ? t.name : jmp t.k { .Array => "arr", _ => "" };
+        lop |of| [one, f == "" ? t.name : f, nums ? "num" : ""] {
             if of == "" { skp; }
             if |d| m.methods.get("{of}.{n}") ?? $core!.methods.get("{of}.{n}") { if d.op || !op { ret d; } }
         }
@@ -4223,9 +4446,9 @@ pub stu Checker {
                 let e = $saw(f.pos, $lookup(n));
                 let missing = jmp e { .None => tru, _ => fls };
                 // `T(x)` where `T` stands for a number.
-                jmp e { .Ty(t) => { if args.len == 1 && is_numeric(t) { ret $convert(t.name, args[0], pos); } } _ => {} }
-                if missing && args.len == 1 && Hir.number(n) != nul { ret $convert(n, args[0], pos); }
-                if |to| missing ? Hir.renamed(n) : nul { let x = args.len == 1 ? name_of(args[0], "x") : "x"; $fail(f.pos, "`{n}({x})` is written `{to}({x})`"); }
+                jmp e { .Ty(t) => { if args.len == 1 && is_numeric(t) { ret $convert(t, args[0], pos); } } _ => {} }
+                if missing && args.len == 1 { if |t| Hir.number(n) { ret $convert(t, args[0], pos); } }
+                if missing && Hir.Loose.has(n) { $fail(f.pos, Hir.inexact(n)); }
                 if missing && args.len == 1 && (n == "str" || n == "bad") { $was_built_in(n, args[0], f.pos); }
                 ret $call_ent(e, n, args, want, pos);
             }
@@ -4234,13 +4457,13 @@ pub stu Checker {
                 if |t| $number_type(e) {
                     if n == "wrap" {
                         $arity(n, args, 1, pos);
-                        let h = $value(args[0], nul);
+                        let h = $value(args[0], Hir.Int);
                         if |x| $never([h]) { ret x; }
                         if !Hir.whole(t) { $fail(f.pos, "`wrap` is for whole numbers; `{t.name}(x)` rounds"); }
                         if !Hir.whole(h.ty) { $fail(args[0].pos, "`wrap` takes a whole number, but this is `{h.ty.name}`{$hint(h.ty, Hir.Int)}"); }
-                        ret $wrap(h, t, pos);
+                        ret typed($wrap(h, t, pos));
                     }
-                    if |d| $method(t, n) { if !d.slf_ { ret $call(d, nul, stands_for(t, d), args, want, pos); } }
+                    if |d| $method(t, n) { if !d.slf_ { ret $kept_f32($call(d, nul, t, args, want, pos), d, t); } }
                     $limit(t, n, f.pos);
                     $fail(pos, "`{t.name}.{n}` is a number, not a function");
                 }
@@ -4366,13 +4589,13 @@ pub stu Checker {
             let e = jmp ty.k { .List(e) => e, .Array(n, e) => e, _ => ty };
             if n == "fill_in" {
                 if jmp e.k { .Array => tru, _ => fls } { $fail(pos, "a row of an array is not a value; index it too"); }
-                ret $node(Hir.Void, pos, HK.Op(Rt.Fill, [o, $need(args[1], Hir.Int), $need(args[2], Hir.Int), $cell($value(args[0], e), e)]));
+                ret $node(Hir.Void, pos, HK.Op(Rt.Fill, [o, $need(args[1], Hir.Siz), $need(args[2], Hir.Siz), $cell($value(args[0], e), e)]));
             }
             if n == "copy_in" {
                 let from = $value(args[0], nul);
                 let of = jmp from.ty.k { .List(x) => x, .Array(n, x) => x, _ => Hir.Void };
                 if of !== e || jmp e.k { .Array => tru, _ => fls } { $fail(pos, "`copy` needs a list or an array with elements of the same type, but this is `{from.ty.name}` for `{ty.name}`"); }
-                ret $node(Hir.Void, pos, HK.Op(Rt.Over, [o, $need(args[1], Hir.Int), from, $need(args[2], Hir.Int), $need(args[3], Hir.Int)]));
+                ret $node(Hir.Void, pos, HK.Op(Rt.Over, [o, $need(args[1], Hir.Siz), from, $need(args[2], Hir.Siz), $need(args[3], Hir.Siz)]));
             }
         }
         jmp ty.k {
@@ -4383,11 +4606,11 @@ pub stu Checker {
                         let h = $cell($value(args[0], e), e);
                         ret $never([o, h]) ?? $node(Hir.Void, pos, HK.Op(Rt.Push, [o, h]));
                     }
-                    "pop" => { $arity(n, args, 0, pos); ret $node(elem_type(e), pos, HK.Op(Rt.Pop, [o])); }
+                    "pop" => { $arity(n, args, 0, pos); ret $node(e, pos, HK.Op(Rt.Pop, [o])); }
                     "clear" => { $arity(n, args, 0, pos); ret $node(Hir.Void, pos, HK.Op(Rt.Clear, [o])); }
                     "resize" => {
                         $arity(n, args, 2, pos);
-                        let size = $need(args[0], Hir.Int);
+                        let size = $need(args[0], Hir.Siz);
                         let h = $cell($value(args[1], e), e);
                         ret $never([o, size, h]) ?? $node(Hir.Void, pos, HK.Op(Rt.Resize, [o, size, h]));
                     }
@@ -4414,7 +4637,14 @@ pub stu Checker {
                     ret $never([o, h]) ?? $node(op == Rt.MapGet ? $opt_of(v) : Hir.Bool, pos, HK.Op(op, [o, h]));
                 }
             }
-            .Str => { if n == "bytes" { $arity(n, args, 0, pos); ret $node($list_of(Hir.U8), pos, HK.Op(Rt.StrToBytes, [o])); } }
+            .Str => {
+                if n == "bytes" { $arity(n, args, 0, pos); ret $node($list_of(Hir.U8), pos, HK.Op(Rt.StrToBytes, [o])); }
+                // `text.int()` reads what is wanted there.
+                if Hir.Loose.has(n) && $method(ty, n) == nul {
+                    let t = want == nul ? Hir.Void : $aim(want!);
+                    n = is_numeric(t) && Hir.stands(n, t) ? t.name : n == "int" ? "i32" : "f64";
+                }
+            }
             .Opt => { if $method(ty, n) == nul { $fail(pos, "this may be `nul`, so `.{n}()` is not safe: use `!`, `??` or `if |x| value \{ }`"); } }
             _ => {}
         }
@@ -4432,15 +4662,14 @@ pub stu Checker {
             $fail(pos, "`{ty.name}` has no method `{n}`{$near_method(ty, n)}")
         };
         if d.slf_ {
-            let as = stands_for(ty, d);
-            let h = $call(d, $to(o, as), as, args, want, pos);
-            // What gives an `f64` for an `f32` gives an `f32`.
-            ret ty === Hir.F32 && h.ty === Hir.Num && d.recv == "num" ? $to(h, ty) : h;
+            ret $kept_f32($call(d, o, ty, args, want, pos), d, ty);
         }
         // A method that never looks at `slf` is a plain function.
-        let h = $call(d, nul, stands_for(ty, d), args, want, pos);
+        let h = $kept_f32($call(d, nul, ty, args, want, pos), d, ty);
         ret simple(o) ? h : seq([o], h);
     }
+    // What a method for all numbers gives: one that gives an `f64` gives an `f32` for an `f32`.
+    fn kept_f32(h: HE, d: FunD, t: Type): HE => t === Hir.F32 && h.ty === Hir.Num && Hir.Loose.has(d.recv) ? $cast(h, t, fls) : h,
     fn near_method(t: Type, n: str): str {
         let own = "{plain_name(t)}.";
         let all = "{kind(t)}.";
@@ -4450,21 +4679,26 @@ pub stu Checker {
         ret "";
     }
 
-    fn convert(n: str, e: Ex, pos: i64): HE {
-        let h = $value(e, nul);
+    // `want(e)`.
+    fn convert(want: Type, e: Ex, pos: i64): HE {
+        let h = $value(e, want);
         if |x| $never([h]) { ret x; }
         let ty = h.ty;
-        let want = Hir.number(n)!;
-        if Hir.real(want) || Hir.whole(ty) { ret $to(h, want); }
-        let ok = jmp ty.k { .Num | .F32 | .Bool => tru, .Enm(d) => !d.sum, _ => fls };
-        if !ok { ret $to(h, want); }
+        if Hir.real(want) || Hir.whole(ty) { ret typed(is_numeric(ty) ? $cast(h, want, fls) : $to(h, want)); }
+        // There are `f64`s that only a `u64` has room for.
+        let of = want === Hir.U64 && Hir.real(ty) ? want : Hir.Int;
+        let small = jmp ty.k {
+            .Num | .F32 => fls,
+            .Bool => tru,
+            .Enm(d) if !d.sum => d.vars.all(fn(v) => room(v.val, Hir.Int, want)),
+            _ => ret $to(h, want),
+        };
         let x = jmp h.k {
             .Int(v) => $int_node(v, pos),
             .Bool(v) => $int_node(v ? 1 : 0, pos),
-            // There are `f64`s that only a `u64` has room for.
-            _ => $node(want === Hir.U64 && Hir.real(ty) ? want : Hir.Int, pos, HK.ToInt($to(h, Hir.real(ty) ? Hir.Num : ty))),
+            _ => $node(of, pos, HK.ToInt(Hir.real(ty) ? $to(h, Hir.Num) : h)),
         };
-        ret $to(x, want);
+        ret small && !is_const(x) ? node(want, x.pos, x.k) : $cast(x, want, fls);
     }
     // `str(x)` and `bad(x)` were functions of the language once.
     fn was_built_in(n: str, e: Ex, pos: i64): ! {
@@ -4487,12 +4721,12 @@ pub stu Checker {
     // `u8.max` and the like.
     fn limit(t: Type, n: str, pos: i64): HE {
         jmp n {
-            "bits" => { ret $int_node(jmp t.k { .Small(bits, neg) => bits, .F32 => 32, _ => 64 }, pos); }
+            "bits" => { ret $literal($int_node(jmp t.k { .Small(bits, neg) => bits, .F32 => 32, _ => 64 }, pos), nul); }
             "max" | "min" => {
                 let top = n == "max";
                 if Hir.whole(t) { ret $node(t, pos, HK.Int(t === Hir.U64 && top ? -1 : top ? Hir.hi(t) : Hir.lo(t))); }
                 // All bits of the digits, and the largest exponent that is a number.
-                let v = t === Hir.F32 ? o5_bits_num((254 - 127 + 1023) << 52 | ((1 << 23) - 1) << 29) : o5_bits_num(0x7FEF << 48 | (1 << 48) - 1);
+                let v = t === Hir.F32 ? o5_bits_num((254i64 - 127 + 1023) << 52 | ((1i64 << 23) - 1) << 29) : o5_bits_num(0x7FEFi64 << 48 | (1i64 << 48) - 1);
                 ret $node(t, pos, HK.Num(top ? v : -v));
             }
             _ => {}
@@ -4513,7 +4747,7 @@ pub stu Checker {
             .Small(bits, neg) => {
                 // `:x` shows as many bits as there are.
                 let hex = neg && spec != nul && spec!.bits > 0;
-                $join_part(FmtPart { hex ? $fold_int(Tok.Amp, node(Hir.Int, h.pos, h.k), $int_node((1 << bits) - 1, h.pos & 0xFFFFFFFF), h.pos & 0xFFFFFFFF) : node(Hir.Int, h.pos, h.k), spec }, parts);
+                $join_part(FmtPart { hex ? $fold_int(Tok.Amp, node(Hir.Int, h.pos, h.k), $int_node((1i64 << bits) - 1, h.pos & 0xFFFFFFFF), h.pos & 0xFFFFFFFF) : node(Hir.Int, h.pos, h.k), spec }, parts);
                 ret;
             }
             .Int | .U64 | .Num | .F32 | .Bool | .Str => { $join_part(FmtPart { h, spec }, parts); ret; }
@@ -4707,7 +4941,7 @@ pub stu Checker {
                 .Ty(t) => t,
                 .GStu | .GEnm => { ret; }
                 _ => {
-                    let known = Hir.number(d.recv) != nul || jmp d.recv { "int" | "num" | "str" | "list" | "map" | "bool" | "arr" | "stu" | "enm" | "opt" => tru, _ => fls };
+                    let known = Hir.number(d.recv) != nul || jmp d.recv { "int" | "flo" | "num" | "str" | "list" | "map" | "bool" | "arr" | "stu" | "enm" | "opt" => tru, _ => fls };
                     if !known { $fail(d.pos, "there is no type `{d.recv}`{$similar(m, d.recv)}"); }
                     ret;
                 }
@@ -4723,7 +4957,7 @@ pub stu Checker {
         let plain = jmp $decl(m, d.recv) {
             .Ty(t) => jmp t.k { .Stu | .Itf => fls, .Enm(e) => !e.sum && d.n == "op ==", _ => tru },
             .GStu | .GEnm => fls,
-            _ => Ast.sign(d) && (Hir.number(d.recv) != nul || ["int", "num", "str", "list", "map", "bool", "arr", "stu", "enm", "opt"].has(d.recv)),
+            _ => Ast.sign(d) && (Hir.number(d.recv) != nul || ["int", "flo", "num", "str", "list", "map", "bool", "arr", "stu", "enm", "opt"].has(d.recv)),
         };
         if plain { $fail(d.pos, d.n == "op ==" ? "`==` compares the values of `{d.recv}` already" : "what `{d.n[3..]}` does with `{d.recv}` is a part of the language"); }
     }

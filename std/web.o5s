@@ -90,7 +90,7 @@ pub stu Reply {
     op show(): str => "Reply \{ status: {$status}, headers: {$headers}, body: {$body}, cookies: {$cookies} }",
 }
 
-con Names = {
+con Names: {i64: str} = {
     101: "Switching Protocols",
     200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content",
     301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect",
@@ -121,7 +121,7 @@ fn add_header(l: str, to: {str: str}, cookies: []str): bool {
     ret tru;
 }
 // The number of bytes, or -1.
-fn size_of(s: str, base: i64): i64 => s == "" || s.len > 15 || s[0] == '-' || s[0] == '+' ? -1 : s.int(base) ?? -1;
+fn size_of(s: str, base: i32): i64 => s == "" || s.len > 15 || s[0] == '-' || s[0] == '+' ? -1 : s.int(base) ?? -1;
 
 // ---- Asking ----
 
@@ -429,7 +429,7 @@ fn talk(c: Net.Conn, f: fn(Request): Reply, most: i64, idle: f64, upgraded: Tsk.
 // another one may follow.
 fn hear(c: Net.Conn, r: Request, most: i64): (i64, bool) {
     let lines: []str;
-    let room = 65536;
+    let room: siz = 65536;
     lop {
         let l = c.line(room) ?? ret (c.bad.has("bytes") ? 431 : Gone, fls);
         room -= l.len + 1;
@@ -534,7 +534,7 @@ pub stu Socket {
                 let h = $head() ?? ret $cut();
                 let last = h[0] >= 0x80;
                 let op = h[0] & 15;
-                let n = h[1] & 0x7F;
+                let n = i64(h[1] & 0x7F);
                 // Nobody has asked for extensions, and only the side that called
                 // hides what it sends.
                 if h[0] & 0x70 != 0 || (h[1] >= 0x80) == $asked || op > 2 && op < 8 || op > 10 { ret $wrong(1002, "a message has a wrong beginning"); }
@@ -572,7 +572,7 @@ pub stu Socket {
         let s = reason[..reason.len.min(123)];
         lop !Chr.valid(s) && s != "" { s = s[..s.len - 1]; }
         let to: []u8;
-        if code != 1005 { to.push(code >> 8); to.push(code); to.append(s); }
+        if code != 1005 { to.push(u8.wrap(code >> 8)); to.push(u8.wrap(code)); to.append(s); }
         $c.limit(2);
         $frame(8, to.str()) ?? {};
         $c.done();
@@ -588,12 +588,12 @@ pub stu Socket {
     fn frame(kind: i64, s: str): !() {
         let to: []u8;
         let hides = $asked ? 0x80 : 0;
-        to.push(0x80 | kind);
-        if s.len < 126 { to.push(hides | s.len); }
+        to.push(u8.wrap(0x80 | kind));
+        if s.len < 126 { to.push(u8.wrap(hides | s.len)); }
         el {
             let size = s.len < 65536 ? 2 : 8;
-            to.push(hides | (size == 2 ? 126 : 127));
-            lop |i| size { to.push(s.len >> (size - 1 - i) * 8); }
+            to.push(u8.wrap(hides | (size == 2 ? 126 : 127)));
+            lop |i| size { to.push(u8.wrap(i64(s.len) >> (size - 1 - i) * 8)); }
         }
         // It keeps those in between from taking a message for something else.
         let key = $asked ? Rng.secret(4) : "";
@@ -622,7 +622,7 @@ pub stu Socket {
     }
     fn wrong(code: i64, why: str): ?str { $close(code, why); ret nul; }
     fn ended(s: str): ?str {
-        let code = s == "" ? 1005 : s.len == 1 ? 0 : s[0] << 8 | s[1];
+        let code = s == "" ? 1005 : s.len == 1 ? 0 : i64(s[0]) << 8 | s[1];
         // 1004 to 1006 are not for sending.
         let fits = code >= 1000 && code < 1015 && (code < 1004 || code > 1006) || code >= 3000 && code < 5000;
         if s != "" && !fits { ret $wrong(1002, "the end has a wrong code"); }
@@ -634,7 +634,7 @@ pub stu Socket {
         ret nul;
     }
 }
-fn mask(to: []u8, from: i64, key: str): []u8 {
+fn mask(to: []u8, from: siz, key: str): []u8 {
     let k = [key[0], key[1], key[2], key[3]];
     lop |i| 0..to.len - from { to[from + i] ^= k[i & 3]; }
     ret to;

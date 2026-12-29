@@ -15,7 +15,7 @@ sta share: u32 = 7;
 con Mask = 0xF0u8;
 
 fn add(a: u8, b: u8): u8 => a + b;
-fn narrow(x: i64): i8 => x;
+fn narrow(x: i64): i8 => i8(x);
 fn half(x: f32): f32 => x / 2;
 fn twice(x) => x * 2;
 fn first[T](list: []T): T => list[0];
@@ -32,7 +32,8 @@ tst "literals" {
     asr 1_000_000i32 == 1000000 && 10_u8 == 10 && -128i8 == -128 && -9223372036854775808 == i64.min && 5i64 == 5;
     asr 1.5f32 == 1.5 && 1f32 == 1 && 1e3f64 == 1000 && 2.5e-1f32 == 0.25;
     asr 0x1f32 == 7986;
-    asr "{0xFFFF_FFFF_FFFF_FFFF}" == "-1" && "{0xFFFF_FFFF_FFFF_FFFFu64}" == "18446744073709551615";
+    let bits: i64 = 0xFFFF_FFFF_FFFF_FFFF;
+    asr bits == -1 && "{0xFFFF_FFFF_FFFF_FFFFu64}" == "18446744073709551615";
     let big: u64 = 18446744073709551615;
     let same: u64 = 0xFFFF_FFFF_FFFF_FFFF;
     asr big == same && big == u64.max;
@@ -43,28 +44,29 @@ tst "literals" {
 tst "limits" {
     asr (u8.min, u8.max, i8.min, i8.max) == (0, 255, -128, 127);
     asr (u16.max, i16.min, i16.max, u32.max, i32.min, i32.max) == (65535, -32768, 32767, 4294967295, -2147483648, 2147483647);
-    asr i64.max == i64.max && i64.max == 9223372036854775807 && i64.min == -9223372036854775807 - 1;
+    asr i64.max == i64.max && i64.max == 9223372036854775807 && i64.min + 1 == -9223372036854775807;
     asr "{u64.max}" == "18446744073709551615" && u64.min == 0;
     asr "{f32.max}" == "3.4028235e+38" && f32.min == -f32.max && f64.max > 1e308 && f64.max == f64.max;
 }
 
-tst "small numbers are ints when worked with" {
+tst "small numbers keep their type" {
     let a = 200u8;
     let b: u8 = 100;
-    asr a + b == 300 && a * b == 20000 && b - a == -100 && -a == -200 && f64(a) / b == 2.0 && a / 3 == 66 && a % 7 == 4;
+    asr i32(a) + b == 300 && i32(a) * b == 20000 && i32(b) - a == -100 && -i32(a) == -200 && f64(a) / b == 2.0 && a / 3 == 66 && a % 7 == 4;
+    asr a - b == 100 && a + 55 == 255 && b * 2 == a && @type(a - b) == "u8" && @type(a + 55) == "u8" && @type(b * 2) == "u8";
     let c: i8 = -7;
     asr c / 2 == -3 && c % 4 == -3 && c >> 1 == -4 && c.abs() == 7 && a.max(b) == 200 && c < b && a > c;
-    asr a << 4 == 3200 && a >> 4 == 12;
+    asr i32(a) << 4 == 3200 && a << 4 == 128 && a >> 4 == 12;
     let list: []i64 = [a, b, c];
     asr list.sum() == 293;
     asr "{a} {b:04} {c:x} {-1i16:x} {a:x}" == "200 0100 f9 ffff c8";
     asr "{a:b} {5:08b} {c:b} {0:b} {5:<6b}|" == "11001000 00000101 11111001 0 101   |";
-    asr "{-1:b}".len == 64 && "{i64.min:b}".count("0") == 63 && "{u64.max:070b}".starts("0000001");
+    asr "{-1:b}".len == 32 && "{-1i64:b}".len == 64 && "{i64.min:b}".count("0") == 63 && "{u64.max:070b}".starts("0000001");
     asr f64(a) + 0.5 == 200.5 && a + 0.5 == 200.5;
     let n = 0;
     lop |i| b { n += i; }
     asr n == 4950;
-    asr add(200, 55) == 255 && twice(a) == 400 && narrow(-128) == -128;
+    asr add(200, 55) == 255 && twice(b) == 200 && narrow(-128) == -128;
 }
 
 tst "bits stay in their type" {
@@ -83,14 +85,14 @@ tst "bits stay in their type" {
     asr s +% 1 == -128 && s *% 2 == -2 && (s +% 1) -% 1 == 127;
     asr fnv("hello".bytes()) == 0x4f9f2cab;
     let x: u32 = 0x8000_0001;
-    asr u32.wrap(x << 1) == 2 && x >> 31 == 1 && (u32.wrap(x << 4) | x >> 28) == 0x18;
+    asr x << 1 == 2 && x >> 31 == 1 && (x << 4 | x >> 28) == 0x18;
 }
 
 tst "wrapping and converting" {
     asr u8.wrap(300) == 44 && u8.wrap(-1) == 255 && i8.wrap(200) == -56 && i16.wrap(0x18000) == -32768 && u16.wrap(-2) == 65534;
-    asr u32.wrap(-1) == 4294967295 && i32.wrap(4294967295) == -1 && i32.wrap(1 << 31) == i32.min;
+    asr u32.wrap(-1) == 4294967295 && i32.wrap(4294967295) == -1 && i32.wrap(1i64 << 31) == i32.min && 1 << 31 == i32.min;
     asr u64.wrap(-1) == u64.max && i64.wrap(u64.max) == -1 && u8.wrap(u64.max) == 255;
-    asr u8.wrap(hide(300)) == 44 && i8.wrap(hide(200)) == -56 && i32.wrap(hide(1 << 31)) == i32.min && u32.wrap(hide(-1)) == u32.max;
+    asr u8.wrap(hide(300)) == 44 && i8.wrap(hide(200)) == -56 && i32.wrap(hide(1i64 << 31)) == i32.min && u32.wrap(hide(-1)) == u32.max;
     asr u8(65.9) == 65 && u8(tru) == 1 && i32(hide_num(-3.7)) == -3 && u8(255) == 255 && u16(hide(65535)) == 65535;
     asr i64(5u64) == 5 && u64(hide(7)) == 7 && u64(hide_num(1.8e19)) == 18000000000000000000 && u64(hide_num(-0.5)) == 0;
     asr f32(1) == 1 && f64(0.5f32) == 0.5 && f64(3) == 3.0 && i64(7u8) == 7 && f32(hide_num(0.1)) == 0.1;
@@ -108,10 +110,10 @@ tst "`/` of two whole numbers gives a whole one" {
     // Nor does it make a variable one with a fraction.
     let k = 7;
     k = k / 2;
-    asr k == 3 && @type(k) == "i64" && @type(n / 2) == "i64" && @type(n / 2.0) == "f64";
+    asr k == 3 && @type(k) == "i32" && @type(n / 2) == "i64" && @type(n / 2.0) == "f64";
     let a = 200u8;
     let b = 7i16;
-    asr a / b == 28 && @type(a / b) == "i64" && a / 3u64 == 66 && @type(a / 3u64) == "u64" && hide_u(u64.max) / 2 == 9223372036854775807;
+    asr a / b == 28 && @type(a / b) == "i32" && a / 3u64 == 66 && @type(a / 3u64) == "u64" && hide_u(u64.max) / 2 == 9223372036854775807;
     let count = fn(n: i64) => hide(10) / n;
     asr count(4) == 2 && count(-4) == -2;
 }
@@ -119,7 +121,7 @@ tst "`/` of two whole numbers gives a whole one" {
 tst "`/=` too, and with a fraction on either side it keeps that" {
     let n = 100;
     n /= 7;
-    asr n == 14 && @type(n) == "i64";
+    asr n == 14 && @type(n) == "i32";
     n /= -3;
     asr n == -4;
     let small = 250u8;
@@ -137,16 +139,13 @@ tst "`/=` too, and with a fraction on either side it keeps that" {
     let x = 7.0;
     x /= 2;
     asr x == 3.5;
-    // One that starts as a whole number gets a fraction from the other side, as with `*=`.
-    let y = 7;
-    y /= 2.0;
-    asr y == 3.5;
 }
 
 tst "u64" {
     let a = u64.max;
+    let all = 64;
     asr a > 5 && 5 < a && a >= a && !(a < 1) && a != 0;
-    asr a / 10 == 1844674407370955161 && a % 10 == 5 && a >> 63 == 1 && a >> 1 == i64.max && a >> 64 == 0;
+    asr a / 10 == 1844674407370955161 && a % 10 == 5 && a >> 63 == 1 && a >> 1 == i64.max && a >> all == 0;
     asr a - 1 == 18446744073709551614 && a -% a == 0 && a +% 2 == 1 && a *% a == 1;
     asr (a & 0xFF) == 255 && (a ^ a) == 0 && (1u64 << 63) == 9223372036854775808;
     asr "{a}" == "18446744073709551615" && "{a:x}" == "ffffffffffffffff" && "{1u64 << 63}" == "9223372036854775808" && "{a:.1}" == "18446744073709551616.0";
@@ -160,7 +159,7 @@ tst "u64" {
     let k = 0u64;
     k += 5;
     k -= 5;
-    k |= 1 << 40;
+    k |= 1u64 << 40;
     k ^= 1;
     asr k == 1099511627777;
     let list: []u64 = [3, a, 1u64 << 63];
@@ -215,30 +214,30 @@ fn num.sqrt_of(): f64 => slf == 4 ? 2.0 : 0.0;
 
 tst "elements keep the lowest bits" {
     let u8s: []u8 = [1, 2];
-    let i8s: []i8 = [1, 200, -1];
+    let i8s: []i8 = [1, i8.wrap(200), -1];
     let u16s: []u16 = [];
     let i16s: []i16 = [];
     let u32s = [1u32, 2, 3];
     let i32s: []i32 = [-1, 1 << 31];
-    u8s[0] = 257;
-    u16s.push(65537);
-    u16s.push(-1);
-    i16s.push(40000);
-    u32s.push(-1);
+    u8s[0] = u8.wrap(257);
+    u16s.push(u16.wrap(65537));
+    u16s.push(u16.wrap(-1));
+    i16s.push(i16.wrap(40000));
+    u32s.push(u32.wrap(-1));
     asr u8s[0] == 1 && i8s[1] == -56 && i8s[2] == -1 && u16s[0] == 1 && u16s[1] == 65535 && i16s[0] == -25536 && u32s[3] == u32.max && i32s[1] == i32.min;
     asr "{i8s} {u16s} {i16s} {u32s} {i32s}" == "[1, -56, -1] [1, 65535] [-25536] [1, 2, 3, 4294967295] [-1, -2147483648]";
-    asr u32s.sum() == 6 + 4294967295 && u32s.last() == u32.max && u32s.pop() == u32.max && u32s.len == 3;
+    asr u32s.sum_by(fn(x) => i64(x)) == 6 + 4294967295i64 && u32s.last() == u32.max && u32s.pop() == u32.max && u32s.len == 3;
     i32s.resize(5, -7);
     asr i32s[4] == -7 && i32s[1..3].text() == "[-2147483648, -7]";
     i32s.append(i32s);
     asr i32s.len == 10 && i32s[9] == -7;
-    lop |i| 1000 { u16s.push(i * 100); }
+    lop |i| 1000 { u16s.push(u16.wrap(i * 100)); }
     asr u16s[1001] == 999 * 100 % 65536 && u16s.len == 1002;
     let grid: [3][4]i16;
     grid[2][3] = -5;
-    grid[0][0] = 70000;
+    grid[0][0] = i16.wrap(70000);
     asr grid[2][3] == -5 && grid[0][0] == 4464 && grid[1][1] == 0;
-    let row = [4]u32{ 1, 2, 3, -1 };
+    let row = [4]u32{ 1, 2, 3, u32.wrap(-1) };
     asr row[3] == u32.max && row.len == 4 && row[1..].text() == "[2, 3, 4294967295]";
     let same = [5]i8{ -3 };
     asr same[0] == -3 && same[4] == -3;
@@ -248,9 +247,9 @@ tst "elements keep the lowest bits" {
     let list: []i32 = [0..5];
     asr list.map(fn(x) => x * x).sum() == 30;
     // More than a table needs, with a hole in it.
-    let many: []u16 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, hide(32), 65536 + 33, 34, -1];
+    let many: []u16 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, u16(hide(32)), u16.wrap(65536 + 33), 34, u16.wrap(-1)];
     lop |x, i| many { asr x == (i == 35 ? 65535 : i); }
-    let floats: []f32 = [0, 1.5, 2, 3.5, 4, 5.5, 6, 7.5, 8, 9.5, 10, 11.5, 12, 13.5, 14, 15.5, 16, 17.5, 18, 19.5, 20, 21.5, 22, 23.5, 24, 25.5, 26, 27.5, 28, 29.5, 30, 31.5, hide_num(32), 33.5];
+    let floats: []f32 = [0, 1.5, 2, 3.5, 4, 5.5, 6, 7.5, 8, 9.5, 10, 11.5, 12, 13.5, 14, 15.5, 16, 17.5, 18, 19.5, 20, 21.5, 22, 23.5, 24, 25.5, 26, 27.5, 28, 29.5, 30, 31.5, f32(hide_num(32)), 33.5];
     lop |x, i| floats { asr x == i + (i % 2 == 1 ? 0.5 : 0.0); }
 }
 
@@ -258,8 +257,8 @@ tst "fields, variants, maps and optionals" {
     let p = Px { 1, 2, 3 };
     p.r = 250;
     p.r += 5;
-    asr p.r == 255 && p.a == 255 && "{p}" == "Px \{ r: 255, g: 2, b: 3, a: 255 }" && p.r + p.g == 257;
-    let m = Mix { 0xDEAD_BEEF, -5, 1.5, 1 << 40, nul };
+    asr p.r == 255 && p.a == 255 && "{p}" == "Px \{ r: 255, g: 2, b: 3, a: 255 }" && i32(p.r) + p.g == 257;
+    let m = Mix { 0xDEAD_BEEF, -5, 1.5, 1u64 << 40, nul };
     m.v ^= 0xFFFF_FFFF;
     m.f *= 3;
     m.n -= 1;
@@ -269,14 +268,14 @@ tst "fields, variants, maps and optionals" {
     let list: []Msg = [.Quit, .Move(-1, 127), .Size(640, 65535), .Mass(0.1), .Id(u64.max)];
     let text = "";
     lop |x| list {
-        text += jmp x { .Quit => "quit", .Move(dx, dy) => " {dx + dy}", .Size(w, h) => " {w * h}", .Mass(kg) => " {kg}", .Id(n) => " {n}" };
+        text += jmp x { .Quit => "quit", .Move(dx, dy) => " {dx + dy}", .Size(w, h) => " {i32(w) * h}", .Mass(kg) => " {kg}", .Id(n) => " {n}" };
     }
     asr text == "quit 126 41942400 0.1 18446744073709551615";
     let map: {u16: f32} = { 1: 0.5, 2: 0.25 };
     map[3] = 0.1;
     map[1] += 1;
     asr "{map}" == "\{1: 1.5, 2: 0.25, 3: 0.1}" && map[3] == 0.1 && map.get(4) == nul && map.get(1) == 1.5 && map.keys().text() == "[1, 2, 3]";
-    let b = Box[u8] { 5, [1, 300] };
+    let b = Box[u8] { 5, [1, u8.wrap(300)] };
     asr b.v == 5 && b.all[1] == 44 && first(b.all) == 1;
     total += 5;
     total *= 2;
@@ -306,7 +305,7 @@ tst "a variable that starts without a type" {
     let n = 0;
     lop |b| [250u8, 250] { n += b; }
     asr n == 500;
-    let sum = 0;
+    let sum = 0.0;
     lop |x| [0.5f32, 0.25] { sum += x; }
     asr sum == 0.75;
     let bits = Bit.ones(0xFFu8);
@@ -317,9 +316,9 @@ stu Sizes { a: u8, b: i16 = -7, c: f32, d: u64, e: ?u32, f: []i8, g: {u16: f32},
 tst "types of any size in generic code" {
     let a = 200u8;
     let b = 100u8;
-    asr ends(a) == "0 255" && ends(5) == "{i64.min} {i64.max}" && ends(1.5f32) == "{f32.min} {f32.max}";
+    asr ends(a) == "0 255" && ends(5) == "{i32.min} {i32.max}" && ends("a".len) == "{siz.min} {siz.max}" && ends(1.5f32) == "{f32.min} {f32.max}";
     asr ends(pick(tru, a, b)) == "0 255" && ends(pick(tru, a, 5)) == "0 255" && ends(pick(tru, 5, a)) == "0 255";
-    asr ends(pick(tru, a, 300)) == "{i64.min} {i64.max}" && ends(pick(tru, a, hide(1))) == "{i64.min} {i64.max}";
+    asr ends(pick(tru, a, 300)) == "{i32.min} {i32.max}" && ends(pick(tru, a, -7i16)) == "{i16.min} {i16.max}" && ends(pick(tru, a, -7i8)) == "{i32.min} {i32.max}" && ends(pick(tru, a, hide(1))) == "{i64.min} {i64.max}";
     asr ends(pick(tru, 1, 1.5f32)) == ends(0f32) && ends(pick(tru, 1, 2u64)) == ends(0u64) && ends(first([a])) == "0 255";
     asr ends(box(a).v) == "0 255" && half_of(7) == 3 && half_of(7u8) == 3 && half_of(7f32) == 3.5;
     asr a.hex() == "c8" && 5i64.twice_of() == 10;
@@ -383,12 +382,12 @@ tst "what is read from bytes fits in small types" {
     let list: []i16 = [1, -1];
     let x = 5i32;
     let y = x ^ list[1];
-    asr y *% i32.max == i32.wrap(-6 * i32.max) && (x | 0x7FFF_FFFF) == i32.max;
-    let z: ?u8 = list.len == 5 ? nul : hide(7);
+    asr y *% i32.max == i32.wrap(-6i64 * i32.max) && (x | 0x7FFF_FFFF) == i32.max;
+    let z: ?u8 = list.len == 5 ? nul : u8(hide(7));
     asr z == 7;
     let w: ?f32 = jmp list.len { 0 => nul, 1 => 5, _ => 0.1 };
     asr w == 0.1;
     let a = 200u8;
     let b = 1000u16;
-    asr (a +% b) == 1200 && (b *% a) == 200000 % 65536 && (b ^ a) == 1000 ^ 200;
+    asr (a +% b) == 1200 && (b *% a) == 200000 && @type(b *% a) == "i32" && (b ^ a) == 1000 ^ 200;
 }

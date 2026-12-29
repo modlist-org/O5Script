@@ -138,7 +138,7 @@ requestAnimationFrame(function next(now) {
 
 | In the program | In the page |
 | :--- | :--- |
-| `f64`, `f32`, `i8`, `i16`, `i32`, `u8`, `u16` | A number. One that comes from the page loses the bits that do not fit |
+| `f64`, `f32`, `i8`, `i16`, `i32`, `siz`, `u8`, `u16` | A number. One that comes from the page loses the bits that do not fit |
 | `u32` | A number that is below 0 from 2147483648 on when it arrives; `n >>> 0` puts that right |
 | `i64`, `u64` | A `BigInt`: `5n`, `BigInt(n)`, `Number(n)`. A `u64` may arrive below 0, `BigInt.asUintN(64, n)` puts that right |
 | `bool` | 0 or 1, and anything but 0 is `tru` |

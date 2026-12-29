@@ -36,7 +36,7 @@ pub fn from[T](j: Json): !T {
 
 stu Scan {
     s: str,
-    at: i64,
+    at: siz,
     deep: i64,
     bad: str,
 
@@ -47,7 +47,7 @@ stu Scan {
     }
     // Without a copy of all that is left.
     fn next_is(w: str): bool => $at + w.len <= $s.len && $s[$at..$at + w.len] == w,
-    fn here(): i64 => $at < $s.len ? $s[$at] : 0,
+    fn here(): i32 => $at < $s.len ? $s[$at] : 0,
     fn space() { lop $at < $s.len && ($s[$at] == ' ' || $s[$at] == '\n' || $s[$at] == '\r' || $s[$at] == '\t') { $at += 1; } }
     fn word(w: str, v: Json): ?Json {
         if !$next_is(w) { $fail("expected a value"); ret nul; }
@@ -94,7 +94,7 @@ stu Scan {
         }
         let s = $s[from..$at];
         if !real {
-            if |v| s.int() { ret Json.Int(v); }
+            if |v| s.i64() { ret Json.Int(v); }
             if |v| u64.from(s) { ret Json.Large(v); }
         }
         ret Json.Num(s.num() ?? 0);
@@ -131,7 +131,7 @@ stu Scan {
     }
     // After an element: whether another one comes. Without a comma or the end
     // `bad` tells so.
-    fn more(end: i64): bool {
+    fn more(end: i32): bool {
         $space();
         let c = $here();
         $bad = "";
@@ -181,7 +181,7 @@ stu Scan {
             }
         }
     }
-    fn four(): ?i64 {
+    fn four(): ?i32 {
         let v = $at + 4 <= $s.len && $s[$at] != '-' && $s[$at] != '+' ? $s[$at..$at + 4].int(16) : nul;
         if v == nul { $fail("`\\u` needs four digits"); ret nul; }
         $at += 4;
@@ -308,7 +308,7 @@ fn options[T](): []T => T.all();
 
 // The entry of an object, or the element of a list.
 fn Json.get(name: str): ?Json => jmp slf { .Map(m) => m.get(name), _ => nul };
-fn Json.at(i: i64): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
+fn Json.at(i: siz): ?Json => jmp slf { .List(l) => l.get(i), _ => nul };
 // Several steps at once: `j.path("users.0.name")`.
 fn Json.path(names: str): ?Json {
     let j = slf;
@@ -346,7 +346,7 @@ fn num.put_json(to: []u8) { to.append($is_finite() ? "{slf}" : "null"); }
 fn bool.put_json(to: []u8) { to.append(slf ? "true" : "false"); }
 fn str.put_json(to: []u8) {
     to.push('"');
-    let from = 0;
+    let from: siz = 0;
     lop |c, i| slf {
         if c >= ' ' && c != '"' && c != '\\' { skp; }
         to.append(slf[from..i]);
@@ -446,12 +446,12 @@ pub fn indent(text: str, by: str = "  "): str {
 }
 fn line(to: []u8, by: str, deep: i64) { to.push('\n'); lop deep { to.append(by); } }
 // Whether the quote at `i` belongs to the text around it.
-fn escaped(s: str, i: i64): bool {
+fn escaped(s: str, i: siz): bool {
     let n = 0;
     lop s[i - 1 - n] == '\\' { n += 1; }
     ret n % 2 == 1;
 }
-fn closes(s: str, from: i64): bool {
+fn closes(s: str, from: siz): bool {
     let i = from;
     lop i < s.len && s[i] <= ' ' { i += 1; }
     ret i < s.len && (s[i] == '}' || s[i] == ']');

@@ -40,15 +40,15 @@ stu Report {
     fn at(pc: i64): []Call => $calls.get(pc) ?? {
         let im = $l.im;
         let list: []Call;
-        let pos = im.lines[Jit.last(im.lines, pc) + 1];
-        lop pos < 1 << 62 && pos >> 48 > 0 {
-            let x = $l.p.inlines[(pos >> 48) - 1];
+        let pos = im.lines[siz(Jit.last(im.lines, pc) + 1)];
+        lop pos < 1i64 << 62 && pos >> 48 > 0 {
+            let x = $l.p.inlines[siz((pos >> 48) - 1)];
             list.push(Call { x.n, x.at, pos & 0xFFFFFFFFFFFF });
             pos = x.pos;
         }
-        let f = $starts[Jit.last($starts, pc) + 1];
-        let name = im.names_of[f];
-        let at = im.lines[Jit.last(im.lines, im.starts[f]) + 1];
+        let f = $starts[siz(Jit.last($starts, pc) + 1)];
+        let name = im.names_of[siz(f)];
+        let at = im.lines[siz(Jit.last(im.lines, im.starts[siz(f)]) + 1)];
         if name != Hir.Way { list.push(name == "" ? Call { "globals", Globals, pos } : Call { name, at, pos }); }
         $calls[pc] = list;
         list
@@ -56,7 +56,7 @@ stu Report {
     // `ms` milliseconds at the end of these calls.
     fn add(way: []Call, ms: i64) {
         let seen: []i64;
-        let line = -1;
+        let line: i64 = -1;
         $ms += ms;
         lop |c, i| way {
             if !seen.has(c.at) {
@@ -70,9 +70,9 @@ stu Report {
         }
         if line >= 0 { $lines.add(line, ms); }
     }
-    fn own(pos: i64): bool => Hir.file_of(pos) < $l.p.srcs.len && !$l.p.srcs[pos >> 32].path.starts("std."),
-    fn line(pos: i64): i64 => pos >> 32 << 32 | $l.p.srcs[pos >> 32].line(pos & 0xFFFFFFFF),
-    fn place(key: i64): str => "{$l.p.srcs[key >> 32].path}:{key & 0xFFFFFFFF}",
+    fn own(pos: i64): bool => Hir.file_of(pos) < $l.p.srcs.len && !$l.p.srcs[siz(pos >> 32)].path.starts("std."),
+    fn line(pos: i64): i64 => pos >> 32 << 32 | $l.p.srcs[siz(pos >> 32)].line(pos & 0xFFFFFFFF),
+    fn place(key: i64): str => "{$l.p.srcs[siz(key >> 32)].path}:{key & 0xFFFFFFFF}",
     fn where(r: Row): str => r.at <= 0 ? "" : $place($line(r.at)),
     // As the tools for flame graphs want it: from the outside in.
     fn fold(way: []Call, ms: i64) {
@@ -82,12 +82,12 @@ stu Report {
     }
 
     fn read(d: []i64) {
-        let i = 3;
+        let i: siz = 3;
         lop i < d.len {
             let way: []Call;
-            lop |k| i + 2..i + 2 + d[i + 1] { way.append($at(d[k])); }
-            if way.len == 0 { way.push(Call { $l.p.tasks ? "between tasks" : "start and end", Outside, 1 << 62 }); }
-            if d[i + 1] > 0 { lop |c| $at(d[i + 2]) { $took.add(c.at <= 0 ? "globals" : Hot.key($l.p.srcs[c.at >> 32].path, c.name), d[i]); } }
+            lop |k| i + 2..i + 2 + d[i + 1] { way.append($at(d[siz(k)])); }
+            if way.len == 0 { way.push(Call { $l.p.tasks ? "between tasks" : "start and end", Outside, 1i64 << 62 }); }
+            if d[i + 1] > 0 { lop |c| $at(d[i + 2]) { $took.add(c.at <= 0 ? "globals" : Hot.key($l.p.srcs[siz(c.at >> 32)].path, c.name), d[i]); } }
             $add(way, d[i]);
             $fold(way, d[i]);
             i += d[i + 1] + 2;
@@ -126,9 +126,9 @@ stu Report {
         Io.err(Ui.dim("\n  hottest lines"));
         lop |k| list {
             let ms = $lines[k];
-            let src = $l.p.srcs[k >> 32];
+            let src = $l.p.srcs[siz(k >> 32)];
             let n = k & 0xFFFFFFFF;
-            let text = src.text[src.start(n)..src.stop(n)].replace("\t", " ").trim();
+            let text = src.text[src.start(siz(n))..src.stop(siz(n))].replace("\t", " ").trim();
             if Ui.rich { text = Diag.highlight(Txt.short(text, (Ui.cols() - w - 32).max(20))); }
             Io.err("  {$share(ms):>4} {$time(ms):>6}  {Ui.rich ? "{$bar(ms, ms, 12)}  " : ""}{Ui.blue(Ui.pad($place(k), w))}  {text}");
         }

@@ -32,7 +32,7 @@ enm Sign { Plus = "+", Minus = "-" }
 enm Shape { Empty, Circle(r: f64), Rect(w: f64, h: f64) }` },
     Word { "ext", "Something from outside: a function or value of the host, a function in C, a C file that belongs to this one, or a function from a C library with the C calling convention.", `ext "fast.c";
 ext fn fast_sum(list: []i64): i64;
-ext "c" fn strlen(s: str): i64;
+ext "c" fn strlen(s: str): siz;
 ext "m" fn cos(x: f64): f64;
 ext player: str;` },
     Word { "fin", "Runs when the block around it is left, whichever way that happens. The last one runs first.", `let f = Fs.open(path)!;
@@ -93,7 +93,7 @@ fn hit(): i64 { sta last: f64; last = Io.clock(); hits += 1; ret hits; }` },
     Word { "stu", "A type with fields, which can have values to start with, and with methods.", `stu Player { name: str, lives: i64 = 3, fn alive(): bool => $lives > 0 }
 let p = Player { name: "Ada" };` },
     Word { "tru", "The `bool` that is true.", `let done = tru;` },
-    Word { "try", "The value of a `?T` or `!T`. Without one, the function ends right there and gives the same `nul`, or the same reason.", `fn sum(a: str, b: str): ?i64 => try a.int() + try b.int();` },
+    Word { "try", "The value of a `?T` or `!T`. Without one, the function ends right there and gives the same `nul`, or the same reason.", `fn sum(a: str, b: str): ?i32 => try a.int() + try b.int();` },
     Word { "tst", "A test. `o5s test` runs those of a file, `o5s run` does not.", `tst "numbers add up" { asr 1 + 1 == 2; }` },
     Word { "wat", "Waits for the end of a task and is what it gives. It also takes a list of tasks.", `let pages = wat urls.map(fn(u) => asy Web.get(u));` },
 ];
@@ -102,15 +102,15 @@ let p = Player { name: "Ada" };` },
 con Given = "
 // ---- Text ----
 
-// How many bytes it has. `s[i]` is one of them as an `i64`, `s[a..b]` a part.
-pub ext str.len: i64;
+// How many bytes it has. `s[i]` is one of them as a `u8`, `s[a..b]` a part.
+pub ext str.len: siz;
 // The bytes as a list, a copy that can change.
 pub ext fn str.bytes(): []u8;
 
 // ---- Lists and arrays ----
 
 // How many elements it has. `l[i]` is one of them, `l[a..b]` a new list.
-pub ext list.len: i64;
+pub ext list.len: siz;
 // Puts `x` at the end.
 pub ext fn list.push(x);
 // Takes the last element out and gives it. Fails when there is none.
@@ -118,7 +118,7 @@ pub ext fn list.pop();
 // Adds all elements of another list. A `[]u8` takes a `str` as well.
 pub ext fn list.append(other);
 // Makes the list `n` long. New places get `x`.
-pub ext fn list.resize(n: i64, x);
+pub ext fn list.resize(n: siz, x);
 // Takes out everything.
 pub ext fn list.clear();
 
@@ -126,7 +126,7 @@ pub ext fn list.clear();
 
 // How many entries it has. `m[k]` is the value at `k` and fails without one;
 // `m[k] = v` puts it there.
-pub ext map.len: i64;
+pub ext map.len: siz;
 // The value at `k`, or `nul` without one.
 pub ext fn map.get(k);
 // Whether there is an entry for `k`.
@@ -145,11 +145,18 @@ pub ext fn enm.all(): []slf;
 
 // ---- Conversions ----
 
-// An `f64` without its fraction, a `bool` as 0 or 1, or the number of a plain
-// enum. Fails for an `f64` that does not fit. For text there is `s.int()`.
-pub ext fn i64(x): i64;
-// An `i64` as an `f64`. For text there is `s.num()`.
-pub ext fn f64(n: i64): f64;
+// Each type of number makes one of its own from any other: `u8(x)`, `siz(x)`,
+// `f32(x)`. A whole number comes from an `f64` without its fraction, from a `bool`
+// as 0 or 1, or from a plain enum. Fails for what does not fit. For text there is
+// `s.i64()`.
+pub ext fn i64(x: num): i64;
+pub ext fn f64(x: num): f64;
+// The lowest bits of a whole number, as many as the type has: `u8.wrap(300)` is 44.
+pub ext fn int.wrap(x: int): slf;
+// The least and the greatest number of a type, and how many bits it has.
+pub ext num.min: slf;
+pub ext num.max: slf;
+pub ext num.bits: i32;
 ";
 
 // ---- Reading a source ----
@@ -199,13 +206,13 @@ stu Note { at: Spot, text: str }
 stu Reader {
     src: Lex.Source,
     toks: []Lex.Token,
-    at: i64,
+    at: siz,
     // The next thing has nothing to do with the comment of the last one.
     apart: bool,
     // The last thing can have a comment behind it.
     tail: bool,
 
-    fn ahead(n: i64): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
+    fn ahead(n: siz): Tok => $at + n < $toks.len ? $toks[$at + n].k : Tok.Eof,
     fn is(k: Tok): bool => $ahead(0) == k,
     fn eat(k: Tok): bool {
         if !$is(k) { ret fls; }
@@ -243,7 +250,7 @@ stu Reader {
     }
     // The tokens from `from` up to here as they are written, but on one line
     // and without comments.
-    fn text(from: i64): []str {
+    fn text(from: siz): []str {
         let to: []str;
         let line: []u8;
         lop |i| from..$at {
@@ -321,7 +328,7 @@ stu Reader {
         ret above;
     }
     // `from`: the token that `x` begins with.
-    fn put(x: Item, from: i64, note: str, to: []Group) {
+    fn put(x: Item, from: siz, note: str, to: []Group) {
         let type = x.k == Tok.Stu || x.k == Tok.Enm || x.k == Tok.Itf;
         if $apart || note != "" || type || to.len == 0 { to.push(Group { note: note, items: [x] }); } el { to.last().items.push(x); }
         // Only what stands line by line below a comment shares it.
@@ -336,7 +343,7 @@ stu Reader {
         ret n == "" ? $word() : n;
     }
     // From the name on; what is shown begins with token `from`.
-    fn function(from: i64): Item {
+    fn function(from: siz): Item {
         let n = $called();
         let of = "";
         if $eat(Tok.Dot) { of = n; n = $called(); }
@@ -571,10 +578,10 @@ fn hits(p: Page): []Hit {
 // ---- On the screen ----
 
 // How wide lines may be. Pipes get the same everywhere.
-fn cols(): i64 => Ui.rich ? Ui.cols() - 2 : 80;
+fn cols(): siz => Ui.rich ? Ui.cols() - 2 : 80;
 
 // A comment as paragraphs. Lines that are further to the right are code.
-fn prose(note: str, by: i64, to: []str) {
+fn prose(note: str, by: siz, to: []str) {
     let pad = " ".times(by);
     let par: []str;
     let flush = fn() {
@@ -609,7 +616,7 @@ fn list.map_with(f) {
     ret to;
 }
 // A head in as many lines as it needs, up to five.
-fn lines(head: []str, w: i64): []str {
+fn lines(head: []str, w: siz): []str {
     let to: []str;
     let line = "";
     lop |s| head {
@@ -621,7 +628,7 @@ fn lines(head: []str, w: i64): []str {
 }
 fn is_short(x: Item, w: i64): bool => x.whole.len > 0 && Ui.width(x.whole.join("")) <= w;
 // `lone`: it stands without the type that it belongs to.
-fn draw(g: Group, by: i64, lone: bool, to: []str) {
+fn draw(g: Group, by: siz, lone: bool, to: []str) {
     let pad = " ".times(by);
     if g.title != "" {
         to.push("{pad}{Ui.faint("──")} {Ui.bold(g.title)}");
@@ -641,7 +648,7 @@ fn draw(g: Group, by: i64, lone: bool, to: []str) {
     }
 }
 // With an empty line in front of each, and no title that nothing follows.
-fn groups(list: []Group, by: i64, to: []str) {
+fn groups(list: []Group, by: siz, to: []str) {
     lop |g, i| list {
         if g.title != "" && (i + 1 == list.len || list[i + 1].title != "") { skp; }
         to.push("");

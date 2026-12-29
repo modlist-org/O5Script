@@ -58,10 +58,10 @@ enm Alu { Add = 0x03, Or = 0x0B, And = 0x23, Sub = 0x2B, Xor = 0x33, Cmp = 0x3B 
 enm Cc { O = 0, B = 2, Ae = 3, E = 4, Ne = 5, Be = 6, A = 7, S = 8, P = 10, Np = 11, L = 12, Ge = 13, Le = 14, G = 15 }
 fn Cc.flip(): Cc => Cc(i64(slf) ^ 1);
 
-stu Fix { at: i64, to: i64, tail: i64 }
+stu Fix { at: siz, to: siz, tail: i64 }
 // Code that a check jumps to when it fails.
-stu Stub { label: i64, what: str, pos: i64, a: Opd, b: Opd, back: i64, raw: i64 }
-stu LoopJ { id: i64, out_: i64, skp_: i64, mems: i64, xs: i64 }
+stu Stub { label: siz, what: str, pos: i64, a: Opd, b: Opd, back: siz, raw: i64 }
+stu LoopJ { id: i64, out_: siz, skp_: siz, mems: i64, xs: i64 }
 // What is known about a variable before code is made.
 stu Info { v: Var, from: i64, to: i64, uses: i64, reg: i64 }
 stu Hot { at: i64, weight: i64 }
@@ -144,7 +144,7 @@ fn map_kind(k: Type, v: Type): i64 => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ?
 // `x / d` is the upper half of `x * mul`, shifted by `by` (Hacker's Delight,
 // chapter 10). All in unsigned arithmetic.
 stu Magic { mul: i64, by: i64 }
-fn below(a: i64, b: i64): bool => a ^ 1 << 63 < b ^ 1 << 63;
+fn below(a: i64, b: i64): bool => a ^ 1i64 << 63 < b ^ 1i64 << 63;
 fn udiv(a: i64, b: i64): i64 {
     // `b` is positive here.
     if a >= 0 { ret a / b; }
@@ -152,7 +152,7 @@ fn udiv(a: i64, b: i64): i64 {
     ret below(a -% q *% b, b) ? q : q + 1;
 }
 fn magic(d: i64): Magic {
-    let two63 = 1 << 63;
+    let two63 = 1i64 << 63;
     let anc = two63 -% 1 -% (two63 -% udiv(two63, d) *% d);
     let p = 63;
     let q1 = udiv(two63, anc);
@@ -235,7 +235,7 @@ stu Jit {
     jumps: []Fix,
     datas: []Fix,
     o: Opts,
-    fn_labels: {i64: i64},
+    fn_labels: {i64: siz},
     lits: {str: i64},
     nums: {i64: i64},
     names: {str: i64},
@@ -243,15 +243,15 @@ stu Jit {
     tables: {i64: i64},
     singles: {str: i64},
     globals: {i64: i64},
-    save_all: i64,
+    save_all: siz,
 
     // The function being made.
     infos: []Info,
-    info_of: {i64: i64},
+    info_of: {i64: siz},
     places: {i64: Opd},
     at: i64,
     hot: []Hot,
-    open: []i64,
+    open: []siz,
     ifree: i64,
     xfree: i64,
     frame: i64,
@@ -277,8 +277,8 @@ stu Jit {
 
     fn b(v: i64) { $c.push(v); }
     fn i32(v: i64) { $b(v); $b(v >> 8); $b(v >> 16); $b(v >> 24); }
-    fn label(): i64 { $labels.push(-1); ret $labels.len - 1; }
-    fn here(l: i64) { $labels[l] = $c.len; }
+    fn label(): siz { $labels.push(-1); ret $labels.len - 1; }
+    fn here(l: siz) { $labels[l] = $c.len; }
 
     // One instruction with a register and a register-or-memory operand.
     // `esc`: 0 for one-byte opcodes, 1 after 0F, 2 after 0F 3A. `tail`: how
@@ -305,7 +305,7 @@ stu Jit {
             .M(b, d) => { $mem(g, b, -1, 0, d); }
             .S(d) => { $mem(g, Rbp, -1, 0, d); }
             .MX(b, i, s, d) => { $mem(g, b, i, s, d); }
-            .D(off) => { $b(g | 5); $datas.push(Fix { $c.len, off, tail }); $i32(0); }
+            .D(off) => { $b(g | 5); $datas.push(Fix { $c.len, siz(off), tail }); $i32(0); }
             _ => panic "jit: operand",
         }
     }
@@ -319,8 +319,8 @@ stu Jit {
         if mode == 0x40 { $b(d); }
         lf mode == 0x80 { $i32(d); }
     }
-    fn jump(l: i64) { $b(0xE9); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
-    fn jcc(cc: Cc, l: i64) { $b(0x0F); $b(0x80 | i64(cc)); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
+    fn jump(l: siz) { $b(0xE9); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
+    fn jcc(cc: Cc, l: siz) { $b(0x0F); $b(0x80 | i64(cc)); $jumps.push(Fix { $c.len, l, 0 }); $i32(0); }
 
     // Puts a word-sized operand in an i64 register.
     fn mov(r: i64, o: Opd) {
@@ -482,8 +482,8 @@ stu Jit {
         ret s;
     }
     fn low(): bool {
-        let n = 0;
-        let x = 0;
+        let n: i64 = 0;
+        let x: i64 = 0;
         lop |r| 6..12 { n += $ifree >> r & 1; }
         lop |r| 2..8 { x += $xfree >> r & 1; }
         ret n < 4 || x < 3;
@@ -492,8 +492,8 @@ stu Jit {
     fn args(hs: []HE): []Opd {
         let list: []Opd;
         // The last ones that make a call, or change something.
-        let call = -1;
-        let fx = -1;
+        let call: siz = -1;
+        let fx: siz = -1;
         lop |h, i| hs { if calls(h) { call = i; } if Hir.fx(h) { fx = i; } }
         lop |h, i| hs {
             let o = $ex(h);
@@ -523,7 +523,7 @@ stu Jit {
     // The offset of a text object.
     fn lit(s: str): i64 => $lits.get(s) ?? {
         let size = (s.len + 16) / 8 * 8;
-        $word(1 << 48 | size);
+        $word(1i64 << 48 | size);
         let at = $word(s.len);
         $im.data.append(s);
         lop $im.data.len < at + size { $im.data.push(0); }
@@ -563,8 +563,8 @@ stu Jit {
         });
     }
     fn obj_type(fs: []Hir.FieldT, at: i64): i64 {
-        let bits = 0;
-        lop |f, i| fs { if Hir.is_ref(f.ty) { bits |= 1 << at + i; } }
+        let bits: i64 = 0;
+        lop |f, i| fs { if Hir.is_ref(f.ty) { bits |= 1i64 << at + i; } }
         ret $rt_type(fs.len + at, bits);
     }
     // The word that holds the address of a runtime function.
@@ -590,7 +590,7 @@ stu Jit {
 
     // ---- Calls ----
 
-    fn abi(i: i64): i64 => $win ? [Rcx, Rdx, 8, 9][i] : [7, 6, Rdx, Rcx, 8, 9][i],
+    fn abi(i: siz): i64 => $win ? [Rcx, Rdx, 8, 9][i] : [7, 6, Rdx, Rcx, 8, 9][i],
     fn keep(save: bool) {
         lop |v| $xlive {
             jmp $place(v) {
@@ -699,7 +699,7 @@ stu Jit {
     fn set(h: HE): Opd {
         let n = jmp h.k { .Int(v) => v, _ => 0 };
         if n == 0 { ret Opd.I(0); }
-        let set = $p.sets[n - 1];
+        let set = $p.sets[siz(n - 1)];
         let at = $word(set.len);
         lop |x| set {
             let place = jmp $place(x.v) { .M(b, d) => d - Globals, _ => 0 };
@@ -708,7 +708,7 @@ stu Jit {
         ret Opd.LD(at);
     }
     // Calls code of ours: at a label, or at an address in memory.
-    fn jit_call(h: HE, os: []Opd, to: i64, via: Opd): Opd {
+    fn jit_call(h: HE, os: []Opd, to: siz, via: Opd): Opd {
         let t = h.ty;
         lop |o, i| os { $put(Opd.M(Rsp, i * 8), o); $free(o); }
         $room(os.len);
@@ -746,7 +746,7 @@ stu Jit {
     // ---- Checks ----
 
     // Where to jump when a check fails.
-    fn trap(what: str, h: HE, a: Opd, b: Opd): i64 {
+    fn trap(what: str, h: HE, a: Opd, b: Opd): siz {
         let l = $label();
         $stubs.push(Stub { l, what, $pos(h), a, b, $label(), h.pos });
         ret l;
@@ -755,7 +755,7 @@ stu Jit {
         let file = Hir.file_of(h.pos);
         // For the call that this is about to be used in.
         $now = h.pos;
-        ret file >= $p.srcs.len ? 0 : Hir.short($p, file << 32 | $p.srcs[file].place(h.pos & 0xFFFFFFFF));
+        ret file >= $p.srcs.len ? 0 : Hir.short($p, i64(file) << 32 | $p.srcs[file].place(h.pos & 0xFFFFFFFF));
     }
     fn push(o: Opd) {
         jmp o {
@@ -770,7 +770,7 @@ stu Jit {
         if $o.lines {
             // Without a place of its own it belongs to where it goes on.
             let list = $im.lines;
-            $mark(s.raw < 1 << 62 ? s.raw : list[last(list, $labels[s.back]) + 1]);
+            $mark(s.raw < 1i64 << 62 ? s.raw : list[siz(last(list, $labels[s.back]) + 1)]);
         }
         jmp s.what {
             "note" => {
@@ -971,7 +971,7 @@ stu Jit {
             .Neg(e) => {
                 if is_num(t) {
                     let x = $wxreg($ex(e));
-                    $mov(Rax, Opd.I(t === Hir.F32 ? 1 << 31 : 1 << 63));
+                    $mov(Rax, Opd.I(t === Hir.F32 ? 1i64 << 31 : 1i64 << 63));
                     $movx(1, Opd.R(Rax));
                     $op(0x66, 0, 1, 0x57, x, Opd.X(1), 0);
                     ret Opd.X(x);
@@ -1068,7 +1068,7 @@ stu Jit {
                 $goal = goal;
                 let r = $spot();
                 $op(0xF2, 1, 1, 0x2C, r, Opd.X(x), 0);
-                $mov(Rax, Opd.I(1 << 63));
+                $mov(Rax, Opd.I(1i64 << 63));
                 $alu(Alu.Cmp, r, Opd.R(Rax));
                 $jcc(Cc.E, $trap("o5_badint", h, Opd.X(x), Opd.I(0)));
                 $here($stubs.last().back);
@@ -1327,7 +1327,7 @@ stu Jit {
         if h.ty === Hir.U64 {
             let known = jmp b { .I(v) => v, _ => 0 };
             let bits = 0;
-            if known > 0 && known & known - 1 == 0 { lop 1 << bits != known { bits += 1; } }
+            if known > 0 && known & known - 1 == 0 { lop 1i64 << bits != known { bits += 1; } }
             let rem = op == Tok.Percent;
             jmp op {
                 .Star => {
@@ -1342,7 +1342,7 @@ stu Jit {
                     ret Opd.R(r);
                 }
                 .Slash | .Percent => {
-                    if known == 1 << bits {
+                    if known == 1i64 << bits {
                         let r = $dst(a, none);
                         if !rem { if bits > 0 { $shift(5, r, bits); } } el { $alu(Alu.And, r, Opd.I(known - 1)); }
                         ret Opd.R(r);
@@ -1446,7 +1446,7 @@ stu Jit {
         let r = $spot();
         if by & by - 1 == 0 {
             let k = 0;
-            lop 1 << k != by { k += 1; }
+            lop 1i64 << k != by { k += 1; }
             // Rounds towards zero: negative numbers get `by - 1` more.
             $b(0x48);
             $b(0x99);
@@ -1476,7 +1476,7 @@ stu Jit {
     }
 
     // Jumps to `to` when the condition is `sense`, else goes on.
-    fn branch(h: HE, to: i64, sense: bool) {
+    fn branch(h: HE, to: siz, sense: bool) {
         jmp h.k {
             .Bool(v) => { if v == sense { $jump(to); } ret; }
             .Not(e) => { $branch(e, to, !sense); ret; }
@@ -1517,7 +1517,7 @@ stu Jit {
         $give(r);
         $jcc(sense ? Cc.Ne : Cc.E, to);
     }
-    fn compare(op: Tok, l: HE, r: HE, to: i64, sense: bool) {
+    fn compare(op: Tok, l: HE, r: HE, to: siz, sense: bool) {
         let a = $args([l, r]);
         if is_num(l.ty) {
             // Comparing the other way round makes NaN come out as false.
@@ -1855,8 +1855,8 @@ stu Jit {
         let r = $ireg($ex(e));
         $give(r);
         // The register is read by the tests only, and those come first.
-        let starts: []i64;
-        let lo = 0x7FFFFFFFFFFFFFFF;
+        let starts: []siz;
+        let lo = i64.max;
         let hi = -lo;
         let count = 0;
         lop |a| arms {
@@ -1867,9 +1867,9 @@ stu Jit {
         let end = $label();
         if count > 5 && hi -% lo >= 0 && hi -% lo < 512 {
             // A table of distances to the arms.
-            let jumps: []i64;
-            jumps.resize(hi - lo + 1, rest);
-            lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[v - lo] = starts[i]; } } }
+            let jumps: []siz;
+            jumps.resize(siz(hi - lo + 1), rest);
+            lop |a, i| arms { lop |s| a.vals { lop |v| s.lo..=s.hi { jumps[siz(v - lo)] = starts[i]; } } }
             $mov(Rcx, Opd.R(r));
             if lo != 0 { $alu(Alu.Sub, Rcx, Opd.I(lo)); }
             $alu(Alu.Cmp, Rcx, Opd.I(jumps.len));
@@ -1945,7 +1945,7 @@ stu Jit {
         }
     }
     fn use(v: Var, weight: i64) {
-        if v.k == Hir.VarKind.Local { let i = $infos[$info_of[v.id]]; i.uses = (i.uses + weight).min(1 << 40); }
+        if v.k == Hir.VarKind.Local { let i = $infos[$info_of[v.id]]; i.uses = (i.uses + weight).min(1i64 << 40); }
     }
     // The node itself makes a call, not only something below it.
     fn calls_itself(h: HE): bool => jmp h.k {
@@ -1966,7 +1966,7 @@ stu Jit {
             if i.uses < 2 { out; }
             if n {
                 // Each call costs a store and a load.
-                let cost = 0;
+                let cost: i64 = 0;
                 lop |c| $hot { if c.at >= i.from && c.at <= i.to { cost += c.weight * 2; } }
                 if cost >= i.uses { skp; }
             }
@@ -1998,7 +1998,7 @@ stu Jit {
         $done = 16;
         lop |p| ps {
             $info_of[p.id] = $infos.len;
-            $infos.push(Info { v: p, from: 0, to: 1 << 40, uses: 1, reg: -1 });
+            $infos.push(Info { v: p, from: 0, to: 1i64 << 40, uses: 1, reg: -1 });
         }
         lop |s| sts { $scan(s, 1); }
         lop |i| $open { $infos[i].to = $at; }
@@ -2061,7 +2061,7 @@ stu Jit {
     // Windows gives a stack its pages one by one, when the one below the last is
     // touched. A frame that is larger has to do so before it is used: the jump
     // to this takes the place of `sub rsp, size`.
-    fn probes(size: i64, size_at: i64) {
+    fn probes(size: i64, size_at: siz) {
         let from = $c.len;
         lop |k| 1..=size / 4096 { $op(0, 0, 0, 0x85, Rax, Opd.M(Rsp, -4096 * k), 0); }
         $b(0x48); $b(0x81); $b(0xEC);
@@ -2078,7 +2078,7 @@ stu Jit {
         let call = jmp h.k { .Call(f, args) => !f.ext_, .CallRef => tru, _ => fls };
         ret call || Hir.kids(h).any(fn(k) => makes_calls(k));
     }
-    fn patch(at: i64, v: i64) { lop |k| 4 { $c[at + k] = v >> k * 8 & 255; } }
+    fn patch(at: siz, v: i64) { lop |k| 4 { $c[at + k] = v >> k * 8 & 255; } }
 
     // `rdsspq rax`, which processors without a shadow stack take for nothing.
     fn shadow() { lop |b| [0xF3, 0x48, 0x0F, 0x1E, 0xC8] { $b(b); } }
@@ -2189,7 +2189,7 @@ stu Jit {
 // Where in a list of pairs, sorted by the first of them, the last one is that
 // starts at `at` or before.
 pub fn last(list: []i64, at: i64): i64 {
-    let lo = 0;
+    let lo: siz = 0;
     let hi = list.len / 2;
     lop lo < hi {
         let mid = (lo + hi) / 2;
@@ -2203,8 +2203,8 @@ fn makes_calls(h: HE): bool {
     lop |k| Hir.kids(h) { if makes_calls(k) { ret tru; } }
     ret fls;
 }
-fn dead(): HE => HE { Hir.Never, 1 << 62, HK.Nul };
-fn dead_str(): HE => HE { Hir.Str, 1 << 62, HK.Str("") };
+fn dead(): HE => HE { Hir.Never, 1i64 << 62, HK.Nul };
+fn dead_str(): HE => HE { Hir.Str, 1i64 << 62, HK.Str("") };
 fn alu_of(op: Tok): Alu => jmp op {
     .Plus | .PlusW => Alu.Add,
     .Minus | .MinusW => Alu.Sub,

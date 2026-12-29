@@ -46,10 +46,10 @@ fn without(s: str, words: []str): str {
 
 // ---- What is in it ----
 
-stu Sec { n: str, kind: i64, flags: i64, at: i64, off: i64, size: i64, link: i64, info: i64 }
-stu Sym { n: str, at: i64, size: i64, sec: i64 }
+stu Sec { n: str, kind: i64, flags: i64, at: siz, off: siz, size: siz, link: siz, info: siz }
+stu Sym { n: str, at: siz, size: siz, sec: i64 }
 // A part of the file that is loaded: where it is in memory and in the file.
-stu Load { at: i64, off: i64, size: i64 }
+stu Load { at: siz, off: siz, size: i64 }
 con Loaded = 2;
 con Code = 4;
 con NoBits = 8;
@@ -61,9 +61,9 @@ stu Elf {
     secs: []Sec, syms: []Sym, loads: []Load,
 
     // The text at `at`, up to the zero behind it.
-    fn name(at: i64): str => $text[at..$text.find("\0", at) ?? at],
+    fn name(at: siz): str => $text[at..$text.find("\0", at) ?? at],
     // Where in the file the address `at` is, or -1.
-    fn place(at: i64): i64 {
+    fn place(at: siz): siz {
         lop |l| $loads { if at >= l.at && at < l.at + l.size { ret l.off + at - l.at; } }
         ret -1;
     }
@@ -86,12 +86,12 @@ stu Elf {
                 let val = le($b, sym, w);
                 if beside {
                     let add = le($b, at + 2 * w, w);
-                    val += $wide || add < 1 << 31 ? add : add - (1 << 32);
+                    val += $wide || add < 1i64 << 31 ? add : add - (1i64 << 32);
                     // Counted from the end of the instruction, which is right behind.
                     if $machine == 62 && [2, 4, 9, 41, 42].has(kind) { val += 4; }
                 }
                 // An address that ARM has among its code.
-                lf $machine == 40 && kind == 2 { let p = $place(from); if p >= 0 { val = le($b, p, 4); } }
+                lf $machine == 40 && kind == 2 { let p = $place(siz(from)); if p >= 0 { val = le($b, p, 4); } }
                 to.push((from, val));
             }
         }
@@ -108,7 +108,7 @@ stu Elf {
             let i = 0;
             lop i < s.size - 3 {
                 let far = le($b, s.off + i, 4);
-                let val = s.at + i + 4 + (far < 1 << 31 ? far : far - (1 << 32));
+                let val = s.at + i + 4 + (far < 1i64 << 31 ? far : far - (1i64 << 32));
                 if starts.has(val) { to.push((s.at + i, val)); }
                 i += 1;
             }
@@ -125,7 +125,7 @@ fn elf(path: str): ?Elf {
     let wide = b[4] == 2;
     let e = Elf { text, b, wide, le(b, 18, 2) };
     let w = wide ? 8 : 4;
-    let half = fn(at: i64): i64 => le(b, at, 2);
+    let half = fn(at: siz): siz => siz(le(b, at, 2));
     let tail = wide ? 52 : 40;
     let (ph, sh) = (le(b, wide ? 32 : 28, w), le(b, wide ? 40 : 32, w));
     e.head = half(tail) + half(tail + 2) * half(tail + 4);
@@ -133,26 +133,26 @@ fn elf(path: str): ?Elf {
     lop |i| half(tail + 4) {
         let p = ph + i * half(tail + 2);
         if le(b, p, 4) != 1 { skp; }
-        e.loads.push(wide ? Load { le(b, p + 16, 8), le(b, p + 8, 8), le(b, p + 32, 8) } : Load { le(b, p + 8, 4), le(b, p + 4, 4), le(b, p + 16, 4) });
+        e.loads.push(wide ? Load { siz(le(b, p + 16, 8)), siz(le(b, p + 8, 8)), le(b, p + 32, 8) } : Load { siz(le(b, p + 8, 4)), siz(le(b, p + 4, 4)), le(b, p + 16, 4) });
     }
     let many = half(tail + 8);
     let names = many == 0 ? 0 : le(b, sh + half(tail + 10) * half(tail + 6) + 8 + 2 * w, w);
     lop |i| many {
         let p = sh + i * half(tail + 6);
         let at = p + 8 + 4 * w;
-        e.secs.push(Sec { e.name(names + le(b, p, 4)), le(b, p + 4, 4), le(b, p + 8, w), le(b, p + 8 + w, w), le(b, p + 8 + 2 * w, w), le(b, p + 8 + 3 * w, w), le(b, at, 4), le(b, at + 4, 4) });
+        e.secs.push(Sec { e.name(siz(names + le(b, p, 4))), le(b, p + 4, 4), le(b, p + 8, w), siz(le(b, p + 8 + w, w)), siz(le(b, p + 8 + 2 * w, w)), siz(le(b, p + 8 + 3 * w, w)), siz(le(b, at, 4)), siz(le(b, at + 4, 4)) });
     }
     lop |s| e.secs {
         if s.kind != 2 { skp; }
         let each = wide ? 24 : 16;
         lop |i| s.size / each {
             let p = s.off + i * each;
-            let n = e.name(e.secs[s.link].off + le(b, p, 4));
+            let n = e.name(siz(e.secs[s.link].off + le(b, p, 4)));
             let kind = b[p + (wide ? 4 : 12)] & 15;
             // Places that only the assembler knows are no names, nor are the tables that a
             // C compiler makes of a `switch`.
             if n == "" || kind > 2 || n[0] == '$' || n.starts(".L") || n.starts("CSWTCH.") || n.starts("switch.table.") { skp; }
-            e.syms.push(Sym { n, le(b, p + (wide ? 8 : 4), w), le(b, p + (wide ? 16 : 8), w), half(p + (wide ? 6 : 14)) });
+            e.syms.push(Sym { n, siz(le(b, p + (wide ? 8 : 4), w)), siz(le(b, p + (wide ? 16 : 8), w)), half(p + (wide ? 6 : 14)) });
         }
     }
     ret e;
@@ -213,7 +213,7 @@ pub stu Report { title: str, total: i64, groups: {str: Group}, notes: []str, pac
         lop |s| $notes { Io.out(Ui.rich ? "  {Ui.yellow("!")} {s}" : "note: {s}"); }
     }
     // The largest rows of all that somebody can do something about.
-    fn most(n: i64): []str {
+    fn most(n: siz): []str {
         let rows: [](Row, str);
         lop |g| $groups.vals() { if g.n != Shell { lop |r| g.rows.vals() { rows.push((r, g.n)); } } }
         let size = fn(r: Row): i64 => $packed > 0 ? i64(r.bits / 8 + 0.5) : r.size;
@@ -300,7 +300,7 @@ stu Look {
     // place of its call counts for the call.
     fn from(pos: i64): i64 {
         let at = pos;
-        lop !$own(at) { if at >> 48 == 0 || at >= 1 << 62 { ret pos; } at = $p.inlines[(at >> 48) - 1].pos; }
+        lop !$own(at) { if at >> 48 == 0 || at >= 1i64 << 62 { ret pos; } at = $p.inlines[siz((at >> 48) - 1)].pos; }
         ret at;
     }
     // Everything that these functions of the program lead to, and from which place.
@@ -312,7 +312,7 @@ stu Look {
         lop |f| from {
             // A constant of the library stands where the program needs it, which is behind
             // what was named last.
-            let last = 0;
+            let last: i64 = 0;
             lop |n, pos| $notes.get(f) ?? {} {
                 let at = $from(pos);
                 if $own(at) { last = at; } lf last > 0 && f != "o5_init" { at = last; }
@@ -377,7 +377,7 @@ stu Look {
         let s = $p.srcs[Hir.file_of(pos)];
         let at = pos & 0xFFFFFFFF;
         let l = s.line(at);
-        ret Txt.short(piece(s.text[s.start(l)..s.stop(l)], at - s.start(l)), 40);
+        ret Txt.short(piece(s.text[s.start(siz(l))..s.stop(siz(l))], siz(at - s.start(siz(l)))), 40);
     }
     fn why(sym: str): str {
         if $always.has(sym) { ret "needed by the runtime itself"; }
@@ -390,7 +390,7 @@ stu Look {
 
     // The names in a section, one behind the other, without those that only stand for
     // another one.
-    fn names(sec: i64): []Sym {
+    fn names(sec: siz): []Sym {
         let list = $e.syms.keep(fn(s) => s.sec == sec);
         // Of several names the one that C code uses.
         list.sort_by(fn(a, b) => a.at != b.at ? a.at < b.at : a.size != b.size ? a.size > b.size : !a.n.has(".") && b.n.has("."));
@@ -418,7 +418,7 @@ stu Look {
         lop |s| all { $there[s.n] = tru; }
         let find = fn(at: i64): ?Sym {
             let (lo, hi) = (0, all.len);
-            lop lo < hi { let mid = (lo + hi) / 2; if all[mid].at <= at { lo = mid + 1; } el { hi = mid; } }
+            lop lo < hi { let mid = (lo + hi) / 2; if all[mid].at <= at { lo = i32(mid + 1); } el { hi = mid; } }
             ret lo > 0 && at < all[lo - 1].at + all[lo - 1].size ? all[lo - 1] : nul;
         };
         let refs = $e.refs();
@@ -444,18 +444,18 @@ stu Look {
         }
     }
     // Bytes from `a` to `b` in a section that no name covers.
-    fn gap(a: i64, b: i64, sec: Sec, starts: []i64) {
+    fn gap(a: siz, b: siz, sec: Sec, starts: []i64) {
         let at = a;
         let user = "";
         lop |s| starts {
             if s < a || s >= b { skp; }
-            $nameless(user, s - at, sec, at);
-            at = s;
+            $nameless(user, siz(s) - at, sec, at);
+            at = siz(s);
             user = $users[s];
         }
         $nameless(user, b - at, sec, at);
     }
-    fn nameless(user: str, size: i64, sec: Sec, at: i64) {
+    fn nameless(user: str, size: siz, sec: Sec, at: siz) {
         // Nothing but zeros in front of what wants a round address, or what stops the
         // processor: 0x90 and 0xCC for x86-64, 0xD4 for ARM.
         let from = $e.place(at);
@@ -592,8 +592,8 @@ fn left(p: Hir.Program, checks: []Cgen.Left, e: Elf, tells: bool): []str {
 
 // The part of the line `s` that belongs to what is at `at`: of a template a part with its
 // form, of a call all of `a.b(c)[0].d`.
-fn piece(s: str, at: i64): str {
-    let is = fn(i: i64, set: str): bool => i >= 0 && i < s.len && set.has(s[i..i + 1]);
+fn piece(s: str, at: siz): str {
+    let is = fn(i: siz, set: str): bool => i >= 0 && i < s.len && set.has(s[i..i + 1]);
     let open = at;
     lop open > 0 && !is(open - 1, "\{}\"`") { open -= 1; }
     if |shut| s.find("}", at) { if is(open - 1, "\{") && s[..open].has("\"") { ret s[open - 1..shut + 1]; } }

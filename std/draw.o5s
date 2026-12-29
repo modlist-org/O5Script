@@ -13,8 +13,8 @@ pub con Clear = 0x1000000;
 // What paints. It is a picture too, so one can be copied onto another.
 pub stu Pen {
     pixels: []u32,
-    width: i64,
-    height: i64,
+    width: siz,
+    height: siz,
     // How much of a color covers what is there, from 0 to 1.
     alpha: f64 = 1,
     // Whether it is added to what is there, like light.
@@ -23,19 +23,19 @@ pub stu Pen {
     cuts: ?Pen,
 
     // `alpha` in 256 parts.
-    fn weight(): i64 => whole($alpha * 256 + 0.5, 256),
+    fn weight(): siz => whole($alpha * 256 + 0.5, 256),
     // The same for pixels `l` to `r` of a row, which have to be in the picture.
-    fn run(row: i64, l: i64, r: i64, color: i64, k: i64) {
+    fn run(row: siz, l: siz, r: siz, color: i64, k: i64) {
         let at = row * $width;
         let px = $pixels;
         let add = $add;
-        if k > 255 && !add { px.fill(color, at + l, at + r); ret; }
+        if k > 255 && !add { px.fill(u32.wrap(color), at + l, at + r); ret; }
         let paint = wide(color);
         lop |i| at + l..at + r { mix(px, i, paint, k, add); }
     }
-    fn clear(color: i64 = 0) { $pixels.fill(color); }
+    fn clear(color: i64 = 0) { $pixels.fill(u32.wrap(color)); }
     fn dot(x: i64, y: i64, color: i64) {
-        if x >= 0 && x < $width && y >= 0 && y < $height { $run(y, x, x + 1, color, $weight()); }
+        if x >= 0 && x < $width && y >= 0 && y < $height { $run(siz(y), siz(x), siz(x) + 1, color, $weight()); }
     }
     fn box(x: i64, y: i64, w: i64, h: i64, color: i64) {
         let (l, r) = cut(x, w, $width);
@@ -84,7 +84,7 @@ pub stu Pen {
             // From below when it moves down, for it may be the same picture.
             let row = y > sy ? end - 1 - i : top + i;
             let at = row * $width;
-            let src = (row -% y +% sy) *% from.width -% x +% sx;
+            let src = siz.wrap((row -% y +% sy) *% from.width -% x +% sx);
             if k > 255 && !add && leave < 0 { px.copy(from.pixels, at + l, src + l, src + r); skp; }
             lop |j| l..r {
                 let c = from.pixels[src + j];
@@ -98,7 +98,7 @@ pub stu Pen {
         let size = scale.clamp(0, Most);
         lop |row| s.height {
             let at = (over ? s.height - 1 - row : row) * s.width;
-            let i = 0;
+            let i: siz = 0;
             lop i < s.width {
                 let from = i;
                 let c = s.pixels[at + i];
@@ -197,8 +197,8 @@ pub stu Pen {
         lop |row| whole(top, $height)..whole(low + 1, $height) {
             // Eight lines through each row. Where an edge crosses one, the area begins or
             // ends, and that is noted in 256 parts of a pixel.
-            let i = Most;
-            let end = 0;
+            let i: siz = Most;
+            let end: siz = 0;
             lop |v, j| points {
                 if j & 1 == 0 { bx = v; skp; }
                 if ay.min(v) < row + 1 && ay.max(v) > row {
@@ -209,8 +209,8 @@ pub stu Pen {
                         if (ay <= y) == (v <= y) { skp; }
                         let at = whole((ax + (y - ay) * slope) * 256, $width * 256);
                         let x = at >> 8;
-                        cuts[x] += (256 - (at & 255)) * way;
-                        cuts[x + 1] += (at & 255) * way;
+                        cuts[x] = u32.wrap(cuts[x] + (256 - (at & 255)) * way);
+                        cuts[x + 1] = u32.wrap(cuts[x + 1] + (at & 255) * way);
                         i = i.min(x);
                         end = end.max(x + 2);
                     }
@@ -221,11 +221,11 @@ pub stu Pen {
             let area = 0;
             lop i < end {
                 let from = i;
-                area = i32.wrap(area + cuts[i]);
+                area = i32.wrap(i64(area) + cuts[i]);
                 cuts[i] = 0;
                 i += 1;
                 lop i < end && cuts[i] == 0 { i += 1; }
-                if area != 0 { $run(row, from, i, color, area.abs().min(2048) * k >> 11); }
+                if area != 0 { $run(row, from, i, color, i64(area.abs().min(2048)) * k >> 11); }
             }
         }
     }
@@ -235,7 +235,7 @@ pub stu Pen {
         lop |c, i| s {
             if c <= ' ' || c > '~' { skp; }
             lop |j| 40 {
-                if Font[(c - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 1 { $box(x +% (i * 6 + (j >> 3)) *% k, y +% (j & 7) * k, k, k, color); }
+                if Font[(i32(c) - '!') * 5 + (j >> 3)] >> (j & 7) & 1 == 1 { $box(x +% (i * 6 + (j >> 3)) *% k, y +% (j & 7) * k, k, k, color); }
             }
         }
     }
@@ -254,10 +254,10 @@ pub stu Pen {
             let top = y - 0.5 * size;
             lop |row| whole(top + 0.5, $height)..whole(top + 9 * size + 0.5, $height) {
                 let v = (row + 0.5 - top) / size;
-                let down = whole(v, 8);
+                let down = i32(whole(v, 8));
                 lop |i| whole(left + 0.5, $width)..whole(left + 6 * size + 0.5, $width) {
                     let u = (i + 0.5 - left) / size;
-                    let col = whole(u, 5);
+                    let col = i32(whole(u, 5));
                     let far = near(dots(c, col) >> down, dots(c, col + 1) >> down, u - col, v - down);
                     if far < 9 { soft($pixels, row * $width + i, paint, (half - Mat.sqrt(far) * size) * k, add); }
                 }
@@ -269,27 +269,27 @@ pub stu Pen {
 // For anything with `pixels`, row by row from the top left, `width` and `height`.
 pub fn on(x): Pen => Pen { x.pixels, side(x.width), side(x.height) };
 // A picture in memory, black.
-pub fn sheet(width: i64, height: i64): Pen {
+pub fn sheet(width: siz, height: siz): Pen {
     let p = Pen { [], side(width), side(height) };
     p.pixels.resize(p.width * p.height, 0);
     ret p;
 }
-fn side(n: i64): i64 {
+fn side(n: siz): siz {
     if n > Most { panic "a picture has at most 32767 pixels to each side"; }
     ret n.max(0);
 }
 // A picture from text, one line for each row, all as long as the first. Each of the
 // `signs` stands for the color at the same place in `colors`, and any other for `Clear`.
 // Blanks and empty lines do not count, so that it can be indented.
-pub fn sprite(rows: str, signs: str, colors: []i64): Pen {
+pub fn sprite(rows: str, signs: str, colors: []i32): Pen {
     let p = Pen { [], 0, 0 };
-    let n = 0;
+    let n: siz = 0;
     lop |i| 0..=rows.len {
-        let c: i64 = i < rows.len ? rows[i] : '\n';
+        let c = i < rows.len ? rows[i] : '\n';
         if c > ' ' {
             let color = Clear;
             lop |s, j| signs { if s == c && j < colors.len { color = colors[j]; } }
-            p.pixels.push(color);
+            p.pixels.push(u32.wrap(color));
             n += 1;
         } lf c == '\n' && n > 0 {
             if p.height == 0 { p.width = side(n); }
@@ -304,16 +304,16 @@ pub fn sprite(rows: str, signs: str, colors: []i64): Pen {
 // ---- Mixing ----
 
 // `x` without its fraction, from 0 to `most`; 0 for what is no number.
-fn whole(x: f64, most: i64): i64 => x > 0 ? (x < Finest ? i64(x) : Finest).clamp(0, most) : 0;
+fn whole(x: f64, most: siz): siz => x > 0 ? (x < Finest ? siz(x) : Finest).clamp(0, most) : 0;
 
 // The three channels with room between them, so that one multiplication does for all.
 fn wide(color: i64): i64 => color & 0xFF00FF | (color & 0xFF00) << 24;
 fn narrow(x: i64): i64 => x & 0xFF00FF | x >> 24 & 0xFF00;
 // Puts `k` of 256 parts of a color, which is `wide`, over pixel `i`.
-fn mix(px: []u32, i: i64, color: i64, k: i64, add: bool) {
+fn mix(px: []u32, i: siz, color: i64, k: i64, add: bool) {
     let was = wide(px[i]);
     let new = color * k + 0x0080_0080_0080;
-    px[i] = narrow(add ? full(was + (new >> 8 & 0xFF_00FF_00FF)) : was * (256 - k) + new >> 8);
+    px[i] = u32.wrap(narrow(add ? full(was + (new >> 8 & 0xFF_00FF_00FF)) : was * (256 - k) + new >> 8));
 }
 // Each channel at most 255.
 fn full(x: i64): i64 => x | (x >> 8 & 0x0001_0001_0001) * 255;
@@ -321,14 +321,14 @@ fn full(x: i64): i64 => x | (x >> 8 & 0x0001_0001_0001) * 255;
 // ---- Whole numbers, without smoothing ----
 
 // The part of `n` places from `at` on that is in `0..size`.
-fn cut(at: i64, n: i64, size: i64): (i64, i64) {
-    let l = at.clamp(0, size);
-    ret (l, l + (n.max(0) + at.min(0)).clamp(0, size - l));
+fn cut(at: i64, n: i64, size: siz): (siz, siz) {
+    let l = siz(at.clamp(0, size));
+    ret (l, l + siz((n.max(0) + at.min(0)).clamp(0, size - l)));
 }
 fn far(x: i64): i64 => x.clamp(-0x1000_0000, 0x1000_0000);
 
 // The places of a row or a column that are in both pictures.
-fn both(at: i64, from: i64, n: i64, size: i64, there: i64): (i64, i64) {
+fn both(at: i64, from: i64, n: i64, size: siz, there: siz): (siz, siz) {
     let (a, b) = cut(from, n, there);
     ret cut(at +% a -% from, b - a, size);
 }
@@ -336,7 +336,7 @@ fn both(at: i64, from: i64, n: i64, size: i64, there: i64): (i64, i64) {
 // ---- Smooth ----
 
 // Puts a color over pixel `i` as far as `part` says, of 256.
-fn soft(px: []u32, i: i64, color: i64, part: f64, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
+fn soft(px: []u32, i: siz, color: i64, part: f64, add: bool) { mix(px, i, color, whole(part + 0.5, 256), add); }
 
 // ---- Text ----
 
@@ -372,10 +372,10 @@ con Font = [470]u8{
 pub fn text_width(s: str, size: i64 = 1): i64 => (s.len * 6 - 1).max(0) * size.clamp(0, Most);
 
 // Column 1 to 5 of a letter, from the second bit on; the others are empty.
-fn dots(c: i64, col: i64): i64 => col > 0 && col < 6 ? Font[(c - '!') * 5 + col - 1] << 1 : 0;
+fn dots(c: i32, col: i32): i32 => col > 0 && col < 6 ? i32(Font[(c - '!') * 5 + col - 1]) << 1 : 0;
 // The square of how far the lines are from a place between four dots: the lowest two bits
 // of `l` and of `r`.
-fn near(l: i64, r: i64, u: f64, v: f64): f64 {
+fn near(l: i32, r: i32, u: f64, v: f64): f64 {
     let d = 9.0;
     lop |j| 4 {
         // One of them, the one below or above it, and those on the other side.

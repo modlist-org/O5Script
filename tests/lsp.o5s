@@ -12,7 +12,7 @@ con Json = Jsn.Json;
 
 // ---- An editor ----
 
-stu Pos { line: i64, character: i64 }
+stu Pos { line: siz, character: siz }
 stu Range { start: Pos, end: Pos }
 stu Edit { range: Range, newText: str }
 stu Doc { uri: str, version: i64, languageId: str = "o5s", text: str }
@@ -90,10 +90,10 @@ stu Editor {
     fn refuses(what: str, params: str): str => text($answer(what, params), "error.message"),
     fn doc(name: str): str => `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + "}",
     // Parameters for a place in a file; `more` is `,"name":value`.
-    fn spot(name: str, at: i64, more: str = ""): str => $spot_of(name, $pos($texts[$path(name)], at), more),
+    fn spot(name: str, at: siz, more: str = ""): str => $spot_of(name, $pos($texts[$path(name)], at), more),
     fn spot_of(name: str, p: Pos, more: str = ""): str =>
         `{"textDocument":` + Jsn.text(Doc { uri: $uri(name) }) + `,"position":` + Jsn.text(p) + more + "}",
-    fn pos(text: str, at: i64): Pos {
+    fn pos(text: str, at: siz): Pos {
         let start = (text[..at].rfind("\n") ?? -1) + 1;
         ret Pos { text[..start].count("\n"), $bytes ? at - start : units(text[start..at]) };
     }
@@ -111,7 +111,7 @@ stu Editor {
         $changes(name, `{"text":` + Jsn.text(text) + "}");
     }
     // Puts `new` where `from` to `end` is.
-    fn edit(name: str, from: i64, end: i64, new: str) {
+    fn edit(name: str, from: siz, end: siz, new: str) {
         let old = $texts[$path(name)];
         $texts[$path(name)] = old[..from] + new + old[end..];
         $changes(name, Jsn.text(Change { Range { $pos(old, from), $pos(old, end) }, new }));
@@ -134,13 +134,13 @@ stu Editor {
         ret "{r.start.line + 1}:{r.start.character + 1}-{r.end.character + 1} {text(d, "message")}";
     }).join("\n"),
     // Asks about the first `mark` in a file, `off` bytes behind its start.
-    fn about(what: str, name: str, mark: str, off: i64 = 0, more: str = ""): Json =>
+    fn about(what: str, name: str, mark: str, off: siz = 0, more: str = ""): Json =>
         $ask("textDocument/{what}", $spot(name, ($texts[$path(name)].find(mark) ?? panic "no {mark}") + off, more)),
-    fn hover(name: str, mark: str, off: i64 = 0): str => text($about("hover", name, mark, off), "contents.value"),
+    fn hover(name: str, mark: str, off: siz = 0): str => text($about("hover", name, mark, off), "contents.value"),
     // A place, as the file and the line with its text.
     fn line(j: Json): str {
         let path = path_of(text(j, "uri"));
-        let n = ((j.path("range.start.line") ?? ret "nothing").int())!;
+        let n = siz(((j.path("range.start.line") ?? ret "nothing").int())!);
         ret "{Pth.name(path)}:{n + 1} {($texts.get(path) ?? Io.read(path)!).lines()[n].trim()}";
     }
     // The names that are offered at `¦`, the best first.
@@ -159,8 +159,8 @@ stu Editor {
         lop |e| l { s = s[..$offset(s, e.range.start)] + e.newText + s[$offset(s, e.range.end)..]; }
         ret s;
     }
-    fn offset(s: str, p: Pos): i64 {
-        let at = 0;
+    fn offset(s: str, p: Pos): siz {
+        let at = siz(0);
         lop p.line { at = s.find("\n", at)! + 1; }
         lop $pos(s, at).character < p.character { at += 1; lop at < s.len && s[at] & 0xC0 == 0x80 { at += 1; } }
         ret at;
@@ -183,7 +183,7 @@ stu Editor {
 
 fn text(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
 // Halves of UTF-16.
-fn units(s: str): i64 => s.bytes().sum_by(fn(c) => c >= 0xF0 ? 2 : c & 0xC0 != 0x80 ? 1 : 0);
+fn units(s: str): siz => s.bytes().sum_by(fn(c) => c >= 0xF0 ? 2 : c & 0xC0 != 0x80 ? 1 : 0);
 fn uri_of(path: str): str => "file://" + path.split("/").map(Enc.percent).join("/");
 fn path_of(uri: str): str => Enc.unpercent(uri.strip_start("file://")) ?? panic "a bad address: {uri}";
 
@@ -585,13 +585,13 @@ fn framed(s: str): str => "Content-Length: {s.len}\r\n\r\n{s}";
 con Bits = ["\"", "`", "\{", "}", "(", ")", "[", "]", "\n", "\r\n", ";", ",", ".", "..", "|", "//", "/*", "*/", "'", "\\", "$a:", "$", "$text", "$0", "fn ", "fn ", "op ", "op []=(", "op ==", "===", "panic ", "!\"", "stu X \{ ", "jmp ", "if ", "lop ", "let x = ", "한글", "😀", "\t", "@(\"", "@(\"std.", "slf.", "=> ", "?", "??", "!", "enm E \{ A, B }", "pub ", "ret ", "0x", "1e", "con ", "ext \"a.c\";", "\n}\n", "tst \"a\" \{", "mem \{", "asy ", "\0", "\{x:04"];
 
 // The start of the character at `at`.
-fn edge(s: str, at: i64): i64 {
+fn edge(s: str, at: siz): siz {
     let i = at.min(s.len);
     lop i > 0 && i < s.len && s[i] & 0xC0 == 0x80 { i -= 1; }
     ret i;
 }
 // Megabytes that the server has, or 0 where the system does not tell.
-fn held(e: Editor): i64 {
+fn held(e: Editor): i32 {
     let pid = (Io.read(e.path("pid")) ?? "").trim();
     let line = (Io.read("/proc/{pid}/status") ?? "").lines().first_by(fn(l) => l.starts("VmRSS:")) ?? "";
     ret ((line.words().get(1) ?? "0").int() ?? 0) / 1024;

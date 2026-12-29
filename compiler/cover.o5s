@@ -20,7 +20,7 @@ stu Marker {
     // The number of each line, by file << 32 | line.
     lines: {i64: i64},
 
-    fn own(pos: i64): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[pos >> 32].path.starts("std."),
+    fn own(pos: i64): bool => Hir.file_of(pos) < $p.srcs.len && !$p.srcs[siz(pos >> 32)].path.starts("std."),
     // Whether a line begins to run with `h`. Behind an `el`, an `if` may only stand
     // for the next arm of a `jmp`: then nothing but its comparison has run.
     fn counts(h: HE, other: bool): bool => $own(h.pos) && jmp h.k {
@@ -29,15 +29,15 @@ stu Marker {
         _ => tru,
     },
     fn text(pos: i64, n: i64): str {
-        let all = $p.srcs[pos >> 32].text;
+        let all = $p.srcs[siz(pos >> 32)].text;
         let at = (pos & 0xFFFFFFFF).min(all.len);
-        ret all[at..(at + n).min(all.len)];
+        ret all[siz(at)..siz((at + n).min(all.len))];
     }
     // Puts `h` behind its note.
     fn note(h: HE, to: []HE, other: bool = fls) {
         if !$counts(h, other) { ret; }
         let at = first(h);
-        let key = at >> 32 << 32 | $p.srcs[at >> 32].line(at & 0xFFFFFFFF);
+        let key = at >> 32 << 32 | $p.srcs[siz(at >> 32)].line(at & 0xFFFFFFFF);
         let n = $lines.get_or_set(key, $lines.len);
         to.push(HE { Hir.Void, h.pos, HK.Call($hit, [HE { Hir.Int, h.pos, HK.Int(n) }]) });
     }
@@ -114,7 +114,7 @@ stu File { src: Lex.Source, ran: {i64: bool},
             lop |n| g.0..=g.1 {
                 if left == 0 { Io.err("  {" ".times(w)} {Ui.faint("┆")} {Ui.dim("and more")}\n"); ret; }
                 left -= 1;
-                let text = $src.text[$src.start(n)..$src.stop(n)].replace("\t", "    ").trim_end();
+                let text = $src.text[$src.start(siz(n))..$src.stop(siz(n))].replace("\t", "    ").trim_end();
                 Io.err("  {Ui.dim("{n}".pad_start(w))} {rail} {Ui.rich ? Diag.highlight(Txt.short(text, Ui.cols() - w - 6)) : text}".trim_end());
             }
         }
@@ -139,7 +139,7 @@ pub stu Seen {
             // There is no code of generic functions that nobody calls.
             let toks = Lex.scan(src);
             lop |d| m.funs {
-                if d.ext_ || l.p.fns.any(fn(x) => x.pos == id << 32 | d.pos) { skp; }
+                if d.ext_ || l.p.fns.any(fn(x) => x.pos == i64(id) << 32 | d.pos) { skp; }
                 let b = d.body ?? { f.ran.get_or_set(src.line(d.pos), fls); skp; };
                 lop |t, i| toks {
                     let starts = t.pos > b.pos && t.pos < b.end && jmp toks[i - 1].k { .LBrace | .RBrace | .Semi | .Arrow => tru, _ => fls };
@@ -153,8 +153,8 @@ pub stu Seen {
         let list = $files.vals().keep(fn(f) => f.ran.len > 0);
         list.sort_on(fn(f) => f.src.path);
         if list.len == 0 { ret; }
-        let all = 0;
-        let good = 0;
+        let all: siz = 0;
+        let good: siz = 0;
         let w = list.map(fn(f) => Ui.width(f.src.path)).max();
         Io.err(Ui.rich ? "  {Ui.shine("◆ coverage")}\n" : "coverage:");
         lop |f| list {
@@ -168,7 +168,7 @@ pub stu Seen {
         lop |f| list { if f.src.path == only && f.gaps().len > 0 { f.source(); } }
     }
 }
-fn row(name: str, w: i64, n: i64, all: i64, gaps: [](i64, i64)) {
+fn row(name: str, w: siz, n: i64, all: i64, gaps: [](i64, i64)) {
     let part = f64(n) / all;
     // Everything or not: 99.9% is not 100%.
     let text = "{i64(part * 100)}%".pad_start(4);

@@ -22,12 +22,12 @@ stu State {
 
 // The time that passed and the part of it with work, for each `cpu` line.
 fn times(stat: str): [](i64, i64) => stat.lines().keep(fn(l) => l.starts("cpu")).map(fn(l) {
-    let n = l.words().drop(1).take(8).map(fn(w) => w.int() ?? 0);
+    let n = l.words().drop(1).take(8).map(fn(w) => w.i64() ?? 0);
     ret (n.sum(), n.sum() - n[3] - n[4]);
 });
 fn memory(info: str): {str: i64} {
     let to: {str: i64};
-    lop |l| info.lines() { if |(name, n)| l.split_once(":") { to[name] = (n.words()[0].int() ?? 0) * 1024; } }
+    lop |l| info.lines() { if |(name, n)| l.split_once(":") { to[name] = (n.words()[0].i64() ?? 0) * 1024; } }
     ret to;
 }
 // A line of /proc/<pid>/stat: `12 (name) S 1 ...`. The name may have spaces and
@@ -35,7 +35,7 @@ fn memory(info: str): {str: i64} {
 fn process(stat: str): ?Proc {
     let (front, back) = stat.rsplit_once(") ") ?? ret nul;
     let (pid, name) = front.split_once(" (") ?? ret nul;
-    let n = back.words().map(fn(w) => w.int() ?? 0);
+    let n = back.words().map(fn(w) => w.i64() ?? 0);
     ret Proc { pid.int() ?? ret nul, name, n[17], n[21] * 4096, n[11] + n[12] };
 }
 fn watch(to: Tsk.Chan[State]) {
@@ -107,7 +107,7 @@ fn ram(a: Tui.Area, m: {str: i64}, past: []f64) {
     }
     parts[1].graph(past, 1, [0x592B26, 0xD9626D, 0xFF4769]);
 }
-fn table(a: Tui.Area, procs: []Proc, at: i64, order: str, find: Tui.Input, typing: bool): i64 {
+fn table(a: Tui.Area, procs: []Proc, at: siz, order: str, find: Tui.Input, typing: bool): siz {
     let title = "proc {procs.len} by {order}{find.text != "" && !typing ? ", with {find.text}" : ""}";
     let list = a.box(title, Tui.rgb(0x805252));
     if typing {
@@ -132,7 +132,8 @@ fn main() {
     let used: []f64;
     let fresh = tru;
     // The selected process, and the first one that is shown.
-    let (at, from) = (0, 0);
+    let at: siz = 0;
+    let from: siz = 0;
     let (order, find, typing) = ("cpu", Tui.Input {}, fls);
     lop |key| s {
         mem {

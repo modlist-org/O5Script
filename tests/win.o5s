@@ -25,13 +25,14 @@ fn until(seconds: f64, f: fn(): bool): bool {
 
 // ---- What talks to the X server ----
 
-fn le(n: i64, size: i64): str {
+fn le(n: i64, size: i32): str {
     let to: []u8;
     lop |i| size { to.push(n >> i * 8 & 255); }
     ret to.str();
 }
 fn words(list: []i64): str => list.map(fn(n) => le(n, 4)).join("");
-fn word(s: str, at: i64): i64 => s[at] | s[at + 1] << 8 | s[at + 2] << 16 | s[at + 3] << 24;
+fn half(s: str, at: siz): i32 => s[at] | i32(s[at + 1]) << 8;
+fn word(s: str, at: siz): i64 => half(s, at) | i64(half(s, at + 2)) << 16;
 con Key = "0123456789abcdef";
 // An entry of ~/.Xauthority for every server.
 fn entry(key: str): str => "\xFF\xFF\0\0\0\0\0\x12MIT-MAGIC-COOKIE-1\0\x10{key}";
@@ -57,13 +58,13 @@ stu X {
     fn prop(win: i64, name: str): str {
         $ask(20, 0, words([win, $atom(name), 0, 0, 1000]));
         let s = $answer();
-        ret s[32..32 + word(s, 16) * s[1] / 8];
+        ret s[32..32 + siz(word(s, 16) * s[1] / 8)];
     }
     // The window that came last, if there is one.
     fn window(): ?i64 {
         $ask(15, 0, words([$root]));
         let s = $answer();
-        let n = s[16] | s[17] << 8;
+        let n = half(s, 16);
         ret n > 0 ? word(s, 28 + n * 4) : nul;
     }
     // From the dot `at`, which is x | y << 16.
@@ -88,9 +89,9 @@ fn server(bits: i64): X {
     let c = Net.dial("localhost", 6000 + n)!;
     c.write("l\0" + le(11, 2) + le(0, 2) + le(18, 2) + le(16, 2) + "\0\0MIT-MAGIC-COOKIE-1\0\0" + Key)!;
     let head = c.take(8)!;
-    let s = c.take((head[6] | head[7] << 8) * 4)!;
+    let s = c.take(half(head, 6) * 4)!;
     if head[0] != 1 { panic "the X server says no: {s}"; }
-    let x = X { n, c, word(s, 32 + ((s[16] | s[17] << 8) + 3 & ~3) + 8 * s[21]) };
+    let x = X { n, c, word(s, 32 + (half(s, 16) + 3 & ~3) + 8 * i32(s[21])) };
     x.ask(98, 0, le(5, 4) + "XTEST");
     x.test = x.answer()[9];
     ret x;
@@ -172,18 +173,15 @@ fn window(x: X, how: str, run: str, want: str = said) {
     let out_ = "{dir}/{how}.txt";
     x.real(6, 0, 640, 512);
     let p = asy Os.sh("cd {dir} && env -u WAYLAND_DISPLAY -u XAUTHORITY HOME={dir}/home DISPLAY=:{x.num}.0 {run} > {Os.quote(out_)} 2>&1");
-    let win = 0;
     let there = until(20, fn() => x.window() != nul);
     if !there { bad("{how}: no window comes: {Io.read(out_)}"); ret; }
-    win = x.window()!;
+    let win = x.window()!;
     // The title is the last thing before it can be seen.
     if !until(5, fn() => x.prop(win, "_NET_WM_NAME") == "Größe ★") { bad("{how}: the title is `{x.prop(win, "_NET_WM_NAME")}`"); }
     x.ask(14, 0, words([win]));
     let s = x.answer();
-    same("{how}: the size", "{s[16] | s[17] << 8} {s[18] | s[19] << 8} {word(x.prop(win, "WM_NORMAL_HINTS"), 20)}", "960 600 960");
-    let wrong = 0;
-    let right = until(5, fn() => shows(x.image(win, 960, 600)) == 0);
-    if !right { wrong = shows(x.image(win, 960, 600)); bad("{how}: {wrong} dots are wrong"); }
+    same("{how}: the size", "{half(s, 16)} {half(s, 18)} {word(x.prop(win, "WM_NORMAL_HINTS"), 20)}", "960 600 960");
+    if !until(5, fn() => shows(x.image(win, 960, 600)) == 0) { bad("{how}: {shows(x.image(win, 960, 600))} dots are wrong"); }
     // It goes up and down at the same time while it is held.
     x.event(win, 2, 38, 1000); x.event(win, 3, 38, 1500); x.event(win, 2, 38, 1500); x.event(win, 3, 38, 1600);
     x.event(win, 2, 113, 1700); x.event(win, 3, 113, 1701);
@@ -249,7 +247,7 @@ fn on_wine(x: X, how: str) {
     let end = Io.clock() + 60;
     lop at < 0 && Io.clock() < end && p.within(0.05) == nul {
         let all = x.image(x.root, 200, 200);
-        let dot = fn(i: i64): i64 => word(all, i * 4) & 0xFFFFFF;
+        let dot = fn(i: siz): i64 => word(all, i * 4) & 0xFFFFFF;
         lop |i| 200 * 190 { if dot(i) == 0 && dot(i + 3) == 77 && dot(i + 6) == 154 { at = i; out; } }
     }
     if at < 0 { bad("{how}: no window comes: {Io.read(out_)}{Io.read("{out_}.err")}"); ret; }
@@ -295,7 +293,7 @@ let send = fn(m: i64, a: i64, b: i64) { PostMessageW(w, m, a, b); };
 // A key and its number, and what else comes with that.
 let key = fn(code: i64, more: i64) { send(more >> 31 == 1 ? 0x101 : 0x100, 0, code << 16 | more | 1); };
 con Later = 1 << 24;
-con Up = 3 << 30;
+con Up = 3i64 << 30;
 key(30, 0);
 lop |code| [71, 72, 75, 83, 29, 56] { key(code, Later); }
 send(0x200, 0, 30 | 60 << 16);
@@ -332,7 +330,7 @@ let posted_too = ["key", "hit"].fold(posted, fn(s, f) => s.replace("Keys.keep(fn
 // one, which stays, and the X server with it.
 con Silent = "WINEDEBUG=-all DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent XDG_RUNTIME_DIR=/nonexistent PULSE_SERVER=/nonexistent ALSA_CONFIG_PATH=silent.conf WINEDLLOVERRIDES='winepulse.drv,winealsa.drv,wineoss.drv,winewayland.drv='";
 // How many dots of the picture are not what the program has painted.
-fn shows(s: str): i64 {
+fn shows(s: str): i32 {
     let n = 0;
     lop |i| 960 * 600 { if word(s, i * 4) & 0xFFFFFF != (i / 2880 * 320 + i % 960 / 3) * 77 & 0xFFFFFF { n += 1; } }
     ret n;
@@ -438,7 +436,7 @@ fn screen(s: str): []i64 {
     let at = 0;
     let front = 0;
     let back = 0;
-    let i = 0;
+    let i = siz(0);
     lop i < s.len {
         if s[i] == 27 && s[i + 1] == '[' {
             let end = i + 2;

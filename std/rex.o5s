@@ -19,44 +19,44 @@ con Chr = @("std.chr");
 // ---- What a pattern consists of ----
 
 enm Node {
-    Empty, Char(c: i64), Any, Class(c: Class),
+    Empty, Char(c: i32), Any, Class(c: Class),
     Cat(l: []Node), Alt(l: []Node),
     // `most` is -1 without a limit.
     Repeat(x: Node, least: i64, most: i64, lazy: bool),
-    Group(x: Node, n: i64), Edge(k: Op),
+    Group(x: Node, n: siz), Edge(k: Op),
 }
 // Characters from `r[0]` to `r[1]`, from `r[2]` to `r[3]`...
 stu Class {
-    r: []i64, not: bool, fold: bool,
+    r: []i32, not: bool, fold: bool,
     // The first 128 as bits.
     low: i64, high: i64,
 
-    fn add(a: i64, b: i64) { $r.push(a); $r.push(b); }
+    fn add(a: i32, b: i32) { $r.push(a); $r.push(b); }
     fn ready(): Class {
         lop |c| 128 {
             if !$look(c) { skp; }
-            if c < 64 { $low = $low | 1 << c; } el { $high = $high | 1 << c - 64; }
+            if c < 64 { $low = $low | 1i64 << c; } el { $high = $high | 1i64 << c - 64; }
         }
         ret slf;
     }
-    fn in(c: i64): bool {
+    fn in(c: i32): bool {
         lop |i| 0..$r.len by 2 { if c >= $r[i] && c <= $r[i + 1] { ret tru; } }
         ret fls;
     }
-    fn look(c: i64): bool => ($in(c) || $fold && ($in(Chr.lower(c)) || $in(Chr.upper(c)))) != $not,
-    fn has(c: i64): bool => c < 128 ? (c < 64 ? $low >> c : $high >> c - 64) & 1 == 1 : $look(c)
+    fn look(c: i32): bool => ($in(c) || $fold && ($in(Chr.lower(c)) || $in(Chr.upper(c)))) != $not,
+    fn has(c: i32): bool => c < 128 ? (c < 64 ? $low >> c : $high >> c - 64) & 1 == 1 : $look(c)
 }
 
 stu Reader {
-    s: []i64,
-    at: i64,
-    groups: i64 = 1,
-    names: {str: i64},
+    s: []i32,
+    at: siz,
+    groups: siz = 1,
+    names: {str: siz},
     fold: bool, lines: bool, dot_all: bool,
     bad: str,
 
-    fn here(): i64 => $at < $s.len ? $s[$at] : -1,
-    fn eat(c: i64): bool { if $here() != c { ret fls; } $at += 1; ret tru; }
+    fn here(): i32 => $at < $s.len ? $s[$at] : -1,
+    fn eat(c: i32): bool { if $here() != c { ret fls; } $at += 1; ret tru; }
     fn fail(what: str): Node {
         if $bad == "" { $bad = "{what} (character {($at + 1).min($s.len.max(1))} of the pattern)"; }
         $at = $s.len;
@@ -82,8 +82,8 @@ stu Reader {
     fn times(x: Node): Node {
         let v = x;
         lop {
-            let least = 0;
-            let most = -1;
+            let least = 0i64;
+            let most = -1i64;
             let from = $at;
             jmp $here() {
                 '*' => { $at += 1; }
@@ -108,7 +108,7 @@ stu Reader {
         }
     }
     fn number(): i64 {
-        let n = -1;
+        let n = -1i64;
         lop Chr.is_digit($here()) { n = (n.max(0) * 10 + $here() - '0').min(100000); $at += 1; }
         ret n;
     }
@@ -126,10 +126,10 @@ stu Reader {
             _ => $char(c),
         };
     }
-    fn char(c: i64): Node => $fold && Chr.lower(c) != Chr.upper(c) ? Node.Class(Class { r: [c, c], fold: tru }.ready()) : Node.Char(c),
-    fn but(r: []i64): Node => Node.Class(Class { r: r, not: tru }.ready()),
+    fn char(c: i32): Node => $fold && Chr.lower(c) != Chr.upper(c) ? Node.Class(Class { r: [c, c], fold: tru }.ready()) : Node.Char(c),
+    fn but(r: []i32): Node => Node.Class(Class { r: r, not: tru }.ready()),
     fn group(): Node {
-        let n = -1;
+        let n: siz = -1;
         if $eat('?') {
             let c = $here();
             $at += 1;
@@ -138,7 +138,7 @@ stu Reader {
                 ':' => {}
                 '<' => {
                     let name: []u8;
-                    lop Chr.is_word($here()) { name.push($here()); $at += 1; }
+                    lop Chr.is_word($here()) { name.push(u8($here())); $at += 1; }
                     if name.len == 0 || !$eat('>') { ret $fail("the name of this group is no word"); }
                     if $names.has(name.str()) { ret $fail("there are two groups `{name.str()}`"); }
                     n = $groups;
@@ -176,7 +176,7 @@ stu Reader {
         ret n > 0 ? Node.Group(x, n) : x;
     }
     // The ranges of `\d` and the like; none when `c` is no such letter.
-    fn kind(c: i64): []i64 => jmp c | 32 {
+    fn kind(c: i32): []i32 => jmp c | 32 {
         'd' => ['0', '9'],
         'w' => ['a', 'z', 'A', 'Z', '0', '9', '_', '_'],
         's' => [' ', ' ', 9, 13],
@@ -197,7 +197,7 @@ stu Reader {
         ret v < 0 ? Node.Empty : $char(v);
     }
     // The character after a backslash, or -1 after a mistake.
-    fn sign(): i64 {
+    fn sign(): i32 {
         let c = $here();
         $at += 1;
         jmp c {
@@ -260,10 +260,10 @@ stu Reader {
     }
 }
 // Everything between the ranges.
-fn others(r: []i64): []i64 {
+fn others(r: []i32): []i32 {
     let l = r.chunks(2);
     l.sort_by(fn(a, b) => a[0] < b[0]);
-    let to: []i64;
+    let to: []i32;
     let from = 0;
     lop |x| l {
         if x[0] > from { to.push(from); to.push(x[0] - 1); }
@@ -279,7 +279,7 @@ fn others(r: []i64): []i64 {
 // `Split` goes on at `a` and, if that leads nowhere, at `b`; `Save` notes the
 // place in the text as number `a`.
 enm Op { Char, Any, Class, Split, Go, Save, Start, End, LineStart, LineEnd, Word, NoWord, Done }
-stu Step { op: Op, a: i64, b: i64 }
+stu Step { op: Op, a: siz, b: siz }
 
 stu Maker {
     // From here to `search` is how it works inside; the rest is for use.
@@ -287,14 +287,14 @@ stu Maker {
     classes: []Class,
     big: bool,
 
-    fn put(op: Op, a: i64, b: i64): i64 {
+    fn put(op: Op, a: siz, b: siz): siz {
         if $steps.len > 50000 { $big = tru; ret 0; }
         $steps.push(Step { op, a, b });
         ret $steps.len - 1;
     }
-    fn split(lazy: bool): i64 => $put(.Split, lazy ? -1 : $steps.len + 1, lazy ? $steps.len + 1 : -1),
+    fn split(lazy: bool): siz => $put(.Split, lazy ? -1 : $steps.len + 1, lazy ? $steps.len + 1 : -1),
     // The way out of a split, which was not known before.
-    fn land(at: i64) {
+    fn land(at: siz) {
         let s = $steps[at];
         if s.a == -1 { s.a = $steps.len; } el { s.b = $steps.len; }
     }
@@ -308,7 +308,7 @@ stu Maker {
             .Edge(k) => { $put(k, 0, 0); }
             .Cat(l) => { lop |x| l { $make(x); } }
             .Alt(l) => {
-                let ends: []i64;
+                let ends: []siz;
                 lop |x, i| l {
                     if i == l.len - 1 { $make(x); skp; }
                     let s = $split(fls);
@@ -335,7 +335,7 @@ stu Maker {
                     if skip >= 0 { $land(skip); }
                     ret;
                 }
-                let ends: []i64;
+                let ends: []siz;
                 lop most - least { if $big { out; } ends.push($split(lazy)); $make(x); }
                 lop |s| ends { $land(s); }
             }
@@ -372,17 +372,17 @@ pub fn quote(s: str): str {
 pub stu Match {
     // The whole text, and where in it each group starts and ends, or -1.
     from: str,
-    at: []i64,
+    at: []siz,
     // By name, which group it is; and how many there are with the whole.
-    names: {str: i64},
+    names: {str: siz},
 
     // At which bytes it starts, and before which it ends.
-    fn start(): i64 => $at[0],
-    fn end(): i64 => $at[1],
+    fn start(): siz => $at[0],
+    fn end(): siz => $at[1],
     fn text(): str => $from[$at[0]..$at[1]],
     // What a group stands for: 1 is the first `(`, 0 everything. nul when the
     // group had no part in it.
-    fn group(i: i64): ?str => i >= 0 && i * 2 < $at.len && $at[i * 2] >= 0 ? $from[$at[i * 2]..$at[i * 2 + 1]] : nul,
+    fn group(i: siz): ?str => i >= 0 && i * 2 < $at.len && $at[i * 2] >= 0 ? $from[$at[i * 2]..$at[i * 2 + 1]] : nul,
     // The same for `(?<name>x)`.
     fn name(n: str): ?str => $group($names.get(n) ?? ret nul),
     // All groups but the whole.
@@ -399,19 +399,19 @@ pub stu Match {
 
 // The places in the pattern that the search is at, the best one first.
 stu Places {
-    l: []i64,
+    l: []siz,
     // In which round a step came into the list.
     seen: []i64,
     // What the groups are for each of them.
-    at: []i64,
+    at: []siz,
 }
 
 pub stu Regex {
     pattern: str,
     steps: []Step,
     classes: []Class,
-    names: {str: i64},
-    groups: i64,
+    names: {str: siz},
+    groups: siz,
     // Text that everything starts with.
     lead: str,
     // Bytes that can come first; empty when that says nothing.
@@ -422,8 +422,8 @@ pub stu Regex {
     now: Places,
     next: Places,
     round: i64,
-    cur: []i64,
-    todo: []i64,
+    cur: []siz,
+    todo: []siz,
 
     op show(): str => $pattern,
 
@@ -436,7 +436,7 @@ pub stu Regex {
         $cur.resize($groups * 2, -1);
         let to: []u8;
         lop |s| $steps {
-            jmp s.op { .Char => Chr.put(to, s.a), .Save => {} _ => { out; } }
+            jmp s.op { .Char => Chr.put(to, i32(s.a)), .Save => {} _ => { out; } }
         }
         $lead = to.str();
         $fixed = $steps[1].op == .Start;
@@ -446,7 +446,7 @@ pub stu Regex {
         if $reach(0, bytes) { $first = bytes; }
     }
     // Which bytes can come first from this step on. `fls` when none has to.
-    fn reach(from: i64, to: []bool): bool {
+    fn reach(from: siz, to: []bool): bool {
         let left = [from];
         lop left.len > 0 {
             let i = left.pop();
@@ -455,7 +455,7 @@ pub stu Regex {
             let s = $steps[i];
             jmp s.op {
                 .Done => { ret fls; }
-                .Char => { to[Chr.text(s.a)[0]] = tru; }
+                .Char => { to[i32(s.a).char()[0]] = tru; }
                 .Any => { lop |c| 256 { to[c] = tru; } }
                 .Class => {
                     let c = $classes[s.a];
@@ -472,7 +472,7 @@ pub stu Regex {
     }
 
     // Goes from step `from` to all that need a character, without one.
-    fn follow(p: Places, from: i64, s: str, at: i64, notes: i64) {
+    fn follow(p: Places, from: siz, s: str, at: siz, notes: siz) {
         $todo.push(from);
         $todo.push(-1);
         lop $todo.len > 0 {
@@ -512,8 +512,8 @@ pub stu Regex {
     // Where the first place at or after `from` is, as pairs for the groups.
     // With `whole` only one that begins at `from` and ends with the text. With
     // no `notes` nobody wants to know where, and the first hint is enough.
-    fn search(s: str, from: i64, whole: bool, notes: i64): ?[]i64 {
-        let found: ?[]i64;
+    fn search(s: str, from: siz, whole: bool, notes: siz): ?[]siz {
+        let found: ?[]siz;
         let at = from;
         let now = $now;
         let next = $next;
@@ -536,7 +536,7 @@ pub stu Regex {
                 $follow(now, 0, s, at, notes);
             }
             let end = at >= s.len;
-            let c = end ? -1 : s[at];
+            let c: i32 = end ? -1 : s[at];
             let size = 1;
             if c >= 0x80 { c = Chr.at(s, at); size = Chr.size_at(s, at); }
             $round += 1;
@@ -572,7 +572,7 @@ pub stu Regex {
     fn has(text: str): bool => $search(text, 0, fls, 0) != nul,
     fn fits(text: str): bool => $search(text, 0, tru, 0) != nul,
     // The first place, from byte `from` on, or nul.
-    fn find(text: str, from: i64 = 0): ?Match {
+    fn find(text: str, from: siz = 0): ?Match {
         let at = $search(text, from, fls, $groups * 2) ?? ret nul;
         ret Match { text, at, $names };
     }
@@ -584,7 +584,7 @@ pub stu Regex {
     // All places, from left to right, none inside of another.
     fn all(text: str): []Match {
         let to: []Match;
-        let at = 0;
+        let at: siz = 0;
         lop at <= text.len {
             let m = $find(text, at) ?? out;
             to.push(m);
@@ -593,11 +593,11 @@ pub stu Regex {
         ret to;
     }
     // How many that are.
-    fn count(text: str): i64 => $all(text).len,
+    fn count(text: str): siz => $all(text).len,
     // What is between the places.
     fn split(text: str): []str {
         let to: []str;
-        let from = 0;
+        let from: siz = 0;
         lop |m| $all(text) {
             // Nothing at either end is no border.
             if m.end() == m.start() && (m.end() == 0 || m.end() == text.len) { skp; }
@@ -616,7 +616,7 @@ pub stu Regex {
     // Puts `f(m)` in the place of each match `m`.
     fn replace_by(text: str, f: fn(Match): str): str {
         let to: []u8;
-        let from = 0;
+        let from: siz = 0;
         lop |m| $all(text) {
             to.append(text[from..m.start()]);
             to.append(f(m));
@@ -627,15 +627,15 @@ pub stu Regex {
 }
 
 // The byte after the character at `at`.
-fn past(s: str, at: i64): i64 {
+fn past(s: str, at: siz): siz {
     let i = at + 1;
     lop i < s.len && s[i] & 0xC0 == 0x80 { i += 1; }
     ret i;
 }
-fn edge(s: str, at: i64): bool => (at > 0 && Chr.is_word(s[at - 1])) != (at < s.len && Chr.is_word(s[at]));
+fn edge(s: str, at: siz): bool => (at > 0 && Chr.is_word(s[at - 1])) != (at < s.len && Chr.is_word(s[at]));
 fn filled(by: str, m: Match): str {
     let to: []u8;
-    let i = 0;
+    let i: siz = 0;
     lop i < by.len {
         let c = by[i];
         i += 1;
@@ -648,7 +648,7 @@ fn filled(by: str, m: Match): str {
         let name = by[from..i];
         if braced { i += 1; }
         if name == "" { to.push('$'); skp; }
-        to.append((name.int() == nul ? m.name(name) : m.group(name.int()!)) ?? "");
+        to.append((name.siz() == nul ? m.name(name) : m.group(name.siz()!)) ?? "");
     }
     ret to.str();
 }

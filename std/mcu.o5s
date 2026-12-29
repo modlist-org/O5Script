@@ -26,12 +26,12 @@ ext fn mcu_fire(n: i64);
 
 // The memory of a PC, for the registers of a test.
 sta memory: {u32: u8};
-fn load(at: u32, n: i64): u32 {
-    let v = 0;
-    lop |i| 0..n { v |= (memory.get(at + i) ?? 0) << i * 8; }
+fn load(at: u32, n: u32): u32 {
+    let v = 0u32;
+    lop |i| 0..n { v |= u32(memory.get(at + i) ?? 0) << i * 8; }
     ret v;
 }
-fn store(at: u32, n: i64, v: i64) {
+fn store(at: u32, n: u32, v: i64) {
     lop |i| 0..n { memory[at + i] = u8.wrap(v >> i * 8); }
 }
 
@@ -51,7 +51,7 @@ pub stu Reg { at: u32,
     // Waits until they are, or until all are 0.
     fn wait(bits: i64, on: bool = tru) { lop $get() & bits != (on ? bits : 0) { } }
     // The register `n` places further on, as in a table of them.
-    fn next(n: i64): Reg => Reg { $at + n * 4 },
+    fn next(n: i64): Reg => Reg { u32($at + n * 4) },
     // `n` bits of it, from bit `from` on.
     fn field(from: i64, n: i64 = 1): Field => Field { $at, from, n },
 }
@@ -76,10 +76,10 @@ pub stu Reg16 { at: u32,
 
 // Some bits in the middle of a register that belong together.
 pub stu Field { at: u32, from: i64, n: i64,
-    fn get(): u32 => Reg { $at }.get() >> $from & (1 << $n) - 1,
+    fn get(): u32 => Reg { $at }.get() >> $from & u32.wrap((1i64 << $n) - 1),
     // Leaves the other bits as they are.
     fn put(v: i64) {
-        let all = (1 << $n) - 1;
+        let all = (1i64 << $n) - 1;
         let r = Reg { $at };
         r.put(r.get() & ~(all << $from) | (v & all) << $from);
     }
@@ -91,7 +91,7 @@ pub stu Field { at: u32, from: i64, n: i64,
 // interrupt. On a PC the numbers are in `plain`.
 sta hands: []fn();
 sta plain: []i64;
-fn handle(i: i64) { hands[i](); }
+fn handle(i: i64) { hands[siz(i)](); }
 // Calls `f` at each interrupt `n`, and lets those through. The number is that of the
 // chip, where the first one of a peripheral is 0. A handler should be short, as no
 // other one runs meanwhile, and it can only change numbers and `Ring`s: texts, lists
@@ -99,7 +99,7 @@ fn handle(i: i64) { hands[i](); }
 pub fn on(n: i64, f: fn()) {
     if @chip != "" {
         alone(fn() {
-            let i = mcu_slot(n);
+            let i = siz(mcu_slot(n));
             if i < 0 { i = hands.len; hands.push(f); } el { hands[i] = f; }
             mcu_on(n, i, handle);
         });
@@ -182,25 +182,25 @@ pub stu Ring[T] {
     put: u32,
     got: u32,
 
-    fn of(n: i64): Ring[T] {
+    fn of(n: siz): Ring[T] {
         asr n > 0 && n & n - 1 == 0, "a ring has room for 1, 2, 4, 8 ... numbers, not for {n}";
         let r: Ring[T];
         r.all.resize(n, T.wrap(0));
         ret r;
     }
     // How many are in it.
-    fn len(): i64 => $put -% $got,
+    fn len(): siz => siz.wrap($put -% $got),
     // Whether there was still room for `x`.
     fn push(x: T): bool {
         if $len() == $all.len { ret fls; }
-        $all[$put & $all.len - 1] = x;
+        $all[siz.wrap($put) & $all.len - 1] = x;
         $put = $put +% 1;
         ret tru;
     }
     // Takes out the oldest one. Fails when there is none, so ask for `len` first.
     fn pop(): T {
         asr $len() > 0, "nothing is in the ring";
-        let x = $all[$got & $all.len - 1];
+        let x = $all[siz.wrap($got) & $all.len - 1];
         $got = $got +% 1;
         ret T.wrap(x);
     }

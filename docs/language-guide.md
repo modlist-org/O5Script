@@ -33,16 +33,18 @@ Io.out("{Name} {level} {best}"); // => Ada 6 0
 
 ```o5s
 let level = 5;
-level = "high"; // error: expected `i64`, but this is `str`
+level = "high"; // error: expected `i32`, but this is `str`
 ```
 
-A whole number is the one exception: a variable that starts as a plain integer
-becomes an `f64` when a fraction is stored in it later.
+What happens to it later changes nothing about that. `let sum = 0` is an `i32`, so a sum of
+fractions starts as `0.0`, and one that can get large as `0i64`:
 
 ```o5s
-let sum = 0;
+let sum = 0.0;
 lop |x| [0.5, 0.25] { sum += x; }
-Io.out(sum); // => 0.75
+let bytes: i64 = 0; // the same as `= 0i64`
+lop 3 { bytes += 2_000_000_000; }
+Io.out("{sum} {bytes}"); // => 0.75 6000000000
 ```
 
 A second `let` with the same name hides the first one, also in the same block:
@@ -58,8 +60,8 @@ program. A `sta` inside of a function keeps its value between calls:
 
 ```o5s
 sta score = 0;
-fn add(n: i64) { score += n; }
-fn next_id(): i64 { sta id = 0; id += 1; ret id; }
+fn add(n: i32) { score += n; }
+fn next_id(): i32 { sta id = 0; id += 1; ret id; }
 add(5);
 add(2);
 next_id();
@@ -70,9 +72,27 @@ Io.out("{score} {next_id()}"); // => 7 2
 
 | Type | |
 | :--- | :--- |
-| `i64` | Whole numbers with 64 bits |
-| `f64` | Floating point with 64 bits |
-| `bool` | `tru` or `fls` |
+| `i8` `i16` `i32` `i64` | Whole numbers with so many bits: -128 to 127, up to 32767, 2147483647, 9223372036854775807 |
+| `u8` `u16` `u32` `u64` | The same without a sign: 0 to 255, 65535, 4294967295, 18446744073709551615 |
+| `siz` | Lengths and indexes, see [below](#lengths-and-indexes) |
+| `f32` `f64` | Floating point, with 32 and 64 bits |
+
+A number in a program is an `i32`, one with a fraction an `f64`. Another type is written
+down, in front of it or behind it. Where a type is known, the number takes that one:
+
+```o5s
+let red: u8 = 200;
+let mask = 0xFFu8;
+let large = 3_000_000_000i64;
+let half = 0.5f32;
+Io.out("{red & mask} {large} {half * 3}"); // => 200 3000000000 1.5
+Io.out("{u8.max} {i16.min} {u64.max}"); // => 255 -32768 18446744073709551615
+let x = 3_000_000_000; // error: this does not fit in an `i32`; an `i64` has room for it: `3_000_000_000i64`
+```
+
+An `i32` is right for most things that are counted. Take an `i64` for times, amounts of
+money, sizes of files and what is multiplied often, and the small ones for files, networks,
+hardware and large tables.
 
 ```o5s
 Io.out(7 / 2); // => 3
@@ -86,52 +106,60 @@ Io.out(1 << 10); // => 1024
 - `/` of two whole numbers gives a whole number, rounded towards zero. For a fraction
   one of them has to be an `f64`: `f64(a) / b` or `a / 2.0`. What the result is for
   changes nothing: `let x: f64 = 7 / 2` is `3`.
-- An `i64` turns into an `f64` where one is needed. The other way round is written
-  down: `i64(x)` drops the fraction.
 - Overflow, division by zero and `i64(1e300)` stop the program. `+%`, `-%` and
   `*%` wrap around instead, for hashes and the like.
 
 ```o5s
-let big = 9223372036854775807;
-Io.out(big +% 1); // => -9223372036854775808
+let big = 2147483647;
+Io.out(big +% 1); // => -2147483648
 Io.out(big + 1); // error: integer overflow
 ```
 
-`'a'` is an `i64` too: the number of a character. `c.char()` is the text of it.
+`'a'` is a number too, the one of a character. `c.char()` is the text of it.
 
-### Numbers with a size
+### What a result is
 
-`i64` and `f64` are right almost everywhere; the compiler finds out by itself where
-fewer bits would do. For files, networks, hardware and large tables there are
-numbers that say how large they are:
-
-| Type | |
-| :--- | :--- |
-| `u8` `u16` `u32` `u64` | From 0 up to 255, 65535, 4294967295, 18446744073709551615 |
-| `i8` `i16` `i32` `i64` | With a sign: -128 to 127 and so on |
-| `f32` `f64` | Floating point, with 32 and 64 bits |
-
-```o5s
-let red: u8 = 200;
-let mask = 0xFFu8; // the type can stand behind the number
-let half = 0.5f32;
-Io.out("{red + 100} {red & mask} {half * 3}"); // => 300 200 1.5
-Io.out("{u8.max} {i16.min} {u64.max}"); // => 255 -32768 18446744073709551615
-```
-
-One can calculate with them as with any `i64`: `red + 100` is an `i64` and does not
-overflow. Only what is stored has to fit, and that is checked:
+- Two numbers of one type give that type: `u8 + u8` is a `u8`, `i32 * i32` an `i32`.
+- A number in the program takes the type of the other side: `red + 50` is a `u8`.
+- Two types give the smallest one of at least 32 bits that has room for both: `u8` and `i16`
+  an `i32`, `u32` and `i32` an `i64`. Nothing has room for a `u64` and a number with a sign,
+  so one of them has to be converted.
+- A shift has the type of its left side: `1 << 40` moves all bits out of an `i32`, which is an
+  error, and `1i64 << 40` does not.
+- `x += y` and the like convert back to the type of `x`.
 
 ```o5s
 let red: u8 = 200;
-red += 100; // error: 300 does not fit in a u8
+let more: i16 = 1000;
+Io.out("{red + 50} {red + more} {i32(red) * 2}"); // => 250 1200 400
+red += 50;
+red += 50; // error: integer overflow
 ```
 
-Only an element of a list or an array takes the lowest bits of what it gets, without
-a word: `bytes[i] = x` needs no `u8.wrap(x)`, see [Arrays](#arrays).
+### From one type to another
+
+A number becomes a larger one by itself: `u8` to `i32`, `i32` to `siz` and `i64`, and every
+whole number to `f64` and `f32`. It never becomes a smaller one by itself. The name of the
+type converts it, and stops the program when it does not fit:
+
+```o5s
+let big = 5_000i64;
+let small: i32 = big; // error: expected `i32`, but this is `i64`, which can be too large for that; `i32(x)` checks it
+```
+
+```o5s
+let big = 5_000i64;
+let small = i32(big);
+let part: f32 = 0.1;
+Io.out("{small} {i64(2.9)} {f32(1.0 / 3)} {part}"); // => 5000 2 0.33333334 0.1
+u8(big); // error: 5000 does not fit in a u8
+```
+
+`i64(x)` of an `f64` drops the fraction. `u64(n)` of a number below 0 stops the program, as
+does `i64(n)` of a `u64` that is too large.
 
 To cut off what does not fit, say so. `+%`, `-%` and `*%` wrap around in the type
-that both sides have, and `wrap` keeps the lowest bits of any number:
+of the result, and `wrap` keeps the lowest bits of any number:
 
 ```o5s
 let red: u8 = 200;
@@ -144,9 +172,24 @@ fn hash(text: str): u32 {
 Io.out("{hash("hello"):08x}"); // => 4f9f2cab
 ```
 
-`u8(x)`, `i32(x)` and so on convert any number and fail if it does not fit, as `i64(x)`
-does. A `u64` can be larger than any `i64`, so the two do not mix by accident:
-`u64(n)` turns an `i64` into one.
+### Lengths and indexes
+
+`x.len` is a `siz`, and so is what an index takes. It has a sign, and as many bits as an
+address: 64, or 32 on small chips and in WebAssembly. What fits where is the same on all of
+them: an `i32` becomes a `siz` by itself, and a `siz` an `i64`. The other ways are written
+down:
+
+```o5s
+let xs = [4, 5, 6];
+let at = 2i64; // from a file, say
+Io.out("{xs[siz(at)]} {xs.len - 1} {i32(xs.len) * 2}"); // => 6 2 6
+let none: []i32;
+Io.out(none.len - 1); // => -1
+xs[at]; // error: expected `siz`, but this is `i64`, which can be too large for that; `siz(x)` checks it
+```
+
+Where a program for a small machine works with large numbers, `i64(n) * n` has room for the
+square of a length and `n * n` may not.
 
 ## Text
 
@@ -194,6 +237,15 @@ Io.out("a,b,c".split(",").join(" + ")); // => a + b + c
 `+` joins two texts. To build a long one, collect the pieces in a list and
 `join` them, or `append` them to a `[]u8` and turn that into text with
 `bytes.str()`.
+
+`int()` reads a whole number from a text, `flo()` and `num()` one with a fraction. The type
+is the one that is wanted there, and otherwise `i32` and `f64`. Every type of number also
+has a method with its name. All of them give `nul` for what is no number, or has no room:
+
+```o5s
+let level: ?u8 = "7".int();
+Io.out("{level} {"300".u8()} {"5000000000".int()} {"5000000000".i64()} {"1.5".num()}"); // => 7 nul nul 5000000000 1.5
+```
 
 ## Conditions
 
@@ -411,6 +463,22 @@ Io.out(largest([3, 9, 4])); // => 9
 Io.out(largest(["pear", "fig"])); // => pear
 ```
 
+Three types say that a parameter takes any number, and give an error where it is used with
+something else: `int` for whole numbers, `flo` for those with a fraction, and `num` for all
+of them. The parameter has the type of what it gets; only a whole number for a `flo` becomes
+an `f64`:
+
+```o5s
+fn double(x: num) => x * 2;
+fn half(x: flo) => x / 2;
+fn digits(n: int): siz => "{n}".len;
+Io.out("{double(1.5)} {double(200i16)} {half(3)} {digits(1_000i64)}"); // => 3 400 1.5 4
+double("a"); // error: `x` takes any number, but this is `str`
+```
+
+They are for parameters, and for [methods of numbers](#structs). A
+field, a variable or a list has to say how large its numbers are, as `i32` does.
+
 Where it matters that two types are the same, or which one comes back, give the
 type a name: `fn first[T](list: []T): ?T`.
 
@@ -418,7 +486,7 @@ A parameter with a value of its own can be left out. In a call, arguments can ha
 the name of their parameter:
 
 ```o5s
-fn box(text: str, width: i64 = 10, fill: str = "."): str => text.pad_end(width, fill);
+fn box(text: str, width: siz = 10, fill: str = "."): str => text.pad_end(width, fill);
 Io.out(box("a")); // => a.........
 Io.out(box("a", 4)); // => a...
 Io.out(box("a", fill: "-")); // => a---------
@@ -468,7 +536,7 @@ fn twice(x: i64): i64 => x * 2;
 stu Button { label: str, press: fn() }
 
 let steps: []fn(i64): i64 = [adder(1), twice, fn(x) => x * x];
-let x = 3;
+let x = 3i64;
 lop |f| steps { x = f(x); }
 Io.out(x); // => 64
 
@@ -537,13 +605,16 @@ except for those that change the length. An index that is known to be wrong is
 found while compiling.
 
 Elements take only the space of their type: one byte for `[]u8` and `[]bool`, two
-for `[]i16`, four for `[]f32`. Writing keeps the lowest bits, so that a buffer can be
-filled without a word about it; reading a small one gives an `i64`.
+for `[]i16`, four for `[]f32`. A larger number that is stored in a small element keeps its
+lowest bits, so that a buffer can be filled step by step; `u8.wrap(x)` says that this is
+meant, and `u8(x)` checks that it fits:
 
 ```o5s
 let bytes: []u8 = [1, 2, 3];
-bytes[0] = 0x1234;
-Io.out("{bytes} {bytes[0] * 1000}"); // => [52, 2, 3] 52000
+let word = 0x1234;
+bytes[0] = u8.wrap(word);
+bytes[1] = u8.wrap(word >> 8);
+Io.out("{bytes} {i32(bytes[0]) * 1000}"); // => [52, 18, 3] 52000
 ```
 
 ## Maps
@@ -562,7 +633,7 @@ lop |w| "a b a".split(" ") { count[w] = (count.get(w) ?? 0) + 1; }
 Io.out(count); // => {a: 2, b: 1}
 ```
 
-Keys are `str`, `i64`, `bool` or a plain enum. `m[k]` stops the program when the
+Keys are `str`, any whole number, `bool` or a plain enum. `m[k]` stops the program when the
 key is missing; `m.get(k)` gives `nul` instead. A map keeps the order in which its
 keys came in.
 
@@ -665,8 +736,8 @@ Io.out(price + price == price * 2); // => tru
 ```o5s
 stu Board {
     cells: []str = [0..9].map(fn(_) => "."),
-    op [](x: i64, y: i64): str => $cells[y * 3 + x],
-    op []=(x: i64, y: i64, to: str) { $cells[y * 3 + x] = to; }
+    op [](x: siz, y: siz): str => $cells[y * 3 + x],
+    op []=(x: siz, y: siz, to: str) { $cells[y * 3 + x] = to; }
 }
 let b = Board { };
 b[1, 1] = "x";
@@ -674,16 +745,20 @@ b[2, 1] += "!";
 Io.out("{b[1, 1]} {b[2, 1]}"); // => x .!
 ```
 
-Methods can be added to built-in types from outside. There, and only there, `int` stands
-for all whole numbers and `num` for those with a fraction:
+Methods can be added to built-in types from outside. `int`, `flo` and `num` stand for all
+numbers of a kind there as well, while `fn i64.name()` is for an `i64` and nothing else:
 
 ```o5s
 fn str.shout(): str => $upper() + "!";
 fn list.second() => slf[1];
-fn int.twice() => slf * 2;
+fn num.twice() => slf * 2;
+fn u8.twice() => i32(slf) * 2;
 Io.out("hey".shout() + ["a", "b"].second()); // => HEY!b
-Io.out(21.twice()); // => 42
+Io.out("{21.twice()} {1.5.twice()} {200u8.twice()}"); // => 42 3 400
 ```
+
+Of several with the same name the one for the exact type is taken, then that of `int` or
+`flo`, then that of `num`.
 
 Inside of `if`, `lop` and `jmp` heads, a struct needs parentheses, because `{`
 starts the block there: `if v == (Vec { 1, 2 }) { }`.
@@ -1092,15 +1167,16 @@ library is linked as `-l<lib>`, as in `ext "m" fn cos(x: f64): f64;`. With
 program (`o5s run` takes its native path), not the JIT.
 
 ```text
-ext "c" fn strlen(s: str): i64;
+ext "c" fn strlen(s: str): siz;
 ext "m" fn cos(x: f64): f64;
 Io.out(strlen("hello")); // 5
 Io.out(cos(0.0));        // 1
 ```
 
-Arguments and results are passed as the C ABI of the machine says. `i64` is a
-64-bit C integer, `f64` a `double`, `bool` a 64-bit 0 or 1, and `str` a
-NUL-terminated `char *`; a `str` that a C function gives back is copied into
+Arguments and results are passed as the C ABI of the machine says. `i32` is an `int`,
+`i64` an `int64_t`, `u8` a `uint8_t` and so on, `siz` a `size_t`, `f32` a `float`, `f64` a
+`double`, `bool` a 64-bit 0 or 1, and `str` a NUL-terminated `char *`. A `siz` below 0 stops
+the program before it gets there, as a `size_t` never is; a `str` that a C function gives back is copied into
 an O5Script text. Of a list or an array of numbers the function gets the address
 of the first one and may write there, so its length has to go along as another
 argument. Other types are refused.
