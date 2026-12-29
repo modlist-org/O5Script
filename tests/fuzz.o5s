@@ -1,6 +1,8 @@
 // Makes random programs and compares what they print as machine code from
 // `o5s run` with what they print through the C compiler and without `mem`,
-// which may only change how much memory they need:
+// which may only change how much memory they need. What `o5s build` makes without its
+// `--checked` is compared as well: there numbers wrap around, so it prints what `o5s run` does
+// with `@wrp` in front of everything:
 //     bin/o5s run tests/fuzz.o5s bin/o5s [programs] [seed] [board or flags]
 // `board` is one that QEMU has and `o5s chips` knows, such as `mps2-an386`: the C code
 // is then the one for that. Flags like '--bare --small' are for `o5s build`, and what it
@@ -552,7 +554,7 @@ fn result(how: str, file: str, text: str): str {
 // The same on a board, where a failure is told in between.
 fn on_board(board: str, file: str, text: str, want: str): bool {
     Io.write(file, text)!;
-    let made = Io.run("{o5s} build {file} --chip {board},out=semihosting -o {file}.elf > {file}.out 2>&1");
+    let made = Io.run("{o5s} build {file} --checked --chip {board},out=semihosting -o {file}.elf > {file}.out 2>&1");
     if made != 0 { Io.out("{Io.read("{file}.out")!}"); ret fls; }
     let code = Io.run("timeout 100 qemu-system-arm -M {board} -kernel {file}.elf -nographic -monitor none -serial none -semihosting-config enable=on,target=native > {file}.out 2>&1 < /dev/null");
     let all = "{code}\n{Io.read("{file}.out")!}".trim();
@@ -565,6 +567,25 @@ fn on_board(board: str, file: str, text: str, want: str): bool {
 fn terse(all: str): str {
     let last = all.split("\n").last();
     ret last.has("runtime error: ") && !all.starts("0\n") ? all[..all.len - last.len] + "runtime error" : all;
+}
+
+// With an `@wrp` in front of all that begins at the start of a line.
+fn loose(text: str): str => text.lines().map(fn(l) => l != "" && l[0] >= 'a' && l[0] <= 'z' ? "@wrp {l}" : l).join("\n");
+// Without the place of a failure, which that has moved.
+fn placeless(all: str): str {
+    let last = all.split("\n").last();
+    let why = last.split_once(": runtime error: ") ?? ret all;
+    ret all.strip_end(last) + why.1;
+}
+// Whether `o5s build` with these flags and `o5s run` wrap around in the same way.
+fn wraps(flags: str, file: str, text: str): bool {
+    let want = result("run", file, loose(text));
+    // Something in the library, where there is no `@wrp`, or a program that has no end now.
+    if want.ends("integer overflow") || want.starts("124\n") { ret tru; }
+    // Some that call themselves need no stack without the checks, and never end.
+    let got = built(flags, file, text);
+    if want.ends("stack overflow (too much recursion)") && got.starts("124\n") { ret tru; }
+    ret flags.has("--terse") ? got == terse(want) : placeless(got) == placeless(want);
 }
 
 // What `o5s build` makes with some flags.
@@ -595,7 +616,7 @@ lop |i| count {
     let one = result("run", file, text);
     if one.has(": error: ") { bad += 1; Io.out("seed {seed + i} does not compile: {one}"); skp; }
     if !one.starts("0\n") { failed += 1; }
-    let what = board.starts("-") ? (built(board, file, text) != (board.has("--terse") ? terse(one) : one) ? "with {board}" : "") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : "";
+    let what = board.starts("-") ? (built("{board} --checked", file, text) != (board.has("--terse") ? terse(one) : one) ? "with {board}" : wraps(board, file, text) ? "" : "with {board}, without checks") : board != "" ? (on_board(board, file, text, one) ? "" : "on the board") : result("run", file, text.replace("mem \{", "if tru \{")) != one ? "without `mem`" : result("run --native", file, text) != one ? "through C" : wraps("", file, text) ? "" : "without checks";
     if what == "" { Io.remove(file) ?? {}; skp; }
     bad += 1;
     Io.write(file, text)!;

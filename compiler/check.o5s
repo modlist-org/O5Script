@@ -1275,8 +1275,8 @@ pub stu Checker {
         ret node(want, h.pos, want === Hir.Num ? HK.ToNum(h) : HK.ToF32(node(Hir.Num, h.pos, HK.ToNum(h))));
     }
     // `h` as a number of the type `want`, also when that may have no room for it: then it
-    // fails. `over`: it was worked out for that type, so this is an overflow.
-    fn cast(h: HE, want: Type, over: bool): HE {
+    // fails, as `how` says.
+    fn cast(h: HE, want: Type, how = Hir.Room.Cast): HE {
         let from = h.ty;
         if from === Hir.Num && want === Hir.F32 && !is_const(h) { ret node(want, h.pos, HK.ToF32(h)); }
         if !Hir.whole(from) || !Hir.whole(want) || widens(from, want) || is_const(h) || free(h) { ret $to(h, want); }
@@ -1284,10 +1284,14 @@ pub stu Checker {
         let hi = Hir.hi(want);
         // A `u64` that is too large for an `i64` looks like less than 0.
         if from === Hir.U64 { lo = 0; } lf lo <= Hir.lo(from) && hi >= Hir.hi(from) { ret Hir.same_bits(h, want); }
-        ret node(want, h.pos, HK.Fit(h, lo, hi, want, over));
+        ret node(want, h.pos, HK.Fit(h, lo, hi, want, how));
     }
     // What `x += e` and the like have worked out, as a number of the type of `x` again.
-    fn back(h: HE, want: Type): HE => is_numeric(h.ty) && is_numeric(want) ? $cast(h, want, tru) : h,
+    fn back(h: HE, want: Type, pos: i64): HE {
+        if !is_numeric(h.ty) || !is_numeric(want) { ret h; }
+        let wraps = Hir.whole(h.ty) && Hir.whole(want) && $cx.m.src.wraps.any(fn((from, to)) => pos >= from && pos < to);
+        ret wraps && !widens(h.ty, want) ? $wrap(h, want, pos) : $cast(h, want, Hir.Room.Over);
+    }
     fn no_fit(h: HE, want: Type): ! {
         let v = jmp h.k { .Int(v) => v, _ => 0 };
         $fail(h.pos & 0xFFFFFFFF, "{digits(v, h.ty)} does not fit in {a(want)}, which goes from {least(want)} to {most(want)}");
@@ -1313,16 +1317,10 @@ pub stu Checker {
     fn warn(pos: i64, what: str) { if !$stopped() && !$cx.m.src.path.starts("std.") { Lex.note($cx.m.src, pos, what, tru); } }
     // The lowest bits of `h` as a number of the type `want`.
     fn wrap(h: HE, want: Type, pos: i64): HE {
-        let x = Hir.same_bits(h, Hir.Int);
-        ret jmp want.k {
-            .Small(bits, neg) => {
-                if h.ty !== Hir.U64 && Hir.lo(h.ty) >= Hir.lo(want) && Hir.hi(h.ty) <= Hir.hi(want) { ret node(want, h.pos, h.k); }
-                let far = $int_node(64 - bits, pos);
-                let y = neg ? $fold_int(Tok.Shr, $fold_int(Tok.Shl, x, far, pos), far, pos) : $fold_int(Tok.Amp, x, $int_node(Hir.hi(want), pos), pos);
-                node(want, y.pos, y.k)
-            }
-            _ => Hir.same_bits(h, want),
-        };
+        if !Hir.small(want) { ret Hir.same_bits(h, want); }
+        let (lo, hi) = (Hir.lo(want), Hir.hi(want));
+        if h.ty !== Hir.U64 && Hir.lo(h.ty) >= lo && Hir.hi(h.ty) <= hi { ret node(want, h.pos, h.k); }
+        ret $node(want, pos, jmp h.k { .Int(v) => HK.Int(Hir.cut(v, want)), _ => HK.Fit(h, lo, hi, want, Hir.Room.Wrap) });
     }
     // A number that says its type itself, or one that is too large for an `i64`.
     fn sized(v: i64, f: f64, of: str, neg: bool, want: ?Type, pos: i64): HE {
@@ -2127,7 +2125,7 @@ pub stu Checker {
             .Len => { ret h; }
             _ => {}
         }
-        ret node(h.ty, h.pos, HK.Fit(h, 0, Hir.hi(Hir.Siz), Hir.SizeT, fls));
+        ret node(h.ty, h.pos, HK.Fit(h, 0, Hir.hi(Hir.Siz), Hir.SizeT, Hir.Room.Cast));
     }
     // An operand that never finishes takes its parent along.
     fn never(hs: []HE): ?HE {
@@ -2469,7 +2467,7 @@ pub stu Checker {
     fn changed(op: Tok, l: HE, r: Ex, pos: i64, v: ?Var = nul): HE {
         let h = $binary(op, l, $value(r, is_numeric(l.ty) ? l.ty : nul), pos);
         $for_var = v;
-        h = $back(h, l.ty);
+        h = $back(h, l.ty, pos);
         $for_var = nul;
         ret h;
     }
@@ -2547,7 +2545,11 @@ pub stu Checker {
             if by == 1 && incl {
                 let known = jmp to.k { .Int(v) => v != Hir.hi(ty), _ => fls };
                 more = !known && Hir.small(ty);
-                if !more { to = $binary(Tok.Plus, to, $node(ty, l.b!.pos, HK.Int(1)), l.b!.pos); }
+                if !more {
+                    to = $binary(Tok.Plus, to, $node(ty, l.b!.pos, HK.Int(1)), l.b!.pos);
+                    // Nobody has written this `+`: the loop would have no rounds if it wrapped around.
+                    to.note |= Hir.Firm;
+                }
             }
             // Bounds are evaluated in order, before the first round.
             from = $keep(from, sts);
@@ -3404,7 +3406,7 @@ pub stu Checker {
     // fails when there is no room.
     fn kept(h: HE, t: Type): HE {
         if !Hir.small(t) || is_const(h) { ret node(t, h.pos, h.k); }
-        ret node(t, h.pos, HK.Fit(h, Hir.lo(t), Hir.hi(t), t, tru));
+        ret node(t, h.pos, HK.Fit(h, Hir.lo(t), Hir.hi(t), t, Hir.Room.Over));
     }
     // The left side of `<<` and `>>` says which type it is. What `<<` moves out of it is lost.
     fn shift(op: Tok, l: HE, r: HE, pos: i64): HE {
@@ -4753,7 +4755,7 @@ pub stu Checker {
         ret simple(o) ? h : seq([o], h);
     }
     // What a method for all numbers gives: one that gives an `f64` gives an `f32` for an `f32`.
-    fn kept_f32(h: HE, d: FunD, t: Type): HE => t === Hir.F32 && h.ty === Hir.Num && Hir.Loose.has(d.recv) ? $cast(h, t, fls) : h,
+    fn kept_f32(h: HE, d: FunD, t: Type): HE => t === Hir.F32 && h.ty === Hir.Num && Hir.Loose.has(d.recv) ? $cast(h, t) : h,
     fn near_method(t: Type, n: str): str {
         let own = "{plain_name(t)}.";
         let all = "{kind(t)}.";
@@ -4768,7 +4770,7 @@ pub stu Checker {
         let h = $value(e, want);
         if |x| $never([h]) { ret x; }
         let ty = h.ty;
-        if Hir.real(want) || Hir.whole(ty) { ret typed(is_numeric(ty) ? $cast(h, want, fls) : $to(h, want)); }
+        if Hir.real(want) || Hir.whole(ty) { ret typed(is_numeric(ty) ? $cast(h, want) : $to(h, want)); }
         // There are `f64`s that only a `u64` has room for.
         let of = want === Hir.U64 && Hir.real(ty) ? want : Hir.Int;
         let small = jmp ty.k {
@@ -4782,7 +4784,7 @@ pub stu Checker {
             .Bool(v) => $int_node(v ? 1 : 0, pos),
             _ => $node(of, pos, HK.ToInt(Hir.real(ty) ? $to(h, Hir.Num) : h)),
         };
-        ret small && !is_const(x) ? node(want, x.pos, x.k) : $cast(x, want, fls);
+        ret small && !is_const(x) ? node(want, x.pos, x.k) : $cast(x, want);
     }
     // `str(x)` and `bad(x)` were functions of the language once.
     fn was_built_in(n: str, e: Ex, pos: i64): ! {

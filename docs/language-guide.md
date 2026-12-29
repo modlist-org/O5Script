@@ -106,9 +106,11 @@ Io.out(1 << 10); // => 1024
 - `/` of two whole numbers gives a whole number, rounded towards zero. For a fraction
   one of them has to be an `f64`: `f64(a) / b` or `a / 2.0`. What the result is for
   changes nothing: `let x: f64 = 7 / 2` is `3`.
-- Overflow, division by zero and `i64(1e300)` stop the program. Behind `@wrp`, which stands in
-  front of a statement or a function, `+`, `-` and `*` wrap around instead, for hashes and the
-  like.
+- Division by zero and `i64(1e300)` stop the program. So does an overflow with `o5s run`,
+  `o5s test` and `o5s build --debug`. A program from `o5s build` does not look for one: there the
+  result wraps around in its type, and `200u8 + 100u8` is `44`.
+- Behind `@wrp`, which stands in front of a statement or a function, `+`, `-` and `*` wrap around
+  everywhere, for hashes and the like.
 
 ```o5s
 let big = 2147483647;
@@ -139,7 +141,7 @@ red += 50; // error: integer overflow
 ```
 
 An overflow that can be seen without running the program is a warning. It compiles, and
-stops when it gets there:
+`o5s run` stops when it gets there:
 
 ```o5s
 fn wrong(days: i64): i64 => days * (86_400 * 1_000_000_000); // warning: `*` overflows here: 86400000000000 does not fit in an `i32`

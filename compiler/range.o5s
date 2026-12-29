@@ -84,6 +84,7 @@ fn ways(v: Var, h: HE): i64 => jmp h.k {
         let b = less ? -1 : ways(v, r);
         b < 0 ? -1 : b | sign(l)
     }
+    // Whether it gets there is seen when the loop has been around.
     .ToInt(e) | .Fit(e) => ways(v, e),
     .If(c, a, b) => { let (x, y) = (ways(v, a), b == nul ? -1 : ways(v, b!)); x < 0 || y < 0 ? -1 : x | y }
     _ => -1,
@@ -205,7 +206,7 @@ pub fn span(h: HE): Span {
             .Enm(d) => { let all = None; lop |v| d.vars { all = join(all, Span { v.val, v.val }); } all }
             _ => { let a = span(e); (e.ty === Hir.U64) != (t === Hir.U64) && a.lo < 0 ? Full : a }
         },
-        .Fit(e, lo, hi) => meet(span(e), Span { lo, hi }),
+        .Fit(e, lo, hi, ty, how) => fit(span(e), e.ty, Span { lo, hi }, how).0,
         .If(c, a, b) if b != nul => join(a.ty === Hir.Never ? None : span(a), b!.ty === Hir.Never ? None : span(b!)),
         .Seq(sts, val) if val != nul => span(val!),
         .Len => Span { 0, Most },
@@ -218,6 +219,11 @@ pub fn span(h: HE): Span {
         _ => of(t),
     };
     ret t === Hir.U64 && s.lo < 0 ? Full : Hir.small(t) ? meet(s, of(t)) : s;
+}
+// What a `Fit` gives for a number `a` of the type `t`, and whether that always has room.
+fn fit(a: Span, t: Type, want: Span, how: Hir.Room): (Span, bool) {
+    let sure = within(a, want) && (t !== Hir.U64 || a.lo >= 0);
+    ret (!sure && how == Hir.Room.Wrap ? want : meet(a, want), sure);
 }
 fn compares(op: Tok): bool => jmp op { .Lt | .Le | .Gt | .Ge | .EqEq | .BangEq => tru, _ => fls };
 fn opposite(op: Tok): Tok => jmp op { .Lt => Tok.Ge, .Le => Tok.Gt, .Gt => Tok.Le, .Ge => Tok.Lt, .EqEq => Tok.BangEq, _ => Tok.EqEq };
@@ -411,12 +417,13 @@ pub stu Ranges {
             .Bin(op, l, r) => {
                 let c = jmp r.k { .Int(c) => c, _ => ret };
                 if l.ty === Hir.U64 { ret; }
-                // An end that was cut off says nothing.
-                if op == Tok.Plus { $learn(env, l, Span { minus(s.lo, c), s.hi == Most ? Most : minus(s.hi, c) }); }
-                if op == Tok.Minus { $learn(env, l, Span { s.lo == Least ? Least : plus(s.lo, c), plus(s.hi, c) }); }
+                // An end that was cut off says nothing, and neither does what may have wrapped around.
+                let sure = h.note & Sure != 0;
+                if op == Tok.Plus || op == Tok.PlusW && sure { $learn(env, l, Span { minus(s.lo, c), s.hi == Most ? Most : minus(s.hi, c) }); }
+                if op == Tok.Minus || op == Tok.MinusW && sure { $learn(env, l, Span { s.lo == Least ? Least : plus(s.lo, c), plus(s.hi, c) }); }
             }
             .ToInt(e) => { if Hir.whole(e.ty) && s.lo >= 0 { $learn(env, e, s); } }
-            .Fit(e) => { if e.ty !== Hir.U64 || s.lo >= 0 { $learn(env, e, s); } }
+            .Fit(e, lo, hi, ty, how) => { if (how != Hir.Room.Wrap || h.note & Sure != 0) && (e.ty !== Hir.U64 || s.lo >= 0) { $learn(env, e, s); } }
             _ => {}
         }
     }
@@ -446,7 +453,7 @@ pub stu Ranges {
             .Var | .Field => { let at = $place(h); ret at < 0 || !Hir.whole(h.ty) ? nul : Term { at, 0 }; }
             .Len(o) => { let at = $place(o); ret at < 0 ? nul : Term { at, 0, tru }; }
             .ToInt(e) => { ret Hir.whole(e.ty) ? $term(e) : nul; }
-            .Fit(e) => { ret $term(e); }
+            .Fit(e, lo, hi, ty, how) => { ret how == Hir.Room.Wrap && h.note & Sure == 0 ? nul : $term(e); }
             .Bin(op, l, r) => {
                 let less = op == Tok.Minus || op == Tok.MinusW;
                 if !less && op != Tok.Plus && op != Tok.PlusW || (op == Tok.PlusW || op == Tok.MinusW) && (h.note & Sure == 0 || Hir.small(h.ty)) { ret nul; }
@@ -728,14 +735,14 @@ pub stu Ranges {
                     _ => { $from = Lost; Full }
                 };
             }
-            .Fit(e, lo, hi, ty) => {
+            .Fit(e, lo, hi, ty, how) => {
                 let a = $go(e);
                 if $env.dead { ret None; }
                 let want = Span { lo, hi };
-                let sure = within(a, want) && (e.ty !== Hir.U64 || a.lo >= 0);
+                let (s, sure) = fit(a, e.ty, want, how);
                 h.note = (sure ? Sure : 0) | low(a) << 2;
-                if !sure { $learn($env, e, want); }
-                ret meet(a, want);
+                if !sure { if how == Hir.Room.Wrap { $from = Lost; } el { $learn($env, e, want); } }
+                ret s;
             }
             .Let(v, e) => {
                 let s = $go(e);
@@ -1115,9 +1122,10 @@ fn steps(h: HE, f: Fn, i: siz, down: bool): bool => jmp h.k {
     _ => tru,
 } && Hir.kids(h).all(fn(k) => steps(k, f, i, down));
 fn step(h: HE, v: Var, down: bool): bool => jmp h.k {
-    .Fit(e) => step(e, v, down),
+    .Fit(e, lo, hi, ty, how) => (how != Hir.Room.Wrap || h.note & Sure != 0) && step(e, v, down),
     .Bin(op, l, r) => {
-        let by = jmp r.k { .Int(n) => op == Tok.Minus ? -n : op == Tok.Plus ? n : 0, _ => 0 };
+        let sure = h.note & Sure != 0;
+        let by = jmp r.k { .Int(n) => op == Tok.Minus || op == Tok.MinusW && sure ? -n : op == Tok.Plus || op == Tok.PlusW && sure ? n : 0, _ => 0 };
         (down ? by < 0 : by > 0) && jmp l.k { .Var(x) => x.id == v.id, _ => fls }
     }
     _ => fls,

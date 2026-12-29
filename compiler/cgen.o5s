@@ -92,7 +92,6 @@ fn still(h: HE): bool => jmp h.k {
     _ => fls,
 };
 fn mentions(h: HE, v: Var): bool => jmp h.k { .Var(x) => x.id == v.id, _ => Hir.kids(h).any(fn(k) => mentions(k, v)) };
-fn by(h: HE): i64 => jmp h.k { .Int(v) => v, _ => -1 };
 // Whether a new array needs nothing for this.
 fn zero(e: HE): bool => jmp e.k { .Int(v) => v == 0, .Num(v) => v == 0.0 && 1.0 / v > 0.0, .Bool(v) => !v, .Nul => tru, .New(vals) => Hir.val_words(e.ty) > 0 && vals.all(zero), _ => fls };
 // What the fields of a new struct get, or the value itself.
@@ -193,7 +192,7 @@ pub sta checks: []Left;
 fn kind(h: HE): str => jmp h.k {
     .Bin(op) => op == Tok.Slash || op == Tok.Percent ? "division by 0" : "overflow",
     .Neg => "overflow",
-    .Fit(e, lo, hi, ty, over) if over => "overflow",
+    .Fit(e, lo, hi, ty, how) if how == Hir.Room.Over => "overflow",
     .ToInt | .Fit => "too large for its type",
     .Slice | .Index | .Check | .SetIndex => "index",
     .Unwrap => "nul",
@@ -1161,9 +1160,10 @@ stu Gen {
                 jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(i64(v)); } } _ => {} }
                 ret Hir.real(e.ty) ? "{t === Hir.U64 ? "o5_n2u" : "o5_n2i"}({$at(h)}{$ex(e)})" : $ex(e);
             }
-            .Fit(e, lo, hi, ty, over) => {
+            .Fit(e, lo, hi, ty, how) => {
                 if h.note & Range.Sure != 0 { ret $ex(e); }
-                if over { ret $over(h, e, lo, hi, ty); }
+                if how == Hir.Room.Wrap { ret $cut(e, ty); }
+                if how == Hir.Room.Over { ret $over(h, e, lo, hi, ty); }
                 let what = "\"{ty.name[0] == 'i' ? "an" : "a"} {ty.name}\"";
                 if $thin { if |x| $fit(h, e, lo, hi, what) { ret x; } }
                 ret e.ty === Hir.U64 ? "o5_fitu({$at(h)}{$ex(e)}, {c_int(hi)}, {what})" : "o5_fit({$at(h)}{$ex(e)}, {c_int(lo)}, {c_int(hi)}, {what})";
@@ -1422,13 +1422,6 @@ stu Gen {
         ret n;
     }
     fn bin(h: HE, op: Tok, l: HE, r: HE): str {
-        // `x << 56 >> 56` keeps the lowest 8 bits and their sign.
-        if op == Tok.Shr && l.ty !== Hir.U64 && [32, 48, 56].has(by(r)) {
-            jmp l.k {
-                .Bin(op2, l2, r2) => { if op2 == Tok.Shl && by(r2) == by(r) { ret "(i64)(int{64 - by(r)}_t)({$ex(l2)})"; } }
-                _ => {}
-            }
-        }
         let a = $args([l, r]);
         let x = a[0];
         let y = a[1];
@@ -1515,6 +1508,19 @@ stu Gen {
             }
             _ => { ret nul; }
         }
+    }
+    // The lowest bits of `e` as a number of the type `ty`.
+    fn cut(e: HE, ty: Type): str {
+        let to = "(i64)({Hir.lo(ty) < 0 ? "" : "u"}int{Hir.width(ty) * 8}_t)";
+        jmp e.k {
+            // The lower half of both is enough for that.
+            .Bin(op, l, r) if Hir.whole(l.ty) => {
+                let c = jmp op { .PlusW | .MinusW | .StarW => "{op}", _ => "" };
+                if c != "" { let a = $args([l, r]); ret "{to}((uint32_t)({a[0]}) {c} (uint32_t)({a[1]}))"; }
+            }
+            _ => {}
+        }
+        ret "{to}({$ex(e)})";
     }
     // `e`, which was worked out in the type `ty`, if there is room for it.
     fn over(h: HE, e: HE, lo: i64, hi: i64, ty: Type): str {

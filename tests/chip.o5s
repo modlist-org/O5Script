@@ -264,7 +264,8 @@ let ccs = ["arm-none-eabi-gcc", "zig cc"].keep(can);
 if ccs.len == 0 { Io.out("skipped: this takes `arm-none-eabi-gcc` or `zig`"); Fs.remove_all(dir) ?? {}; Io.exit(0); }
 
 Io.write("{dir}/side.c", "int32_t half(int32_t n) \{ return n / 2; }\nstatic i64 thrice(O5 *c, i64 n) \{ return n * 3; }\n")!;
-fn build(o5s: str, dir: str, i: i64, chip: str, cc: str, to: str): str => sh("{o5s} build {dir}/{i}.o5s --chip {chip},out=semihosting --cc '{cc}' -o {to}");
+// Some of the programs fail for an overflow, which only is a failure with `--checked`.
+fn build(o5s: str, dir: str, i: i64, chip: str, cc: str, to: str, how = "--checked"): str => sh("{o5s} build {dir}/{i}.o5s {how} --chip {chip},out=semihosting --cc '{cc}' -o {to}");
 fn play(dir: str, i: i64, b: Board, elf: str): str => sh("timeout 60 qemu-system-{b.qemu} -kernel {elf} -nographic -monitor none -serial none -semihosting-config enable=on,target=native < /dev/null").replace("{dir}/{i}.o5s", "@");
 
 let texts = Same.map(fn(x) => x.1);
@@ -302,6 +303,14 @@ lop |(what, bad)| wat all.map(fn((b, cc)) => asy board(o5s, dir, b, cc, texts, w
     let made = build(o5s, dir, i, "microbit", ccs[0], "{dir}/short.elf --terse");
     let got = can("qemu-system-arm") ? play(dir, i, Boards[0], "{dir}/short.elf") : "3\nruntime error\nexit 1\n";
     must(made.ends("exit 0\n") && got == "3\nruntime error\nexit 1\n", "`--terse`", made + got);
+}
+lop |cc| ccs {
+    let i = texts.len;
+    Io.write("{dir}/{i}.o5s", "con Io = @(\"std.io\");\nlet x: u8 = 253;\nlop 4 \{ x += 1; Io.out(x); }\nsta most = siz.max;\nIo.out(\"\{most + 1 == siz.min} \{-siz.min == siz.min}\");\n")!;
+    let made = build(o5s, dir, i, "microbit", cc, "{dir}/wraps.elf", "");
+    let want = "254\n255\n0\n1\ntru tru\nexit 0\n";
+    let got = can("qemu-system-arm") ? play(dir, i, Boards[0], "{dir}/wraps.elf") : want;
+    must(made.ends("exit 0\n") && got == want, "overflow wraps around with {cc}", made + got);
 }
 
 // The files for the tools of the makers.

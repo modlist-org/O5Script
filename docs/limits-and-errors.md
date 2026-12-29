@@ -133,14 +133,14 @@ Io.out("done"); // => 0 1 2 done
 | Message | |
 | :--- | :--- |
 | `index 5 is out of range for length 3` | Also for slices and texts |
-| `integer overflow` | `+ - *` behind `@wrp` wrap around instead |
+| `integer overflow` | Not in a program from `o5s build` without `--debug`: there `+ - *` wrap around, as they do behind `@wrp` everywhere |
 | `integer division by zero` | `f64`s give `Infinity` or `NaN` |
 | `a number this large does not fit in an i64` | From `i64(x)`; `infinity` and `nan` are named |
 | `no key "a" in the map` | `m.get(k)` gives `nul` instead |
 | `unwrapped a nul value` | From `x!` |
 | `assertion failed: x == 3 (2 == 3 is false)` | From `asr` |
 | `pop from an empty list` | |
-| `stack overflow (too much recursion)` | With `--native` and `o5s build` it names no place |
+| `stack overflow (too much recursion)` | With `--native` and `o5s build` it names no place, and a function that calls itself forever may become a loop that never ends |
 | `out of memory` | |
 | `the program ran for too long` | Only in a host, see [Embedding](embedding.md#what-a-script-may-do) |
 

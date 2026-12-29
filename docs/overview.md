@@ -60,7 +60,8 @@ source ─ lexer ─ parser ─ checker ─┬─ optimizer ─ x86-64 code in m
 
 Both have to do the same, down to the text of a failure. `tests/fuzz.o5s` makes
 random programs and compares them. `tests/ranges.o5s` does that with numbers, indexes and
-loops right at their limits, for the checks that C is not given.
+loops right at their limits, for the checks that C is not given. Where `o5s build` lets numbers
+wrap around, both compare it with `@wrp` in front of everything.
 
 ## What costs nothing
 
@@ -109,9 +110,10 @@ for ever.
 
 ## Safety
 
-A program cannot read or write memory that is not its own: indexes, integer
-overflow, division, `nul` and the depth of calls are all checked. A failed check
-ends the program with the place and the calls that led there:
+A program cannot read or write memory that is not its own: indexes, division, `nul`
+and the depth of calls are all checked, and so is integer overflow until `o5s build` makes
+the program that others get. There a number wraps around, but as an index it still is
+checked. A failed check ends the program with the place and the calls that led there:
 
 ```text
 demo.o5s:3:28: runtime error: index 5 is out of range for length 3

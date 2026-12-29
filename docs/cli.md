@@ -96,7 +96,10 @@ belongs to the program is refused.
 | `--small` | As small as possible, even where that makes it slower |
 | `--sizes` | Shows what the program is made of, and why, see [below](#what-a-program-is-made-of) |
 | `--max-size <size>` | Fails when the program is larger, as in `16K`. `max-size` in `o5s.ini` does the same, and `--max-size none` undoes that |
-| `--debug` | No optimization, with symbols for a debugger, which finds the C code in `<path>.debug.c` |
+| `--debug` | No optimization, an integer overflow is a failure as with `o5s run`, and there are symbols for a debugger, which finds the C code in `<path>.debug.c` |
+
+Without `--debug`, `+`, `-` and `*` of whole numbers wrap around in their type instead of failing. All
+other checks stay.
 
 `--bare` links nothing but the program and its runtime, and that runtime makes
 Linux system calls directly: no `libc`, no dynamic loader, no `-lm`. The smallest
@@ -247,7 +250,7 @@ $ ./game
 runtime error
 ```
 
-Nothing else is different: every index, every sum and every `!` is still checked, and what was
+Nothing else is different: every index, every division and every `!` is still checked, and what was
 printed before still comes out. Of `panic "no level {n}"` in the program itself the text stays, as in
 `runtime error: no level 7`; those in the standard library, and the text behind an `asr`, are
 messages about a check, and go. To find out where a program fails, build it once more without
@@ -290,8 +293,8 @@ with names in it, so this takes twice as long. The program is the same as withou
 `--sizes`. With `zig cc` some constants have no name. Programs for Windows, macOS and
 WebAssembly are refused.
 
-At the end stands what the program still checks while it runs, and in which lines. An index or
-a sum that cannot go wrong is not among them: what the compiler knows of the numbers in a
+At the end stands what the program still checks while it runs, and in which lines. An index
+that cannot go wrong is not among them: what the compiler knows of the numbers in a
 program is enough for many, as in `lop |i| 16..2144 by 16 { m[i] = 0; }`, and the C compiler finds
 some more. Where that cannot be told, with `--terse` and on chips, these are all that the C compiler
 got. A check that surprises can show a mistake, or that a `& 1023` or a `min` is missing.

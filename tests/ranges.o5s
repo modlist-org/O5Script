@@ -6,6 +6,9 @@
 // Each program has many small functions, and each of those is called in a run of its own,
 // so that a failure hides none of the others. Flags are for `o5s build`. All numbers of a
 // program have one type, `i64`, `siz` or `i32`: only the first needs a cast to be an index.
+//
+// Each program is built twice. With `--checked` it does what `o5s run` does. Without that its
+// numbers wrap around, and it does what `o5s run` does with `@wrp` in front of everything.
 con Io = @("std.io");
 con Rng = @("std.rng");
 
@@ -520,17 +523,33 @@ let dir = Io.env("TMPDIR") ?? "/tmp";
 sta bad = 0;
 sta failed = 0;
 sta runs = 0;
+// With an `@wrp` in front of all that begins at the start of a line.
+fn loose(text: str): str => text.lines().map(fn(l) => l != "" && l[0] >= 'a' && l[0] <= 'z' ? "@wrp {l}" : l).join("\n");
+// Without the place of a failure, which that has moved.
+fn placeless(all: str): str {
+    let last = all.split("\n").last();
+    let why = last.split_once(": runtime error: ") ?? ret all;
+    ret all.strip_end(last) + why.1;
+}
 // Whether all runs of a program are the same in both ways.
 fn same(what: str, file: str, all: i64) {
-    let made = result("{o5s} build {file}.o5s {flags} -o {file}.exe", file);
-    if !made.starts("0\n") { bad += 1; Io.out("{what} cannot be built: {made}"); ret; }
     let wrong = "";
-    lop |k| all {
-        let want = result("{o5s} run {file}.o5s {k}", file);
-        runs += 1;
-        if !want.starts("0\n") { failed += 1; }
-        if result("{file}.exe {k}", file) != want { wrong += " {k}"; }
+    let text = Io.read("{file}.o5s")!;
+    lop |checked| [tru, fls] {
+        let made = result("{o5s} build {file}.o5s {flags} {checked ? "--checked" : ""} -o {file}.exe", file);
+        if !made.starts("0\n") { bad += 1; Io.out("{what} cannot be built: {made}"); ret; }
+        if !checked { Io.write("{file}.o5s", loose(text))!; }
+        lop |k| all {
+            let want = result("{o5s} run {file}.o5s {k}", file);
+            runs += 1;
+            if !want.starts("0\n") { failed += 1; }
+            // Something in the library, where there is no `@wrp`.
+            if !checked && want.ends("integer overflow") { skp; }
+            let got = result("{file}.exe {k}", file);
+            if checked ? got != want : placeless(got) != placeless(want) { wrong += " {k}{checked ? "" : " without checks"}"; }
+        }
     }
+    Io.write("{file}.o5s", text)!;
     Io.remove("{file}.exe") ?? {};
     if wrong == "" { Io.remove("{file}.o5s") ?? {}; ret; }
     bad += 1;

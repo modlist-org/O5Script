@@ -233,7 +233,7 @@ stu Opts {
     files: []str,
     // Where the command's own arguments start, and those of the program.
     from: siz, rest: i64,
-    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, squeeze: bool, terse: bool, check: bool, md: bool,
+    watch: bool, time: bool, profile: bool, stacks: str, save: str, hot: str, small: bool, game: bool, cover: bool, native: bool, json: bool, debug: bool, lib: bool, bare: bool, pack: bool, squeeze: bool, terse: bool, check: bool, checked: bool, md: bool,
     output: str, emit: str, cc: str, filter: str, rt: str, chip: str,
     rounds: i64,
     sizes: bool, most: str,
@@ -261,6 +261,8 @@ fn options(cmd: Cmd, args: []str, from: siz): Opts {
         if a == "--" { plain = tru; skp; }
         // For bootstrap.sh: the runtime may be newer than the compiler.
         if a == "--rt" && i < args.len { o.rt = source(args[i]); i += 1; skp; }
+        // And this one never goes on with a number that has wrapped around.
+        if a == "--checked" { o.checked = tru; skp; }
         let long = a;
         let known: []str;
         let wants = fls;
@@ -817,6 +819,7 @@ fn build(o: Opts) {
     if o.most != "" && Chip.size(o.most) == nul { die("`{o.most}` is no size for a program", "`--max-size`, or `max-size` below `[build]` in `o5s.ini`, is like `16K` or `800`"); }
     if o.sizes || o.most != "" { Cgen.why = {}; }
     let p = load(file, fls, tru);
+    if !o.debug && !o.checked { Hir.unchecked(p); }
     if whole && o.output == "" { Fs.make_dir("{dir}bin") ?? |why| die("cannot make the directory {why}", ""); }
     if o.lib && p.tasks { die("a library cannot have tasks or channels", "they belong to a program; its tasks may call a library"); }
     if chip != nul {
@@ -1190,6 +1193,7 @@ fn bench(o: Opts) {
         let more = o.files.len > 1 ? "{f.split("/").last().replace(".o5s", "")} " : "";
         if Exec.jits(p) { rows.push(measure("{more}run", "{Os.quote(Os.self())} --color {Ui.color ? "always" : "never"} run {Os.quote(f.starts("-") ? "./{f}" : f)}", o.rounds)); }
         let exe = temp();
+        Hir.unchecked(p);
         link(p, Cgen.emit(p, Lib.text(Lib.Rt), fls), exe, o);
         rows.push(measure("{more}build", Os.quote(exe), o.rounds));
         Io.remove(exe) ?? {};

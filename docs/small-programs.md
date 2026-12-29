@@ -138,8 +138,8 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
   not checked again for `s[i]`, `s[i + 2]` or `s[i - 1]` when `i` starts at 1. A text can be
   passed around in between. After a call a list may be shorter, and a field another one, so they
   are checked.
-- **Say how often.** After `lop 40 { x += 7; }` it is known how large `x` can be, so neither the sum
-  nor `m[x]` needs a check. With `lop n` it does, unless something says how large `n` is.
+- **Say how often.** After `lop 40 { x += 7; }` it is known how large `x` can be, so `m[x]` needs no
+  check. With `lop n` it does, unless something says how large `n` is.
 - **Names of keys only for asking.** `win.key("left a")` is a number or two in the program, and
   lists of such names are lists of numbers. A single one that the program also shows, or that it
   reads from somewhere, brings all names and the search for them: some 300 bytes. What a program never asks a window
@@ -158,10 +158,10 @@ The programs are in [tests/sizes.txt](../tests/sizes.txt).
 - **Recursion that ends for sure costs nothing.** When a function calls itself with
   `deep - 1`, and the compiler sees that `deep` only goes from 5 to 0, nobody looks at how deep
   the calls are. All others do that for some 100 bytes, and 10 more for each such function.
-- **Failures are cheap.** Checked indexes, overflow and messages with a line together cost about
+- **Failures are cheap.** Checked indexes and messages with a line together cost about
   1 KB, once, and most of that are the messages: with `--terse` the checks stay and the words go. A
-  check that is never needed takes some 10 bytes then, so there is no reason to write `@wrp` or a
-  mask only to get rid of it.
+  check that is never needed takes some 10 bytes then, so there is no reason to write a
+  mask only to get rid of it. For an overflow `o5s build` checks nothing, so `@wrp` makes nothing smaller.
 - **Look before you change something.** `--sizes` names the line that brought the largest part in.
   It is often a single one. It also lists the checks that are left with their lines, and together
   with `--pack` it says what each part takes in the packed file.
