@@ -1,0 +1,285 @@
+// What each word of a file is, for an editor that colours it: a grammar sees that something is a
+// name, and only the checker knows whether that is a module, a field or a variant.
+//
+// `tru`, `fls`, `nul`, `slf` and what is escaped in a text are left to the grammar, which has
+// colours of their own for them.
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Hir = @("hir.o5s");
+con Check = @("check.o5s");
+con Names = @("names.o5s");
+con Lsp = @("lsp.o5s");
+con Tok = Lex.Tok;
+con Type = Hir.Type;
+con Ent = Check.Ent;
+con Def = Names.Def;
+con Use = Names.Use;
+con Kind = Names.Kind;
+
+// In the order of the legend, with the names of the protocol.
+enm Paint {
+    Space = "namespace", Type = "type", Stu = "struct", Enm = "enum", Itf = "interface", Variant = "enumMember",
+    TypePar = "typeParameter", Fun = "function", Method = "method", Oper = "operator", Par = "parameter",
+    Var = "variable", Field = "property", Label = "label", Word = "keyword", Attr = "decorator", Macro = "macro",
+    Num = "number", Str = "string", Note = "comment",
+    // Nothing to say.
+    None = "",
+}
+// One bit each.
+con Mods = ["declaration", "definition", "readonly", "static", "defaultLibrary", "modification"];
+con Decl = 1;
+con Defn = 2;
+con Fixed = 4;
+con Static = 8;
+con Std = 16;
+con Changed = 32;
+
+pub fn legend(): str {
+    let list = fn(l: []str) => Lsp.arr(l.map(Lsp.quote));
+    ret Lsp.obj([("tokenTypes", list(Paint.all().map(fn(p) => "{p}").keep(fn(s) => s != ""))), ("tokenModifiers", list(Mods))]);
+}
+
+stu Look { p: Paint, mods: i64 }
+stu Painter {
+    v: Lsp.View,
+    text: str,
+    // Only what is in here is wanted.
+    from: siz, to: siz,
+    out_: []u8,
+    // Where the writing is, as a byte, a line and a column, and where the last token began.
+    at: siz, line: i64, col: i64,
+    last_line: i64, last_col: i64,
+    // What was found out already: names by their declaration, members by what they belong to.
+    defs: {i64: Look}, members: {str: Look},
+
+    // Goes on to the byte `to`.
+    fn walk(to: siz) {
+        lop $at < to {
+            let c = $text[$at];
+            if c == '\n' { $line += 1; $col = 0; } lf Lsp.bytes { $col += 1; } lf c & 0xC0 != 0x80 { $col += c < 0xF0 ? 1 : 2; }
+            $at += 1;
+        }
+    }
+    // One token, or one for each line that it goes over.
+    fn put(from: siz, to: siz, p: Paint, mods: i64 = 0) {
+        if p == .None || to <= $from || from >= $to { ret; }
+        lop from < to {
+            let end = $text.find("\n", from) ?? to;
+            let next = end.min(to);
+            let stop = next;
+            if stop > from && stop < $text.len && $text[stop] == '\n' && $text[stop - 1] == '\r' { stop -= 1; }
+            if stop > from {
+                $walk(from);
+                let (line, col) = ($line, $col);
+                $walk(stop);
+                if $out_.len > 0 { $out_.push(','); }
+                $out_.append("{line - $last_line},{line == $last_line ? col - $last_col : col},{$col - col},{i64(p)},{mods}");
+                ($last_line, $last_col) = (line, col);
+            }
+            from = next + 1;
+        }
+    }
+
+    // ---- Names ----
+
+    fn of_type(t: Type, std: bool): Look => Look { jmp t.k { .Stu => .Stu, .Enm => .Enm, .Itf => .Itf, _ => .Type }, std ? Std : 0 },
+    // A name for something that the checker knows.
+    fn of_ent(e: Ent): ?Look {
+        let std = fn(m: Ast.Module): i64 => m.src.path.starts("std") ? Std : 0;
+        ret jmp e {
+            .Mod(m) => Look { .Space, std(m) },
+            .Ty(t) => jmp t.k { .Stu(s) => Look { .Stu, std(s.d.m) }, .Enm(s) => Look { .Enm, std(s.d.m) }, .Itf(s) => Look { .Itf, std(s.d.m) }, _ => Look { .Type, Std } },
+            .GStu(d) => Look { .Stu, std(d.m) },
+            .GEnm(d) => Look { .Enm, std(d.m) },
+            .Fun(d) => Look { .Fun, std(d.m) },
+            _ => nul,
+        };
+    }
+    fn of_def(d: Def): Look {
+        if |l| $defs.get(d.id) { ret l; }
+        let l = jmp d.k {
+            .Let => Look { .Var, 0 },
+            .Bind => Look { .Var, Fixed },
+            .Sta => Look { .Var, Static },
+            .Par => Look { .Par, 0 },
+            .Type => Look { .TypePar, 0 },
+            .Fun => Look { .Fun, 0 },
+            .Method => Look { .Method, 0 },
+            .Stu => Look { .Stu, 0 },
+            .Enm => Look { .Enm, 0 },
+            .Itf => Look { .Itf, 0 },
+            .Field => Look { .Field, 0 },
+            .Variant => Look { .Variant, 0 },
+            .Label => Look { .Label, 0 },
+            .Con => $of_con(d),
+            _ => Look { .None, 0 },
+        };
+        $defs[d.id] = l;
+        ret l;
+    }
+    // `con Json = Jsn.Json;` is a type as well.
+    fn of_con(d: Def): Look {
+        let v = $v;
+        let to = Look { .Var, Fixed };
+        if d.path != "" { ret Look { .Space, d.path.starts("std") ? Std : 0 }; }
+        if !Lsp.is_top(v.n, d) { ret to; }
+        let found: []Look;
+        Lsp.tried(v, fn() { v.c.enter(v.m ?? ret); if |l| $of_ent(v.c.decl(v.m!, d.n)) { found.push(l); } });
+        ret found.get(0) ?? to;
+    }
+    // Something behind a dot. `calls`: a `(` follows.
+    fn of_member(u: Use, calls: bool): Look {
+        let v = $v;
+        let e = Lsp.left(v, v.n.uses, u);
+        let plain = Look { calls ? .Method : .Field, 0 };
+        let std = fn(m: Ast.Module): i64 => m.src.path.starts("std") ? Std : 0;
+        jmp e {
+            .Mod(m) => {
+                let key = "{m.id}.{u.n}";
+                if |l| $members.get(key) { ret l; }
+                let found = [plain];
+                Lsp.tried(v, fn() {
+                    let d = m.decls.get(u.n) ?? ret;
+                    v.c.enter(m);
+                    found.push($of_ent(v.c.decl(m, u.n)) ?? Look { .Var, std(m) | jmp d { .Var(x) => x.con_ ? Fixed : Static, _ => 0 } });
+                });
+                $members[key] = found.last();
+                ret found.last();
+            }
+            .Ty(t) => {
+                ret jmp t.k {
+                    .Enm(s) => Look { s.d.vars.any(fn(x) => x.n == u.n) ? .Variant : .Method, std(s.d.m) },
+                    .Stu(s) => Look { .Method, Static | std(s.d.m) },
+                    _ => Look { calls ? .Method : .Field, Static | Std },
+                };
+            }
+            .GEnm(d) => { ret Look { d.vars.any(fn(x) => x.n == u.n) ? .Variant : .Method, std(d.m) }; }
+            .GStu(d) => { ret Look { .Method, Static | std(d.m) }; }
+            .Var(x) => {
+                ret jmp x.ty.k {
+                    .Stu(s) => Look { s.d.fields.any(fn(f) => f.n == u.n) ? .Field : plain.p, std(s.d.m) },
+                    .Enm(s) => Look { plain.p, std(s.d.m) },
+                    .Itf(s) => Look { .Method, std(s.d.m) },
+                    .Never | .Void => plain,
+                    _ => Look { plain.p, Std },
+                };
+            }
+            _ => {}
+        }
+        // Nobody has looked at this code. `.Red` is a variant wherever it stands.
+        let big = u.n[0] >= 'A' && u.n[0] <= 'Z';
+        if !big { ret plain; }
+        let left = u.of >= 0 ? v.n.uses[u.of] : ret Look { .Variant, 0 };
+        let d = left.def ?? ret Look { .Variant, 0 };
+        if d.k == Kind.Enm { ret Look { .Variant, 0 }; }
+        ret d.path != "" ? Look { .Type, 0 } : plain;
+    }
+    fn of_use(u: Use, next: Tok): Look {
+        jmp u.how {
+            .Field => { ret Look { .Field, 0 }; }
+            .Arg => { ret Look { .Par, 0 }; }
+            .Path => { ret Look { .Str, 0 }; }
+            .Member => { ret $of_member(u, next == Tok.LParen); }
+            .Name => {}
+        }
+        if |d| u.def { ret $of_def(d); }
+        if Hir.number(u.n) != nul || u.n == "str" || u.n == "bool" { ret Look { .Type, Std }; }
+        ret $of_ent(Lsp.noted($v, u.pos)) ?? Look { .None, 0 };
+    }
+
+    // ---- The rest ----
+
+    // Comments between two tokens.
+    fn notes(from: siz, to: siz) {
+        let i = from;
+        lop i + 1 < to {
+            if $text[i] != '/' { i += 1; skp; }
+            let end = $text[i + 1] == '/' ? $text.find("\n", i) ?? to : ($text.find("*/", i + 2) ?? to - 2) + 2;
+            $put(i, end.min(to), .Note);
+            i = end.max(i + 2);
+        }
+    }
+    // A text without its braces and without what is escaped.
+    fn string(from: siz, to: siz) {
+        let s = $text;
+        if s[from] == '`' { $put(from, to, .Str); ret; }
+        if s[from] == '}' { from += 1; }
+        if to > from && s[to - 1] == '{' && (to < 2 || s[to - 2] != '\\') { to -= 1; }
+        let i = from;
+        lop i < to {
+            if s[i] != '\\' { i += 1; skp; }
+            $put(from, i, .Str);
+            i += jmp i + 1 < to ? s[i + 1] : 0 { 'x' => 4, 'u' => (s.find("}", i) ?? i + 1) + 1 - i, _ => 2 };
+            from = i;
+        }
+        $put(from, to, .Str);
+    }
+    fn run() {
+        let n = $v.n;
+        let toks = n.toks;
+        let k: siz = 0;
+        let end: siz = 0;
+        // Up to here a token has said it all.
+        let done: siz = 0;
+        lop |t, i| toks {
+            if t.pos >= $to { $notes(end, $to); out; }
+            if t.pos > end { $notes(end, t.pos); }
+            end = t.end;
+            if t.k == Tok.Eof { out; }
+            if t.pos < done || t.end <= $from { skp; }
+            let next = i + 1 < toks.len ? toks[i + 1].k : Tok.Eof;
+            lop k < n.uses.len && n.uses[k].pos < t.pos { k += 1; }
+            let u = k < n.uses.len && n.uses[k].pos == t.pos ? n.uses[k] : nul;
+            if t.k == Tok.Label {
+                // `$name` is `slf` and its member, or the name of a loop.
+                if u != nul && u!.n == "slf" && k + 1 < n.uses.len { let l = $of_member(n.uses[k + 1], next == Tok.LParen); $put(t.pos, t.end, l.p, l.mods | set_by(next)); }
+                el { $put(t.pos, t.end, .Label, u != nul && u!.def != nul && u!.def!.pos == t.pos ? Decl : 0); }
+                skp;
+            }
+            if |u| u {
+                if u.n == "slf" || t.k == Tok.Str || t.k == Tok.Panic { $plain(t, next); skp; }
+                let l = $of_use(u, next);
+                let new = u.def != nul && u.def!.pos == u.pos;
+                if new && u.def!.op && !Lex.is_word(u.n[0]) { l = Look { .Oper, 0 }; done = u.end; }
+                let made = new && jmp u.def!.k { .Fun | .Method | .Stu | .Enm | .Itf => tru, _ => fls };
+                $put(u.pos, u.end, l.p, l.mods | (new ? Decl : l.p == .Var || l.p == .Field || l.p == .Par ? set_by(next) : 0) | (made ? Defn : 0));
+                skp;
+            }
+            // `@os`, but not the `@` of an import.
+            if t.k == Tok.At && next == Tok.Id && toks[i + 1].pos == t.end { $put(t.pos, toks[i + 1].end, .Macro); done = toks[i + 1].end; skp; }
+            $plain(t, next);
+        }
+    }
+    // A token that is no name.
+    fn plain(t: Lex.Token, next: Tok) {
+        jmp t.k {
+            .Str | .StrBeg | .StrMid | .StrEnd => $string(t.pos, t.end),
+            .Int | .Num => $put(t.pos, t.end, $text[t.pos] == '\'' ? .Str : .Num),
+            .Tru | .Fls | .Nul => {}
+            .Shh | .Wrp => $put(t.pos, t.end, .Attr),
+            .At => $put(t.pos, t.end, .Macro),
+            .Id => { if t.s == "by" { $put(t.pos, t.end, .Word); } lf t.s == "op" && next != Tok.Colon { $put(t.pos, t.end, .Word, Decl); } }
+            .LParen | .RParen | .LBrace | .RBrace | .LBrack | .RBrack | .Comma | .Semi | .Colon | .Dot | .Eof => {}
+            .Let | .Sta | .Con | .Fun | .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => $put(t.pos, t.end, .Word, Decl),
+            _ => $put(t.pos, t.end, i64(t.k) >= i64(Tok.Let) && i64(t.k) <= i64(Tok.Asm) ? .Word : .Oper),
+        }
+    }
+}
+// Whether the token behind a name puts something into it.
+pub fn set_by(next: Tok): i64 => jmp next {
+    .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq => Changed,
+    _ => 0,
+};
+
+pub fn tokens(a: Lsp.Ask): str {
+    let path = Lsp.file(a);
+    if !Lsp.now!.open.has(path) { ret "null"; }
+    let v = Lsp.view(path);
+    ret mem {
+        let src = v.n.src;
+        let p = Painter { v, text: src.text, to: src.text.len };
+        if a.what.ends("/range") { p.from = Lsp.offset(src, a.p.path("range.start")); p.to = Lsp.offset(src, a.p.path("range.end")); }
+        p.run();
+        "\{\"data\":[{p.out_.str()}]}"
+    };
+}

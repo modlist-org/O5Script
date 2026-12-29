@@ -1,0 +1,359 @@
+// Changes that an editor offers for a mistake or a warning.
+//
+// Most messages of the compiler say what to write instead, with the names in backticks. So
+// this looks at the message and at the code that it is about, and there is one place that knows
+// what a mistake is: the checker. A change is only offered when it is clear what comes out.
+con Pth = @("std.pth");
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Names = @("names.o5s");
+con Code = @("lsp_code.o5s");
+con Lsp = @("lsp.o5s");
+con Index = @("lsp_index.o5s");
+con Tok = Lex.Tok;
+con How = Names.How;
+con Def = Names.Def;
+con Kind = Names.Kind;
+
+// `new` instead of what is from `from` to `to` in the file `path`.
+stu Edit { path: str, from: siz, to: siz, new: str }
+// `best`: an editor may take it without asking which one is meant.
+stu Fix { title: str, edits: []Edit, best: bool }
+
+stu Fixer {
+    v: Lsp.View,
+    c: Code.Code,
+    text: str,
+    // What the message says, what is in backticks there, and the place.
+    what: str, ticks: []str, at: siz,
+    near: ?Lex.Spot,
+    list: []Fix,
+
+    fn add(title: str, edits: []Edit, best: bool = fls) {
+        if $list.any(fn(f) => f.title == title) { ret; }
+        // Not every editor keeps two in order that begin at one place.
+        let to: []Edit;
+        lop |e| edits {
+            if to.len > 0 && to.last().path == e.path && to.last().from == e.from && to.last().to == e.from { to.last().new += e.new; to.last().to = e.to; skp; }
+            to.push(e);
+        }
+        $list.push(Fix { title, to, best });
+    }
+    fn edit(from: siz, to: siz, new: str): Edit => Edit { $v.path, from, to, new },
+    // Whether the text at `at` is `s`, and no part of a longer name.
+    fn is(at: siz, s: str): bool {
+        let end = at + s.len;
+        if s == "" || end > $text.len || $text[at..end] != s { ret fls; }
+        ret !Lex.is_word(s[s.len - 1]) || end == $text.len || !Lex.is_word($text[end]);
+    }
+    // Where the name `n` stands that the message is about: right there, or behind a dot.
+    fn place(n: str): ?siz {
+        lop |by| [0, 1, 2] { if $at + by <= $text.len && $is($at + by, n) { ret $at + by; } }
+        // `Color.Rde`, where the place is that of `Color`.
+        let end = $text.find("\n", $at) ?? $text.len;
+        let i = $text[$at..end].find(".{n}") ?? ret nul;
+        ret $text[$at..$at + i].bytes().all(fn(c) => Lex.is_word(c) || c == '.') && $is($at + i + 1, n) ? $at + i + 1 : nul;
+    }
+    fn change(n: str, new: str, title: str, best: bool = tru) { if |at| $place(n) { $add(title, [$edit(at, at + n.len, new)], best); } }
+    // All of the value that the message is about, as an argument, the right side of a `=` or an
+    // element of a list. `part`: only one side of `&&` and the like.
+    fn value(part: bool): ?(siz, siz) {
+        let c = $c;
+        let i = c.at($at);
+        if i < 0 || c.kind(i) == Tok.Eof { ret nul; }
+        let r = c.piece(i);
+        let from = r.from;
+        let k = r.from;
+        let ends = fn(k: siz): bool => ends(c, k) || part && jmp c.kind(k) { .AndAnd | .OrOr | .Bang => tru, _ => fls };
+        lop k < i { if ends(k) { from = k + 1; } k = c.next(k); }
+        let to = i;
+        lop to < r.to && !(to > i && (ends(to) || c.kind(to) == Tok.LBrace && !is_type(c.toks[to - 1].s))) { to = c.next(to); }
+        ret from < to ? (c.toks[from].pos, c.toks[to - 1].end) : nul;
+    }
+    fn wrap(pre: str, post: str, title: str, best: bool = fls, part: bool = fls) {
+        if |(from, to)| $value(part) { $add(title, [$edit(from, from, pre), $edit(to, to, post)], best); }
+    }
+    // The end of the statement that the place is in, in front of its `;`.
+    fn end(): ?siz {
+        let i = $c.at($at);
+        if i < 0 { ret nul; }
+        let r = $c.piece(i);
+        ret r.to > r.from ? $c.toks[r.to - 1].end : nul;
+    }
+
+    // ---- Names that are not there ----
+
+    fn missing(n: str) {
+        let from = $place(n) ?? ret;
+        let v = $v;
+        let slot = Index.slot(v.n);
+        let had = Index.imported(v.n);
+        let end = from + n.len;
+        if end < $text.len && $text[end] == '.' {
+            // The name of a module.
+            lop |m| Index.modules(v.n).keep(fn(m) => m.n == n) { $add("Import `{n}` from `{m.spec}`", [$edit(slot.at, slot.at, slot.text(m))], tru); }
+            ret;
+        }
+        // Something that a module has: first those that are here already.
+        let has = fn(path: str): bool => Index.rows(Index.outline(path) ?? ret fls).any(fn(r) => r.n == n && r.owner == "" && r.pub_);
+        lop |path, name| had { if has(path) { $add("Write `{name}.{n}`", [$edit(from, from, "{name}.")], tru); } }
+        // Those of the project say more than the library about what is meant.
+        let (std, own) = Index.modules(v.n).part(fn(m) => m.path.starts("std."));
+        lop |m| [..own, ..std] {
+            if $list.len >= 6 { out; }
+            // The name of the module could be taken by something else.
+            if v.n.by_name.has(m.n) || !has(m.path) { skp; }
+            $add("Import `{m.n}` from `{m.spec}` and write `{m.n}.{n}`", [$edit(slot.at, slot.at, slot.text(m)), $edit(from, from, "{m.n}.")]);
+        }
+    }
+
+    // ---- What nobody uses ----
+
+    fn unused(n: str) {
+        let v = $v;
+        let d = v.n.uses.first_by(fn(u) => u.def != nul && u.def!.pos == u.pos && u.n == n && u.pos >= $at && u.pos <= $at + 1) ?? ret;
+        let d = d.def!;
+        if d.path != "" {
+            // The whole line, unless there is more in it.
+            let src = v.n.src;
+            let line = siz(src.line(d.from));
+            let (from, to) = (src.start(line), line <= src.ends().len ? src.stop(line) + 1 : src.text.len);
+            let end = d.to < $text.len && $text[d.to] == ';' ? d.to + 1 : d.to;
+            let alone = $text[from..d.from].trim() == "" && $text[end..to].trim() == "";
+            $add("Remove the import of `{n}`", [alone ? $edit(from, to, "") : $edit(d.from, end, "")], tru);
+        }
+        if d.k == Kind.Par && !$is_named(d) {
+            let begin = d.pos;
+            $add("Rename parameter to `_`", [$edit(begin, begin + d.n.len, "_")], tru);
+        }
+        $add("Silence with `@shh`", [$edit(d.from, d.from, "@shh ")]);
+    }
+    // Whether some call names the parameter, as in `f(x: 1)`.
+    fn is_named(d: Def): bool {
+        let v = $v;
+        if v.n.uses.any(fn(u) => u.how == How.Arg && u.n == d.n) { ret tru; }
+        let fun_ = "";
+        lop |t| v.n.tops { if t.kids.any(fn(k) => k === d) { fun_ = t.n; } lop |k| t.kids { if k.kids.any(fn(p) => p === d) { fun_ = k.n; } } }
+        // Nobody can name those of a function without a name.
+        if fun_ == "" { ret fls; }
+        ret Lsp.project(v.path).any(fn(p) {
+            if p == v.path { ret fls; }
+            let text = Lsp.text_of(p) ?? ret fls;
+            ret text.has("{fun_}(") && text.has("{d.n}: ");
+        });
+    }
+
+    // ---- Members that are not there ----
+
+    // Puts `text`, a member, behind the last one of the type `n`. Gives nul when the type is not
+    // in this file.
+    fn into(n: str, text: str): ?Edit {
+        let d = $v.n.by_name.get(n) ?? ret nul;
+        let c = $c;
+        let i = c.at(d.pos);
+        lop i < c.toks.len && c.kind(i) != Tok.LBrace && c.kind(i) != Tok.Semi { i += 1; }
+        if c.kind(i) != Tok.LBrace || c.pair[i] < 0 { ret nul; }
+        let close = c.pair[i];
+        let src = $v.n.src;
+        let empty = close == i + 1;
+        let last = c.toks[close - 1];
+        let comma = empty || last.k == Tok.Comma ? "" : ",";
+        if src.line(c.toks[i].pos) == src.line(c.toks[close].pos) {
+            // `stu V { x: i64 }` stays in one line.
+            ret $edit(last.end, c.toks[close].pos, "{comma} {text} ");
+        }
+        ret $edit(last.end, last.end, "{comma}\n    {Lsp.flat(text)},");
+    }
+    // Methods that the type `t` needs to be an `itf`.
+    fn fulfil(t: str, itf_: str) {
+        let v = $v;
+        let m = v.m ?? ret;
+        let list: []str;
+        Lsp.tried(v, fn() {
+            v.c.enter(m);
+            let ty = jmp v.c.decl(m, t) { .Ty(t) => t, _ => ret };
+            let d = jmp v.c.decl(m, itf_) { .Ty(t) => jmp t.k { .Itf(s) => s.d, _ => ret }, _ => ret };
+            let n = Lsp.names(Lsp.plain(d.m.src.path)) ?? ret;
+            lop |f| d.funs {
+                if f.virt == 0 || v.c.method(ty, Ast.key(f), f.op) != nul { skp; }
+                let x = n.all.get(f.pos) ?? skp;
+                list.push("{Lsp.flat(n.src.text[x.from..x.head])} \{ panic \"not written yet\"; }");
+            }
+        });
+        if list.len == 0 { ret; }
+        let e = $into(t, list.join(", ")) ?? ret;
+        // Each one in a line of its own, where that is how the type is written.
+        if e.new.has("\n") { e.new = e.new[..e.new.find("\n")!] + list.map(fn(l) => "\n    {l},").join(""); }
+        $add("Add {list.len == 1 ? "the missing method" : "the {list.len} missing methods"} to `{t}`", [e], tru);
+    }
+    // The arms that the `jmp` at the place has not.
+    fn arms() {
+        let c = $c;
+        let i = c.at($at);
+        lop i < c.toks.len && c.kind(i) != Tok.LBrace { i = c.next(i); }
+        if c.pair.get(i) ?? -1 < 0 { ret; }
+        let names = $what.split("what to do with ")[1].split(";")[0].split(", ");
+        if names.any(fn(n) => n == "...") { ret; }
+        // Fields get the names that they have.
+        let made = names.map(fn(n) {
+            let d = n.starts(".") ? $variant(n[1..]) : nul;
+            let of = d == nul || d!.kids.len == 0 ? "" : "({d!.kids.map(fn(k) => k.n).join(", ")})";
+            ret "{n == "tru or fls" ? "_" : n}{of} => panic \"not written yet\",";
+        });
+        let src = $v.n.src;
+        let close = c.pair[i];
+        let last = c.toks[close - 1];
+        // An arm with a block needs none.
+        let comma = last.k == Tok.Comma || last.k == Tok.RBrace || close == i + 1 ? "" : ",";
+        if src.line(c.toks[i].pos) == src.line(c.toks[close].pos) { $add("Add the missing arms", [$edit(last.end, c.toks[close].pos, "{comma} {made.join(" ").strip_end(",")} ")], tru); ret; }
+        let line = siz(src.line(last.pos));
+        let start = src.start(line);
+        let gap = $text[start..src.stop(line)].len - $text[start..src.stop(line)].trim_start().len;
+        // The last arm may go over several lines.
+        let first = c.toks[i + 1];
+        let head = src.start(siz(src.line(first.pos)));
+        if $text[head..first.pos].trim() == "" { gap = first.pos - head; }
+        $add("Add the missing arms", [$edit(last.end, last.end, comma + made.map(fn(m) => "\n{" ".times(gap)}{m}").join(""))], tru);
+    }
+    fn variant(n: str): ?Def {
+        lop |t| $v.n.tops { if t.k == Kind.Enm { if |k| t.kids.first_by(fn(k) => k.n == n) { ret k; } } }
+        ret nul;
+    }
+
+    // ---- All of them ----
+
+    fn run() {
+        let (what, t) = ($what, $ticks);
+        let c = $c;
+        let first = t.get(0) ?? "";
+        let last = t.len > 0 ? t.last() : "";
+        if what.has("is never used; put `@shh`") || what.has("is never read; put `@shh`") { $unused(first); }
+        if what.has("; did you mean `") && t.len > 1 { $change(t[t.len - 2], last, "Change to `{last}`"); }
+        // `x` is `y` here
+        lf what.starts("there is no ") && what.ends(" here") && t.len > 1 { $change(t[t.len - 2], last, "Change to `{last}`"); }
+        if t.len > 0 && (what.starts("there is no `") || what.starts("there is no type `")) && !what.ends(" here") { $missing(first); }
+        if t.len > 1 && what.starts("`{first}` is written `{t[1]}`") && $is($at, first) { $change(first, t[1], "Write `{t[1]}`"); }
+        if what.starts("`slf.") && t.len > 1 { $change(first, t[1], "Write `{t[1]}`"); }
+        if what.starts("expected `;` but found") { $add("Add the missing `;`", [$edit($at, $at, ";")], tru); }
+        if what.starts("expected `,` but found") { let i = c.at($at); if i > 0 { let end = c.toks[i - 1].end; $add("Add the missing `,`", [$edit(end, end, ",")], tru); } }
+        if what.has("with `,` and not with `;`") && $is($at, ";") { $add("Write `,` instead of `;`", [$edit($at, $at + 1, ",")], tru); }
+        if what.starts("a method begins with `fn`") {
+            $add("Put `fn` in front", [$edit($at, $at, "fn ")], t.len < 3);
+            if |sign| t.get(2) { if |i| $text.find("(", $at) { $add("Make it `{sign.strip_end("(...)")}`", [$edit($at, i, sign.strip_end("(...)"))], tru); } }
+        }
+        if what.starts("else-if is one word") { let i = c.at($at); if c.kind(i - 1) == Tok.El { $add("Write `lf`", [$edit(c.toks[i - 1].pos, c.toks[i].end, "lf")], tru); } }
+        if what.has("is private to `") { $publish(first); }
+        if what.has("in front if that is meant") { ret; }
+
+        // Numbers, and values of another type.
+        if t.any(fn(x) => x.ends(".wrap(x)")) && what.has("says that this is meant") {
+            let ty = t.first_by(fn(x) => x.ends(".wrap(x)"))!.strip_end(".wrap(x)");
+            $wrap("{ty}.wrap(", ")", "Wrap with `{ty}.wrap(...)`");
+            if t.has("{ty}(x)") { $wrap("{ty}(", ")", "Check with `{ty}(...)`"); }
+        }
+        if what.has(" checks it") && last.ends("(x)") { let ty = last.strip_end("(x)"); $wrap("{ty}(", ")", "Check with `{ty}(...)`", tru); }
+        if (what.ends(" drops the fraction") || what.ends(" rounds it")) && last.ends("(x)") { let ty = last.strip_end("(x)"); $wrap("{ty}(", ")", "Convert with `{ty}(...)`", tru); }
+        if what.starts("expected `str`") && what.has("; write \"\{x}\"") { $wrap("\"\{", "}\"", "Turn it into text", tru); }
+        if what.starts("expected `bool`") && what.has("compare it, as in `x != 0`") { $wrap("", " != 0", "Compare with `0`", tru, tru); }
+        if what.starts("expected `bool`") && what.has("compare it, as in `s != \"\"`") { $wrap("", " != \"\"", "Compare with `\"\"`", tru, tru); }
+        if what.has("has room for it: `") || what.starts("a number has a digit on both sides") { let i = c.at($at); if i >= 0 && c.kind(i) != Tok.Eof { let i = c.kind(i) == Tok.Minus ? i + 1 : i; $add("Write `{last}`", [$edit($at, c.toks[i].end, last)], tru); } }
+
+        // `==` and what a type says about it.
+        if what.has("says nothing about `==`") {
+            lop |(op, new)| [("==", "==="), ("!=", "!==")] { if $text[$at..].starts(op) && !$text[$at..].starts(new) { $add("Compare identity with `{new}`", [$edit($at, $at + 2, new)]); } }
+            if |e| $into(first, "op ==") { $add("Add `op ==,` to `stu {first}`", [e]); }
+        }
+        if what.has("` compares objects, but ") && what.has("compares those") { $change(first, last, "Compare with `{last}`"); }
+        if what.starts("this compares and drops the result") && $text[$at..].starts("==") { $add("Assign with `=`", [$edit($at, $at + 2, "=")], tru); }
+
+        // What is there, or may not be.
+        if what.has("is a method: call it with `") { $change(first, last, "Call it: `{last}`"); }
+        if what.starts("this may be `nul`, so `.") && $text[$at..].starts(".") {
+            $add("Look only when it is there, with `?.`", [$edit($at, $at, "?")]);
+            $add("Stop the program when it is `nul`, with `!`", [$edit($at, $at, "!")]);
+        }
+        if what.starts("nobody will know when this fails") {
+            if |end| $end() {
+                $add("Stop the program when it fails, with `!`", [$edit(end, end, "!")]);
+                $add("Ignore the failure, with `?? \{}`", [$edit(end, end, " ?? \{}")]);
+                let from = c.toks[c.piece(c.at($at)).from].pos;
+                if $can_fail() { $add("Hand the reason on, with `try`", [$edit(from, from, "try ")]); }
+            }
+        }
+        if what.starts("a pattern names only the variant") && last.starts(".") {
+            if |i| $text.find(last, $at) { if $text[$at..i].bytes().all(fn(b) => Lex.is_word(b) || b == '.') { $add("Write `{last}`", [$edit($at, i + last.len, last)], tru); } }
+        }
+        if what.has("` cannot change; declare it with `") { $loosen(first, last); }
+        if what.starts("nothing calls `main`") { let end = $text.trim_end().len; $add("Call `main` at the end", [$edit(end, $text.len, "\nmain();\n")], tru); }
+        if what.has("because it has no ") && t.len > 1 { $fulfil(first, t[1]); }
+        if what.starts("this `jmp` does not say what to do with ") && what.has("; add them") { $arms(); }
+    }
+    // Whether the function around the place can hand a failure on.
+    fn can_fail(): bool {
+        let d = $v.n.tops.flat_map(fn(t) => [t, ..t.kids]).keep(fn(d) => (d.k == Kind.Fun || d.k == Kind.Method) && $at >= d.head && $at < d.to);
+        ret d.len > 0 && Lsp.behind_name($v.n.src, d.last()).has("): !");
+    }
+    // Puts `pub` in front of the declaration in another file.
+    fn publish(n: str) {
+        let s = $near ?? ret;
+        if s.src.path.starts("std") { ret; }
+        let d = (Lsp.names(s.src.path) ?? ret).all.get(s.at) ?? ret;
+        $add("Make `{n}` public in `{Pth.name(s.src.path)}`", [Edit { s.src.path, d.from, d.from, "pub " }], tru);
+    }
+    // `con` becomes `let` or `sta`.
+    fn loosen(n: str, new: str) {
+        let s = $near ?? ret;
+        let d = $v.n.uses.first_by(fn(u) => u.n == n && u.def != nul && u.def!.pos == u.pos && u.pos >= s.at && u.pos <= s.at + 2) ?? ret;
+        let i = $c.at(d.pos);
+        lop i > 0 && $c.kind(i) != Tok.Con { i -= 1; }
+        if $c.kind(i) != Tok.Con || $c.toks[i].pos < d.def!.from { ret; }
+        // In the main program both work, and `let` says it better.
+        if d.def!.from == $c.toks[i].pos && new == "sta" && !$v.n.uses.any(fn(u) => u.n == n && $inside(u.pos)) { new = "let"; }
+        $add("Declare `{n}` with `{new}`", [$edit($c.toks[i].pos, $c.toks[i].end, new)], tru);
+    }
+    // Whether a function is around `at`, which does not see the variables of the main program.
+    fn inside(at: siz): bool => $v.n.tops.any(fn(d) => d.k != Kind.Con && d.k != Kind.Sta && at >= d.from && at < d.to),
+}
+fn is_type(n: str): bool => n != "" && n[0] >= 'A' && n[0] <= 'Z';
+// Whether a value begins behind token `k`, or ends in front of it.
+fn ends(c: Code.Code, k: siz): bool => jmp c.kind(k) {
+    .Eq | .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq | .AmpEq | .PipeEq | .CaretEq | .ShlEq | .ShrEq | .Colon | .Arrow | .Ret | .Asr | .Semi => tru,
+    .If | .Lf | .Lop | .Jmp | .Let | .Con | .Sta => tru,
+    // `a ? b : c`, but not `a?.b`.
+    .Quest => c.kind(k + 1) != Tok.Dot,
+    _ => fls,
+};
+
+pub fn actions(a: Lsp.Ask): str {
+    let path = Lsp.file(a);
+    if !Lsp.now!.open.has(path) { ret "null"; }
+    let only = Lsp.list(a.p, "context.only");
+    if only.len > 0 && !only.any(fn(k) => jmp k.str() ?? "" { "" | "quickfix" => tru, _ => fls }) { ret "[]"; }
+    let v = Lsp.view(path);
+    let text = Lsp.now!.open[path];
+    let src = Lex.Source { path, text };
+    let (from, to) = (src.line(Lsp.offset(src, a.p.path("range.start"))), src.line(Lsp.offset(src, a.p.path("range.end"))));
+    let list: []str;
+    lop |d| v.diags {
+        if d.src.path != path || d.at > text.len { skp; }
+        let line = src.line(d.at);
+        if line < from || line > to { skp; }
+        let ticks: []str;
+        lop |part, i| d.what.split("`") { if i % 2 == 1 { ticks.push(part); } }
+        let f = Fixer { v, Lsp.code(v), text, d.what, ticks, siz(d.at), d.near };
+        // One that cannot be done says nothing.
+        Lsp.tried(v, fn() { f.run(); });
+        lop |x| f.list {
+            let by = x.edits.group_by(fn(e) => e.path);
+            let changes = by.pairs().map(fn((p, l)) {
+                let s = p == path ? src : Lex.Source { p, Lsp.text_of(p) ?? "" };
+                ret "{Lsp.quote(Lsp.uri_of(p))}:{Lsp.arr(l.map(fn(e) => Lsp.edit(s, e.from, e.to, e.new)))}";
+            });
+            list.push(Lsp.obj([
+                ("title", Lsp.quote(x.title)), ("kind", "\"quickfix\""), ("diagnostics", Lsp.arr([Lsp.diag(d)])), ("isPreferred", x.best ? "true" : ""),
+                ("edit", "\{\"changes\":\{{changes.join(",")}}}"),
+            ]));
+        }
+    }
+    ret Lsp.arr(list);
+}

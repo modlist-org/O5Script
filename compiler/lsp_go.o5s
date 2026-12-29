@@ -1,0 +1,220 @@
+// Ways through a program that start at a name: to its type, to what fulfils an interface, and
+// from a function to those that call it or that it calls.
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Hir = @("hir.o5s");
+con Names = @("names.o5s");
+con Lsp = @("lsp.o5s");
+con Json = @("std.jsn").Json;
+con Type = Hir.Type;
+con How = Names.How;
+con Def = Names.Def;
+con Use = Names.Use;
+con Kind = Names.Kind;
+con View = Lsp.View;
+con Place = Lsp.Place;
+
+// ---- The type of something ----
+
+// The declared type that is in `t`: that of the elements of a list, or of what may be missing.
+fn inner(t: Type): ?Place => Lsp.type_place(t) ?? jmp t.k {
+    .List(e) => inner(e),
+    .Array(_, e) => inner(e),
+    .Opt(e) => inner(e),
+    .Map(k, e) => inner(e) ?? inner(k),
+    .Fun(_, r) => inner(r),
+    .Stu(s) => s.fields.map_some(fn(f) => inner(f.ty)).get(0),
+    _ => nul,
+};
+// The type of the name `u`: of a value the one that it has, and of a function what it returns.
+fn type_at(v: View, u: Use): ?Type {
+    if u.how == How.Name {
+        jmp Lsp.noted(v, u.pos) { .Var(x) => { if x.ty !== Hir.Never { ret x.ty; } } .Ty(t) => { ret t; } _ => {} }
+        if |d| u.def { if |t| Lsp.found_type(v, d) { ret t; } }
+    }
+    if u.how == How.Member {
+        jmp Lsp.left(v, v.n.uses, u) { .Var(x) => { jmp x.ty.k { .Stu(s) => { lop |f| s.fields { if f.n == u.n { ret f.ty; } } } _ => {} } } _ => {} }
+        jmp Lsp.ent(v, u) { .Var(x) => { ret x.ty; } .Ty(t) => { ret t; } _ => {} }
+    }
+    let p = Lsp.place(v, u) ?? ret nul;
+    let n = Lsp.names(p.path) ?? ret nul;
+    let d = n.all.get(p.id) ?? ret nul;
+    let m = p.path == Lsp.plain(v.path) ? v.m : v.c.mods.get(p.path);
+    if d.k == Kind.Fun || d.k == Kind.Method {
+        if |t| Lsp.result(v, m, d.id) { ret t; }
+    }
+    // As it is written.
+    let from = m ?? ret nul;
+    let found: []Type;
+    Lsp.tried(v, fn() {
+        let t = written(from, d) ?? ret;
+        found.push(v.c.type_in(from, nul, t));
+    });
+    ret found.get(0);
+}
+fn written(m: Ast.Module, d: Def): ?Ast.TyEx {
+    lop |_, x| m.decls {
+        jmp x {
+            .Fun(f) => { if f.pos == d.id { ret f.ret_; } lop |p| f.ps { if p.pos == d.id { ret p.ty; } } }
+            .Stu(s) => { lop |f| s.fields { if f.pos == d.id { ret f.ty; } } }
+            .Var(x) => { if x.pos == d.id { ret x.ty; } }
+            _ => {}
+        }
+    }
+    lop |_, f| m.methods { if f.pos == d.id { ret f.ret_; } lop |p| f.ps { if p.pos == d.id { ret p.ty; } } }
+    ret nul;
+}
+pub fn type_definition(a: Lsp.Ask): str {
+    let (v, at) = Lsp.asked(a) ?? ret "null";
+    let t = type_at(v, Lsp.use_at(v.n, at) ?? ret "null") ?? ret "null";
+    ret Lsp.location(inner(t) ?? ret "null");
+}
+
+// ---- What fulfils an interface ----
+
+// All types that `v` can see and that are declared somewhere, but for interfaces.
+fn types(v: View): []Type {
+    let to: []Type;
+    lop |_, m| v.c.mods {
+        lop |n, d| m.decls {
+            let plain = jmp d { .Stu(s) => s.types.len == 0, .Enm(s) => s.types.len == 0, _ => fls };
+            if plain { Lsp.tried(v, fn() { v.c.enter(m); jmp v.c.decl(m, n) { .Ty(t) => to.push(t), _ => {} } }); }
+        }
+    }
+    // Those of generic types that somebody made.
+    lop |_, t| v.c.types { if jmp t.k { .Stu(s) => s.args.len > 0, .Enm(s) => s.args.len > 0, _ => fls } { to.push(t); } }
+    ret to;
+}
+fn has_all(v: View, t: Type, d: Ast.ItfD): bool {
+    let missing = [fls];
+    if !Lsp.tried(v, fn() { v.c.enter(v.m ?? ret); lop |f| d.funs { if f.virt > 0 && v.c.method(t, Ast.key(f), f.op) == nul { missing[0] = tru; } } }) { ret fls; }
+    ret !missing[0];
+}
+// The interface that `p` declares, and the name of the method if it is one of those.
+fn itf_at(v: View, p: Place): ?(Ast.ItfD, str) {
+    let m = (p.path == Lsp.plain(v.path) ? v.m : v.c.mods.get(p.path)) ?? ret nul;
+    lop |_, d| m.decls {
+        let i = jmp d { .Itf(i) => i, _ => skp };
+        if i.pos == p.id { ret (i, ""); }
+        lop |f| i.funs { if f.pos == p.id { ret (i, Ast.key(f)); } }
+    }
+    ret nul;
+}
+// Of an interface every type that fits, and of its method those of these types. Everything else
+// is its own implementation.
+pub fn implementation(a: Lsp.Ask): str {
+    let (v, at) = Lsp.asked(a) ?? ret "null";
+    let u = Lsp.use_at(v.n, at) ?? ret "null";
+    let p = Lsp.behind(v, Lsp.place(v, u) ?? ret "null");
+    let (d, name) = itf_at(v, p) ?? ret Lsp.arr([Lsp.location(p)]);
+    let to: []str;
+    let look = fn(v: View, d: Ast.ItfD) {
+        lop |t| types(v) {
+            if !has_all(v, t, d) { skp; }
+            let q = Lsp.type_place(t) ?? skp;
+            // A type that only gets something from the library has no code to show for it.
+            if name != "" { let f = v.c.method(t, name, name.starts("op ")) ?? skp; if f.m.src.path.starts("std.core") || f.pos == 0 { skp; } q = Lsp.place_of(f.m, f.pos); }
+            to.push(Lsp.location(q));
+        }
+    };
+    look(v, d);
+    // Files that use it may have more of them.
+    lop |path| Lsp.project(v.path) {
+        if path == v.path || v.files.has(path) { skp; }
+        let text = Lsp.text_of(path) ?? skp;
+        if !text.has(d.n) && !text.has("fn {name}(") { skp; }
+        if Lsp.lsp_dropped(a.id) { a.no = "taken back"; ret "null"; }
+        mem {
+            let w = Lsp.look(path, text);
+            if |(e, _)| itf_at(w, p) { look(w, e); }
+            Lex.diags = [];
+            Lex.files = [];
+        }
+    }
+    ret Lsp.arr(to.uniq());
+}
+
+// ---- Who calls whom ----
+
+// A function as the editor keeps it, until it asks about its calls.
+fn entry(path: str, n: Names.Names, d: Def): str {
+    let whole = d.k == Kind.Test;
+    ret Lsp.obj([
+        ("name", Lsp.quote(whole ? "tst \"{d.n}\"" : (d.op ? "op " : "") + d.n)),
+        ("kind", "{Lsp.symbol_kind(d)}"),
+        ("detail", Lsp.quote(d.owner == "" ? Lsp.plain(path).split("/").last() : d.owner)),
+        ("uri", Lsp.quote(Lsp.uri_of(Lsp.on_disk(path)))),
+        ("range", Lsp.range(n.src, d.from, d.to)),
+        ("selectionRange", whole ? Lsp.range(n.src, d.pos, d.head) : Lsp.range(n.src, d.pos, d.pos + d.n.len)),
+        ("data", "{d.id}"),
+    ]);
+}
+// The main program of a file.
+fn main_entry(path: str, n: Names.Names): str {
+    let all = Lsp.range(n.src, 0, n.src.text.len);
+    ret Lsp.obj([("name", Lsp.quote(path.split("/").last())), ("kind", "1"), ("detail", "\"\""), ("uri", Lsp.quote(Lsp.uri_of(Lsp.on_disk(path)))), ("range", all), ("selectionRange", Lsp.range(n.src, 0, 0)), ("data", "-1")]);
+}
+fn is_fun(d: Def): bool => d.k == Kind.Fun || d.k == Kind.Method;
+// The function or the test that has `at` in it.
+fn around(n: Names.Names, at: siz): ?Def {
+    lop |t| n.tops {
+        if at < t.from || at >= t.to { skp; }
+        if is_fun(t) || t.k == Kind.Test { ret t; }
+        lop |k| t.kids { if is_fun(k) && at >= k.from && at < k.to { ret k; } }
+    }
+    ret nul;
+}
+pub fn prepare(a: Lsp.Ask): str {
+    let (v, at) = Lsp.asked(a) ?? ret "null";
+    if |u| Lsp.use_at(v.n, at) {
+        if |p| Lsp.place(v, u) {
+            let q = Lsp.behind(v, p);
+            if |d| Lsp.def_of(q) { if is_fun(d) { ret Lsp.arr([entry(q.path, Lsp.names(q.path)!, d)]); } }
+        }
+    }
+    // Anywhere else in a function it is that one.
+    let d = around(v.n, siz(at)) ?? ret "null";
+    ret Lsp.arr([entry(v.path, v.n, d)]);
+}
+// The function that an entry stands for, and the program with it.
+fn asked(a: Lsp.Ask): ?(View, Place, Def) {
+    let path = Lsp.path_of(Lsp.word(a.p, "item.uri"));
+    let id = (a.p.path("item.data") ?? Json.Null).int() ?? ret nul;
+    let p = Place { Lsp.plain(path), id };
+    let d = Lsp.def_of(p) ?? {
+        // Tests have no place of their own.
+        let n = Lsp.names(path) ?? ret nul;
+        let at = Lsp.offset(n.src, a.p.path("item.selectionRange.start"));
+        n.tops.first_by(fn(t) => t.k == Kind.Test && t.pos == at) ?? ret nul
+    };
+    ret (Lsp.view(path), p, d);
+}
+fn calls(of: str, key: str, at: []str): str => Lsp.obj([(key, of), ("fromRanges", Lsp.arr(at))]);
+pub fn incoming(a: Lsp.Ask): str {
+    let (v, p, d) = asked(a) ?? ret "null";
+    if d.k == Kind.Test { ret "[]"; }
+    let u = v.n.uses.first_by(fn(u) => u.pos == d.pos) ?? ret "[]";
+    let s = Lsp.find_all(a, v, u) ?? ret "null";
+    let by: {str: []str};
+    lop |h| s.hits {
+        if h.pos == d.pos && Lsp.plain(h.path) == p.path { skp; }
+        let n = Lsp.names(h.path) ?? skp;
+        let from = around(n, h.pos);
+        by.get_or_set(from == nul ? main_entry(h.path, n) : entry(h.path, n, from!), []).push(Lsp.range(n.src, h.pos, h.end));
+    }
+    ret Lsp.arr(by.pairs().map(fn((k, l)) => calls(k, "from", l)));
+}
+pub fn outgoing(a: Lsp.Ask): str {
+    let (v, _, d) = asked(a) ?? ret "null";
+    let by: {str: []str};
+    lop |u| v.n.uses {
+        if u.pos < d.head || u.pos >= d.to || u.how == How.Path || u.how == How.Arg || u.how == How.Field { skp; }
+        let p = Lsp.place(v, u) ?? skp;
+        let q = Lsp.behind(v, p);
+        let to = Lsp.def_of(q) ?? skp;
+        if !is_fun(to) { skp; }
+        let n = Lsp.names(q.path) ?? skp;
+        by.get_or_set(entry(q.path, n, to), []).push(Lsp.range(v.n.src, u.pos, u.end));
+    }
+    ret Lsp.arr(by.pairs().map(fn((k, l)) => calls(k, "to", l)));
+}

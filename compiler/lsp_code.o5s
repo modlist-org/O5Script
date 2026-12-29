@@ -1,0 +1,101 @@
+// Which brackets belong together and what stands between them, for those parts of the
+// language server that look at code as it is written. Like names.o5s this goes over the
+// tokens, since the code in an editor is mostly not complete.
+con Lex = @("lex.o5s");
+con Tok = Lex.Tok;
+con Token = Lex.Token;
+
+// The tokens from `from` up to `to`, without that.
+pub stu Run {
+    from: siz, to: siz,
+    fn len(): siz => $to - $from,
+    fn has(i: siz): bool => i >= $from && i < $to,
+}
+pub stu Code {
+    toks: []Token,
+    // For a bracket, the number of the one that belongs to it, else -1. A text with values
+    // in it is one from its first quote to its last.
+    pair: []siz,
+    // The bracket that is open around a token, or -1.
+    up: []siz,
+
+    // The last token that starts at `pos` or before, or -1.
+    fn at(pos: i64): siz {
+        let (lo, hi) = (siz(0), $toks.len);
+        lop lo < hi { let mid = (lo + hi) / 2; if $toks[mid].pos <= pos { lo = mid + 1; } el { hi = mid; } }
+        ret lo - 1;
+    }
+    fn kind(i: siz): Tok => i >= 0 && i < $toks.len ? $toks[i].k : Tok.Eof,
+    // The token behind `i`, or behind all of it when that is a bracket.
+    fn next(i: siz): siz => $pair[i] > i ? $pair[i] + 1 : i + 1,
+    // Where the token in front of number `i` begins, or the whole bracket that ends there.
+    fn prev(i: siz): siz => i > 0 && $pair[i - 1] >= 0 && $pair[i - 1] < i - 1 ? $pair[i - 1] : i - 1,
+    // What is in the bracket `open`; one that nobody has closed goes up to the end.
+    fn inside(open: siz): Run => Run { open + 1, $pair[open] > open ? $pair[open] : $toks.len - 1 },
+    // The parts of `r` that commas are between. The last one may be missing.
+    fn items(r: Run): []Run {
+        let to: []Run;
+        let from = r.from;
+        let i = r.from;
+        lop i < r.to {
+            if $toks[i].k == Tok.Comma { to.push(Run { from, i }); from = i + 1; }
+            i = $next(i);
+        }
+        if from < r.to { to.push(Run { from, r.to }); }
+        ret to;
+    }
+    // Whether a statement or a member may begin at `i`, right behind a block.
+    fn begins(i: siz): bool {
+        if i < 1 || $toks[i - 1].k != Tok.RBrace { ret fls; }
+        ret jmp $toks[i].k {
+            .Id | .Label | .LParen | .LBrack | .LBrace | .Str | .StrBeg | .Int | .Num | .Pipe | .At | .Shh | .Wrp => tru,
+            // `.Red => { } .Blue => { }`, and not the end of a chain.
+            .Dot => $kind($up[i]) == Tok.LBrace && $kind($pair[i - 1] - 1) == Tok.Arrow,
+            .El | .Lf => fls,
+            _ => i64($toks[i].k) >= i64(Tok.Let) && i64($toks[i].k) <= i64(Tok.Asm),
+        };
+    }
+    // The statement, the member or the element of a list that `i` is a part of, without what
+    // ends it.
+    fn piece(i: siz): Run {
+        let ends = fn(k: Tok): bool => k == Tok.Semi || k == Tok.Comma || k == Tok.StrMid;
+        let from = i;
+        lop from > 0 {
+            if from - 1 == $up[i] || ends($toks[from - 1].k) || $begins(from) { out; }
+            from = $prev(from);
+        }
+        let to = i;
+        let last = $up[i] < 0 ? $toks.len - 1 : $inside($up[i]).to;
+        lop to < last && !ends($toks[to].k) && (to == i || !$begins(to)) { to = $next(to); }
+        ret Run { from, to.min(last).max(from) };
+    }
+    fn start(r: Run): siz => $toks[r.from].pos,
+    fn end(r: Run): siz => r.to > r.from ? $toks[r.to - 1].end : $toks[r.from].pos,
+}
+
+fn opens(k: Tok): bool => jmp k { .LParen | .LBrack | .LBrace | .StrBeg => tru, _ => fls };
+fn opener(k: Tok): Tok => jmp k { .RParen => Tok.LParen, .RBrack => Tok.LBrack, .RBrace => Tok.LBrace, .StrEnd => Tok.StrBeg, _ => Tok.Eof };
+
+pub fn read(toks: []Token): Code {
+    let c = Code { toks };
+    let open: []siz;
+    lop |t, i| toks {
+        c.pair.push(-1);
+        let of = opener(t.k);
+        if of != Tok.Eof {
+            // One that nobody has closed yet ends where the one around it does.
+            let k = open.len;
+            lop k > 0 && toks[open[k - 1]].k != of { k -= 1; }
+            if k > 0 {
+                c.pair[i] = open[k - 1];
+                c.pair[open[k - 1]] = i;
+                open.cut(k - 1);
+            }
+        }
+        c.up.push(open.len == 0 ? -1 : open.last());
+        if opens(t.k) { open.push(i); }
+    }
+    ret c;
+}
+// Whether something of the kind `k` can be the end of a value.
+pub fn ends_value(k: Tok): bool => jmp k { .Id | .Label | .Int | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang | .Tru | .Fls | .Nul => tru, _ => fls };

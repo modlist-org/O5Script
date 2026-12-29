@@ -1,0 +1,258 @@
+// What all files of a project declare: for the search in the whole workspace, and for names
+// that a file could bring in.
+//
+// Reading a file takes a hundred times as long as looking up what was in it. So that stays
+// as a text, `outline:<path>`, until the file is another one. Its first line has the size and
+// the time of the file, `main` if it is a program of its own, and `pub` if it has something for
+// others. Then comes a line for each declaration, see `Row`.
+con Fs = @("std.fs");
+con Pth = @("std.pth");
+con Tim = @("std.tim");
+con Txt = @("std.txt");
+con Lex = @("lex.o5s");
+con Names = @("names.o5s");
+con Code = @("lsp_code.o5s");
+con Lsp = @("lsp.o5s");
+con Tok = Lex.Tok;
+con Def = Names.Def;
+con Kind = Names.Kind;
+
+// So much text may stay from one request to the next. More than that is read again.
+con Most = 24 << 20;
+// So many answers are enough: nobody reads on, and typing one more letter helps.
+con Answers = 400;
+// So long, in seconds, the files that there are count as known.
+con Fresh = 2.0;
+
+// ---- Files ----
+
+// All files that the editor has open or that are in its directories.
+pub fn files(): []str {
+    let now = Tim.clock();
+    if |old| Lsp.lsp_kept("list:") {
+        let l = old.split("\n");
+        if now - (l[0].f64() ?? 0) < Fresh { ret l.drop(1).keep(fn(p) => p != ""); }
+    }
+    let to: []str;
+    let roots = Lsp.lsp_names("root:").map(fn(n) => n[5..]);
+    // Without one, what is around the open files.
+    if roots.len == 0 { roots = Lsp.lsp_names("text:").map(fn(n) => Pth.dir(n[5..])).keep(fn(d) => Pth.is_abs(d)).uniq(); }
+    // One inside of another is not looked at twice.
+    lop |r| roots { if !roots.any(fn(o) => o != r && r.starts("{o}/")) { Lsp.walk(r, to, [2000]); } }
+    let had: {str: bool};
+    lop |p| to { had[p] = tru; }
+    lop |n| Lsp.lsp_names("text:") { let p = n[5..]; if !had.has(p) && !p.starts("std/") { had[p] = tru; to.push(p); } }
+    lop |n| Lsp.lsp_names("outline:") { let p = n[8..]; if !had.has(p) && !p.starts("std.") { Lsp.lsp_keep(n, nul); } }
+    Lsp.lsp_keep("list:", "{now}\n{to.join("\n")}");
+    ret to;
+}
+
+// ---- Outlines ----
+
+// A declaration in an outline.
+pub stu Row {
+    n: str,
+    // As the protocol has it.
+    kind: i64,
+    owner: str,
+    pub_: bool,
+    line: i64, from: i64, to: i64,
+}
+
+// The outline of a file, from the last time if nothing changed. `path` may be the name of a
+// module of the library. Gives nul when there is no such file.
+pub fn outline(path: str): ?str {
+    let old = Lsp.lsp_kept("outline:{path}");
+    // One that is open is thrown away as soon as somebody types in it.
+    let stamp = Lsp.now!.open.has(path) || path.starts("std.") ? "-" : { let i = Fs.info(path) ?? ret nul; "{i.size} {i.time}" };
+    if |o| old { if o.starts(stamp + "\t") { ret o; } }
+    let new = made(path, stamp, Lsp.text_of(path) ?? ret nul);
+    Lsp.lsp_keep("outline:{path}", Lsp.lsp_size("outline:") > Most ? nul : new);
+    ret new;
+}
+fn made(path: str, stamp: str, text: str): str => mem {
+    let src = Lex.Source { path, text };
+    let was = Lex.diags;
+    Lex.diags = [];
+    let n = Names.read(src, Lex.some(src));
+    Lex.diags = was;
+    let rows: []str;
+    let is_pub = fn(d: Def): bool => text[d.from..(d.from + 4).min(text.len)] == "pub ";
+    let add = fn(d: Def, pub_: bool) {
+        if d.n == "" { ret; }
+        let title = d.k == Kind.Test ? "tst \"{Lsp.flat(d.n)}\"" : d.n;
+        let s = src.line(d.pos);
+        let from = src.start(siz(s));
+        let col = fn(at: siz): i64 {
+            let n = 0;
+            lop |c| text[from..at.max(from)] { if Lsp.bytes { n += 1; } lf c & 0xC0 != 0x80 { n += c < 0xF0 ? 1 : 2; } }
+            ret n;
+        };
+        let end = d.k == Kind.Test ? Lsp.last_of(src, siz(s)).min(d.head) : d.pos + d.n.len;
+        rows.push([title, "{d.op ? 25 : Lsp.symbol_kind(d)}", d.owner, pub_ ? "1" : "0", "{s - 1}", "{col(d.pos)}", "{col(end)}"].join("\t"));
+    };
+    lop |d| n.tops {
+        // An import says nothing about this file.
+        if d.path != "" { skp; }
+        add(d, is_pub(d));
+        if d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf { lop |x| d.kids { if x.k == Kind.Method { add(x, tru); } } }
+    }
+    "{stamp}\t{is_main(n) ? "main" : ""}\t{n.tops.any(fn(d) => d.owner == "" && is_pub(d)) ? "pub" : ""}\n{rows.join("\n")}"
+};
+// Whether something in the file is no declaration, so that no other one can bring it in.
+fn is_main(n: Names.Names): bool {
+    let c = Code.read(n.toks);
+    let k = 0;
+    let i: siz = 0;
+    lop i < n.toks.len {
+        let t = n.toks[i];
+        lop k < n.tops.len && n.tops[k].to <= t.pos { k += 1; }
+        if t.k == Tok.Eof { ret fls; }
+        if k < n.tops.len && t.pos >= n.tops[k].from || t.k == Tok.Semi || Lex.is_attr(t.k) || t.k == Tok.Pub || t.k == Tok.Asy && c.kind(i + 1) == Tok.Sta { i = c.next(i); skp; }
+        // `ext "file.c";`
+        if t.k != Tok.Ext { ret tru; }
+        lop i < n.toks.len && n.toks[i].k != Tok.Semi && n.toks[i].k != Tok.Eof { i += 1; }
+    }
+    ret fls;
+}
+fn row(line: str): Row {
+    let p = line.split("\t");
+    let n = fn(i: siz): i64 => p[i].i64() ?? 0;
+    ret Row { p[0], n(1), p[2], p[3] == "1", n(4), n(5), n(6) };
+}
+pub fn rows(outline: str): []Row => outline.split("\n").drop(1).keep(fn(l) => l != "").map(row);
+
+// ---- The search ----
+
+fn small(c: u8): u8 => c >= 'A' && c <= 'Z' ? c + 32 : c;
+// How well `text[from..to]` fits `q`, which is in small letters: 0 is best, and -1 is not at all.
+// Whether letters are small or large never counts.
+pub fn rank(text: str, from: siz, to: siz, q: str): i64 {
+    let n = to - from;
+    if q.len > n { ret -1; }
+    if q == "" { ret 3; }
+    let best = -1;
+    lop |i| from..=to - q.len {
+        if small(text[i]) != q[0] { skp; }
+        let k: siz = 1;
+        lop k < q.len && small(text[i + k]) == q[k] { k += 1; }
+        if k < q.len { skp; }
+        if i == from { ret q.len == n ? 0 : 1; }
+        // Where a word begins: `find_all`, `findAll`.
+        if text[i - 1] == '_' || text[i - 1] == '.' || text[i] < 'a' && text[i - 1] >= 'a' { best = 2; } lf best < 0 { best = 3; }
+    }
+    if best >= 0 { ret best; }
+    // All letters in this order, with others between. One alone would fit nearly everything.
+    if q.len < 2 { ret -1; }
+    let k: siz = 0;
+    lop |i| from..to { if k < q.len && small(text[i]) == q[k] { k += 1; } }
+    ret k == q.len ? 4 : -1;
+}
+
+stu Found { r: Row, path: str, rank: i64 }
+pub fn symbols(a: Lsp.Ask): str {
+    let q = Lsp.word(a.p, "query").trim().lower();
+    // `Vec.len` looks for a `len` that belongs to a `Vec`.
+    let (of, name) = q.rsplit_once(".") ?? ("", q);
+    let best: []Found;
+    lop |path| files() {
+        if Lsp.lsp_dropped(a.id) { a.no = "taken back"; ret "null"; }
+        let text = outline(path) ?? skp;
+        let at = (text.find("\n") ?? skp) + 1;
+        lop at < text.len {
+            let end = text.find("\n", at) ?? text.len;
+            let r = rank(text, at, text.find("\t", at) ?? end, name);
+            if r >= 0 {
+                let x = row(text[at..end]);
+                if of == "" || rank(x.owner, 0, x.owner.len, of) >= 0 { best.push(Found { x, path, r }); }
+            }
+            at = end + 1;
+        }
+    }
+    best.sort_by(fn(x, y) => x.rank != y.rank ? x.rank < y.rank : q != "" && x.r.n.len != y.r.n.len && x.r.n.len < y.r.n.len);
+    let uris: {str: str};
+    ret Lsp.arr(best.take(Answers).map(fn(f) {
+        let r = f.r;
+        let uri = uris.get_or_set(f.path, Lsp.quote(Lsp.uri_of(f.path)));
+        let place = "\{\"start\":\{\"line\":{r.line},\"character\":{r.from}},\"end\":\{\"line\":{r.line},\"character\":{r.to}}}";
+        ret Lsp.obj([
+            ("name", Lsp.quote(r.n)),
+            ("kind", "{r.kind}"),
+            ("containerName", Lsp.quote(r.owner == "" ? Pth.name(f.path) : r.owner)),
+            ("location", Lsp.obj([("uri", uri), ("range", place)])),
+        ]);
+    }));
+}
+
+// ---- What a file could bring in ----
+
+// A module: the name that it gets, what stands in the quotes, and its file.
+pub stu Mod { n: str, spec: str, path: str }
+
+// The names of the modules that `n` has already, by what they stand for.
+pub fn imported(n: Names.Names): {str: str} {
+    let to: {str: str};
+    lop |d| n.tops { if d.path != "" { to[target(n.src.path, d.path)] = d.n; } }
+    ret to;
+}
+fn target(path: str, spec: str): str => spec.starts("std") ? spec : Pth.clean(Pth.join(Pth.dir(path), spec));
+
+// All that the file `n` could bring in and has not. `patience`: how many seconds may pass until
+// files that nobody has read yet are left out.
+pub fn modules(n: Names.Names, patience: f64 = 1.0): []Mod {
+    let to: []Mod;
+    let path = n.src.path;
+    let had = imported(n);
+    lop |k, _| Lsp.now!.lib { if k != "std" && k != "std.core" && !had.has(k) { to.push(Mod { k[4..].capital(), k, k }); } }
+    if !Pth.is_abs(path) { ret to; }
+    let dots = had.keys().len > 0 && n.tops.any(fn(d) => d.path.starts("./"));
+    let end = Tim.clock() + patience;
+    // Those nearby first: of two with one name it is mostly the one that is meant.
+    let near = files().keep(fn(p) => p != path && !had.has(p)).map(fn(p) => (p, Pth.rel(Pth.dir(path), p)));
+    near.sort_on(fn((_, r)) => r.count("/") * 1000 + r.len);
+    lop |(p, r)| near.take(1000) {
+        let name = Txt.pascal(Pth.stem(p));
+        if name == "" || Lex.is_digit(name[0]) || name.bytes().any(fn(c) => !Lex.is_word(c)) { skp; }
+        if Tim.clock() > end && Lsp.lsp_kept("outline:{p}") == nul { skp; }
+        let text = outline(p) ?? skp;
+        let head = text[..text.find("\n")!].split("\t");
+        if head[1] == "" && head[2] != "" { to.push(Mod { name, dots && !r.starts(".") ? "./{r}" : r, p }); }
+    }
+    ret to;
+}
+
+// Where a new import goes, and what else has to stand there.
+pub stu Slot {
+    at: siz,
+    // In front of the line and behind it.
+    pre: str, post: str,
+
+    fn text(m: Mod): str => "{$pre}con {m.n} = @({Lsp.quote(m.spec)});{$post}",
+}
+// Behind the imports at the top of the file, or above everything but `@shh;` and what the file
+// says about itself.
+pub fn slot(n: Names.Names): Slot {
+    let text = n.src.text;
+    let line = text.has("\r\n") ? "\r\n" : "\n";
+    let last: siz = -1;
+    lop |d| n.tops {
+        if d.k != Kind.Con { out; }
+        if d.path != "" { last = d.to; }
+    }
+    if last < 0 && n.toks[0].k == Tok.Shh && n.toks.len > 1 && n.toks[1].k == Tok.Semi { last = n.toks[1].pos; }
+    if last >= 0 {
+        // Behind the `;`.
+        if last < text.len && text[last] == ';' { last += 1; }
+        let end = Lsp.last_of(n.src, siz(n.src.line(last)));
+        let rest = text[last..end.max(last)].trim();
+        // Something else is in this line.
+        if rest != "" && !rest.starts("//") { ret Slot { last, " ", "" }; }
+        ret Slot { end, line, "" };
+    }
+    // A comment at the top is about the file when an empty line comes behind it.
+    let i: siz = 1;
+    let count = n.src.ends().len;
+    lop i <= count && text[n.src.start(i)..n.src.stop(i)].starts("//") { i += 1; }
+    if i > 1 && i <= count && text[n.src.start(i)..n.src.stop(i)].trim() == "" { ret Slot { n.src.start(i + 1), "", line }; }
+    ret Slot { 0, "", line };
+}

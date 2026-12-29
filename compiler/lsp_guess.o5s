@@ -1,0 +1,358 @@
+// What a value could be of which the checker knows nothing: a parameter without a type, in a
+// function that nothing calls yet.
+//
+// How the function uses it says a lot: what has a `len` and is taken apart with `split` is a
+// text. So this collects such facts and keeps the types that all of them are true for. What
+// comes out of that value further down, as in `lop |part| text.split(",") { }`, is known as
+// soon as somebody calls the function with one of those types: that call is written here, into
+// a copy of the file.
+con Lex = @("lex.o5s");
+con Hir = @("hir.o5s");
+con Check = @("check.o5s");
+con Names = @("names.o5s");
+con Code = @("lsp_code.o5s");
+con Lsp = @("lsp.o5s");
+con Write = @("lsp_write.o5s");
+con Tok = Lex.Tok;
+con Type = Hir.Type;
+con Ent = Check.Ent;
+con Def = Names.Def;
+con Kind = Names.Kind;
+con View = Lsp.View;
+con Item = Write.Item;
+
+// One thing that a use says.
+enm Fact {
+    // It has this member.
+    Has(n: str),
+    // It is of one of these kinds, as `Check.kind` calls them.
+    Of(kinds: []str),
+    // It is exactly this.
+    Is(t: Type),
+    // It is an enum with this variant.
+    Variant(n: str),
+    // It is of one of these kinds, or a type that has this operator.
+    Op(n: str, kinds: []str),
+}
+// A type that it could be. `name` is for people, and `code` for a program: "" when a part of it
+// is not known. `ops`: the operators that it brings.
+stu Cand { name: str, code: str, kind: str, group: i64, items: []Item, ops: []str }
+// A value somewhere in the code: its first token, and the last one.
+stu At { from: siz, to: siz }
+
+// The name of the member that `Write.finished` puts at the cursor.
+con Here = "o5_here";
+// Methods that call a function with one element, and those that give one.
+con Each = ["map", "keep", "any", "all", "each", "first_by", "find_by", "sort_on", "group_by", "sum_by", "flat_map", "map_some", "part", "remove_by", "min_by", "max_by", "count"];
+con One = ["first", "last", "pop", "get", "remove", "min", "max"];
+// What is wanted most often, for a value that nothing is known about.
+con Common = ["len", "push", "has", "get", "map", "keep", "find", "split", "join", "trim", "starts", "ends", "replace", "keys", "first", "last", "pop", "append", "any", "all", "sort", "lines", "del", "int"];
+
+stu Guesser {
+    v: View,
+    c: Code.Code,
+    // All types that somebody could mean here.
+    all: []Cand,
+
+    // ---- Facts ----
+
+    fn uses(d: Def): []At {
+        let to: []At;
+        lop |u| $v.n.uses {
+            if u.pos == d.pos || u.n != d.n || u.def == nul || u.def!.id != d.id { skp; }
+            let i = $c.at(u.pos);
+            if i >= 0 && $c.toks[i].pos == u.pos { to.push(At { i, i }); }
+        }
+        ret to;
+    }
+    fn def_at(i: siz): ?Def => $c.kind(i) == Tok.Id ? $v.n.all.get($c.toks[i].pos) : nul,
+    fn word(i: siz): str => i >= 0 && i < $c.toks.len ? $c.toks[i].s : "",
+    // Whether token `i` stands right behind the one before it.
+    fn close(i: siz): bool => i > 0 && i < $c.toks.len && $c.toks[i].pos == $c.toks[i - 1].end,
+    // The elements of the list that stands at `x`.
+    fn elements(x: At): []At {
+        let to: []At;
+        let c = $c;
+        let i = x.to + 1;
+        if c.kind(i) == Tok.LBrack && $close(i) && c.pair[i] > i {
+            let r = c.inside(i);
+            let k = r.from;
+            lop k < r.to && c.kind(k) != Tok.DotDot && c.kind(k) != Tok.DotDotEq { k = c.next(k); }
+            if k >= r.to { to.push(At { x.from, c.pair[i] }); }
+            ret to;
+        }
+        // `lop |e| x`
+        if c.kind(x.from - 1) == Tok.Pipe {
+            let k = x.from - 2;
+            lop k > 0 && c.kind(k) != Tok.Pipe { k -= 1; }
+            if c.kind(k - 1) == Tok.Lop { if |d| $def_at(k + 1) { to.append($uses(d)); } }
+        }
+        if c.kind(i) != Tok.Dot || c.kind(i + 2) != Tok.LParen { ret to; }
+        let n = $word(i + 1);
+        // `x.map(fn(e) => ...)`
+        if Each.has(n) && c.kind(i + 3) == Tok.Fun && c.kind(i + 4) == Tok.LParen { if |d| $def_at(i + 5) { to.append($uses(d)); } }
+        if One.has(n) && c.pair[i + 2] > 0 {
+            let end = c.pair[i + 2];
+            // Those that can be missing are there behind a `!`.
+            to.push(At { x.from, c.kind(end + 1) == Tok.Bang ? end + 1 : end });
+        }
+        ret to;
+    }
+    // What the code around the value at `x` says about it.
+    fn facts(x: At): []Fact {
+        let to: []Fact;
+        let c = $c;
+        let (before, next) = (c.kind(x.from - 1), c.kind(x.to + 1));
+        let i = x.to + 1;
+        if next == Tok.Quest && c.kind(i + 1) == Tok.Dot && $close(i + 1) { i += 1; next = Tok.Dot; }
+        if next == Tok.Dot {
+            let n = $word(i + 1);
+            if n != "" && n != Here { to.push(.Has(n)); }
+            ret to;
+        }
+        if next == Tok.LBrack && $close(i) {
+            let k = $literal(i + 1);
+            let r = c.inside(i);
+            if k == "str" { ret [.Of(["map"])]; }
+            let sliced = fls;
+            let j = r.from;
+            lop j < r.to { if c.kind(j) == Tok.DotDot || c.kind(j) == Tok.DotDotEq { sliced = tru; } j = c.next(j); }
+            // Nothing can be put into a text, and a map has no parts.
+            let stored = c.pair[i] > 0 && jmp c.kind(c.pair[i] + 1) { .Eq | .PlusEq | .MinusEq | .StarEq => tru, _ => fls };
+            ret [.Of(sliced ? ["str", "list", "arr"] : stored ? ["list", "map", "arr"] : ["list", "str", "map", "arr"])];
+        }
+        // `lop |a| x { }`, `if x { }` and `jmp x { }`
+        if before == Tok.Pipe {
+            let k = x.from - 2;
+            lop k > 0 && c.kind(k) != Tok.Pipe && c.kind(k) != Tok.LBrace && c.kind(k) != Tok.Semi { k -= 1; }
+            if c.kind(k - 1) == Tok.Lop {
+                let two = c.kind(k + 2) == Tok.Comma;
+                to.push(.Of(two ? ["list", "map", "str"] : ["list", "str", "map", "int"]));
+            }
+            // `if |.Num(v)| x { }`
+            lf c.kind(k + 1) == Tok.Dot { to.push(.Variant($word(k + 2))); }
+        }
+        if before == Tok.Jmp && next == Tok.LBrace { to.append($arms(i)); }
+        if (before == Tok.If || before == Tok.Lf || before == Tok.Lop) && next == Tok.LBrace || before == Tok.Bang || before == Tok.AndAnd || before == Tok.OrOr || next == Tok.AndAnd || next == Tok.OrOr {
+            // `a.b && x == 1` has a sign that binds tighter on the other side.
+            if !$compares(before) && !$compares(next) && !$counts(before) && !$counts(next) { to.push(.Of(["bool"])); }
+        }
+        // An operator, and what is on its other side.
+        if $counts(next) || $compares(next) || jmp next { .PlusEq | .MinusEq | .StarEq | .SlashEq | .PercentEq => tru, _ => fls } { to.append($sided(next, $literal(i + 1))); }
+        // `a - x`, and not `-x`, which is a number as well.
+        if $counts(before) || $compares(before) { to.append($sided(before, Code.ends_value(c.kind(x.from - 2)) ? $literal(x.from - 2) : "")); }
+        if |t| $wanted(x) { to.push(.Is(t)); }
+        ret to;
+    }
+    fn counts(k: Tok): bool => jmp k { .Plus | .Minus | .Star | .Slash | .Percent => tru, _ => fls },
+    fn compares(k: Tok): bool => jmp k { .EqEq | .BangEq | .Lt | .Le | .Gt | .Ge => tru, _ => fls },
+    // The kind of the literal at `i`, or "".
+    fn literal(i: siz): str => jmp $c.kind(i) { .Str | .StrBeg | .StrEnd => "str", .Int => "int", .Num => "flo", .Tru | .Fls => "bool", _ => "" },
+    fn sided(op: Tok, other: str): []Fact {
+        // A type of somebody's own may have the operator too.
+        let sign = $compares(op) ? "cmp" : "{op}".strip_end("=");
+        if other == "str" { ret [.Of(["str"])]; }
+        if other == "bool" { ret [.Of(["bool"])]; }
+        if other == "int" { ret [.Of(["int", "flo"])]; }
+        if other == "flo" { ret [.Of(["flo"])]; }
+        if op == Tok.EqEq || op == Tok.BangEq { ret []; }
+        ret [.Op(sign, sign == "+" || sign == "cmp" ? ["int", "flo", "str"] : ["int", "flo"])];
+    }
+    // What the arms of the `jmp` with its brace at `open` look for.
+    fn arms(open: siz): []Fact {
+        let to: []Fact;
+        lop |r| $c.items($c.inside(open)) {
+            let k = $literal(r.from);
+            if k != "" { to.push(.Of(k == "int" ? ["int", "flo"] : [k])); }
+            lf $c.kind(r.from) == Tok.Dot { to.push(.Variant($word(r.from + 1))); }
+        }
+        ret to;
+    }
+    // The type that a function which is known wants, when `x` is what it gets.
+    fn wanted(x: At): ?Type {
+        let c = $c;
+        let open = c.up[x.from];
+        if open < 1 || c.kind(open) != Tok.LParen || !$close(open) || jmp c.kind(x.to + 1) { .Comma | .RParen => fls, _ => tru } { ret nul; }
+        let list = c.items(c.inside(open));
+        let k = list.find_by(fn(r) => r.from == x.from) ?? ret nul;
+        let u = Lsp.use_at($v.n, c.toks[open - 1].pos) ?? ret nul;
+        let got: []Type;
+        Lsp.tried($v, fn() {
+            let d = Lsp.callee($v, $v.n.uses, u) ?? ret;
+            let p = d.ps.get(k) ?? ret;
+            if d.types.len > 0 || d.recv != "" && d.recv[0] >= 'a' { ret; }
+            if |t| p.ty { got.push($v.c.type_in(d.m, nul, t)); }
+        });
+        ret got.get(0);
+    }
+
+    // ---- Types ----
+
+    // Everything that a value could be here, the likely ones first.
+    fn collect() {
+        let v = $v;
+        let add = fn(name: str, code: str, kind: str, group: i64, items: []Item) { $all.push(Cand { name, code, kind, group, items }); };
+        // The ones in this file, and then those of the modules that it has.
+        let m = v.m ?? ret;
+        lop |d| v.n.tops {
+            let kind = kind_of(d);
+            if kind == "" { skp; }
+            Lsp.tried(v, fn() { add(d.n, d.n, kind, 0, Write.of_name(v, d.n)); });
+            lop |x| $all { if x.name == d.n { lop |o| [..d.kids, ..v.n.tops.keep(fn(t) => t.owner == d.n)] { if o.op { x.ops.push(o.n); } } } }
+        }
+        lop |d| v.n.tops {
+            if d.path == "" || d.k != Kind.Con { skp; }
+            Lsp.tried(v, fn() {
+                v.c.enter(m);
+                let from = jmp v.c.decl(m, d.n) { .Mod(x) => x, _ => ret };
+                let std = from.src.path.starts("std");
+                let n = Lsp.names(Lsp.plain(from.src.path)) ?? ret;
+                lop |x| n.tops {
+                    let kind = kind_of(x);
+                    if kind == "" || n.src.text[x.from..x.from + 4] != "pub " { skp; }
+                    Lsp.tried(v, fn() { add("{d.n}.{x.n}", "{d.n}.{x.n}", kind, std ? 7 : 1, Write.of_type(v, from, x.n)); });
+                }
+            });
+        }
+        let of = fn(name: str, code: str, t: Type, group: i64) { Lsp.tried(v, fn() { add(name, code, Check.kind(t), group, Write.all_methods(v, t, fls)); }); };
+        of("str", "str", Hir.Str, 2);
+        of("[]T", "", v.c.list_of(Hir.Never), 3);
+        of("\{K: V}", "", v.c.map_of(Hir.Never, Hir.Never), 4);
+        of("i32", "i32", Hir.number("i32")!, 5);
+        of("f64", "f64", Hir.Num, 6);
+        of("bool", "bool", Hir.Bool, 6);
+    }
+    fn fits(x: Cand, f: Fact): bool => jmp f {
+        .Has(n) => x.items.any(fn(i) => i.n == n),
+        .Of(kinds) => kinds.has(x.kind),
+        .Variant(n) => x.kind == "enm" && ($v.n.by_name.get(x.name) ?? ret fls).kids.any(fn(k) => k.n == n),
+        .Is(t) => x.name == t.name,
+        .Op(n, kinds) => kinds.has(x.kind) || x.ops.has(n),
+    },
+    // The types that everything is true for that is known about the values at `list`. `deep`: how
+    // often this has looked into elements already. Without any fact there is no answer.
+    fn guess(list: []At, deep: i64 = 0): []Cand {
+        let facts = list.flat_map(fn(x) => $facts(x));
+        lop |f| facts {
+            jmp f {
+                .Is(t) => {
+                    let to: []Cand;
+                    Lsp.tried($v, fn() { to.push(Cand { t.name, t.name, Check.kind(t), 0, Write.of_ent($v, Ent.Var(Hir.Var { ty: t }), tru, fls) }); });
+                    if to.len > 0 { ret to; }
+                }
+                _ => {}
+            }
+        }
+        if facts.len == 0 { ret []; }
+        let to = $all.keep(fn(x) => facts.all(fn(f) => $fits(x, f)));
+        // One name may be wrong, or not there yet.
+        if to.len == 0 {
+            let most = $all.map(fn(x) => facts.count(fn(f) => $fits(x, f))).max();
+            to = most == 0 ? [] : $all.keep(fn(x) => facts.count(fn(f) => $fits(x, f)) == most);
+        }
+        ret to.map(fn(x) => x.kind == "list" && deep < 3 ? $list_with(x, list, deep) : x);
+    }
+    // The list `x` with what its elements seem to be.
+    fn list_with(x: Cand, list: []At, deep: i64): Cand {
+        let of = $guess(list.flat_map(fn(a) => $elements(a)), deep + 1);
+        if of.len == 0 || of[0].code == "" || of.len > 1 && of[0].group > 0 { ret x; }
+        let y = Cand { "[]{of[0].name}", "[]{of[0].code}", "list", x.group, x.items };
+        ret y;
+    }
+
+    // ---- Calls ----
+
+    // The code that calls the function around `at` with values of types that it could want, or
+    // nul when that is not clear.
+    fn call(at: siz): ?str {
+        let v = $v;
+        let d = around(v.n.tops, at) ?? ret nul;
+        let owner = "";
+        if d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf { owner = d.n; d = around(d.kids, at) ?? ret nul; }
+        if d.k != Kind.Fun && d.k != Kind.Method || d.op { ret nul; }
+        let text = v.n.src.text;
+        // Whatever has names for types could be used with any of them.
+        if text[d.pos + d.n.len..d.head].trim_start().starts("[") { ret nul; }
+        let recv = jmp d.owner { "" => "", "list" | "map" | "arr" | "opt" | "stu" | "enm" | "itf" => ret nul, "int" => "i32", "num" | "flo" => "f64", _ => d.owner };
+        if owner != "" { let o = v.n.by_name.get(owner) ?? ret nul; if text[o.pos + o.n.len..o.head].trim() != "" { ret nul; } }
+        let makes: []str;
+        let make = fn(t: str): str { makes.push("fn o5_a{makes.len}(): {t} \{ panic \"\"; }"); ret "o5_a{makes.len - 1}()"; };
+        let args: []str;
+        lop |p| d.kids {
+            let t = Lsp.behind_name(v.n.src, p);
+            if t.has("=") { skp; }
+            t = t.strip_start(":").trim();
+            // `num` and the like are no types of their own.
+            if t == "int" || t == "num" { t = "i32"; } lf t == "flo" { t = "f64"; }
+            if t == "" {
+                let list = $guess($uses(p));
+                if list.len != 1 || list[0].code == "" { ret nul; }
+                t = list[0].code;
+            }
+            args.push("{p.n}: {make(t)}");
+        }
+        let f = recv == "" ? d.n : "{make(recv)}.{d.n}";
+        ret "\n{makes.join("\n")}\ntst \"o5\" \{ {f}({args.join(", ")}); }\n";
+    }
+}
+fn kind_of(d: Def): str => jmp d.k { .Stu => "stu", .Enm => "enm", .Itf => "itf", _ => "" };
+fn around(list: []Def, at: siz): ?Def => list.first_by(fn(d) => at >= d.from && at < d.to.max(d.from + 1));
+
+// What could come behind the dot at the end of `n`, the names in front of the cursor. In `v` the
+// member that is missing there is `Here`.
+pub fn members(v: View, n: Names.Names, from: siz): []Item {
+    let c = Lsp.code(v);
+    let g = Guesser { v, c };
+    let end = c.at(n.toks[n.toks.len - 3].pos);
+    g.collect();
+    let value = At { c.pair[end] >= 0 ? c.pair[end] : end, end };
+    // A name, or an element of something that has one.
+    let list: []Cand;
+    let d = named(v, c, end);
+    // The checker says it best, but for a parameter itself that would only be the guess again.
+    if d == nul || d!.k != Kind.Par || !v.n.tops.any(fn(t) => t.kids.any(fn(k) => k === d! || k.kids.any(fn(p) => p === d!))) {
+        if |more| g.call(from) {
+            let w = Lsp.look(v.path, v.n.src.text + more);
+            let to: []Item;
+            Lsp.tried(w, fn() { jmp Lsp.noted(w, n.toks[n.toks.len - 2].pos) { .Var(x) => { if x.ty !== Hir.Never { to.append(Write.of_ent(w, Ent.Var(x), tru, fls)); } } _ => {} } });
+            if to.len > 0 { ret to; }
+        }
+    }
+    if d != nul {
+        let d = d!;
+        list = g.guess(g.uses(d));
+        // `lop |x| list`: another place may tell what is in there.
+        if list.len == 0 { if |o| of_loop(v, c, d) { list = g.guess(g.uses(o).flat_map(fn(x) => g.elements(x)), 1); } }
+    }
+    lf c.kind(end) == Tok.RBrack {
+        if |d| named(v, c, value.from - 1) { list = g.guess(g.uses(d).flat_map(fn(x) => g.elements(x)), 1); }
+    }
+    if list.len > 0 { ret merged(list, fls); }
+    ret merged(g.all.keep(fn(x) => x.group != 1 && x.group != 7), tru);
+}
+fn named(v: View, c: Code.Code, i: siz): ?Def {
+    if c.kind(i) != Tok.Id || c.kind(i - 1) == Tok.Dot { ret nul; }
+    let u = Lsp.use_at(v.n, c.toks[i].pos) ?? ret nul;
+    let d = u.def ?? ret nul;
+    ret jmp d.k { .Par | .Let | .Bind | .Con => d, _ => nul };
+}
+// The list that a loop goes over which names `d`.
+fn of_loop(v: View, c: Code.Code, d: Def): ?Def {
+    let i = c.at(d.pos);
+    if c.kind(i - 1) != Tok.Pipe || c.kind(i - 2) != Tok.Lop { ret nul; }
+    lop i < c.toks.len && c.kind(i) != Tok.Pipe { i += 1; }
+    ret c.kind(i + 2) == Tok.LBrace ? named(v, c, i + 1) : nul;
+}
+// The members of several types in one list. `rest`: nothing is known, so those that are used
+// most come before others of the same type.
+fn merged(list: []Cand, rest: bool): []Item {
+    let to: {str: Item};
+    lop |x| list {
+        lop |i| x.items {
+            if |old| to.get(i.n) { if !old.on.has(x.name) { old.on.push(x.name); } skp; }
+            let far = (rest || list.len > 1) && x.group > 1 && !Common.has(i.n);
+            to[i.n] = Item { i.n, i.kind, i.detail, i.text, "{far ? 8 : 0}{x.group}{i.sort}", on: [x.name] };
+        }
+    }
+    ret to.vals();
+}

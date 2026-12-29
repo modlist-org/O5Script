@@ -1,0 +1,203 @@
+// What an editor can show between the words of a program, although nobody has written it: types
+// that come from a value, and the names of parameters. What is plain to see says nothing.
+con Lex = @("lex.o5s");
+con Ast = @("ast.o5s");
+con Hir = @("hir.o5s");
+con Check = @("check.o5s");
+con Names = @("names.o5s");
+con Code = @("lsp_code.o5s");
+con Lsp = @("lsp.o5s");
+con Tok = Lex.Tok;
+con Type = Hir.Type;
+con How = Names.How;
+con Def = Names.Def;
+con Kind = Names.Kind;
+con Run = Code.Run;
+
+stu Hinter {
+    v: Lsp.View,
+    c: Code.Code,
+    // Only what is in here is wanted.
+    from: siz, to: siz,
+    // Where each one stands, and what it is.
+    list: [](siz, str),
+    // The types of names by where these are declared.
+    types: {i64: Type},
+
+    fn add(at: siz, label: str, name: bool, edit: str = "") {
+        $list.push((at, Lsp.obj([
+            ("position", Lsp.spot($v.n.src, at)), ("label", Lsp.quote(label)), ("kind", name ? "2" : "1"), ("paddingRight", name ? "true" : ""),
+            // A click on it writes it down.
+            ("textEdits", edit == "" ? "" : Lsp.arr([Lsp.edit($v.n.src, at, at, edit)])),
+        ])));
+    }
+    fn wanted(at: siz): bool => at >= $from && at <= $to,
+    fn literal(i: siz): bool => jmp $c.kind(i) { .Int | .Num | .Str | .StrBeg | .Tru | .Fls | .Nul => tru, _ => fls },
+
+    // ---- Types ----
+
+    fn collect() {
+        let v = $v;
+        lop |u| v.n.uses {
+            let d = u.def ?? skp;
+            if $types.has(d.id) { skp; }
+            jmp Lsp.noted(v, u.pos) { .Var(x) => { if x.ty !== Hir.Never && x.ty !== Hir.Void { $types[d.id] = x.ty; } } _ => {} }
+        }
+    }
+    // `free`: somebody could write it there.
+    fn type(at: siz, t: Type, free: bool = tru) {
+        // The checker has names for functions and the like that nobody can write.
+        let whole = free && t.name.len <= 60 && !t.name.has("fn(") && jmp t.k { .Item | .Fun | .Nul => fls, .Stu(s) => s.lit == nul, _ => tru };
+        if jmp t.k { .Item | .Nul => tru, .Stu(s) => s.lit != nul, _ => fls } { ret; }
+        $add(at, ": {Lsp.crop(t.name, 40)}", fls, whole ? ": {t.name}" : "");
+    }
+    // Whether the value that begins at token `i` says itself what it is, a `t`.
+    fn plain(i: siz, t: Type): bool {
+        let c = $c;
+        if c.kind(i) == Tok.Minus { i += 1; }
+        if $literal(i) { let k = c.next(i); ret jmp c.kind(k) { .Semi | .Comma | .RParen | .RBrace | .Eof => tru, _ => fls }; }
+        if c.kind(i) == Tok.Fun || c.kind(i) == Tok.At { ret tru; }
+        // `Vec { }`, `Color.Red`, `u8(x)`, `Lib.Vec { }`
+        let name = Check.plain_name(t);
+        lop c.kind(i) == Tok.Id && c.kind(i + 1) == Tok.Dot && c.toks[i].s != name { i += 2; }
+        if c.kind(i) != Tok.Id || c.toks[i].s != name { ret fls; }
+        // But not `Vec.at(1).x`.
+        let k = c.next(i);
+        lop c.kind(k) == Tok.Dot { k += 2; }
+        if c.kind(k) == Tok.LBrack || c.kind(k) == Tok.LParen || c.kind(k) == Tok.LBrace { k = c.next(k); }
+        if c.kind(k) == Tok.LBrace { k = c.next(k); }
+        ret c.kind(k) != Tok.Dot && c.kind(k) != Tok.LBrack;
+    }
+    fn def(d: Def) {
+        let v = $v;
+        let end = d.pos + d.n.len;
+        if d.n == "_" || !$wanted(end) || Lsp.behind_name(v.n.src, d) != "" { ret; }
+        let i = $c.at(d.pos) + 1;
+        let t = $types.get(d.id);
+        jmp d.k {
+            .Let | .Con | .Sta => {
+                // The name of a module or a type is no value.
+                if d.path != "" { ret; }
+                if t == nul && $c.kind(i - 2) != Tok.LParen && $c.kind(i - 2) != Tok.Comma { jmp Lsp.noted(v, d.from) { .Var(x) => { t = x.ty; } _ => {} } }
+                if t == nul || $c.kind(i) == Tok.Eq && $plain(i + 1, t!) { ret; }
+            }
+            .Bind => {
+                // What counts is a number.
+                let k = i;
+                lop $c.kind(k) != Tok.Pipe && k < $c.toks.len { k += 1; }
+                if $c.kind(k + 1) == Tok.Int || $c.kind(k + 2) == Tok.DotDot || $c.kind(k + 2) == Tok.DotDotEq { ret; }
+            }
+            .Par => {}
+            _ => { ret; }
+        }
+        if |t| t { if t !== Hir.Never && t !== Hir.Void { $type(end, t, d.k != Kind.Bind && $c.kind(i - 2) != Tok.LParen && $c.kind(i - 2) != Tok.Comma || d.k == Kind.Par); } }
+    }
+
+    // ---- Names of parameters ----
+
+    // `names` belong in front of the parts of what the bracket `open` has in it. `own`: whoever
+    // reads this may not know them by heart.
+    fn names(open: siz, names: []str, own: bool) {
+        let c = $c;
+        let args = c.items(c.inside(open));
+        lop |r, k| args {
+            let n = names.get(k) ?? out;
+            let at = c.start(r);
+            if r.len() == 0 || n == "" || n == "_" || !$wanted(at) { skp; }
+            // It is there already.
+            if c.kind(r.from + 1) == Tok.Colon { skp; }
+            let i = c.kind(r.from) == Tok.Minus ? r.from + 1 : r.from;
+            let bare = $literal(i) && c.next(i) == r.to;
+            if n.len < 2 && !bare { skp; }
+            if args.len == 1 && (!own || !bare || n.len < 2 || c.kind(i) == Tok.Str || c.kind(i) == Tok.StrBeg) { skp; }
+            if says(c, r, n) { skp; }
+            $add(at, "{n}:", tru);
+        }
+    }
+    fn calls() {
+        let v = $v;
+        let c = $c;
+        let uses = v.n.uses;
+        let k: siz = 0;
+        lop |t, i| c.toks {
+            if t.pos > $to { out; }
+            if i == 0 || t.k != Tok.LParen && t.k != Tok.LBrace || c.pair[i] <= i || c.toks[c.pair[i]].end < $from { skp; }
+            let before = c.toks[i - 1];
+            if t.k == Tok.LParen && before.end != t.pos || before.k != Tok.Id && before.k != Tok.Label { skp; }
+            lop k + 1 < uses.len && uses[k + 1].end <= before.end { k += 1; }
+            if k >= uses.len || uses[k].end != before.end || uses[k].def != nul && uses[k].def!.pos == uses[k].pos { skp; }
+            let u = uses[k];
+            let std = fn(m: Ast.Module): bool => m.src.path.starts("std");
+            Lsp.tried(v, fn() {
+                if t.k == Tok.LBrace {
+                    if u.n[0] < 'A' || u.n[0] > 'Z' { ret; }
+                    let d = jmp Lsp.ent(v, u) { .Ty(t) => jmp t.k { .Stu(s) => s.d, _ => ret }, .GStu(d) => d, _ => ret };
+                    $names(i, d.fields.map(fn(f) => f.n), !std(d.m));
+                    ret;
+                }
+                if u.how == How.Member {
+                    jmp Lsp.left(v, uses, u) {
+                        .Ty(t) => { jmp t.k { .Enm(s) => { lop |x| s.d.vars { if x.n == u.n { $names(i, x.fields.map(fn(f) => f.n), !std(s.d.m)); ret; } } } _ => {} } }
+                        .GEnm(d) => { lop |x| d.vars { if x.n == u.n { $names(i, x.fields.map(fn(f) => f.n), !std(d.m)); ret; } } }
+                        _ => {}
+                    }
+                }
+                let d = Lsp.callee(v, uses, u) ?? ret;
+                $names(i, d.ps.map(fn(p) => p.parts.len > 0 ? "" : p.n), !std(d.m));
+            });
+        }
+    }
+
+    // ---- What functions return ----
+
+    fn result(d: Def) {
+        let v = $v;
+        // Behind the bracket, where nothing is written.
+        if !$wanted(d.head) || v.n.src.text[d.head - 1] != ')' { ret; }
+        if |t| Lsp.result(v, v.m, d.id) { $type(d.head, t); }
+    }
+}
+// Whether the argument `r` says as much as the name `n`: `f(size)`, `f(o.size)`, `f(max_size)`.
+fn says(c: Code.Code, r: Run, n: str): bool {
+    let i = r.to - 1;
+    if c.kind(i) == Tok.RParen { i = c.pair[i] - 1; }
+    if i < r.from || i >= c.toks.len { ret fls; }
+    let word = c.toks[i].s.strip_start("$").lower();
+    let n = n.lower();
+    ret (c.kind(i) == Tok.Id || c.kind(i) == Tok.Label) && (word == n || word.ends("_" + n) || word.starts(n + "_"));
+}
+// Whether each call can give the function other types, so that none of them is the right one.
+fn generic(n: Names.Names, d: Def): bool {
+    let text = n.src.text;
+    if text[d.pos + d.n.len..d.head].starts("[") || d.kids.any(fn(p) => p.n != "_" && Lsp.behind_name(n.src, p) == "") { ret tru; }
+    if d.owner == "" { ret fls; }
+    if d.owner[0] >= 'a' && d.owner[0] <= 'z' { ret d.owner != "str"; }
+    let o = n.by_name.get(d.owner) ?? ret fls;
+    ret text[o.pos + o.n.len..].starts("[");
+}
+pub fn hints(a: Lsp.Ask): str {
+    let path = Lsp.file(a);
+    if !Lsp.now!.open.has(path) { ret "null"; }
+    let v = Lsp.view(path);
+    let c = Lsp.code(v);
+    ret mem {
+        let src = v.n.src;
+        let h = Hinter { v, c, Lsp.offset(src, a.p.path("range.start")), a.p.path("range.end") == nul ? src.text.len : Lsp.offset(src, a.p.path("range.end")) };
+        h.collect();
+        let funs: []Def;
+        lop |t| v.n.tops {
+            if t.k == Kind.Fun || t.k == Kind.Method { funs.push(t); }
+            if t.k == Kind.Stu || t.k == Kind.Enm || t.k == Kind.Itf { funs.append(t.kids.keep(fn(k) => k.k == Kind.Method)); }
+        }
+        let open = funs.keep(fn(d) => generic(v.n, d));
+        let own: {i64: bool};
+        lop |d| funs { lop |p| d.kids { own[p.id] = tru; } if !open.any(fn(o) => o === d) { h.result(d); } }
+        lop |id, d| v.n.all {
+            if id != d.id || own.has(d.id) || !h.wanted(d.pos) || open.any(fn(o) => d.pos >= o.from && d.pos < o.to) { skp; }
+            h.def(d);
+        }
+        h.calls();
+        h.list.sort_by(fn(x, y) => x.0 < y.0);
+        Lsp.arr(h.list.map(fn(x) => x.1))
+    };
+}

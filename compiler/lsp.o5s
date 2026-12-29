@@ -4,6 +4,9 @@
 // After every change the whole program is checked again, which takes some
 // milliseconds, and everything that is known about one state of the files is
 // gone with the `mem` block around it. What outlives a change is in lsp.c.
+//
+// Here are the messages, the files, what a name stands for, and what follows from that
+// alone. Everything else that an editor asks for is in a file of its own, lsp_*.o5s.
 con Io = @("std.io");
 con Fs = @("std.fs");
 con Os = @("std.os");
@@ -20,8 +23,15 @@ con Diag = @("diag.o5s");
 con Fmt = @("fmt.o5s");
 con Pkg = @("pkg.o5s");
 con Chip = @("chip.o5s");
+con Code = @("lsp_code.o5s");
+con Write = @("lsp_write.o5s");
+con Index = @("lsp_index.o5s");
+con Tokens = @("lsp_tokens.o5s");
+con Hints = @("lsp_hints.o5s");
+con Fix = @("lsp_fix.o5s");
+con Go = @("lsp_go.o5s");
+con Shape = @("lsp_shape.o5s");
 con Json = Jsn.Json;
-con Tok = Lex.Tok;
 con Source = Lex.Source;
 con Type = Hir.Type;
 con Ent = Check.Ent;
@@ -34,14 +44,17 @@ ext "lsp.c";
 ext fn lsp_deep(f: fn());
 ext fn lsp_read(): ?str;
 ext fn lsp_waits(): bool;
-ext fn lsp_dropped(id: str): bool;
+pub ext fn lsp_dropped(id: str): bool;
 ext fn lsp_send(text: str);
-ext fn lsp_keep(name: str, text: ?str);
-ext fn lsp_kept(name: str): ?str;
-ext fn lsp_names(start: str): []str;
+pub ext fn lsp_keep(name: str, text: ?str);
+pub ext fn lsp_kept(name: str): ?str;
+pub ext fn lsp_names(start: str): []str;
+pub ext fn lsp_size(start: str): i64;
+pub ext fn lsp_beside(cmd: str, good: str, bad: str);
 ext fn lsp_try(f: fn(Ask, ?str), a: Ask, x: ?str): bool;
 ext fn lsp_try_look(f: fn(Check.Checker, Source), c: Check.Checker, src: Source): bool;
-ext fn lsp_trim(peak: i64);
+ext fn lsp_try_run(f: fn(Work, ?str), w: Work, x: ?str): bool;
+ext fn lsp_trim();
 ext fn o5_message(): str;
 
 // What lsp.c keeps, by the start of its name:
@@ -55,6 +68,8 @@ ext fn o5_message(): str;
 //   diag:<path>\n<root>  what was found in a file when `root` was checked
 //   sent:<path>          what the editor knows about that
 //   root:<path>          a directory with files that belong together
+//   list:                the files in all of those, and when somebody looked
+//   outline:<path>       what a file declares, see lsp_index.o5s
 
 // From the first message to the last one.
 sta started: bool;
@@ -62,26 +77,23 @@ sta stopped: bool;
 sta ended: bool;
 // What the editor can take: columns that count bytes, symbols inside of symbols,
 // a second place for a mistake, Markdown, and parts of a text by their place.
-sta bytes: bool;
+pub sta bytes: bool;
 sta nested: bool;
 sta related: bool;
-sta markdown: bool;
-sta offsets: bool;
+pub sta markdown: bool;
+pub sta offsets: bool;
 
 // One state of all files, and what was found out about it.
-stu State {
+pub stu State {
     open: {str: str},
     lib: {str: str},
     views: {str: View},
     names: {str: Names.Names},
     changed: bool,
-    // The range that a choice replaces, when the editor may take more for the word
-    // before the cursor than there is, as in `$name`.
-    word: str,
 }
-sta now: ?State;
+pub sta now: ?State;
 // A checked program with the main file `path`.
-stu View {
+pub stu View {
     path: str,
     n: Names.Names,
     look: Check.Look,
@@ -89,9 +101,13 @@ stu View {
     m: ?Ast.Module,
     diags: []Lex.Diag,
     files: []str,
+    // See `code`.
+    code: ?Code.Code,
 }
+// Something that may fail, see `tried`.
+stu Work { run: fn() }
 // A request, and what to answer: JSON, or a reason why there is nothing.
-stu Ask { id: str, what: str, p: Json, reply: str = "null", no: str }
+pub stu Ask { id: str, what: str, p: Json, reply: str = "null", no: str }
 
 // So much may be in use before a state is dropped, also without a change.
 con Most = 192 << 20;
@@ -102,7 +118,6 @@ pub fn serve(): i64 {
     ret stopped ? 0 : 1;
 }
 fn states() {
-    let peak: i64 = 0;
     let none: []Lex.Diag;
     let nothing: []str;
     lop !ended {
@@ -118,27 +133,26 @@ fn states() {
             now = nul;
             Lex.diags = none;
             Lex.files = nothing;
-            peak = Io.mem();
         }
-        lsp_trim(peak);
+        lsp_trim();
     }
 }
 
 // ---- Messages ----
 
 // An object without the entries that are empty; the values are JSON already.
-fn obj(parts: [](str, str)): str => "\{{parts.keep(fn((_, v)) => v != "").map(fn((n, v)) => "\"{n}\":{v}").join(",")}}";
-fn arr(list: []str): str => "[{list.join(",")}]";
-fn quote(s: str): str => Jsn.text(s);
-fn some(s: str): str => s == "" ? "" : Jsn.text(s);
+pub fn obj(parts: [](str, str)): str => "\{{parts.keep(fn((_, v)) => v != "").map(fn((n, v)) => "\"{n}\":{v}").join(",")}}";
+pub fn arr(list: []str): str => "[{list.join(",")}]";
+pub fn quote(s: str): str => Jsn.text(s);
+pub fn some(s: str): str => s == "" ? "" : Jsn.text(s);
 fn send(parts: [](str, str)) {
     let all = [("jsonrpc", "\"2.0\"")];
     all.append(parts);
     lsp_send(obj(all));
 }
-fn fail(id: str, code: i64, what: str) { send([("id", id), ("error", obj([("code", "{code}"), ("message", quote(what))]))]); }
-fn tell(what: str, params: str) { send([("method", quote(what)), ("params", params)]); }
-fn log(what: str) { tell("window/logMessage", obj([("type", "2"), ("message", quote(what))])); }
+pub fn fail(id: str, code: i64, what: str) { send([("id", id), ("error", obj([("code", "{code}"), ("message", quote(what))]))]); }
+pub fn tell(what: str, params: str) { send([("method", quote(what)), ("params", params)]); }
+pub fn log(what: str) { tell("window/logMessage", obj([("type", "2"), ("message", quote(what))])); }
 
 fn receive(text: str) {
     let j = Jsn.parse(text) ?? |why| { fail("null", -32700, "this is no JSON: {why}"); ret; };
@@ -173,14 +187,28 @@ fn do_answer(a: Ask, _: ?str) {
         "textDocument/hover" => hover(a),
         "textDocument/definition" => goto(a, tru),
         "textDocument/declaration" => goto(a, fls),
-        "textDocument/completion" => complete(a),
-        "textDocument/signatureHelp" => signature(a),
+        "textDocument/typeDefinition" => Go.type_definition(a),
+        "textDocument/implementation" => Go.implementation(a),
+        "textDocument/completion" => Write.complete(a),
+        "textDocument/signatureHelp" => Write.signature(a),
         "textDocument/documentSymbol" => symbols(a),
         "textDocument/formatting" => format(a),
         "textDocument/references" => references(a),
         "textDocument/documentHighlight" => highlights(a),
         "textDocument/prepareRename" => can_rename(a),
         "textDocument/rename" => rename(a),
+        "textDocument/codeAction" => Fix.actions(a),
+        "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => Tokens.tokens(a),
+        "textDocument/inlayHint" => Hints.hints(a),
+        "textDocument/foldingRange" => Shape.folds(a),
+        "textDocument/selectionRange" => Shape.selections(a),
+        "textDocument/documentLink" => Shape.links(a),
+        "textDocument/codeLens" => Shape.lenses(a),
+        "textDocument/prepareCallHierarchy" => Go.prepare(a),
+        "callHierarchy/incomingCalls" => Go.incoming(a),
+        "callHierarchy/outgoingCalls" => Go.outgoing(a),
+        "workspace/symbol" => Index.symbols(a),
+        "workspace/executeCommand" => Shape.execute(a),
         _ => { a.no = "there is no request `{a.what}`"; "null" }
     };
 }
@@ -192,6 +220,7 @@ fn do_note(a: Ask, _: ?str) {
             lsp_keep("edit:{path}", nul);
             // From here on its own check counts, and not that of others.
             changed(a, path, word(a.p, "textDocument.text"));
+            lsp_keep("list:", nul);
         }
         "textDocument/didChange" => {
             let path = file(a);
@@ -209,7 +238,7 @@ fn do_note(a: Ask, _: ?str) {
         }
         "textDocument/didClose" => {
             let path = file(a);
-            lop |n| ["text:", "uri:", "ver:", "edit:", "dirty:", "uses:"] { lsp_keep(n + path, nul); }
+            lop |n| ["text:", "uri:", "ver:", "edit:", "dirty:", "uses:", "outline:"] { lsp_keep(n + path, nul); }
             now!.changed = tru;
             lop |n| lsp_names("diag:") { if n.ends("\n{path}") { lsp_keep(n, nul); publish(file_of(n), fls); } }
             publish(path, fls);
@@ -219,21 +248,23 @@ fn do_note(a: Ask, _: ?str) {
         // Others changed files, or there are new ones that were missing before.
         "workspace/didChangeWatchedFiles" => {
             now!.changed = tru;
+            lsp_keep("list:", nul);
             lop |n| lsp_names("text:") { lsp_keep("dirty:{n[5..]}", ""); }
         }
         "workspace/didChangeWorkspaceFolders" => {
             lop |f| list(a.p, "event.removed") { lsp_keep("root:{path_of(word(f, "uri"))}", nul); }
             lop |f| list(a.p, "event.added") { lsp_keep("root:{path_of(word(f, "uri"))}", ""); }
+            lsp_keep("list:", nul);
         }
         _ => {}
     }
 }
 // Parts of a message. What is missing or of the wrong kind counts as empty.
-fn word(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
-fn flag(j: Json, at: str): bool => (j.path(at) ?? Json.Null).bool() ?? fls;
-fn list(j: Json, at: str): []Json => (j.path(at) ?? Json.Null).list() ?? [];
-fn has(j: Json, at: str, what: str): bool => list(j, at).any(fn(x) => x.str() ?? "" == what);
-fn file(a: Ask): str => path_of(word(a.p, "textDocument.uri"));
+pub fn word(j: Json, at: str): str => (j.path(at) ?? Json.Null).str() ?? "";
+pub fn flag(j: Json, at: str): bool => (j.path(at) ?? Json.Null).bool() ?? fls;
+pub fn list(j: Json, at: str): []Json => (j.path(at) ?? Json.Null).list() ?? [];
+pub fn has(j: Json, at: str, what: str): bool => list(j, at).any(fn(x) => x.str() ?? "" == what);
+pub fn file(a: Ask): str => path_of(word(a.p, "textDocument.uri"));
 
 fn begin(p: Json): str {
     let doc = "capabilities.textDocument";
@@ -245,16 +276,19 @@ fn begin(p: Json): str {
     let roots = list(p, "workspaceFolders").map(fn(f) => word(f, "uri"));
     if roots.len == 0 { roots.push(word(p, "rootUri")); }
     lop |r| roots { if r != "" { lsp_keep("root:{path_of(r)}", ""); } }
-    ret "\{\"capabilities\":\{\"positionEncoding\":\"{bytes ? "utf-8" : "utf-16"}\"," + `"textDocumentSync":{"openClose":true,"change":2,"save":true},
+    ret ("\{\"capabilities\":\{\"positionEncoding\":\"{bytes ? "utf-8" : "utf-16"}\"," + `"textDocumentSync":{"openClose":true,"change":2,"save":true},
 "hoverProvider":true,"definitionProvider":true,"declarationProvider":true,"referencesProvider":true,"documentHighlightProvider":true,
-"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},
+"documentSymbolProvider":true,"workspaceSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},
+"typeDefinitionProvider":true,"implementationProvider":true,"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},
+"inlayHintProvider":true,"foldingRangeProvider":true,"selectionRangeProvider":true,"documentLinkProvider":{},"codeLensProvider":{},
+"executeCommandProvider":{"commands":["o5s.test"]},"semanticTokensProvider":{"legend":` + Tokens.legend() + `,"full":true,"range":true},
 "completionProvider":{"triggerCharacters":[".","$","\"","/"]},"signatureHelpProvider":{"triggerCharacters":["(",","]},
-"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"o5s"}}`.replace("\n", "");
+"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"o5s"}}`).replace("\n", "");
 }
 
 // ---- Files and places ----
 
-fn path_of(uri: str): str {
+pub fn path_of(uri: str): str {
     if !uri.starts("file://") { ret uri; }
     let s = uri[7..];
     let to: []u8;
@@ -272,7 +306,7 @@ fn path_of(uri: str): str {
     let std = shelf();
     ret path.starts("{std}/") ? "std/{path[std.len + 1..]}" : path;
 }
-fn uri_of(path: str): str {
+pub fn uri_of(path: str): str {
     if |u| lsp_kept("uri:{path}") { ret u; }
     let to = "file://".bytes();
     if path[0] != '/' { to.push('/'); }
@@ -289,7 +323,7 @@ fn shelf(): str {
 // Editors do not agree on `C:` or `c:`.
 fn drive(path: str): str => path.len > 1 && path[1] == ':' ? path[..1].lower() + path[1..] : path;
 // The file that has the module `path` in it.
-fn on_disk(path: str): str {
+pub fn on_disk(path: str): str {
     let text = library(path) ?? ret path;
     let to = "{shelf()}/{path == "std" ? path : path[4..]}.o5s";
     if Io.read(to).opt() != text {
@@ -299,12 +333,12 @@ fn on_disk(path: str): str {
     ret to;
 }
 // The name of the module for a file of the library.
-fn plain(path: str): str => path.starts("std/") ? path == "std/std.o5s" ? "std" : "std.{Pth.stem(path)}" : path;
-fn library(path: str): ?str => now!.lib.get(path).map(fn(z) => Lib.text(z));
-fn text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
+pub fn plain(path: str): str => path.starts("std/") ? path == "std/std.o5s" ? "std" : "std.{Pth.stem(path)}" : path;
+pub fn library(path: str): ?str => now!.lib.get(path).map(fn(z) => Lib.text(z));
+pub fn text_of(path: str): ?str => now!.open.get(path) ?? library(plain(path)) ?? Io.read(path).opt();
 
 // The byte at a position of the protocol.
-fn offset(src: Source, p: ?Json): siz {
+pub fn offset(src: Source, p: ?Json): siz {
     let line = ((p ?? ret 0).get("line") ?? ret 0).int() ?? 0;
     let left = (p!.get("character") ?? ret 0).int() ?? 0;
     if line < 0 { ret 0; }
@@ -320,11 +354,11 @@ fn offset(src: Source, p: ?Json): siz {
     ret i.min(end);
 }
 // Where line `n` ends, without what ends it.
-fn last_of(src: Source, n: siz): siz {
+pub fn last_of(src: Source, n: siz): siz {
     let end = src.stop(n);
     ret end > src.start(n) && src.text[end - 1] == '\r' ? end - 1 : end;
 }
-fn spot(src: Source, at: i64): str {
+pub fn spot(src: Source, at: i64): str {
     let line = src.line(at);
     let n = 0;
     lop |i| src.start(siz(line))..at.min(src.text.len) {
@@ -333,11 +367,15 @@ fn spot(src: Source, at: i64): str {
     }
     ret "\{\"line\":{line - 1},\"character\":{n}}";
 }
-fn range(src: Source, from: i64, to: i64): str => "\{\"start\":{spot(src, from)},\"end\":{spot(src, to)}}";
+pub fn range(src: Source, from: i64, to: i64): str => "\{\"start\":{spot(src, from)},\"end\":{spot(src, to)}}";
+// Puts `new` where `from` to `to` is.
+pub fn edit(src: Source, from: i64, to: i64, new: str): str => obj([("range", range(src, from, to)), ("newText", quote(new))]);
 
-// Files that belong together with `path`, as far as directories tell.
-fn project(path: str): []str {
+// Files that belong together with `path`, as far as directories tell. Those of the library do
+// with the file that was changed last: nobody works on them.
+pub fn project(path: str): []str {
     let to: []str;
+    if path.starts("std/") { path = lsp_kept("last:") ?? ret to; }
     let roots = lsp_names("root:").map(fn(n) => n[5..]).keep(fn(r) => path.starts("{r}/"));
     walk(roots.len > 0 ? roots.min_by(fn(r) => r.len) : Pth.dir(path), to, [2000]);
     lop |p, text| now!.open { if !to.has(p) && !p.starts("std/") { to.push(p); } }
@@ -345,11 +383,11 @@ fn project(path: str): []str {
 }
 // `left`: how many directories to look into at most, for those that open a file
 // right in a large one.
-fn walk(dir: str, to: []str, left: []i64) {
+pub fn walk(dir: str, to: []str, left: []i64) {
     if left[0] == 0 { ret; }
     left[0] -= 1;
     lop |n| Fs.list(dir) ?? [] {
-        if n[0] == '.' || n == "node_modules" || n == "bin" || n == "obj" { skp; }
+        if n[0] == '.' || ["node_modules", "bin", "obj", "target"].has(n) { skp; }
         let p = "{dir}/{n}";
         if n.ends(".o5s") { to.push(p); }
         // No other name with a dot is likely to be a directory.
@@ -376,13 +414,26 @@ fn importers(path: str): []str {
 // ---- Checking ----
 
 fn do_look(c: Check.Checker, src: Source) { Check.look(c, src.path, src.text); }
-fn view(path: str): View {
+fn do_run(w: Work, _: ?str) { let f = w.run; f(); }
+// Runs `f`, which asks the checker of `v` for something. Gives fls when that failed, as it
+// may in code with mistakes: then the rest of an answer is still right.
+pub fn tried(v: View, f: fn()): bool {
+    let was = Lex.diags;
+    Lex.diags = [];
+    let fine = lsp_try_run(do_run, Work { f }, nul);
+    Lex.diags = was;
+    if !fine { v.c.alias = 0; v.c.building = 0; }
+    ret fine;
+}
+// The brackets in the file of `v`.
+pub fn code(v: View): Code.Code => v.code ?? { let c = Code.read(v.n.toks); v.code = c; c };
+pub fn view(path: str): View {
     if |v| now!.views.get(path) { ret v; }
     let v = look(path, text_of(path) ?? "");
     now!.views[path] = v;
     ret v;
 }
-fn look(path: str, text: str): View {
+pub fn look(path: str, text: str): View {
     let src = Source { path, text };
     Lex.diags = [];
     let toks = Lex.some(src);
@@ -426,6 +477,7 @@ fn changed(a: Ask, path: str, text: str) {
     lsp_keep("ver:{path}", ((a.p.path("textDocument.version")) ?? Json.Null).show());
     lsp_keep("last:", path);
     lsp_keep("dirty:{path}", "");
+    lsp_keep("outline:{path}", nul);
     touch(path);
     now!.changed = tru;
 }
@@ -478,7 +530,7 @@ fn marked(src: Source, at: i64): str {
     if from + 1 < end && src.text[siz(from)] == '.' && Lex.is_word(src.text[siz(from + 1)]) { from += 1; }
     ret range(src, from, (from + Diag.span(src.text[siz(from)..end], 0)).min(end));
 }
-fn diag(d: Lex.Diag): str {
+pub fn diag(d: Lex.Diag): str {
     let more = "";
     if related { if |s| d.near { more = arr([obj([("location", obj([("uri", quote(uri_of(on_disk(s.src.path)))), ("range", marked(s.src, s.at))])), ("message", quote(s.what))])]); } }
     ret obj([
@@ -495,9 +547,9 @@ fn diag(d: Lex.Diag): str {
 // ---- What a name stands for ----
 
 // Where something is declared, as Names.Def.id says it; -1 is the whole file.
-stu Place { path: str, id: i64 }
+pub stu Place { path: str, id: i64 }
 
-fn names(path: str): ?Names.Names {
+pub fn names(path: str): ?Names.Names {
     if |v| now!.views.get(path) { ret v.n; }
     if |n| now!.names.get(path) { ret n; }
     let src = Source { path, text_of(path) ?? ret nul };
@@ -505,8 +557,8 @@ fn names(path: str): ?Names.Names {
     now!.names[path] = n;
     ret n;
 }
-fn def_of(p: Place): ?Def => p.id < 0 ? nul : (names(p.path) ?? ret nul).all.get(p.id);
-fn use_at(n: Names.Names, at: i64): ?Use {
+pub fn def_of(p: Place): ?Def => p.id < 0 ? nul : (names(p.path) ?? ret nul).all.get(p.id);
+pub fn use_at(n: Names.Names, at: i64): ?Use {
     let (lo, hi) = (0, n.uses.len);
     lop lo < hi { let mid = (lo + hi) / 2; if n.uses[mid].pos <= at { lo = i32(mid + 1); } el { hi = mid; } }
     // Right between two names, as in `a.b`, the one that starts there counts.
@@ -515,10 +567,10 @@ fn use_at(n: Names.Names, at: i64): ?Use {
     ret u.n == "slf" && n.src.text[u.pos] == '$' ? n.uses[lo] : u;
 }
 
-fn noted(v: View, pos: i64): Ent => v.look.at.get(pos) ?? Ent.None;
-fn is_none(e: Ent): bool => jmp e { .None => tru, _ => fls };
+pub fn noted(v: View, pos: i64): Ent => v.look.at.get(pos) ?? Ent.None;
+pub fn is_none(e: Ent): bool => jmp e { .None => tru, _ => fls };
 // What a name is for the checker, or `None`. Members of values are no such thing.
-fn ent(v: View, u: Use): Ent {
+pub fn ent(v: View, u: Use): Ent {
     let m = v.m ?? ret Ent.None;
     if u.how == How.Member {
         ret jmp left(v, v.n.uses, u) { .Mod(from) => { v.c.enter(from); v.c.decl(from, u.n) } _ => Ent.None };
@@ -532,20 +584,20 @@ fn ent(v: View, u: Use): Ent {
     v.c.enter(m);
     ret v.c.decl(m, u.n);
 }
-fn is_top(n: Names.Names, d: Def): bool { let t = n.by_name.get(d.n) ?? ret fls; ret t.id == d.id; }
+pub fn is_top(n: Names.Names, d: Def): bool { let t = n.by_name.get(d.n) ?? ret fls; ret t.id == d.id; }
 // What is left of the dot of `u`, one of `uses`: a value counts as a variable.
-fn left(v: View, uses: []Use, u: Use): Ent {
+pub fn left(v: View, uses: []Use, u: Use): Ent {
     let e = noted(v, u.dot);
     ret is_none(e) && u.of >= 0 ? ent(v, uses[u.of]) : e;
 }
-fn place_of(m: Ast.Module, id: i64): Place => Place { plain(m.src.path), id };
-fn type_place(t: Type): ?Place => jmp t.k {
+pub fn place_of(m: Ast.Module, id: i64): Place => Place { plain(m.src.path), id };
+pub fn type_place(t: Type): ?Place => jmp t.k {
     .Stu(s) => s.lit == nul && s.d.pos > 0 ? place_of(s.d.m, s.d.pos) : nul,
     .Enm(s) => place_of(s.d.m, s.d.pos),
     .Itf(s) => place_of(s.d.m, s.d.pos),
     _ => nul,
 };
-fn ent_place(e: Ent): ?Place => jmp e {
+pub fn ent_place(e: Ent): ?Place => jmp e {
     .Mod(m) => place_of(m, -1),
     .Ty(t) => type_place(t),
     .Fun(d) => place_of(d.m, d.pos),
@@ -554,7 +606,7 @@ fn ent_place(e: Ent): ?Place => jmp e {
     _ => nul,
 };
 // The function that belongs to something: `e` is what is left of the dot.
-fn method(v: View, e: Ent, n: str): ?Ast.FunD {
+pub fn method(v: View, e: Ent, n: str): ?Ast.FunD {
     v.c.enter(v.m ?? ret nul);
     ret jmp e {
         .Ty(t) => v.c.method(t, n),
@@ -565,7 +617,7 @@ fn method(v: View, e: Ent, n: str): ?Ast.FunD {
     };
 }
 // A public name, field, variant or method behind a dot.
-fn member(v: View, e: Ent, n: str): ?Place {
+pub fn member(v: View, e: Ent, n: str): ?Place {
     let variants: []Ast.VariantD;
     let m = v.m ?? ret nul;
     jmp e {
@@ -580,7 +632,7 @@ fn member(v: View, e: Ent, n: str): ?Place {
     ret place_of(d.m, d.pos);
 }
 // The function that a call calls.
-fn callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
+pub fn callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
     if u.how == How.Member {
         let e = left(v, uses, u);
         jmp e { .Mod => {} _ => { ret method(v, e, u.n); } }
@@ -588,7 +640,7 @@ fn callee(v: View, uses: []Use, u: Use): ?Ast.FunD {
     ret jmp ent(v, u) { .Fun(d) => d, .Var(x) => jmp x.ty.k { .Item(d) => d, _ => nul }, _ => nul };
 }
 // Where the thing with the name `u` is declared.
-fn place(v: View, u: Use): ?Place {
+pub fn place(v: View, u: Use): ?Place {
     let uses = v.n.uses;
     jmp u.how {
         .Name => {
@@ -609,7 +661,7 @@ fn place(v: View, u: Use): ?Place {
     ret nul;
 }
 // `con Tok = Lex.Tok;` is only another name: what is behind it?
-fn behind(v: View, p: Place): Place {
+pub fn behind(v: View, p: Place): Place {
     let n = names(p.path) ?? ret p;
     let d = n.all.get(p.id) ?? ret p;
     if d.k != Kind.Con || !is_top(n, d) { ret p; }
@@ -621,13 +673,13 @@ fn behind(v: View, p: Place): Place {
 // ---- Looking things up ----
 
 // The open file, the place, and the name that is there.
-fn asked(a: Ask): ?(View, i64) {
+pub fn asked(a: Ask): ?(View, i64) {
     let path = file(a);
     if !now!.open.has(path) { ret nul; }
     let v = view(path);
     ret (v, offset(Source { path, now!.open[path] }, a.p.get("position")));
 }
-fn location(p: Place): str {
+pub fn location(p: Place): str {
     let n = names(p.path) ?? ret "null";
     let d = def_of(p);
     let at = d == nul ? 0 : d!.pos;
@@ -640,15 +692,15 @@ fn goto(a: Ask, far: bool): str {
 }
 
 // Text in one line, with single spaces.
-fn flat(s: str): str => s.words().join(" ");
-fn crop(s: str, n: siz): str {
+pub fn flat(s: str): str => s.words().join(" ");
+pub fn crop(s: str, n: siz): str {
     if s.len <= n { ret s; }
     let end = n;
     lop end > 0 && s[end] & 0xC0 == 0x80 { end -= 1; }
     ret s[..end] + "…";
 }
 // The comment above a declaration, unless it is a heading.
-fn doc_of(src: Source, d: Def): str {
+pub fn doc_of(src: Source, d: Def): str {
     let line = src.line(d.from);
     let start = fn(n: i64, end: siz): str => src.text[src.start(siz(n))..end].replace("@shh", "").replace("@wrp", "").trim();
     // Not the one of a line that starts with something else.
@@ -659,7 +711,7 @@ fn doc_of(src: Source, d: Def): str {
     ret prose(src, siz(first), siz(line));
 }
 // What a file says about itself.
-fn doc_of_file(src: Source): str {
+pub fn doc_of_file(src: Source): str {
     let end = 1;
     lop end <= src.ends().len && src.text[src.start(end)..src.stop(end)].starts("//") { end += 1; }
     ret prose(src, 1, end);
@@ -676,32 +728,45 @@ fn prose(src: Source, from: siz, to: siz): str {
     ret list.join("\n").trim();
 }
 
-// The type of what `d` declares in the file of `v`, or "".
-fn type_of(v: View, d: Def): str {
-    let shown = fn(e: Ent): str => jmp e { .Var(x) => x.ty === Hir.Never || x.ty === Hir.Void ? "" : x.ty.name, _ => "" };
-    let s = shown(noted(v, d.from));
-    if s != "" && (d.k == Kind.Bind || d.k == Kind.Let && v.n.src.text[d.pos - 1] != '(' && v.n.src.text[d.pos - 2] != ',') { ret s; }
+// What stands between the name of a declaration and its value or body, in one line. While
+// somebody writes it there may be no name yet, and then the end of the file is near.
+pub fn behind_name(src: Source, d: Def): str {
+    let from = (d.pos + d.n.len).min(src.text.len);
+    ret flat(src.text[from..d.head.clamp(from, src.text.len)]);
+}
+// The type of what a name was seen to stand for, if it is a value.
+fn value_type(e: Ent): ?Type => jmp e { .Var(x) => x.ty === Hir.Never || x.ty === Hir.Void ? nul : x.ty, _ => nul };
+// The type of what `d` declares in the file of `v`, as the checker found it.
+pub fn found_type(v: View, d: Def): ?Type {
+    if |t| value_type(noted(v, d.from)) { if d.k == Kind.Bind || d.k == Kind.Let && !in_parens(v.n.src.text, d) { ret t; } }
     lop |u| v.n.uses {
         if u.n != d.n || u.pos == d.pos || u.def == nul || u.def!.id != d.id { skp; }
-        let s = shown(noted(v, u.pos));
-        if s != "" { ret s; }
+        if |t| value_type(noted(v, u.pos)) { ret t; }
     }
-    // As it is written there.
-    ret flat(v.n.src.text[d.pos + d.n.len..d.head]).strip_start(":").trim();
+    ret nul;
+}
+// Whether `d` is one of several names, as in `let (a, b) = pair;`. What is known at the word
+// `let` is about none of them then.
+fn in_parens(text: str, d: Def): bool => text[d.from..d.pos].has("(");
+// The same as a text, or as it is written there, or "".
+pub fn type_of(v: View, d: Def): str {
+    if |t| found_type(v, d) { ret t.name; }
+    ret behind_name(v.n.src, d).strip_start(":").trim();
+}
+// What the function that is declared at `id` in the module `m` returns.
+pub fn result(v: View, m: ?Ast.Module, id: i64): ?Type {
+    let p = v.c.p ?? ret nul;
+    let pos = i64((m ?? ret nul).id) << 32 | id;
+    lop |f| p.fns { if f.pos == pos && f.ret_ !== Hir.Void && f.ret_ !== Hir.Never { ret f.ret_; } }
+    ret nul;
 }
 // The type that a function without a written one returns.
-fn returned(v: View, d: Def, src: Source): str {
-    let p = v.c.p ?? ret "";
-    let m = src.path == v.path ? v.m : v.c.mods.get(src.path);
-    let pos = i64((m ?? ret "").id) << 32 | d.id;
-    lop |f| p.fns { if f.pos == pos && f.ret_ !== Hir.Void && f.ret_ !== Hir.Never { ret ": {f.ret_.name}"; } }
-    ret "";
-}
+pub fn returned(v: View, d: Def, src: Source): str => result(v, src.path == v.path ? v.m : v.c.mods.get(src.path), d.id).map(fn(t) => ": {t.name}") ?? "";
 // A declaration without what it does, for people. `t` is its type, if known.
-fn head_of(src: Source, d: Def, t: str = ""): str {
+pub fn head_of(src: Source, d: Def, t: str = ""): str {
     let own = d.owner == "" ? "" : "{d.owner}.";
     // From the name on: a word may be in front of it or not.
-    let rest = flat(src.text[d.pos + d.n.len..d.head.max(d.pos + d.n.len)]);
+    let rest = behind_name(src, d);
     jmp d.k {
         .Fun | .Method => {
             ret "{d.op ? "op" : "fn"} {own}{d.n}{rest}{t}";
@@ -733,8 +798,8 @@ fn head_of(src: Source, d: Def, t: str = ""): str {
 }
 
 // What the compiler brings itself, which is declared nowhere.
-stu Native { of: str, n: str, head: str, text: str }
-con Natives = [
+pub stu Native { of: str, n: str, head: str, text: str }
+pub con Natives = [
     Native { "str", "len", "str.len: siz", "How many bytes it has." },
     Native { "str", "bytes", "fn str.bytes(): []u8", "A copy that can change." },
     Native { "list", "len", "list.len: siz", "How many elements it has." },
@@ -753,11 +818,11 @@ con Natives = [
     Native { "", "f64", "fn f64(x): f64", "A number with a fraction." },
     Native { "", "panic", "panic x", "Ends the program with `x` as the reason, or only the task that does it. Can stand wherever a value is wanted." },
 ];
-fn native(of: str, n: str): ?Native => Natives.first_by(fn(x) => x.of == of && x.n == n);
-fn type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
+pub fn native(of: str, n: str): ?Native => Natives.first_by(fn(x) => x.of == of && x.n == n);
+pub fn type_kind(e: Ent): str => jmp e { .Var(x) => Check.kind(x.ty), .Ty(t) => Check.kind(t), _ => "?" };
 
 // The code and the text to show for a name.
-fn about(v: View, u: Use): ?(str, str) {
+pub fn about(v: View, u: Use): ?(str, str) {
     let e = u.how == How.Member ? left(v, v.n.uses, u) : Ent.None;
     let p = place(v, u) ?? {
         let x = native(u.how == How.Member ? type_kind(e) : "", u.n) ?? ret nul;
@@ -801,7 +866,7 @@ fn hover(a: Ask): str {
 
 // ---- Symbols and order ----
 
-fn symbol_kind(d: Def): i64 => jmp d.k {
+pub fn symbol_kind(d: Def): i64 => jmp d.k {
     .Fun | .Test => 12, .Method => 6, .Stu => 23, .Enm => 10, .Itf => 11, .Field => 8, .Variant => 22, .Sta => 13,
     .Con => d.path != "" ? 3 : 14, _ => 13,
 };
@@ -812,12 +877,13 @@ fn symbols(a: Ask): str {
     let uri = quote(uri_of(path));
     let to: []str;
     let add = fn(d: Def, name: str, inner: str) {
-        // An editor may refuse one without a name.
-        if name == "" { ret; }
+        // An editor may refuse one without a name. Behind an `op` that is still being written
+        // there is none, and its place is where the text ends.
+        if d.n == "" { ret; }
         let all = range(n.src, d.from, d.to.max(d.pos + d.n.len));
         let start = [("name", quote(name)), ("kind", "{symbol_kind(d)}")];
         start.append(nested ? [
-            ("detail", d.k == Kind.Fun || d.k == Kind.Method || d.k == Kind.Field ? some(crop(flat(n.src.text[d.pos + d.n.len..d.head]).strip_start(":").trim(), 80)) : ""),
+            ("detail", d.k == Kind.Fun || d.k == Kind.Method || d.k == Kind.Field ? some(crop(behind_name(n.src, d).strip_start(":").trim(), 80)) : ""),
             ("range", all),
             ("selectionRange", d.k == Kind.Test ? all : range(n.src, d.pos, d.pos + d.n.len)),
             ("children", inner),
@@ -853,7 +919,7 @@ fn edits(src: Source, new: str): []str {
     let old = src.text.split("\n").map(fn(l) => l.strip_end("\r"));
     let lines = new.split("\n").map(fn(l) => l.strip_end("\r"));
     let i = 0;
-    let add = fn(from: i64, end: i64, s: str) { to.push(obj([("range", range(src, from, end)), ("newText", quote(s))])); };
+    let add = fn(from: i64, end: i64, s: str) { to.push(edit(src, from, end, s)); };
     lop |l, k| lines {
         let from = i;
         lop i < old.len && old[i].trim() == "" && l != "" { i += 1; }
@@ -871,303 +937,13 @@ fn edits(src: Source, new: str): []str {
     ret to;
 }
 
-// ---- While writing ----
-
-// Where the word before `at` starts, and where it ends.
-fn word_at(text: str, at: i64): (siz, siz) {
-    let (from, to) = (at, at);
-    lop from > 0 && Lex.is_word(text[siz(from - 1)]) { from -= 1; }
-    lop to < text.len && Lex.is_word(text[siz(to)]) { to += 1; }
-    ret (siz(from), siz(to));
-}
-fn ends_value(k: Tok): bool => jmp k { .Id | .Num | .Str | .StrEnd | .RParen | .RBrack | .RBrace | .Bang | .Tru | .Fls | .Nul => tru, _ => fls };
-// The names in the text before `at`, so that their end is the cursor. Gives nul
-// in a comment or a text, where there is nothing to complete.
-fn before(path: str, text: str, at: siz): ?Names.Names {
-    let src = Source { path, text[..at] };
-    Lex.diags = [];
-    let toks = Lex.some(src);
-    if Lex.diags.len > 0 { ret nul; }
-    let gap = src.text[(toks.len > 1 ? toks[toks.len - 2].end : 0)..];
-    ret gap[(gap.rfind("\n") ?? -1) + 1..].has("//") ? nul : Names.read(src, toks);
-}
-
-// The program as it would be if the code around the cursor were complete, with a
-// name from `from` to `to`: what helps depends on how far the writing has got.
-// `needs` is what the code before it asks for.
-fn finished(path: str, text: str, needs: []str, from: siz, to: siz): View {
-    let start = text[..from] + "o5_here";
-    let line_end = text.find("\n", to) ?? text.len;
-    let rest = text[to..line_end].trim();
-    let tries = [start + (rest == "" || rest.starts("//") ? ";" : "") + text[to..]];
-    // Closes what is open in this statement, and in all of the declaration.
-    let near: []str;
-    lop |n| needs.reversed() { if n == ";}" { out; } near.push(n); }
-    tries.push(start + near.join("") + ";" + text[line_end..]);
-    let next = line_end;
-    lop next < text.len && !fresh(text, next) { next = text.find("\n", next + 1) ?? text.len; }
-    tries.push(start + needs.reversed().join("") + ";" + text[next..]);
-    let best = tries[0];
-    let least: siz = 1 << 30;
-    Parse.lax = tru;
-    lop |t| tries {
-        Lex.diags = [];
-        Parse.parse(Source { path, t });
-        if Lex.diags.len < least { (best, least) = (t, Lex.diags.len); }
-    }
-    Parse.lax = fls;
-    ret look(path, best);
-}
-// Whether something is declared behind the line end at `at`.
-fn fresh(text: str, at: siz): bool {
-    if at >= text.len { ret fls; }
-    // Only as much as it takes: this looks at every line of the file.
-    let word = text[at + 1..(at + 5).min(text.len)];
-    ret ["pub ", "fun ", "stu ", "enm ", "itf ", "con ", "sta ", "ext ", "tst "].has(word) || word.starts("fn ") || word.starts("op ");
-}
-
-// One thing to choose. `sort`: groups come in the order of these.
-fn item(n: str, kind: i64, detail: str, text: str, sort: str): str => obj([
-    ("label", quote(n)),
-    ("kind", "{kind}"),
-    ("detail", some(detail)),
-    ("documentation", text == "" ? "" : obj([("kind", markdown ? "\"markdown\"" : "\"plaintext\""), ("value", quote(text))])),
-    ("sortText", quote(sort + n)),
-    ("textEdit", now!.word == "" ? "" : obj([("range", now!.word), ("newText", quote(n))])),
-]);
-fn item_kind(d: Def): i64 => jmp d.k {
-    .Fun => 3, .Method => 2, .Stu => 22, .Enm => 13, .Itf => 8, .Field => 5, .Variant => 20, .Type => 25, .Con => d.path != "" ? 9 : 21, _ => 6,
-};
-fn def_item(src: Source, d: Def, sort: str, t: str = ""): str {
-    let head = head_of(src, d, t);
-    ret item(d.n, item_kind(d), crop(flat(head), 100), d.k == Kind.Par || d.k == Kind.Bind ? "" : doc_of(src, d), sort);
-}
-fn place_item(p: Place, sort: str, t: str = ""): str {
-    let n = names(p.path) ?? ret "";
-    ret def_item(n.src, n.all.get(p.id) ?? ret "", sort, t);
-}
-fn complete(a: Ask): str {
-    let (v, at) = asked(a) ?? ret "null";
-    let text = now!.open[v.path];
-    let line = text[(text[..siz(at)].rfind("\n") ?? -1) + 1..siz(at)];
-    if |i| line.rfind("@(\"") { if !line[i + 3..].has("\"") { ret paths(v.path, line[i + 3..], range(Source { v.path, text }, at - line.len + i + 3, at)); } }
-    let (from, to) = word_at(text, at);
-    if from < at && Lex.is_digit(text[from]) { ret "null"; }
-    if from > 0 && text[from - 1] == '$' {
-        // `out $a` wants a loop, and all others a member of `slf`.
-        let n = before(v.path, text, from - 1) ?? ret "null";
-        jmp n.toks.len < 2 ? Tok.Eof : n.toks[n.toks.len - 2].k { .Out | .Skp => { ret "null"; } _ => {} }
-        now!.word = range(Source { v.path, text }, from, at);
-        let list = members(v, n, text, from - 1, tru, from, to).keep(fn(s) => s != "");
-        now!.word = "";
-        ret arr(list);
-    }
-    let n = before(v.path, text, from) ?? ret "null";
-    let i = n.toks.len - 2;
-    if i >= 0 && n.toks[i].k == Tok.Dot {
-        // That is going to be a number.
-        if i > 0 && n.toks[i - 1].k == Tok.Int { ret "null"; }
-        ret arr(behind_dot(v, n, text, from, to).keep(fn(s) => s != ""));
-    }
-    if i >= 0 && n.toks[i].k == Tok.At {
-        ret arr([
-            item("os", 14, "str", "The system that the program is made for: `linux`, `windows`, `macos`, or an empty text on a chip.", "0"),
-            item("cpu", 14, "str", "Its processor, such as `x86-64` or `arm`.", "0"),
-            item("chip", 14, "str", "The chip that it is made for, such as `rp2040`; an empty text on a computer.", "0"),
-            item("bare", 14, "bool", "Whether it does without the C library, as with `--bare` and on a chip.", "0"),
-            item("str", 14, "str", "The contents of a file: `@str(\"logo.txt\")`.", "0"),
-            item("gz", 14, "str", "The contents of a file, packed: `@gz(\"index.html\")`.", "0"),
-            item("type", 14, "str", "The name of the type of a value: `@type(x) == \"i64\"`.", "0"),
-            item("shh", 14, "", "No warnings in what stands behind it, or with `@shh;` at the top in the whole file.", "0"),
-            item("wrp", 14, "", "In what stands behind it `+ - *`, `-x` and `+=` wrap around: `@wrp h = h * 31 + c;`.", "0"),
-        ]);
-    }
-    // These want a new name.
-    jmp i < 0 ? Tok.Eof : n.toks[i].k { .Let | .Fun | .Stu | .Enm | .Itf | .Con | .Sta | .Ext => { ret "null"; } _ => {} }
-    let list = in_scope(v, n);
-    // The operators that are words, and the types for `op V.+`.
-    if i >= 0 && n.toks[i].k == Tok.Id && n.toks[i].s == "op" { list.append(["cmp", "show", "next", "wait"].map(fn(w) => item(w, 14, "", "", "0"))); }
-    ret arr(list);
-}
-// Modules and files, for `@("`. `at`: where the start of the path is.
-fn paths(path: str, start: str, at: str): str {
-    let to: []str;
-    let add = fn(n: str, kind: i64, detail: str, sort: str) {
-        to.push(obj([("label", quote(n)), ("kind", "{kind}"), ("detail", some(detail)), ("sortText", quote(sort + n)), ("textEdit", obj([("range", at), ("newText", quote(n))]))]));
-    };
-    let dir = start[..(start.rfind("/") ?? -1) + 1];
-    if dir == "" { lop |n, z| now!.lib { if n != "std.core" { add(n, 9, crop(flat(doc_of_file(Source { n, Lib.text(z) })), 100), "1"); } } }
-    let full = Pth.clean(Pth.join(Pth.dir(path), dir == "" ? "." : dir));
-    lop |n| Fs.list(full) ?? [] {
-        if n[0] == '.' || "{full}/{n}" == path { skp; }
-        if n.ends(".o5s") { add(dir + n, 17, "", "0"); }
-        lf !n.has(".") && Fs.is_dir("{full}/{n}") { add("{dir}{n}/", 19, "", "2"); }
-    }
-    ret arr(to);
-}
-// What can follow the dot at the end of `n`.
-fn behind_dot(v: View, n: Names.Names, text: str, from: siz, to: siz): []str {
-    let i = n.toks.len - 2;
-    // Whether there is something left of it.
-    let value = i > 0 && ends_value(n.toks[i - 1].k);
-    ret members(v, n, text, n.toks[i].pos, value, from, to);
-}
-// The same for a dot, or the `$` of `$name`, at `dot`.
-fn members(v: View, n: Names.Names, text: str, dot: siz, value: bool, from: siz, to: siz): []str {
-    let i = n.toks.len - 2;
-    let e = noted(v, dot);
-    if is_none(e) && value && text[dot] == '.' && n.uses.len > 0 && n.uses.last().end == n.toks[i - 1].end { e = ent(v, n.uses.last()); }
-    let known = jmp e { .None => fls, .Var(x) => x.ty !== Hir.Never, _ => tru };
-    if !known {
-        v = finished(v.path, text, n.spot.needs, from, to);
-        e = noted(v, dot);
-    }
-    let types = n.spot.typing;
-    jmp e {
-        .Mod(m) => {
-            let n = names(plain(m.src.path)) ?? ret [];
-            ret n.tops.keep(fn(d) => d.owner == "" && n.src.text[d.from..(d.from + 4).min(n.src.text.len)] == "pub " && (!types || is_type(d))).map(fn(d) => def_item(n.src, d, "0"));
-        }
-        .GStu(d) => { ret methods(d.m, d.n, tru); }
-        .GEnm(d) => {
-            let list = d.vars.map(fn(x) => place_item(place_of(d.m, x.pos), "0"));
-            if value { list.append(methods(d.m, d.n, tru)); }
-            ret list;
-        }
-        .Ty(t) => {
-            let list: []str;
-            jmp t.k { .Enm(s) => { lop |x| s.d.vars { list.push(place_item(place_of(s.d.m, x.pos), "0")); } } _ => {} }
-            if value { list.append(all_methods(v, t, tru)); }
-            ret list;
-        }
-        .Var(x) => {
-            let list: []str;
-            jmp x.ty.k {
-                .Stu(s) => {
-                    if s.lit != nul { ret []; }
-                    // A tuple has no declaration.
-                    lop |f, i| s.fields { list.push(i < s.d.fields.len ? place_item(place_of(s.d.m, s.d.fields[i].pos), "0", f.ty.name) : item(f.n, 5, f.ty.name, "", "0")); }
-                }
-                _ => {}
-            }
-            list.append(all_methods(v, x.ty, fls));
-            ret list;
-        }
-        _ => { ret []; }
-    }
-}
-// The methods in `m` of the type `name`. `free`: those without a `slf`. `had`: the
-// names that are there already.
-fn methods(m: Ast.Module, name: str, free: bool, had: {str: bool} = {}): []str {
-    let list: []str;
-    lop |k, d| m.methods {
-        if d.slf_ == free || Ast.sign(d) || !k.starts("{name}.") || had.has(d.n) { skp; }
-        had[d.n] = tru;
-        list.push(place_item(place_of(m, d.pos), name[0] < 'a' ? "1" : "2"));
-    }
-    ret list;
-}
-fn all_methods(v: View, t: Type, free: bool): []str {
-    let m = v.m ?? ret [];
-    let list: []str;
-    let own: ?Ast.Module = jmp t.k { .Stu(s) => s.d.m, .Enm(s) => s.d.m, .Itf(s) => s.d.m, _ => nul };
-    let name = Check.plain_name(t);
-    if |o| own { list = methods(o, name, free); if o !== m { list.append(methods(m, name, free)); } }
-    let k = Check.kind(t);
-    if k == "" { ret list; }
-    if !free { lop |x| Natives { if x.of == k { list.push(item(x.n, x.n == "len" ? 5 : 2, x.head, x.text, "2")); } } }
-    lf k == "enm" { list.push(item("all", 2, "fn enm.all()", native("enm", "all")!.text, "2")); }
-    lf k == "int" || k == "flo" {
-        list.push(item("min", 21, "{t.name}.min: {t.name}", "The least number of this type.", "1"));
-        list.push(item("max", 21, "{t.name}.max: {t.name}", "The greatest number of this type.", "1"));
-        list.push(item("bits", 21, "{t.name}.bits: i32", "How many bits it has.", "1"));
-        if k == "int" { list.push(item("wrap", 3, "fn {t.name}.wrap(x): {t.name}", "The lowest bits of a whole number.", "1")); }
-    }
-    // `fn i32.f()` comes before `fn int.f()`, and that before `fn num.f()`.
-    let nums = k == "int" || k == "flo";
-    let had: {str: bool};
-    lop |x| nums ? [t.name, k, "num"] : [k] {
-        list.append(methods(m, x, free, had));
-        if v.c.core != nul && v.c.core! !== m { list.append(methods(v.c.core!, x, free, had)); }
-    }
-    ret list;
-}
-fn is_type(d: Def): bool => d.k == Kind.Type || d.k == Kind.Stu || d.k == Kind.Enm || d.k == Kind.Itf || d.k == Kind.Con && d.n[0] >= 'A' && d.n[0] <= 'Z';
-// Names that can be used at the end of `w`.
-fn in_scope(v: View, w: Names.Names): []str {
-    let n = v.n;
-    let s = w.spot;
-    let to: []str;
-    let seen: {str: bool};
-    let add = fn(d: Def, sort: str) {
-        if seen.has(d.n) || d.n == "_" || d.n[0] == '$' { ret; }
-        seen[d.n] = tru;
-        to.push(d.n == "slf" ? item("slf", 6, "", "", sort) : sort == "1" ? def_item(w.src, d, sort, type_of(v, d)) : def_item(n.src, d, sort));
-    };
-    if s.lit >= 0 {
-        let p = ent_place(ent(v, w.uses[s.lit]));
-        if p != nul {
-            let m = names(p!.path);
-            if m != nul { lop |f| (m!.all.get(p!.id) ?? ret []).kids { if f.k == Kind.Field { to.push(def_item(m!.src, f, "0")); seen[f.n] = tru; } } }
-        }
-    }
-    lop |d| s.scope.reversed() { if !s.typing || is_type(d) { add(d, "1"); } }
-    lop |d| n.tops { if d.owner == "" && d.k != Kind.Test && (!s.typing || is_type(d)) { add(d, "2"); } }
-    let types = ["str", "bool"];
-    types.append(Hir.Numbers);
-    lop |t| types {
-        if s.typing { to.push(item(t, 25, "", "", "0")); } el { if |x| native("", t) { to.push(item(t, 3, x.head, x.text, "3")); } }
-    }
-    if s.typing { ret to; }
-    let words = ["op"];
-    lop |i| i64(Tok.Let)..=i64(Tok.Asm) { words.push("{Tok(i)}"); }
-    lop |w| words { let x = native("", w) ?? Native { "", w }; to.push(item(w, 14, x.head, x.text, "4")); }
-    ret to;
-}
-
-fn signature(a: Ask): str {
-    let (v, at) = asked(a) ?? ret "null";
-    let text = now!.open[v.path];
-    let (from, to) = word_at(text, at);
-    let w = before(v.path, text, from) ?? ret "null";
-    let s = w.spot;
-    if s.call < 0 { ret "null"; }
-    let u = w.uses[s.call];
-    if u.n == "panic" { ret "null"; }
-    let plain_ = fn(v: View): ?Native => native(u.how == How.Member ? type_kind(left(v, w.uses, u)) : "", u.n);
-    let d = callee(v, w.uses, u) ?? {
-        if |x| plain_(v) { ret signed(x.head, x.text, x.head.split_once("(")!.1.split(")")[0].split(", "), s.arg); }
-        // The function around the cursor may not be complete yet.
-        v = finished(v.path, text, s.needs, from, to);
-        if |x| plain_(v) { ret signed(x.head, x.text, x.head.split_once("(")!.1.split(")")[0].split(", "), s.arg); }
-        callee(v, w.uses, u) ?? ret "null"
-    };
-    let n = names(plain(d.m.src.path)) ?? ret "null";
-    let def = n.all.get(d.pos) ?? ret "null";
-    let i = s.arg;
-    if s.arg_name != "" { lop |p, k| def.kids { if p.n == s.arg_name { i = k; } } }
-    ret signed(head_of(n.src, def), doc_of(n.src, def), def.kids.map(fn(p) => flat(n.src.text[p.from..p.head])), i);
-}
-fn signed(head: str, text: str, ps: []str, at: i64): str {
-    let list: []str;
-    let from = (head.find("(") ?? 0) + 1;
-    lop |p| ps {
-        let i = head.find(p, from) ?? skp;
-        let units = fn(s: str): i64 => bytes ? s.len : s.chars().sum_by(fn(c) => c > 0xFFFF ? 2 : 1);
-        list.push(obj([("label", offsets ? "[{units(head[..i])},{units(head[..i + p.len])}]" : quote(p))]));
-        from = i + p.len;
-    }
-    let one = [("label", quote(head)), ("documentation", text == "" ? "" : obj([("kind", markdown ? "\"markdown\"" : "\"plaintext\""), ("value", quote(text))])), ("parameters", arr(list))];
-    ret obj([("signatures", arr([obj(one)])), ("activeSignature", "0"), ("activeParameter", "{at}")]);
-}
-
 // ---- All places ----
 
 // A name in a file.
-stu Hit { path: str, pos: siz, end: siz }
+pub stu Hit { path: str, pos: siz, end: siz }
 // `errors`: how many mistakes each file has that was looked at. `unsure`: a place
 // with the same name of which nobody knows what it stands for.
-stu Search { p: Place, n: str, hits: []Hit, errors: {str: i64}, broken: str, unsure: str }
+pub stu Search { p: Place, n: str, hits: []Hit, errors: {str: i64}, broken: str, unsure: str }
 
 // Whether only its own file can know the name.
 fn is_local(n: Names.Names, d: Def): bool => jmp d.k {
@@ -1195,7 +971,7 @@ fn search(v: View, to: Search) {
 }
 // Everything that means the same as the name `u`. Gives nul when nobody wants to
 // know any more.
-fn find_all(a: Ask, v: View, u: Use): ?Search {
+pub fn find_all(a: Ask, v: View, u: Use): ?Search {
     let to = Search { place(v, u) ?? ret nul, u.n };
     if to.p.id < 0 { ret nul; }
     search(v, to);
@@ -1226,7 +1002,13 @@ fn highlights(a: Ask): str {
     let u = use_at(v.n, at) ?? ret "null";
     let s = Search { place(v, u) ?? ret "null", u.n };
     search(v, s);
-    ret arr(s.hits.map(fn(h) => obj([("range", range(v.n.src, h.pos, h.end))])));
+    let c = code(v);
+    ret arr(s.hits.map(fn(h) {
+        // Where it is declared or gets a value it is written, and read elsewhere.
+        let i = c.at(h.pos);
+        let made = v.n.uses.any(fn(u) => u.pos == h.pos && u.def != nul && u.def!.pos == h.pos);
+        ret obj([("range", range(v.n.src, h.pos, h.end)), ("kind", made || i >= 0 && Tokens.set_by(c.kind(i + 1)) != 0 ? "3" : "2")]);
+    }));
 }
 
 // The name at the cursor, if it can be another one; else `no` says why.
@@ -1296,7 +1078,7 @@ fn rename(a: Ask): str {
     let files: []str;
     lop |path, hits| by {
         let src = Source { path, text_of(path)! };
-        files.push("{quote(uri_of(path))}:{arr(hits.map(fn(h) => obj([("range", range(src, h.pos, h.end)), ("newText", quote(new))])))}");
+        files.push("{quote(uri_of(path))}:{arr(hits.map(fn(h) => edit(src, h.pos, h.end, new)))}");
     }
     ret "\{\"changes\":\{{files.join(",")}}}";
 }

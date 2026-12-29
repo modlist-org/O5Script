@@ -102,22 +102,120 @@ static i64 lsp_dropped(O5 *c, void *id) {
     }
     return 0;
 }
+// A test that runs beside has something to say too.
+#ifdef _WIN32
+static SRWLOCK lsp_lock = SRWLOCK_INIT;
+#define LSP_LOCK() AcquireSRWLockExclusive(&lsp_lock)
+#define LSP_UNLOCK() ReleaseSRWLockExclusive(&lsp_lock)
+#else
+static pthread_mutex_t lsp_lock = PTHREAD_MUTEX_INITIALIZER;
+#define LSP_LOCK() pthread_mutex_lock(&lsp_lock)
+#define LSP_UNLOCK() pthread_mutex_unlock(&lsp_lock)
+#endif
+static void lsp_put(const char *text, i64 n) {
+    LSP_LOCK();
+    printf("Content-Length: %lld\r\n\r\n", (long long)n);
+    fwrite(text, 1, n, stdout);
+    fflush(stdout);
+    LSP_UNLOCK();
+}
 static void lsp_send(O5 *c, void *text) {
     (void)c;
+    lsp_put(LSP_TEXT(text), ((O5Str *)text)->n);
+}
+
+// ---- Tests that an editor starts ----
+
+// `cmd` runs beside the server. When it ends the editor is shown `good`, or `bad` with the end
+// of what it said; both are parts of a text in JSON.
+typedef struct { char *cmd, *good, *bad; } LspRun;
+static char *lsp_copy(void *text) {
     O5Str *s = text;
-    printf("Content-Length: %lld\r\n\r\n", (long long)s->n);
-    fwrite(s->b, 1, s->n, stdout);
-    fflush(stdout);
+    char *to = o5_space(0, s->n + 1);
+    memcpy(to, s->b, s->n);
+    to[s->n] = 0;
+    return to;
+}
+static void lsp_ran(LspRun *r) {
+    enum { Tail = 1500 };
+    static const char head[] = "{\"jsonrpc\":\"2.0\",\"method\":\"window/showMessage\",\"params\":{\"type\":";
+    char said[Tail * 2], *text;
+    i64 n = 0, got, at = 0, k;
+#if defined __wasi__
+    FILE *f = 0;
+#elif defined _WIN32
+    FILE *f = _popen(r->cmd, "r");
+#else
+    FILE *f = popen(r->cmd, "r");
+#endif
+    while (f && (got = fread(said + n, 1, sizeof said - n, f)) > 0) {
+        n += got;
+        if (n > Tail) { memmove(said, said + n - Tail, Tail); n = Tail; }
+    }
+#if defined __wasi__
+    int bad = 1;
+#elif defined _WIN32
+    int bad = !f || _pclose(f) != 0;
+#else
+    int bad = !f || pclose(f) != 0;
+#endif
+    const char *what = bad ? r->bad : r->good;
+    text = o5_space(0, sizeof head + strlen(what) + n * 6 + 32);
+    k = sprintf(text, "%s%d,\"message\":\"%s", head, bad ? 1 : 3, what);
+    // Not from the middle of a line, or of a character.
+    if (n == Tail) while (at < n && said[at++] != '\n') {}
+    for (; bad && at < n; at++) {
+        unsigned char b = said[at];
+        if (b == '"' || b == '\\') { text[k++] = '\\'; text[k++] = b; }
+        else if (b < 32) k += sprintf(text + k, "\\u%04x", b);
+        else if (b < 128) text[k++] = b;
+        else {
+            // A program can print anything, but a message is UTF-8.
+            i64 more = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : 1, i = 1;
+            while (i <= more && at + i < n && (said[at + i] & 0xC0) == 0x80) i++;
+            if (b < 0xC2 || b > 0xF4 || i <= more) { text[k++] = '?'; continue; }
+            memcpy(text + k, said + at, i);
+            k += i;
+            at += more;
+        }
+    }
+    k += sprintf(text + k, "\"}}");
+    lsp_put(text, k);
+    free(text); free(r->cmd); free(r->good); free(r->bad); free(r);
+}
+#ifdef _WIN32
+static DWORD WINAPI lsp_runner(void *p) { lsp_ran(p); return 0; }
+#else
+static void *lsp_runner(void *p) { lsp_ran(p); return 0; }
+#endif
+static void lsp_beside(O5 *c, void *cmd, void *good, void *bad) {
+    (void)c;
+    LspRun *r = o5_space(0, sizeof *r);
+    *r = (LspRun){lsp_copy(cmd), lsp_copy(good), lsp_copy(bad)};
+#ifdef _WIN32
+    HANDLE t = CreateThread(0, 0, lsp_runner, r, 0, 0);
+    if (t) { CloseHandle(t); return; }
+#else
+    pthread_t t;
+    if (!pthread_create(&t, 0, lsp_runner, r)) { pthread_detach(t); return; }
+#endif
+    lsp_ran(r);
 }
 
 // ---- What stays ----
 
 // Texts by name. On the heap of the program every version of a file would stay:
 // `mem` only frees what its own block made.
-static struct { char *name, *text; i64 n; } *lsp_all;
+static struct { char *name, *text; i64 n; u64 hash; } *lsp_all;
 static i64 lsp_all_n;
+static u64 lsp_hash(const char *s) {
+    u64 h = 14695981039346656037u;
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211u;
+    return h;
+}
 static i64 lsp_find(void *name) {
-    for (i64 i = 0; i < lsp_all_n; i++) if (!strcmp(lsp_all[i].name, LSP_TEXT(name))) return i;
+    u64 h = lsp_hash(LSP_TEXT(name));
+    for (i64 i = 0; i < lsp_all_n; i++) if (lsp_all[i].hash == h && !strcmp(lsp_all[i].name, LSP_TEXT(name))) return i;
     return -1;
 }
 // Null takes it away.
@@ -138,6 +236,7 @@ static void lsp_keep(O5 *c, void *name, void *text) {
         lsp_all[i].text = 0;
         lsp_all[i].name = o5_space(0, k->n + 1);
         memcpy(lsp_all[i].name, k->b, k->n + 1);
+        lsp_all[i].hash = lsp_hash(lsp_all[i].name);
     }
     lsp_all[i].text = o5_space(lsp_all[i].text, s->n);
     memcpy(lsp_all[i].text, s->b, s->n);
@@ -154,6 +253,14 @@ static void *lsp_names(O5 *c, void *start) {
     for (i64 i = 0; i < lsp_all_n; i++)
         if (!strncmp(lsp_all[i].name, LSP_TEXT(s), s->n)) o5_pushr(c, l, o5_str(c, lsp_all[i].name, strlen(lsp_all[i].name)));
     return l;
+}
+// How many bytes of text belong to the names that start with `start`.
+static i64 lsp_size(O5 *c, void *start) {
+    (void)c;
+    i64 n = 0;
+    O5Str *s = start;
+    for (i64 i = 0; i < lsp_all_n; i++) if (!strncmp(lsp_all[i].name, LSP_TEXT(s), s->n)) n += lsp_all[i].n;
+    return n;
 }
 
 // ---- Safety ----
@@ -175,14 +282,16 @@ static i64 lsp_try(O5 *c, void *f, void *x, void *y) {
 }
 // One name per signature.
 #define lsp_try_look lsp_try
+#define lsp_try_run lsp_try
 
-// Gives memory back to the system that a large file took.
-static void lsp_trim(O5 *c, i64 peak) {
+// Gives memory back to the system that a large file took. How far that went, nobody knows: what
+// a `mem` block inside of the last one took is gone already.
+static void lsp_trim(O5 *c) {
 #if !defined _WIN32 && !defined __wasi__
-    u64 from = (c->top + (64 << 20) + 0xFFFF) & ~0xFFFFull, to = (c->base + peak + 0xFFFF) & ~0xFFFFull;
+    u64 from = (c->top + (64 << 20) + 0xFFFF) & ~0xFFFFull, to = c->lim & ~0xFFFFull;
     if (to > from) madvise((void *)from, to - from, MADV_DONTNEED);
 #else
-    (void)c; (void)peak;
+    (void)c;
 #endif
 }
 
