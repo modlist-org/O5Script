@@ -164,9 +164,9 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | Program | `o5s build` | `--bare` | `--bare --small` | `--bare --small --pack` |
 | :--- | ---: | ---: | ---: | ---: |
 | prints "Hello, world!" | 7,232 | 242 | 242 | 242 |
-| `o5s new --game`: a window, a sprite, keys, sound | 21,480 | 11,312 | 8,960 | 5,499 |
-| [snake](examples/snake.o5s) in the terminal | 38,136 | 28,448 | 20,056 | 10,099 |
-| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 44,200 | 32,576 | 21,384 | 11,587 |
+| `o5s new --game`: a window, a sprite, keys, sound | 21,160 | 11,216 | 8,864 | 5,440 |
+| [snake](examples/snake.o5s) in the terminal | 37,976 | 28,976 | 19,800 | 10,084 |
+| [dig](examples/dig.o5s): a window or the terminal, sound, caves from a number | 43,656 | 31,680 | 20,984 | 11,579 |
 <!-- end -->
 
 ## The compiler compiles itself
