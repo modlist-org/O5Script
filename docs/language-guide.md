@@ -136,6 +136,15 @@ red += 50;
 red += 50; // error: integer overflow
 ```
 
+An overflow that can be seen without running the program is a warning. It compiles, and
+stops when it gets there:
+
+```o5s
+fn wrong(days: i64): i64 => days * (86_400 * 1_000_000_000); // warning: `*` overflows here: 86400000000000 does not fit in an `i32`
+fn nanos(days: i64): i64 => days * (86_400i64 * 1_000_000_000);
+Io.out(nanos(2)); // => 172800000000000
+```
+
 ### From one type to another
 
 A number becomes a larger one by itself: `u8` to `i32`, `i32` to `siz` and `i64`, and every
@@ -606,15 +615,19 @@ found while compiling.
 
 Elements take only the space of their type: one byte for `[]u8` and `[]bool`, two
 for `[]i16`, four for `[]f32`. A larger number that is stored in a small element keeps its
-lowest bits, so that a buffer can be filled step by step; `u8.wrap(x)` says that this is
-meant, and `u8(x)` checks that it fits:
+lowest bits, so that a buffer can be filled step by step. Only elements do that: a variable,
+a field or a parameter needs the type written down. Unless the line itself shows that the
+number fits, there is a warning. `u8.wrap(x)` says that it is meant, and `u8(x)` checks that
+it fits:
 
 ```o5s
 let bytes: []u8 = [1, 2, 3];
 let word = 0x1234;
 bytes[0] = u8.wrap(word);
 bytes[1] = u8.wrap(word >> 8);
-Io.out("{bytes} {i32(bytes[0]) * 1000}"); // => [52, 18, 3] 52000
+bytes.push(word & 15);
+bytes.push(word); // warning: an `i32` may not fit in a `u8`, and then the element keeps only its lowest 8 bits
+Io.out("{bytes} {i32(bytes[0]) * 1000}"); // => [52, 18, 3, 4, 52] 52000
 ```
 
 ## Maps

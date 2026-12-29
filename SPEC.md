@@ -78,7 +78,11 @@ as well.
   This is the same for every target. All else is written down: `i32(e)`.
 - `x += e` and the like give the type of `x`, and fail as an overflow for what does not fit.
 - Elements of `[]u8`, `[n]i16` and so on are for bulk data: storing a larger integer keeps
-  its lowest bits.
+  its lowest bits, also a literal. It is a warning unless the expression shows that the
+  value fits, as `x & 255` does; of a variable only the type counts. `u8.wrap(x)` keeps the
+  bits and `u8(x)` checks them, both without a warning.
+- An overflow of `+ - * /` or `-e` between constants is a warning, and fails when the program
+  gets there.
 - A type parameter `T` stands for the type of what is given for it. For several numbers it is
   the one that all of them become by themselves, or else what `+` of them would have.
 

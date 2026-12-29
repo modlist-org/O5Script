@@ -1,8 +1,9 @@
 // Runs every example in the documentation:
 //     bin/o5s run tests/docs.o5s bin/o5s
 // `// => text` is what the line prints, and a ```text block after an example is
-// all of its output. `// error: text` is part of the message for that line. The
-// examples leave out the line that brings in `Io`.
+// all of its output. `// error: text` is part of the message for that line, and
+// `// warning: text` of what `o5s check` says about the numbers in it; there is nothing to
+// say about those in other lines. The examples leave out the line that brings in `Io`.
 con Io = @("std.io");
 con Os = @("std.os");
 
@@ -31,10 +32,12 @@ lop |file| files {
         let want: []str;
         let fail_ = "";
         let at = 0;
+        let warns: []str;
         lop lines[i] != "```" {
             let line = lines[i];
             if |k| line.find("// => ") { want.push(line[k + 6..]); }
             if |k| line.find("// error: ") { fail_ = line[k + 10..]; at = i - start + 1; }
+            if |k| line.find("// warning: ") { warns.push(".o5s:{i - start + 1}: {line[k + 12..]}"); }
             code.push(line);
             i += 1;
         }
@@ -53,8 +56,12 @@ lop |file| files {
         let err = Io.read("{tmp}.err")!;
         ran += 1;
         let ok = fail_ == "" ? status == 0 && got.same(want) : status != 0 && (err.has(".o5s:{at}:") || !jit && err.starts("std.")) && err.has(fail_);
-        if ok { skp; }
+        Io.run("{o5s} check {tmp}.o5s > {tmp}.err 2>&1");
+        let said = Io.read("{tmp}.err")!.lines().keep(fn(l) => l.has(": warning: ") && l.has(" fit in "));
+        let told = said.len == warns.len && warns.all(fn(w) { let (place, what) = w.split_once(": ")!; ret said.any(fn(l) => l.has("{place}:") && l.has(what)); });
+        if ok && told { skp; }
         bad += 1;
+        if !told { err += "warnings: {said.join("\n")}\nexpected: {warns.join("\n")}"; }
         Io.out("{file}:{start}: expected {fail_ == "" ? want.join("\n") : fail_}\ngot {got.join("\n")}\n{err}");
     }
 }

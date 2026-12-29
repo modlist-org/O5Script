@@ -174,10 +174,10 @@ fn hex_value(c: i64): i64 {
 }
 
 pub fn push_utf8(to: []u8, c: i64) {
-    if c < 0x80 { to.push(c); }
-    lf c < 0x800 { to.push(0xC0 | c >> 6); to.push(0x80 | c & 63); }
-    lf c < 0x10000 { to.push(0xE0 | c >> 12); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
-    el { to.push(0xF0 | c >> 18); to.push(0x80 | c >> 12 & 63); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+    if c < 0x80 { to.push(u8.wrap(c)); }
+    lf c < 0x800 { to.push(u8.wrap(0xC0 | c >> 6)); to.push(0x80 | c & 63); }
+    lf c < 0x10000 { to.push(u8.wrap(0xE0 | c >> 12)); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
+    el { to.push(u8.wrap(0xF0 | c >> 18)); to.push(0x80 | c >> 12 & 63); to.push(0x80 | c >> 6 & 63); to.push(0x80 | c & 63); }
 }
 
 stu Lexer {
@@ -212,13 +212,13 @@ stu Lexer {
             'r' => to.push('\r'),
             't' => to.push('\t'),
             '0' => to.push(0),
-            '\\' | '"' | '\'' | '{' => to.push(c),
+            '\\' | '"' | '\'' | '{' => to.push(u8.wrap(c)),
             '}' => fail($src, at, "a `}` needs no backslash: write `}`"),
             'x' => {
                 let (a, b) = (hex_value($peek(0)), hex_value($peek(1)));
                 if a > 15 || b > 15 { fail($src, at, "\\x needs two hexadecimal digits"); }
                 $at += 2;
-                to.push(a * 16 + b);
+                to.push(u8.wrap(a * 16 + b));
             }
             'u' => {
                 let v: i64 = 0;
@@ -310,12 +310,12 @@ stu Lexer {
             }
             lf (c | 32) == 'e' && (is_digit($peek(1)) || ($peek(1) == '-' || $peek(1) == '+') && is_digit($peek(2))) {
                 real = tru;
-                digits.push(c);
+                digits.push(u8.wrap(c));
                 $at += 1;
                 c = $peek(0);
             }
             lf !is_digit(c) { out; }
-            digits.push(c);
+            digits.push(u8.wrap(c));
             $at += 1;
         }
         // The `04x` of "{n:04x}".
@@ -486,7 +486,7 @@ stu Lexer {
         $at += 1;
         let to: []u8;
         if $peek(0) == '\\' { $at += 1; $escape(to); }
-        el { lop $at < $text.len && $peek(0) != '\'' && to.len < 5 { to.push($peek(0)); $at += 1; } }
+        el { lop $at < $text.len && $peek(0) != '\'' && to.len < 5 { to.push($text[$at]); $at += 1; } }
         if $peek(0) != '\'' || to.len == 0 { fail($src, pos, "a character needs exactly one character between quotes"); }
         $at += 1;
         let v = i32(to[0]);

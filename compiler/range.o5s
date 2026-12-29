@@ -186,6 +186,36 @@ fn calc(op: Tok, a: Span, b: Span, wide: bool): (Span, bool) {
         _ => { ret (Full, fls); }
     }
 }
+// What the whole number `h` can be, as far as it says so itself: of a variable only the type
+// is known. The checker asks this, so it is the same for every way to run a program, and a
+// `siz` has 64 bits on every target.
+pub fn span(h: HE): Span {
+    let of = fn(t: Type): Span => t === Hir.Siz ? Full : of(t);
+    let t = h.ty;
+    let s = jmp h.k {
+        .Int(v) => Span { v, v },
+        .Bin(op, l, r) if Hir.whole(l.ty) && !compares(op) => calc(op, span(l), span(r), l.ty === Hir.U64).0,
+        .Neg(e) => calc(Tok.Minus, Zero, span(e), fls).0,
+        .BitNot(e) if t !== Hir.U64 => { let a = span(e); Span { ~a.hi, ~a.lo } }
+        .ToInt(e) => jmp e.ty.k {
+            .Bool => Span { 0, 1 },
+            .Enm(d) => { let all = None; lop |v| d.vars { all = join(all, Span { v.val, v.val }); } all }
+            _ => { let a = span(e); (e.ty === Hir.U64) != (t === Hir.U64) && a.lo < 0 ? Full : a }
+        },
+        .Fit(e, lo, hi) => meet(span(e), Span { lo, hi }),
+        .If(c, a, b) if b != nul => join(a.ty === Hir.Never ? None : span(a), b!.ty === Hir.Never ? None : span(b!)),
+        .Seq(sts, val) if val != nul => span(val!),
+        .Len => Span { 0, Most },
+        // Where an `i64` is wanted these say so, but what is in them is no larger than before.
+        .Var(v) => of(v.ty),
+        .Call(f) => of(f.ret_),
+        .Index(o) => jmp o.ty.k { .List(e) | .Array(_, e) => of(e), .Str => Span { 0, 255 }, _ => of(t) },
+        .Field(o, f) => jmp o.ty.k { .Stu(s) => of(s.fields[f].ty), _ => of(t) },
+        .Unwrap(e) => jmp e.ty.k { .Opt(x) => of(x), _ => of(t) },
+        _ => of(t),
+    };
+    ret t === Hir.U64 && s.lo < 0 ? Full : Hir.small(t) ? meet(s, of(t)) : s;
+}
 fn compares(op: Tok): bool => jmp op { .Lt | .Le | .Gt | .Ge | .EqEq | .BangEq => tru, _ => fls };
 fn opposite(op: Tok): Tok => jmp op { .Lt => Tok.Ge, .Le => Tok.Gt, .Gt => Tok.Le, .Ge => Tok.Lt, .EqEq => Tok.BangEq, _ => Tok.EqEq };
 fn mirror(op: Tok): Tok => jmp op { .Lt => Tok.Gt, .Le => Tok.Ge, .Gt => Tok.Lt, .Ge => Tok.Le, _ => op };

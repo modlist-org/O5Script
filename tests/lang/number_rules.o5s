@@ -1,0 +1,253 @@
+// Which type a number has: what two of them give, what becomes larger by itself, what a
+// number in the program becomes, and which method a type gets.
+stu P { a: i64, b: f64, c: siz, d: ?i64, e: f32 = 0 }
+enm E { None, Of(n: i64), Two(x: f64, y: siz) }
+sta all: i64 = 0;
+sta part: f64 = 0;
+
+fn of(a: num, b: num): str => @type(a + b);
+fn wide(x: i64): i64 => x;
+fn real(x: f64): f64 => x;
+fn at(x: siz): siz => x;
+fn grown(x: i32): i64 => x;
+fn grown_real(x: i32): f64 { ret x; }
+fn long(x: i32): i64 { if x > 3 { ret x; } let y: i64 = 1; ret y; }
+
+tst "two types give one with room for both" {
+    let list = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "siz"];
+    let rows = [
+        row(1i8), row(1i16), row(1i32), row(1i64), row(1u8), row(1u16), row(1u32), row("a".len),
+    ];
+    let want = [
+        //   i8     i16    i32    i64    u8     u16    u32    siz
+        "i8 i32 i32 i64 i32 i32 i64 siz",
+        "i32 i16 i32 i64 i32 i32 i64 siz",
+        "i32 i32 i32 i64 i32 i32 i64 siz",
+        "i64 i64 i64 i64 i64 i64 i64 i64",
+        "i32 i32 i32 i64 u8 i32 u32 siz",
+        "i32 i32 i32 i64 i32 u16 u32 siz",
+        "i64 i64 i64 i64 u32 u32 u32 i64",
+        "siz siz siz i64 siz siz i64 siz",
+    ];
+    lop |r, i| rows { asr r == want[i], "{list[i]}: {r}"; }
+    asr of(1u64, 1u8) == "u64" && of(1u16, 1u64) == "u64" && of(1u32, 1u64) == "u64" && of(1u64, 1u64) == "u64";
+    asr of(1f32, 1f32) == "f32" && of(1f32, 1.0) == "f64" && of(1i64, 1f32) == "f32" && of(1u64, 1.0) == "f64" && of(1u8, 1f32) == "f32";
+    // Each of these goes the same way.
+    let (a, b) = (7u8, -3i16);
+    asr @type(a - b) == "i32" && @type(a * b) == "i32" && @type(a / b) == "i32" && @type(a % b) == "i32" && @type(a & b) == "i32" && @type(a | b) == "i32" && @type(a ^ b) == "i32";
+    asr a - b == 10 && a * b == -21 && a / b == -2 && a % b == 1 && (a & b) == 5 && (a | b) == -1 && (a ^ b) == -6 && a > b && b < a && a != b;
+    // What no sum of 32 bits has room for.
+    let (c, d) = (4_000_000_000u32, 2_000_000_000i32);
+    asr c + d == 6_000_000_000 && d - c == -2_000_000_000 && c * d == 8_000_000_000_000_000_000 && c > d && u32.max > -1i8;
+}
+fn row(x: num): str => [of(x, 1i8), of(x, 1i16), of(x, 1i32), of(x, 1i64), of(x, 1u8), of(x, 1u16), of(x, 1u32), of(x, "a".len)].join(" ");
+
+tst "a number in the program is what the other side is" {
+    let (a, b, c, d) = (100u8, 7i64, 2f32, 9u64);
+    asr @type(a + 100) == "u8" && @type(100 + a) == "u8" && @type(b * 2) == "i64" && @type(2 - b) == "i64" && @type(c * 0.5) == "f32" && @type(1 / c) == "f32" && @type(d + 1) == "u64" && @type(1 + d) == "u64";
+    asr @type(a + 1.5) == "f64" && @type("a".len + 1) == "siz" && @type(1 + "a".len) == "siz" && @type(b + (1 + 2) * 3) == "i64" && @type(a + (yes() ? 1 : 2)) == "u8";
+    asr 3_000_000_000 - b == 2_999_999_993 && b < 3_000_000_000 && 3_000_000_000 > b && a < 255 && 0 <= a;
+    // One that says its type, or is in a variable, does not.
+    let one = 1;
+    con Two = 2;
+    con Three: i32 = 3;
+    asr @type(a + one) == "i32" && @type(a + 1i32) == "i32" && @type(a + Three) == "i32" && @type(a + Two) == "u8" && @type(a + i32(1)) == "i32" && @type(b + one) == "i64";
+    asr @type(1) == "i32" && @type(1.5) == "f64" && @type(1 + 1) == "i32" && @type(1 + 0.5) == "f64" && @type('a') == "i32" && @type("a"[0]) == "u8" && @type(1 / 2) == "i32" && @type(-5) == "i32";
+    // What a method belongs to follows what is in the brackets.
+    asr @type(8.min("a".len)) == "siz" && 8.min("a".len) == 1 && @type(1.max(b)) == "i64" && @type(a.min(3)) == "u8" && @type(0.max(1)) == "i32";
+}
+fn yes(): bool => all == 0;
+
+tst "a variable is what it starts with" {
+    let n = 1;
+    let x = 1.5;
+    n += 2;
+    x += n;
+    asr @type(n) == "i32" && @type(x) == "f64" && x == 4.5;
+    let big: i64 = 1;
+    big += n;
+    big = n;
+    asr @type(big) == "i64" && big == 3;
+    let small: u8 = 200;
+    small += n;
+    small -= 1i64;
+    small *= 1;
+    asr @type(small) == "u8" && small == 202;
+    small -= 300i64 - 299;
+    small /= 2i64;
+    small %= 64i16;
+    asr small == 36;
+    let f = 1f32;
+    f += 0.1;
+    f += x;
+    asr @type(f) == "f32" && f == 5.6;
+    let s = "abc".len;
+    s += n;
+    s -= big;
+    asr @type(s) == "siz" && s == 3;
+    let list = [1u8, 2];
+    list[0] += n;
+    list[1] *= 2i64;
+    let map = { "a": 1i16 };
+    map["a"] += 5i64;
+    let p = P { };
+    p.c += big;
+    p.b += n;
+    p.e += 0.5;
+    asr list[0] == 4 && list[1] == 4 && map["a"] == 6 && p.c == 3 && p.b == 3 && p.e == 0.5;
+}
+
+tst "larger by itself" {
+    let n = 7;
+    let (b, s) = (200u8, "abc".len);
+    let x: i64 = n;
+    let y: i64 = b;
+    let z: i64 = s;
+    let f: f64 = n;
+    let g: f32 = n;
+    let h: f32 = x;
+    asr x == 7 && y == 200 && z == 3 && f == 7 && g == 7 && h == 7;
+    asr wide(n) + wide(b) + wide(s) + wide(-5i8) == 205 && real(n) == 7 && real(x) == 7 && real(1.5f32) == 1.5 && at(n) == 7 && at(b) == 200 && at(-1) == -1;
+    asr grown(n) == 7 && grown_real(n) == 7 && long(n) == 7 && long(1) == 1;
+    all = n;
+    part = n;
+    asr all == 7 && part == 7;
+    all = 0;
+    let p = P { n, n, n, n };
+    p.a = b;
+    p.d = b;
+    asr p.a == 200 && p.b == 7 && p.c == 7 && p.d == 200;
+    let e = E.Of(n);
+    let t = E.Two(n, n);
+    asr jmp e { .Of(v) => v == 7 && @type(v) == "i64", _ => fls } && jmp t { .Two(v, w) => v == 7 && w == 7, _ => fls };
+    let list: []i64 = [n, b, s];
+    list.push(n);
+    list[0] = b;
+    list.insert(0, n);
+    list.append([n, n].map(fn(v) => i64(v)));
+    let map: {i64: f64} = { n: n };
+    map[b] = n;
+    asr "{list} {map}" == "[7, 200, 200, 3, 7, 7, 7] \{7: 7, 200: 7}" && map[n] == 7 && map.has(b) && map.get(n) == 7;
+    asr list[n - 5] == 200 && "abc"[b - 199] == 'b' && [1, 2, 3][s - 1] == 3 && list[1i8] == 200 && list[1u16] == 200;
+    let fun: fn(i64): f64 = fn(v) => v;
+    asr fun(n) == 7;
+    let row = [3]i64{ n, b, s };
+    asr row[1] == 200 && [2]f64{ n }[1] == 7;
+}
+
+fn a1(n: i32): !i64 { ret n < 5 ? n : !"no"; }
+fn a2(n: i32): !i64 { ret jmp n { 1 => n, 2 => 7, _ => !"no" }; }
+fn a3(n: i32): !i64 { ret if n < 5 { n } el { !"no" }; }
+fn a4(n: i32): !?i64 { ret n < 5 ? n : n < 7 ? nul : !"no"; }
+fn a5(n: i32): ?i64 => n < 5 ? n : nul;
+fn a6(n: i32): !i64 => n < 5 ? n : !"no";
+fn a7(n: ?i32): !i64 => n ?? !"no";
+fn a8(n: ?i32): !i64 => n ?? ret !"no";
+fn a9(n: i32): ![]i64 => n < 5 ? [n, 1] : !"no";
+fn b1(n: i32): !(i64, str) => n < 5 ? (n, "a") : !"no";
+fn b2(n: i32): ?i64 => jmp n { 1 => n, _ => nul };
+fn b3(n: i32): !i64 { let r: !i64 = n < 5 ? n : !"no"; ret r; }
+fn b4(n: ?i32): i64 => n ?? 5;
+fn b5(n: ?i32): ?f64 { if |x| n { ret x; } ret nul; }
+tst "larger where it may be missing or may have failed" {
+    asr "{a1(1)} {a2(1)} {a3(1)} {a4(1)} {a5(1)} {a6(1)} {a7(1)} {a8(1)} {a9(1)} {b1(1)} {b2(1)} {b3(1)} {b4(1)} {b5(1)}" == "Ok(1) Ok(1) Ok(1) Ok(1) 1 Ok(1) Ok(1) Ok(1) Ok([1, 1]) Ok((1, a)) 1 Ok(1) 1 1";
+    asr "{a1(9)} {a2(9)} {a3(9)} {a4(5)} {a4(9)} {a6(9)} {a7(nul)} {a8(nul)} {a9(9)} {b1(9)} {b3(9)}" == "Bad(no) Bad(no) Bad(no) Ok(nul) Bad(no) Bad(no) Bad(no) Bad(no) Bad(no) Bad(no) Bad(no)";
+    asr a5(9) == nul && b2(9) == nul && b4(nul) == 5 && b5(nul) == nul;
+}
+
+tst "where two ways meet" {
+    let (n, big, b) = (7, 5i64, 3u8);
+    let on = yes();
+    asr @type(on ? n : big) == "i64" && @type(on ? 1 : big) == "i64" && @type(on ? b : 1) == "u8" && @type(on ? n : 1.5) == "f64" && @type(on ? n : b) == "i32" && @type(on ? n : "a".len) == "siz";
+    asr @type(if on { n } el { big }) == "i64" && @type(jmp n { 7 => b, _ => n }) == "i32" && @type(jmp n { 7 => 1, 8 => 2.5, _ => 3 }) == "f64";
+    asr (on ? n : big) == 7 && (on ? n : 1.5) == 7 && (jmp n { 7 => b, _ => n }) == 3;
+    asr @type([n, big][0]) == "i64" && @type([1, b][0]) == "u8" && @type([1, 2.5][0]) == "f64" && @type([big, 1][1]) == "i64" && @type([b, -7i8][0]) == "i32";
+    // The place of the one without a type does not matter.
+    asr @type([5, 1u64][0]) == "u64" && @type([1, 2, b, 3][0]) == "u8" && @type([1, 300, b][0]) == "i32" && @type([5, 1000, -7i8][0]) == "i32" && @type([2, 1.5f32][0]) == "f32" && @type({ 1: b, b: 1 }) == "\{u8: u8}";
+    let o: ?i32 = nul;
+    asr @type(o ?? big) == "i64" && @type(o ?? 1) == "i32" && (o ?? big) == 5;
+    let m = { "a": 1, "b": big };
+    asr @type(m["a"]) == "i64";
+}
+
+tst "numbers in brackets" {
+    let pairs: [](i64, str) = [(1, "a"), (2, "b")];
+    let deep: [][]i64 = [[1, 2], [3]];
+    let map: {str: []f64} = { "a": [1, 2.5] };
+    let mix: (u8, []u8, f32) = (1, [2, 3], 4);
+    asr pairs[1].0 == 2 && deep[0].sum() == 3 && map["a"][0] == 1 && mix.1[1] == 3 && @type(mix) == "(u8, []u8, f32)";
+    asr pairs.has((2, "b")) && !pairs.has((3, "b")) && pairs.same([(1, "a"), (2, "b")]);
+    asr deep.same([[1, 2], [3]]) && (1i64, 2u8) == (1, 2) && (1, 2) == (1i64, 2u8);
+    let first = [(1i64, 0.5f32), (2, 1)];
+    asr @type(first) == "[](i64, f32)" && first[1].1 == 1;
+    pairs.push((3, "c"));
+    deep.push([4]);
+    deep[1] = [5, 6];
+    asr pairs.len == 3 && deep[1][1] == 6 && deep[2][0] == 4;
+}
+
+tst "bits that move" {
+    let (b, n, s, u) = (0x81u8, 1, "a".len, 1u64);
+    asr @type(b << 1) == "u8" && b << 1 == 2 && b >> 1 == 0x40 && @type(b << 1i64) == "u8" && @type(1 << b) == "i32" && @type(s << 3) == "siz" && s << 3 == 8 && @type(u << n) == "u64";
+    asr n << 31 == i32.min && 1i64 << 40 == 1_099_511_627_776 && i64(n) << 40 == 1i64 << 40 && u << 63 == 9223372036854775808 && -8 >> 1 == -4 && -8i8 >> 7 == -1 && 1 << s == 2;
+    let c = 1u8;
+    c <<= 7;
+    asr c == 128 && @type(c) == "u8";
+    c >>= 3i64;
+    asr c == 16;
+}
+
+tst "lengths and places" {
+    let none: []i64;
+    let list = [1, 2, 3];
+    asr none.len - 1 == -1 && @type(list.len) == "siz" && @type("abc".len - 1) == "siz" && @type({ 1: 2 }.len) == "siz" && @type("abc".find("c")!) == "siz";
+    lop |x, i| list { asr @type(i) == "siz" && @type(x) == "i32"; }
+    lop |i| 0..list.len { asr @type(i) == "siz"; }
+    lop |i| 3 { asr @type(i) == "i32"; }
+    lop |i| 0..3i64 { asr @type(i) == "i64"; }
+    lop |i| 0..list.len - 5 { panic "{i}"; }
+    asr siz.max > 2_000_000_000 && siz.min < -2_000_000_000 && siz(5i64) == 5 && i32(list.len) == 3 && siz.wrap(5i64) == 5;
+    let far: i64 = list.len;
+    let (part, more) = (list.len * 0.5, list.len / 2);
+    asr far == 3 && part == 1.5 && more == 1 && @type(list.len + far) == "i64" && @type(list.len + 1u32) == "i64" && @type(list.len + 1u8) == "siz";
+}
+
+fn i32.who(): str => "i32";
+fn int.who(): str => "int";
+fn num.who(): str => "num";
+fn f32.who(): str => "f32";
+fn flo.sort(): str => "flo";
+fn num.sort(): str => "num";
+fn u8.twin() => slf * 2;
+fn int.half() => slf / 2;
+fn num.triple() => slf * 3;
+fn both(a: num, b: int): str => "{@type(a)} {@type(b)}";
+fn real_of(x: flo): str => "{@type(x)} {x}";
+fn plus(a: int, b: i64) => a + b;
+tst "the method of the type itself, then `int` or `flo`, then `num`" {
+    asr 1.who() == "i32" && 1i64.who() == "int" && 1u8.who() == "int" && "a".len.who() == "int" && 1u64.who() == "int" && 1.5.who() == "num" && 1f32.who() == "f32";
+    asr 1.5.sort() == "flo" && 1f32.sort() == "flo" && 1.sort() == "num" && 1u8.sort() == "num";
+    asr @type(3u8.twin()) == "u8" && @type(7u16.half()) == "u16" && @type(7.half()) == "i32" && @type("abc".len.half()) == "siz" && @type(1.5f32.triple()) == "f32" && @type(2i64.triple()) == "i64" && 7i64.half() == 3;
+    // Every one of the parameters is what is given for it.
+    asr both(1, 2) == "i32 i32" && both(1.5, 2u8) == "f64 u8" && both(1f32, "a".len) == "f32 siz" && both(1u64, 2i8) == "u64 i8";
+    // A whole number is an `f64` for a `flo`.
+    asr real_of(1) == "f64 1" && real_of(1u8) == "f64 1" && real_of(1.5) == "f64 1.5" && real_of(1.5f32) == "f32 1.5" && real_of(7i64) == "f64 7";
+    asr plus(1, 2) == 3 && @type(plus(1u8, 2)) == "i64";
+}
+
+fn want_u8(x: ?u8): ?u8 => x;
+tst "a number from text is what is wanted there" {
+    let a: ?u8 = "200".int();
+    let b: ?u8 = "300".int();
+    let c: ?i64 = "3000000000".int();
+    let d = "3000000000".int();
+    let e: ?f32 = "0.1".flo();
+    let f: ?f32 = "0.1".num();
+    let g: ?i64 = "7".num();
+    asr a == 200 && b == nul && c == 3_000_000_000 && d == nul && e == 0.1f32 && f == 0.1f32 && g == 7;
+    asr @type("1".int()) == "?i32" && @type("1".flo()) == "?f64" && @type("1".num()) == "?f64" && @type(a) == "?u8" && @type(e) == "?f32";
+    asr want_u8("255".int()) == 255 && want_u8("256".int()) == nul;
+    asr "127".i8() == 127 && "128".i8() == nul && "-1".u8() == nul && "65535".u16() == 65535 && "-32768".i16() == i16.min && "4294967295".u32() == u32.max && "2147483648".i32() == nul;
+    asr "9223372036854775807".i64() == i64.max && "9223372036854775808".i64() == nul && "18446744073709551615".u64() == u64.max && "0.5".f32() == 0.5 && "0.5".f64() == 0.5 && "12".siz() == 12 && "x".u8() == nul;
+    asr @type("1".u16()) == "?u16" && @type("1".f32()) == "?f32" && @type("1".siz()) == "?siz";
+}

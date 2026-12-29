@@ -91,6 +91,119 @@ fn judge(o5s: str, file: str, c: Case): str {
     ret got.has(c.want) ? "" : "FAIL expected: {c.want}\n     got: {got.trim()}\n     from: {body.replace("\n", "\n           ")}";
 }
 
+// The lines that end in `// !` have a warning about their numbers, the others none. It runs
+// all the same.
+con Cut = `con Io = @("std.io");
+enm Kind { Red, Blue }
+enm Far { Near = 1, Off = 1000 }
+let big: i64 = 5;
+let whole = 7u64;
+let part = 2.5;
+let yes = big > 1;
+let bytes: []u8 = [1, 300]; // !
+let more = [..bytes, 256]; // !
+let row = [2]u8{ 256, 1 }; // !
+let same = [3]u8{ big }; // !
+let signed: []i8 = [-128, 127];
+let words: []u16 = [];
+let wide: []i32 = [];
+let bare: []u32 = [];
+let long: []i64 = [];
+bytes.push(big); // !
+bytes.push(-1); // !
+bytes.push('한'); // !
+bytes.push(whole); // !
+bytes.push(big % 256); // !
+bytes.push(big + 1 & 0x1FF); // !
+bytes.push(yes ? 1 : big); // !
+bytes.push(yes ? 1 : 1000); // !
+bytes.push(i64(Far.Off)); // !
+bytes.push(signed[0]); // !
+bytes.push(big.min(255)); // !
+bytes.insert(0, big); // !
+bytes.insert(0, 257); // !
+bytes.resize(bytes.len + 1, 258); // !
+bytes[0] = big; // !
+row[1] = big; // !
+row.fill(259); // !
+row.fill(big); // !
+signed.push(bytes[0]); // !
+signed.push(128); // !
+words.push(bytes.len); // !
+words.push(65536); // !
+wide.push(big); // !
+wide.push(bytes.len); // !
+wide.push(0xFF336699); // !
+bare.push(-1); // !
+bare.push(i32(big)); // !
+bytes.push(255);
+bytes.push('é');
+bytes.push(7u64);
+bytes.push(whole & 15);
+bytes.push(u8.wrap(big));
+bytes.push(u8(big));
+bytes.push(u8(part));
+bytes.push(big & 255);
+bytes.push(0x80 | big >> 6 & 63);
+bytes.push(big >> 3 & 15 | 0x40);
+bytes.push(~big & 7);
+bytes.push(whole % 10 + 48);
+bytes.push(words[0] >> 8);
+bytes.push(bytes[0]);
+bytes.push(bytes[0] / 2 + 1);
+bytes.push(i64(yes));
+bytes.push(i64(Kind.Blue));
+bytes.push(yes ? 1 : 2);
+bytes.push(if yes { let n = 3; n * 0 + 1 } el { 4 } & 1);
+bytes.insert(0, 9);
+bytes.fill(8);
+bytes.fill(u8.wrap(big), 1);
+bytes[0] += 1;
+bytes[0] = u8.wrap(300);
+row.fill(255);
+words.push(bytes[0]);
+signed.push(bytes[0] & 127);
+wide.push(words[0]);
+wide.push(-5);
+bare.push(0xFF336699);
+bare.push(bytes[0]);
+long.push(bytes.len);
+long.push(wide[0]);
+if !yes {
+    Io.out("{200u8 + 100}"); // !
+    Io.out("{i32.max + 1}"); // !
+    Io.out("{1_000_000 * 1_000_000}"); // !
+    Io.out("{3u32 - 5}"); // !
+    Io.out("{u64.max + 1}"); // !
+    Io.out("{u64.max * 2}"); // !
+    Io.out("{1u64 - 2}"); // !
+    Io.out("{i64.max + 1}"); // !
+    Io.out("{i64.min - 1}"); // !
+    Io.out("{i64.max * i64.max}"); // !
+    Io.out("{-i8.min}"); // !
+    Io.out("{-i64.min}"); // !
+    Io.out("{i16.min / -1}"); // !
+    Io.out("{i64.min / -1}"); // !
+}
+Io.out("{100u8 + 100} {-128i8} {i32.max - 1} {-i32.max} {i32.min / 1} {i32.max +% 1}");
+Io.out("{u64.max - 1} {1u64 << 63} {i64.max + 0} {i64.min / -2} {u64.max *% 2} {~0} {1i64 << 40} {0x7FFF_FFFFi64 + 1} {3u64 * 5}");
+Io.out("{bytes[0]} {bytes[1]} {more[1]} {row[0]} {same[2]} {wide[2]} {bare[0]} {signed[3]}");
+`;
+fn warned(o5s: str, dir: str): str {
+    Io.write("{dir}/cut.o5s", Cut)!;
+    let said = Os.sh(for_shell("{o5s} check {dir}/cut.o5s 2>&1")).out.lines().map_some(fn(l) => l.split_once("cut.o5s:")).map(fn(x) => "{x.1.split(":")[0]}: {x.1.split_once("warning: ") ?? x}");
+    let want: []str;
+    lop |l, i| Cut.lines() { if l.ends("// !") { want.push("{i + 1}: "); } }
+    lop |w| want { if !said.any(fn(l) => l.starts(w)) { ret "FAIL no warning about the numbers in line {w}{Cut.lines()[(w.split(":")[0].int() ?? 1) - 1]}"; } }
+    if said.len != want.len { ret "FAIL {said.len} warnings, not {want.len}:\n{said.join("\n")}"; }
+    let got = Os.sh("{o5s} run {dir}/cut.o5s 2> {dir}/cut.err").out;
+    ret got == Kept ? "" : "FAIL with numbers that are cut\n{got}";
+}
+con Kept = `200 -128 2147483646 -2147483647 -2147483648 -2147483648
+18446744073709551614 9223372036854775808 9223372036854775807 4611686018427387904 18446744073709551614 -1 1099511627776 2147483648 15
+44 5 44 255 5 -13408615 4294967295 -128
+`;
+
 // `o5s fmt` with a file that nobody took care of.
 con Messy = `con Io=@("std.io");
 fn  f( a:i64,b : i64=2 ):i64=>a+b*-1;   // stays here
@@ -195,10 +308,14 @@ fn formats(o5s: str, dir: str): str {
     ret rest == "" ? "" : "FAIL `o5s fmt` would change\n{rest}";
 }
 
-// The examples are what people read first, so not even a warning is fine there.
-fn examples(o5s: str): str {
-    let got = Os.sh(for_shell("{o5s} check examples 2>&1"));
-    ret got.ok() && got.out == "" ? "" : "FAIL `o5s check examples` says\n{got.out}";
+// The examples are what people read first, so not even a warning is fine there, and
+// nowhere else here. What is wrong with numbers in the library is only told when
+// it is looked at like any other file; what nobody uses there is for its users.
+fn quiet(o5s: str): str {
+    let got = Os.sh(for_shell("{o5s} check examples bench compiler tests 2>&1"));
+    if !got.ok() || got.out != "" { ret "FAIL `o5s check` says\n{got.out}"; }
+    let said = Os.sh(for_shell("{o5s} check std 2>&1")).out.lines().keep(fn(l) => l.has(" fit in ") && l.has("warning"));
+    ret said.len == 0 ? "" : "FAIL `o5s check std` says\n{said.join("\n")}";
 }
 
 // How a mistake looks on a terminal, and for an editor.
@@ -916,7 +1033,7 @@ let dir = Fs.temp_dir("o5s-tests")!;
 fin Fs.remove_all(dir)!;
 
 jit = Os.sh("{o5s} doctor").out.has("makes machine code itself");
-let work = [asy formats(o5s, dir), asy examples(o5s), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
+let work = [asy formats(o5s, dir), asy quiet(o5s), asy warned(o5s, dir), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
 if jit { work.push(asy lines(o5s, dir)); }
 if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir)]); }
 if jit && Os.name() != "windows" { work.append([asy profiles(o5s, dir), asy covers(o5s, dir)]); }

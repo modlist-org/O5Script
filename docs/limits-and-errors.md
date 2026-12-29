@@ -12,7 +12,8 @@ hud.o5s:4:8: error: there is no `cuont`; did you mean `count`?
 
 File, line and column come first, so editors can jump there. The compiler goes on
 after a mistake and shows all of them. Warnings, such as a variable that nobody
-uses, do not stop a program. `o5s check --json` gives the same for tools.
+uses or a number that may lose bits, do not stop a program. `o5s check` and `o5s build`
+show them, `o5s run` does not. `o5s check --json` gives the same for tools.
 
 A failure while running looks the same, and `o5s run` adds the calls that led
 there. With `--native`, and in programs made by `o5s build`, there is only the
@@ -35,6 +36,17 @@ let all = 4;
 let part: f64 = won / all;
 Io.out(part); // => 0
 Io.out(f64(won) / all); // => 0.75
+```
+
+A list of small numbers keeps the lowest bits of a larger one, which is a warning:
+
+```o5s
+let bytes: []u8;
+let size = 300;
+bytes.push(size); // warning: an `i32` may not fit in a `u8`
+bytes.push(u8.wrap(size)); // that is meant
+Io.out(bytes); // => [44, 44]
+bytes.push(u8(size)); // error: 300 does not fit in a u8
 ```
 
 A number with a fraction does not become a whole one by itself:

@@ -13,6 +13,7 @@ con Lib = @("lib.o5s");
 con Zip = @("std.zip");
 con Match = @("match.o5s");
 con Parse = @("parse.o5s");
+con Range = @("range.o5s");
 con Reach = @("reach.o5s");
 con Keys = @("keys.o5s");
 con Os = @("std.os");
@@ -459,6 +460,8 @@ fn simple(h: HE): bool => jmp h.k {
     .Int | .Num | .Bool | .Str | .Nul | .Var | .FunRef => tru,
     _ => fls,
 };
+// Whether a `u64` has room for a sum, a difference or a product of two.
+fn has_room(op: Tok, a: u64, b: u64): bool => jmp op { .Plus => a +% b >= a, .Minus => a >= b, _ => a == 0 || a *% b / a == b };
 // `v` as a number of the type `t`: a `u64` may be too large for an `i64`.
 fn digits(v: i64, t: Type): str {
     if v >= 0 || t !== Hir.U64 { ret "{v}"; }
@@ -466,6 +469,8 @@ fn digits(v: i64, t: Type): str {
     let tenth = (v >> 1 & ~(1i64 << 63)) / 5;
     ret "{tenth}{v -% tenth *% 10}";
 }
+fn least(t: Type): str => "{Hir.lo(t)}";
+fn most(t: Type): str => t === Hir.U64 ? "18446744073709551615" : "{Hir.hi(t)}";
 // The name of a type with an article.
 fn a(t: Type): str => "{t.name[0] == 'i' || Hir.real(t) ? "an" : "a"} `{t.name}`";
 // The last value of `a..b by k`, or of `a..=b by k`; nul when there is none, and when it is so
@@ -480,6 +485,7 @@ fn last(a: i64, b: i64, k: i64, incl: bool): ?i64 {
 // Whether `h` changes the local variable `v`: only what stands in the same function can.
 fn sets(h: HE, v: Var): bool => jmp h.k { .Set(w) => w === v, _ => fls } || Hir.kids(h).any(fn(k) => sets(k, v));
 fn is_const(h: HE): bool => jmp h.k { .Int | .Num | .Bool | .Str => tru, _ => fls };
+fn int_of(h: HE): i64 => jmp h.k { .Int(v) => v, _ => 0 };
 
 // Whether two values of an enum with fields are the same, as if written by hand: the same
 // variant, and all of its fields are the same.
@@ -1269,16 +1275,27 @@ pub stu Checker {
     fn back(h: HE, want: Type): HE => is_numeric(h.ty) && is_numeric(want) ? $cast(h, want, tru) : h,
     fn no_fit(h: HE, want: Type): ! {
         let v = jmp h.k { .Int(v) => v, _ => 0 };
-        let least = want === Hir.Int ? "-9223372036854775808" : "{Hir.lo(want)}";
-        let most = want === Hir.U64 ? "18446744073709551615" : "{Hir.hi(want)}";
-        $fail(h.pos & 0xFFFFFFFF, "{digits(v, h.ty)} does not fit in {a(want)}, which goes from {least} to {most}");
+        $fail(h.pos & 0xFFFFFFFF, "{digits(v, h.ty)} does not fit in {a(want)}, which goes from {least(want)} to {most(want)}");
     }
     // `h` as an element of a list or array of `want`, which keeps the lowest bits
     // of a small one.
     fn cell(h: HE, want: Type): HE {
         if !Hir.small(want) || want === Hir.Siz || !Hir.whole(h.ty) { ret $to(h, want); }
+        $cuts(h, want);
         ret Hir.same_bits(h, Hir.Int);
     }
+    // Tells when `h` may have no room in an element of the type `want`.
+    fn cuts(h: HE, want: Type) {
+        let s = Range.span(h);
+        if s.lo >= Hir.lo(want) && s.hi <= Hir.hi(want) { ret; }
+        let bits = jmp want.k { .Small(bits) => bits, _ => 64 };
+        $warn(h.pos & 0xFFFFFFFF, jmp h.k {
+            .Int(v) => "{digits(v, h.ty)} does not fit in {a(want)}, so the element becomes {int_of($wrap(h, want, h.pos))}; `{want.name}.wrap(x)` says that this is meant",
+            _ => "{a(h.ty)} may not fit in {a(want)}, and then the element keeps only its lowest {bits} bits: `{want.name}.wrap(x)` says that this is meant, and `{want.name}(x)` fails when it does not fit",
+        });
+    }
+    // A warning about code that was not written for the standard library.
+    fn warn(pos: i64, what: str) { if !$stopped() && !$cx.m.src.path.starts("std.") { Lex.note($cx.m.src, pos, what, tru); } }
     // The lowest bits of `h` as a number of the type `want`.
     fn wrap(h: HE, want: Type, pos: i64): HE {
         let x = Hir.same_bits(h, Hir.Int);
@@ -2029,9 +2046,14 @@ pub stu Checker {
             }
             el {
                 // `colors.fill(0xFF336699)`: too large for the type that it would have by itself.
-                let h = $value(args[i], p.loose == "flo" ? Hir.Num : p.loose == "" && wide(args[i]) ? part_of(rt) : nul);
+                let part = p.loose == "" ? part_of(rt) : nul;
+                let h = $value(args[i], p.loose == "flo" ? Hir.Num : wide(args[i]) ? part : nul);
                 if h.ty === Hir.Nul { $fail(args[i].pos, "`{p.n}` has no type here; give the parameter one"); }
                 h = $loose(p, p.loose == "" && !is_numeric(h.ty) ? $given(h, rt) : h);
+                // That becomes an element, so it is cut like one, here and not in there.
+                if part != nul && Hir.small(part!) && Hir.whole(h.ty) && d.m === $core! && (d.n == "fill" || d.n == "insert") {
+                    if part! === Hir.Siz { h = $to(h, part!); } el { $cuts(h, part!); h = $wrap(h, part!, h.pos); }
+                }
                 hs.push(h);
                 tys.push(h.ty);
             }
@@ -2824,11 +2846,14 @@ pub stu Checker {
                     let more = t === Hir.U64 ? "" : "`-{t === Hir.U32 ? "i64" : "i32"}(x)` is one that can be, and ";
                     $fail(pos, "{a(t)} is never below 0, so it has no `-`; {more}`0 -% x` wraps around");
                 }
-                let known = jmp h.k { .Int(v) => v != Hir.lo(t), _ => fls };
-                ret jmp h.k {
-                    .Int(v) if known => $node(t, pos, HK.Int(-v)),
-                    _ => $kept($node(Hir.Int, pos, HK.Neg(h)), t),
-                };
+                jmp h.k {
+                    .Int(v) => {
+                        if v != Hir.lo(t) { ret $node(t, pos, HK.Int(-v)); }
+                        $overflows(op, t === Hir.Int ? nul : -v, t, pos);
+                    }
+                    _ => {}
+                }
+                ret $kept($node(Hir.Int, pos, HK.Neg(h)), t);
             }
             .Unwrap(x) => {
                 let h = $value(x, want);
@@ -2883,7 +2908,7 @@ pub stu Checker {
                 // `[Color.Red, .Blue]`: the first one tells which enum it is, and in
                 // `[(1i64, "a"), (2, "b")]` which numbers.
                 lop |x| items { hs.push($value(x, want_e ?? (hs.len > 0 && (kind(hs[0].ty) == "enm" || is_numeric(hs[0].ty) && !free(hs[0])) ? hs[0].ty : nul))); }
-                if want_e == nul { lop |i| 1..hs.len { hs[i] = $alike(hs[i], hs[0].ty) ?? hs[i]; } }
+                if want_e == nul && hs.len > 0 && !is_numeric(hs[0].ty) { lop |i| 1..hs.len { hs[i] = $alike(hs[i], hs[0].ty) ?? hs[i]; } }
                 if |h| $never(hs) { ret h; }
                 let ty = want_e ?? (hs.len == 0 ? Hir.Never : $common(hs, "elements"));
                 lop |h, i| hs { hs[i] = $cell(h, ty); }
@@ -3306,19 +3331,22 @@ pub stu Checker {
         let t = two[0].ty;
         if t === Hir.U64 { ret $as_free($fold_u64(op, two[0], two[1], pos), none); }
         let h = $fold_int(op, two[0], two[1], pos);
-        ret $as_free(jmp op {
-            .Amp | .Pipe | .Caret | .Percent => node(t, h.pos, h.k),
-            .PlusW | .MinusW | .StarW => $wrap(h, t, pos),
-            .Slash => {
-                // Only the least number by -1 has no room for what comes out.
-                let safe = Hir.lo(t) == 0 || jmp two[1].k { .Int(v) => v != -1, _ => fls };
-                safe ? node(t, h.pos, h.k) : $kept(h, t)
-            }
-            _ => {
-                let out_ = jmp h.k { .Int(v) => !room(v, Hir.Int, t), _ => fls };
-                $kept(out_ ? $node(Hir.Int, pos, HK.Bin(op, two[0], two[1])) : h, t)
-            }
-        }, none);
+        jmp op {
+            .Amp | .Pipe | .Caret | .Percent => { ret $as_free(node(t, h.pos, h.k), none); }
+            .PlusW | .MinusW | .StarW => { ret $as_free($wrap(h, t, pos), none); }
+            // Only the least number by -1 has no room for what comes out.
+            .Slash => { if Hir.lo(t) == 0 || jmp two[1].k { .Int(v) => v != -1, _ => fls } { ret $as_free(node(t, h.pos, h.k), none); } }
+            _ => {}
+        }
+        let known = is_const(two[0]) && is_const(two[1]);
+        let fits = jmp h.k { .Int(v) => room(v, Hir.Int, t), _ => !known || op == Tok.Slash && int_of(two[1]) == 0 };
+        if fits { ret $as_free($kept(h, t), none); }
+        $overflows(op, jmp h.k { .Int(v) => v, _ => nul }, t, pos);
+        ret $kept($node(Hir.Int, pos, HK.Bin(op, two[0], two[1])), t);
+    }
+    // Tells that what comes out of `op` has no room; it is `v` if an `i64` has some for it.
+    fn overflows(op: Tok, v: ?i64, t: Type, pos: i64) {
+        $warn(pos, "`{op}` overflows here: {v == nul ? "the result" : "{v!}"} does not fit in {a(t)}, which goes from {least(t)} to {most(t)}");
     }
     // `h`, a constant, as one without a type if `none`.
     fn as_free(h: HE, none: bool): HE { if none && is_const(h) { h.note = Hir.Free; } ret h; }
@@ -3356,6 +3384,9 @@ pub stu Checker {
                         jmp op {
                             .Shr => { ret $node(Hir.U64, pos, HK.Int(b == 0 ? a : b < 0 || b > 63 ? 0 : (a >> 1 & Hir.hi(Hir.Int)) >> b - 1)); }
                             .PlusW | .MinusW | .StarW | .Amp | .Pipe | .Caret | .Shl => { let h = $fold_int(op, $int_node(a, pos), $int_node(b, pos), pos); ret $node(Hir.U64, pos, h.k); }
+                            .Plus | .Minus | .Star => {
+                                if !has_room(op, u64.wrap(a), u64.wrap(b)) { $overflows(op, op == Tok.Minus && b -% a > 0 ? a -% b : nul, Hir.U64, pos); }
+                            }
                             _ => {}
                         }
                     }
