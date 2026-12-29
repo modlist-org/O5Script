@@ -139,7 +139,7 @@ fn class(t: Type): i64 => jmp t.k {
 // For a list or an array, which has its length above that. No array is empty.
 fn long_kind(t: Type): Opd => Opd.I(jmp t.k { .Array(n) => n << 4, _ => 0 } | class(elem(t)));
 // The same number for a type in a message.
-fn kind_of(t: Type): i64 => t === Hir.U64 ? 9 : class(t);
+fn kind_of(t: Type): i64 => t === Hir.U64 ? 9 : t === Hir.Siz ? 10 : t === Hir.SizeT ? 11 : class(t);
 fn map_kind(k: Type, v: Type): i64 => (Hir.is_ref(k) ? 1 : 0) + (Hir.is_ref(v) ? 2 : 0);
 // `x / d` is the upper half of `x * mul`, shifted by `by` (Hacker's Delight,
 // chapter 10). All in unsigned arithmetic.
@@ -184,6 +184,13 @@ fn cheap(h: HE): bool => jmp h.k {
         _ => fls,
     },
     .Call(f, args) => !f.ext_ || math_of(f) >= 0 && math_of(f) != 101,
+    _ => fls,
+};
+// Whether a register tells by itself that `h` does not fit in the type `t`, in which it is
+// worked out. The product of two `u32` it takes for one of two `i32`.
+fn halves(h: HE, t: Type): bool => (t === Hir.I32 || t === Hir.U32) && jmp h.k {
+    .Bin(op, l, r) => l.ty === t && r.ty === t && jmp op { .Plus | .Minus => tru, .Star => t === Hir.I32, _ => fls },
+    .Neg(e) => t === Hir.I32 && e.ty === t,
     _ => fls,
 };
 fn in_pool(r: i64): bool => Pool >> r & 1 == 1;
@@ -355,6 +362,23 @@ stu Jit {
             .LM | .LD => { $mov(Rdx, o); $op(0, 1, 0, i64(a), r, Opd.R(Rdx), 0); }
             _ => { $op(0, 1, 0, i64(a), r, o, 0); }
         }
+    }
+    // The same for the lower half of a register, and imul for `.Star`; the upper one is 0 then.
+    fn half(op: Tok, r: i64, o: Opd) {
+        let times = op == Tok.Star;
+        jmp o {
+            .I(v) => {
+                let small = v >= -128 && v <= 127;
+                $op(0, 0, 0, times ? 0x69 : small ? 0x83 : 0x81, times ? r : i64(alu_of(op)) >> 3, Opd.R(r), small && !times ? 1 : 4);
+                if small && !times { $b(v); } el { $i32(v); }
+            }
+            _ => $op(0, 0, i64(times), times ? 0xAF : i64(alu_of(op)), r, o, 0),
+        }
+    }
+    // `r` holds the result of that in the type `t`, as long as it was not too large.
+    fn halved(h: HE, r: i64, t: Type) {
+        $jcc(t === Hir.I32 ? Cc.O : Cc.B, $trap("o5_ovf", h, Opd.I(0), Opd.I(0)));
+        if t === Hir.I32 { $widen(r, Opd.R(r), t); }
     }
     // shl 4, shr 5, sar 7
     fn shift(kind: i64, r: i64, by: i64) { $op(0, 1, 0, 0xC1, kind, Opd.R(r), 1); $b(by); }
@@ -927,6 +951,18 @@ stu Jit {
             }
             .Bin(op, l, r) => {
                 if t === Hir.Bool { ret $truth(h); }
+                // `x << 56 >> 56` keeps the lowest 8 bits and their sign.
+                if op == Tok.Shr && l.ty !== Hir.U64 {
+                    let k = jmp r.k { .Int(v) => v, _ => 0 };
+                    let low = jmp l.k { .Bin(op2, x, by) if op2 == Tok.Shl && jmp by.k { .Int(v) => v == k, _ => fls } => x, _ => nul };
+                    if low != nul && (k == 32 || k == 48 || k == 56) {
+                        let o = $ex(low!);
+                        $goal = goal;
+                        let r = $dst(o, Opd.I(0));
+                        $widen(r, Opd.R(r), k == 32 ? Hir.I32 : k == 48 ? Hir.I16 : Hir.I8);
+                        ret Opd.R(r);
+                    }
+                }
                 let a = $args([l, r]);
                 $goal = goal;
                 ret $bin(h, op, a[0], a[1]);
@@ -992,7 +1028,17 @@ stu Jit {
                 $op(0xF2, 0, 1, 0x5A, x, Opd.X(x), 0);
                 ret Opd.X(x);
             }
-            .Fit(e, lo, hi, ty) => {
+            .Fit(e, lo, hi, ty, over) => {
+                if over && halves(e, ty) {
+                    let two = jmp e.k { .Bin(op, l, r) => [l, r], .Neg(e) => [HE { ty, e.pos, Hir.HK.Int(0) }, e], _ => [] };
+                    let a = $args(two);
+                    $goal = goal;
+                    let r = $dst(a[0], a[1]);
+                    $half(jmp e.k { .Bin(op) => op, _ => Tok.Minus }, r, a[1]);
+                    $free(a[1]);
+                    $halved(h, r, ty);
+                    ret Opd.R(r);
+                }
                 let o = $ex(e);
                 jmp o { .I(v) => { if v >= lo && v <= hi { ret o; } } _ => {} }
                 $goal = goal;
@@ -1011,7 +1057,7 @@ stu Jit {
                     $alu(Alu.Cmp, Rax, Opd.R(r));
                     if lo == 0 && Hir.small(ty) && ty !== Hir.U32 { panic "jit: fit"; }
                 }
-                $jcc(cc, $trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty === Hir.U64 ? 16 : 0))));
+                $jcc(cc, over ? $trap("o5_ovf", h, Opd.I(0), Opd.I(0)) : $trap("j_unfit", h, Opd.R(r), Opd.I(kind_of(ty) | (e.ty === Hir.U64 ? 16 : 0))));
                 ret Opd.R(r);
             }
             .ToInt(e) => {
@@ -1386,6 +1432,7 @@ stu Jit {
             _ => {}
         }
         let r = $dst(a, b);
+        if op == Tok.Amp && jmp b { .I(v) => v == 0xFFFFFFFF, _ => fls } { $widen(r, Opd.R(r), Hir.U32); ret Opd.R(r); }
         $alu(alu_of(op), r, b);
         $free(b);
         if op == Tok.Plus || op == Tok.Minus { $jcc($over(h.ty), $trap("o5_ovf", h, none, none)); }
@@ -1615,6 +1662,15 @@ stu Jit {
     // `x = x + e` works on the variable itself. True when it applies.
     fn in_place(v: Var, e: HE): bool {
         jmp e.k {
+            .Fit(x, lo, hi, ty, over) => {
+                let (op, r) = jmp x.k { .Bin(op, l, r) if over && halves(x, ty) && !Hir.fx(r) && jmp l.k { .Var(w) => w === v, _ => fls } => (op, r), _ => ret fls };
+                let to = jmp $place(v) { .R(to) => to, _ => ret fls };
+                let o = $ex(r);
+                $half(op, to, o);
+                $free(o);
+                $halved(e, to, ty);
+                ret tru;
+            }
             .Bin(op, l, r) => {
                 let same = jmp l.k { .Var(w) => w === v, _ => fls };
                 if !same || Hir.fx(r) || l.ty === Hir.Str || e.ty === Hir.Bool { ret fls; }

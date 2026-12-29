@@ -172,7 +172,7 @@ fn maps(h: HE): bool => jmp h.ty.k { .Map => tru, _ => Hir.kids(h).any(maps) };
 // How much a struct has inside, in 64-bit words.
 fn words(fs: []Hir.FieldT): i64 => fs.sum_by(Hir.room);
 // Whether a line of C goes on to the next without anything that may take memory.
-con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
+con Quiet = ["sizeof", "o5_add", "o5_sub", "o5_mul", "o5_add32", "o5_sub32", "o5_mul32", "o5_addu32", "o5_subu32", "o5_mulu32", "o5_in", "o5_some", "o5_byte", "o5_getr", "o5_geti", "o5_getn", "o5_getb", "o5_alloc_sure", "o5_list_sure", "o5_alloc_new", "o5_list_new", "o5_bits", "o5_unbits"];
 fn quiet(s: str): bool {
     if s.starts("goto ") || s.starts("break") || s.starts("return") { ret fls; }
     let from = 0;
@@ -193,6 +193,7 @@ pub sta checks: []Left;
 fn kind(h: HE): str => jmp h.k {
     .Bin(op) => op == Tok.Slash || op == Tok.Percent ? "division by 0" : "overflow",
     .Neg => "overflow",
+    .Fit(e, lo, hi, ty, over) if over => "overflow",
     .ToInt | .Fit => "too large for its type",
     .Slice | .Index | .Check | .SetIndex => "index",
     .Unwrap => "nul",
@@ -345,7 +346,7 @@ stu Gen {
     // beside a type without a sign.
     fn full(t: Type, c: str, x: str): str => Hir.whole(t) && c != "i64" ? "(i64){x}" : x,
     // The one that C libraries know.
-    fn abi(t: Type): str => jmp t.k { .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t", .U64 => "u64", _ => $ctype(t) },
+    fn abi(t: Type): str => t === Hir.Siz ? "size_t" : jmp t.k { .Small(bits, neg) => "{neg ? "" : "u"}int{bits}_t", .U64 => "u64", _ => $ctype(t) },
     // The wrapper struct of an element.
     fn ectype(t: Type): str => jmp t.k {
         .Bool => "EU8",
@@ -362,7 +363,7 @@ stu Gen {
             ret s;
         }
         if t === Hir.U8 { ret "b"; }
-        ret jmp t.k { .Bool => "b", .Small => t.name, .F32 => "f", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
+        ret jmp t.k { .Bool => "b", .Small(bits, neg) => "{neg ? "i" : "u"}{bits}", .F32 => "f", .Num => "n", _ => Hir.is_ref(t) ? "r" : "i" };
     }
     fn esize(t: Type): i64 => Hir.val_words(t) > 0 ? 8 * Hir.val_words(t) : Hir.width(t),
     fn eclass(t: Type): str => $ref(t) ? "T_REFS" : "T_RAW",
@@ -1160,8 +1161,9 @@ stu Gen {
                 jmp e.k { .Num(v) => { if t !== Hir.U64 && v.abs() < 1e15 { ret c_int(i64(v)); } } _ => {} }
                 ret Hir.real(e.ty) ? "{t === Hir.U64 ? "o5_n2u" : "o5_n2i"}({$at(h)}{$ex(e)})" : $ex(e);
             }
-            .Fit(e, lo, hi, ty) => {
+            .Fit(e, lo, hi, ty, over) => {
                 if h.note & Range.Sure != 0 { ret $ex(e); }
+                if over { ret $over(h, e, lo, hi, ty); }
                 let what = "\"{ty.name[0] == 'i' ? "an" : "a"} {ty.name}\"";
                 if $thin { if |x| $fit(h, e, lo, hi, what) { ret x; } }
                 ret e.ty === Hir.U64 ? "o5_fitu({$at(h)}{$ex(e)}, {c_int(hi)}, {what})" : "o5_fit({$at(h)}{$ex(e)}, {c_int(lo)}, {c_int(hi)}, {what})";
@@ -1321,7 +1323,7 @@ stu Gen {
                     let to: []str;
                     lop |p, i| f.ps { to.push(jmp p.ty.k { .Str => known[i] != "" ? "(char *){known[i]}" : "((char *){a[i]} + 8)", .List => "((O5List *){a[i]})->d", _ => a[i] }); }
                     let x = "{f.cabi != "" ? "o5c" : "o5a"}_{f.id}({to.join(", ")})";
-                    if $page { x = Target.inside(f.ret_, x); } lf f.ret_ === Hir.Str { x = "o5_cstr(C, (char *){x})"; }
+                    if $page { x = Target.inside(f.ret_, x); } lf f.ret_ === Hir.Str { x = "o5_cstr(C, (char *){x})"; } lf f.ret_ === Hir.Siz { x = "(i64){x}"; }
                     ret $called(t, x);
                 }
                 if $tasks && f.ext_ {
@@ -1513,6 +1515,21 @@ stu Gen {
             }
             _ => { ret nul; }
         }
+    }
+    // `e`, which was worked out in the type `ty`, if there is room for it.
+    fn over(h: HE, e: HE, lo: i64, hi: i64, ty: Type): str {
+        let (how, l, r) = jmp e.k {
+            .Bin(op, l, r) => (jmp op { .Plus => "add", .Minus => "sub", .Star => "mul", _ => "" }, l, r),
+            .Neg(e) => ("sub", HE { ty, e.pos, Hir.HK.Int(0) }, e),
+            _ => ("", e, e),
+        };
+        let word = jmp ty.k { .Small(bits, neg) => bits < 32 ? "" : neg ? "32" : "u32", _ => "" };
+        // The processor tells it by itself for a type of 32 bits, if both sides have that.
+        if how != "" && word != "" && l.ty === ty && r.ty === ty {
+            let a = $args([l, r]);
+            ret "o5_{how}{word}({$at(h)}{a[0]}, {a[1]})";
+        }
+        ret "o5_in{$thin && h.note & Range.Ins != 0 ? "w" : ""}({$at(h)}{$ex(e)}, {c_int(lo)}, {c_int(hi)})";
     }
     // A number that has to fit in a type, when 32 bits are enough to tell.
     fn fit(h: HE, e: HE, lo: i64, hi: i64, what: str): ?str {

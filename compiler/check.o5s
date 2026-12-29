@@ -478,6 +478,8 @@ pub sta packages: ?fn(str, str, str): ?Found;
 // this machine.
 pub stu Target { os: str, cpu: str, chip: str = "", bare: bool = fls }
 pub sta target: ?Target;
+// Whether an address has 32 bits there.
+fn is_small(t: Target): bool => t.chip != "" || ["wasm32", "riscv32", "arm", "unknown"].has(t.cpu);
 fn made(what: str): str {
     let t = target ?? Target { Os.name(), Os.cpu() };
     ret what == "os" ? t.os : what == "cpu" ? t.cpu : t.chip;
@@ -1186,7 +1188,7 @@ pub stu Checker {
                     // A `u64` that is too large for an `i64` looks like less than 0.
                     if from === Hir.U64 { lo = 0; }
                     let all = from !== Hir.U64 && lo <= Hir.lo(from) && hi >= Hir.hi(from);
-                    if !all && !inside(exact(h), want) { ret node(want, h.pos, HK.Fit(h, lo, hi, want)); }
+                    if !all && !inside(exact(h), want) { ret node(want, h.pos, HK.Fit(h, lo, hi, want, fls)); }
                 }
             }
             ret Hir.same_bits(h, want);
@@ -4817,6 +4819,7 @@ fn start(c: Checker, path: str, text: str, tests: bool): ?Hir.Program {
     let j = Job { path: path, text: text, tests: tests };
     Lex.diags = [];
     Lex.files = [];
+    Hir.set_size(target != nul && is_small(target!) ? 32 : 64);
     if !try_check(do_check, c, j, nul) && Lex.diags.len == 0 { panic "compiler bug: {o5_message()}"; }
     // A name may only look unused because of a mistake around it.
     if j.p == nul { Lex.diags = Lex.diags.keep(fn(d) => !d.warn); }

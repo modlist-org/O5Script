@@ -8,7 +8,7 @@ con Flat = @("flat.o5s");
 pub stu Type { id: i64, name: str, k: TyKind }
 pub enm TyKind {
     // `Small`: whole numbers of 8, 16 or 32 bits, `neg` when they can be negative.
-    // `U64` and `Int` are kept in the same 64 bits.
+    // `U64` and `Int` are kept in the same 64 bits. `Siz` is one of the two, see there.
     Void, Never, Nul, Int, Num, Bool, Small(bits: i64, neg: bool), U64, F32, Str,
     List(e: Type), Array(n: i64, e: Type), Map(k: Type, v: Type), Opt(e: Type),
     Stu(d: StuT), Enm(d: EnmT), Fun(ps: []Type, r: Type),
@@ -119,8 +119,9 @@ pub enm HK {
     // `ToInt` also takes a bool or a plain enum, and gives an `i64` or a `u64`.
     ToNum(e: HE), ToInt(e: HE), ToF32(e: HE),
     // A whole number that has to be at least `lo` and at most `hi`, both seen as
-    // an `i64`. The type is the one that it has to fit in.
-    Fit(e: HE, lo: i64, hi: i64, ty: Type),
+    // an `i64`. The type is the one that it has to fit in. `over`: `e` was worked out in
+    // that type, so what does not fit is an overflow.
+    Fit(e: HE, lo: i64, hi: i64, ty: Type, over: bool),
     // Joins ints, nums, bools, strings and enum names to one string.
     Fmt(parts: []FmtPart),
     Let(v: Var, e: HE), Set(v: Var, e: HE), SetField(o: HE, f: i64, e: HE), SetIndex(o: HE, i: HE, e: HE),
@@ -267,18 +268,23 @@ pub con I16 = base(11, "i16", TyKind.Small(16, tru));
 pub con I32 = base(12, "i32", TyKind.Small(32, tru));
 pub con U64 = base(13, "u64", TyKind.U64);
 pub con F32 = base(14, "f32", TyKind.F32);
+// Lengths and indexes: as many bits as an address has where the program runs, see `set_size`.
+pub con Siz = base(15, "siz", TyKind.Int);
+// What C calls the length of something. Only for messages.
+pub con SizeT = base(16, "size_t", TyKind.U64);
 // The number of the first type that a program makes.
-pub con First = 15;
+pub con First = 17;
+pub fn set_size(bits: i64) { Siz.k = bits == 32 ? TyKind.Small(32, tru) : TyKind.Int; }
 // The number types by their names.
 pub fn number(name: str): ?Type => jmp name {
     "i64" => Int, "f64" => Num,
-    "u8" => U8, "u16" => U16, "u32" => U32, "u64" => U64, "i8" => I8, "i16" => I16, "i32" => I32, "f32" => F32,
+    "u8" => U8, "u16" => U16, "u32" => U32, "u64" => U64, "i8" => I8, "i16" => I16, "i32" => I32, "siz" => Siz, "f32" => F32,
     _ => nul,
 };
 // What a type of values is called that had another name once. Methods still belong to `int`
 // and `num`, which are all whole numbers and all with a fraction.
 pub fn renamed(name: str): ?str => jmp name { "int" => "i64", "num" => "f64", _ => nul };
-pub con Numbers = ["i64", "f64", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "f32"];
+pub con Numbers = ["i64", "f64", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "siz", "f32"];
 // A whole number of fewer than 64 bits.
 pub fn small(t: Type): bool => jmp t.k { .Small => tru, _ => fls };
 // `h` as another type of whole numbers, with the same bits. What an operator does
@@ -288,7 +294,7 @@ pub fn same_bits(h: HE, ty: Type): HE {
     let own = (h.ty === U64) != (ty === U64) && jmp h.k { .Bin | .Neg | .BitNot | .ToInt => tru, _ => fls };
     ret HE { ty, pos: h.pos, k: own ? HK.ToInt(h) : h.k };
 }
-pub fn whole(t: Type): bool => t === Int || t === U64 || small(t);
+pub fn whole(t: Type): bool => jmp t.k { .Int | .U64 | .Small => tru, _ => fls };
 pub fn real(t: Type): bool => t === Num || t === F32;
 // The least and the largest value of a whole type, as far as an `i64` has them.
 pub fn lo(t: Type): i64 => jmp t.k { .Small(bits, neg) => neg ? -(1 << bits - 1) : 0, .U64 => 0, _ => 1 << 63 };
@@ -452,7 +458,7 @@ pub fn fails(h: HE): bool => may_fail(h) || kids(h).any(fn(k) => fails(k));
 // The same for `h` by itself.
 pub fn may_fail(h: HE): bool => jmp h.k {
     .Bin(op, l, r) => h.note & 1 == 0 && whole(l.ty) && jmp op { .Plus | .Minus | .Star | .Slash | .Percent => tru, _ => fls },
-    .Neg(e) => h.ty === Int && h.note & 1 == 0,
+    .Neg(e) => whole(h.ty) && h.note & 1 == 0,
     .ToInt(e) => real(e.ty),
     .Fit => h.note & 1 == 0,
     .Index(o, i) => jmp o.ty.k { .Array => fls, _ => tru },

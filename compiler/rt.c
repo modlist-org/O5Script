@@ -1455,6 +1455,19 @@ INL i64 o5_fitu(O5 *c, uint32_t pos, i64 v, i64 hi, const char *what) {
     if (UNLIKELY((u64)v > (u64)hi)) o5_unfitu(c, pos, v, what);
     return v;
 }
+// The same for what was worked out in a type of at most 32 bits, and was too large for it.
+#define O5_ARITH4(name, T, builtin) \
+    INL i64 name(O5 *c, uint32_t pos, i64 a, i64 b) { T r; if (UNLIKELY(builtin((T)a, (T)b, &r))) o5_ovf(c, pos); return r; }
+O5_ARITH4(o5_add32, int32_t, __builtin_add_overflow)
+O5_ARITH4(o5_sub32, int32_t, __builtin_sub_overflow)
+O5_ARITH4(o5_mul32, int32_t, __builtin_mul_overflow)
+O5_ARITH4(o5_addu32, uint32_t, __builtin_add_overflow)
+O5_ARITH4(o5_subu32, uint32_t, __builtin_sub_overflow)
+O5_ARITH4(o5_mulu32, uint32_t, __builtin_mul_overflow)
+INL i64 o5_in(O5 *c, uint32_t pos, i64 v, i64 lo, i64 hi) {
+    if (UNLIKELY((u64)v - (u64)lo > (u64)hi - (u64)lo)) o5_ovf(c, pos);
+    return v;
+}
 INL uint32_t o5_fbits(float v) { union { float f; uint32_t u; } x = {.f = v}; return x.u; }
 INL float o5_unfbits(u64 v) { union { uint32_t u; float f; } x = {.u = (uint32_t)v}; return x.f; }
 UNUSED INL i64 o5_check(O5 *c, uint32_t pos, i64 i, i64 n) { if (UNLIKELY((u64)i >= (u64)n)) o5_oob(c, pos, i, n); return i; }
@@ -1479,6 +1492,10 @@ INL i64 o5_fits(O5 *c, uint32_t pos, iw v, iw lo, iw hi, const char *what) {
 }
 INL i64 o5_fitw(O5 *c, uint32_t pos, uw v, uw lo, uw hi, const char *what) {
     if (UNLIKELY(v - lo > hi - lo)) o5_unfit(c, pos, v, what);
+    return v;
+}
+UNUSED INL i64 o5_inw(O5 *c, uint32_t pos, iw v, iw lo, iw hi) {
+    if (UNLIKELY((uw)v - (uw)lo > (uw)hi - (uw)lo)) o5_ovf(c, pos);
     return v;
 }
 UNUSED INL i64 o5_checkw(O5 *c, uint32_t pos, i64 i, uw n) { if (UNLIKELY((uw)i >= n)) o5_oob(c, pos, i, n); return i; }
