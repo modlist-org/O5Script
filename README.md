@@ -161,7 +161,7 @@ Repeat it with `bin/o5s run bench/run.o5s`; the sources are in [bench](bench).
 it. The standard library has a window, drawing and sound for small games. `o5s new --game` starts one, and
 [Small programs](docs/small-programs.md) shows what each feature costs.
 [spaceship](examples/spaceship.o5s), a whole game with rocks, shots and sound, is a file of
-1,675 bytes with `--bare --small --squeeze`.
+1,670 bytes with `--bare --small --squeeze`.
 
 <!-- sizes -->
 Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
@@ -171,7 +171,7 @@ Bytes on Linux with x86-64 and gcc 16.2.1, 2026-12-29.
 | prints "Hello, world!" | 7,232 | 242 | 242 | 242 |
 | `o5s new --game`: a window, a sprite, keys, sound | 21,160 | 11,216 | 8,864 | 5,440 |
 | [snake](examples/snake.o5s) in the terminal | 37,976 | 28,784 | 19,784 | 10,078 |
-| [spaceship](examples/spaceship.o5s): a window, lines, sound, only for Linux | 9,612 | 3,300 | 2,932 | 1,701 |
+| [spaceship](examples/spaceship.o5s): a window, lines, sound, only for Linux | 9,612 | 3,300 | 2,916 | 1,706 |
 <!-- end -->
 
 ## The compiler compiles itself

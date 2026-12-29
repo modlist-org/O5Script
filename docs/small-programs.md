@@ -273,11 +273,11 @@ o5s build spaceship.o5s --bare --small --squeeze
 | Flags | Bytes |
 | :--- | ---: |
 | `--bare` | 3,300 |
-| `--bare --small` | 2,932 |
-| `--bare --small --pack` | 1,701 |
-| `--bare --small --squeeze` | 1,675 |
+| `--bare --small` | 2,916 |
+| `--bare --small --pack` | 1,706 |
+| `--bare --small --squeeze` | 1,670 |
 
-`--sizes` with `--pack` tells where they are: 1,209 the program, 183 its constants, 304 what
+`--sizes` with `--pack` tells where they are: 1,215 the program, 183 its constants, 303 what
 unpacks it and the head of the file, and 5 the runtime. So there is nothing left to leave out but
 the game. What makes that possible, from the most to the least:
 
