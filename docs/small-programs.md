@@ -177,10 +177,8 @@ o5s run -w
 ```
 
 This makes a game of 66 lines with a window, a sprite, keys, sound, points and a test.
-[examples/dig.o5s](../examples/dig.o5s) is a complete one: caves from a number, stones that fall,
-bats, in a window or in the terminal. With `--bare --small --squeeze` the first is a file of 5,336
-bytes and the second one of 11,196. For how far this goes, see
-[below](#a-whole-game-in-17-kb).
+With `--bare --small --squeeze` it is a file of 5,336 bytes. For how far this goes, see
+[spaceship](#a-whole-game-in-17-kb) below.
 
 **Where they run.** A window opens on Linux, on Windows, in browsers, and on macOS with XQuartz.
 The terminal works everywhere but in browsers. The same program makes all of them:
@@ -196,7 +194,6 @@ Bytes with `--bare`, 2026-12-29. The compiler for WebAssembly gets `-Os`, the ot
 | Program | Linux, gcc | Windows, MinGW | Windows, zig | `.wasm` | page |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `o5s new --game` | 11,216 | 13,312 | 12,800 | 8,393 | 15,853 |
-| [dig](../examples/dig.o5s) | 31,584 | 35,328 | 31,232 | 20,407 | 23,509 |
 
 **The loop.** [`std.win`](standard-library.md#stdwin) opens a window with a picture of dots. `win.frame()`
 shows it and waits for the next 1/60 of a second:
