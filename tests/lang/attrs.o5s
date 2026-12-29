@@ -1,0 +1,146 @@
+// `@wrp` and `@shh` in front of all that can have them, and `_` for what gets no name.
+@wrp
+fn sum(a: num, b: num): str => "{a + b} {a - b} {a * b}";
+@wrp
+fn less(a: int) => 0 - a;
+@wrp
+fn turned(a: int) => -a;
+@wrp
+fn steps(a: num, b: num): str {
+    let to = @type(a) + "";
+    let x = a;
+    x += b;
+    to += " {x}";
+    x -= b;
+    x -= b;
+    to += " {x}";
+    x *= b;
+    to + " {x}"
+}
+// Only here, and not in what is called.
+fn plain(a: i32): i32 => a + 1;
+@wrp
+fn calls(a: i32): i32 => plain(a) + a;
+
+@wrp
+stu Clock {
+    @shh
+    at: u8 = 250,
+    fn tick(n: u8) { $at += n; }
+    fn back(n: u8): u8 => $at - n,
+}
+stu Half {
+    x: i32 = i32.max,
+    @wrp
+    op +(n: i32): Half => Half { $x + n },
+    @wrp
+    @shh
+    fn twice(): i32 => $x * 2,
+    @wrp fn less(): i32 { ret -$x - 2; }
+    fn same(): i32 => $x,
+}
+@wrp
+enm Kind { None, Of(n: i32) }
+@wrp
+fn Kind.next(): i32 => jmp slf { .None => i32.max + 1, .Of(n) => n + 1 };
+@wrp
+itf Low {
+    fn low(): i32,
+    fn lower(): i32 => $low() - 1,
+}
+stu Least { fn low(): i32 => i32.min }
+@wrp
+sta start: i32 = i32.max + 2;
+@wrp
+con End = i32.min - 1;
+// This one is only about the value of `a`.
+fn part(@wrp a: i32 = i32.max + 3, b: i32 = 4): i32 => a + b;
+
+tst "each type wraps around under `@wrp`" {
+    asr sum(i8.max, 2i8) == "-127 125 -2" && sum(i8.min, -1i8) == "127 -127 -128";
+    asr sum(i16.max, 2i16) == "-32767 32765 -2" && sum(i16.min, -1i16) == "32767 -32767 -32768";
+    asr sum(i32.max, 2) == "-2147483647 2147483645 -2" && sum(i32.min, -1) == "2147483647 -2147483647 -2147483648";
+    asr sum(i64.max, 2i64) == "-9223372036854775807 9223372036854775805 -2";
+    asr sum(i64.min, -1i64) == "9223372036854775807 -9223372036854775807 -9223372036854775808";
+    asr sum(u8.max, 2u8) == "1 253 254" && sum(1u8, 2u8) == "3 255 2";
+    asr sum(u16.max, 2u16) == "1 65533 65534" && sum(1u16, 2u16) == "3 65535 2";
+    asr sum(u32.max, 2u32) == "1 4294967293 4294967294" && sum(1u32, 2u32) == "3 4294967295 2";
+    asr sum(u64.max, 2u64) == "1 18446744073709551613 18446744073709551614" && sum(1u64, 2u64) == "3 18446744073709551615 2";
+    asr sum(65535u16, 65535u16) == "65534 0 1" && sum(50000i32, 50000i32) == "100000 0 -1794967296";
+    // Two types give the larger one, and only that wraps around.
+    asr sum(u8.max, i8.max) == "382 128 32385" && sum(u32.max, 1) == "4294967296 4294967294 4294967295";
+}
+tst "an assignment and a sign wrap around too" {
+    asr steps(i8.max, 2i8) == "i8 -127 125 -6" && steps(1u8, 3u8) == "u8 4 254 250";
+    asr steps(i16.max, 2i16) == "i16 -32767 32765 -6" && steps(1u16, 3u16) == "u16 4 65534 65530";
+    asr steps(i32.max, 2) == "i32 -2147483647 2147483645 -6" && steps(1u32, 3u32) == "u32 4 4294967294 4294967290";
+    asr steps(i64.max, 2i64) == "i64 -9223372036854775807 9223372036854775805 -6";
+    asr steps(1u64, 3u64) == "u64 4 18446744073709551614 18446744073709551610";
+    asr less(i8.min) == i8.min && less(i16.min) == i16.min && less(i32.min) == i32.min && less(i64.min) == i64.min;
+    asr turned(i8.min) == i8.min && turned(i16.min) == i16.min && turned(i32.min) == i32.min && turned(i64.min) == i64.min;
+    asr less(1u8) == 255 && less(1u16) == 65535 && less(1u32) == u32.max && less(1u64) == u64.max && less("a".len) == -1;
+    asr turned(5i8) == -5 && turned("a".len) == -1;
+    let bytes: []u8 = [250, 5];
+    @wrp
+    lop |b, i| bytes { bytes[i] = b * 3 - 1; }
+    @wrp bytes[0] += 20;
+    asr bytes.same([1, 14]);
+}
+tst "an index is still checked, and a `siz` has the size of an address" {
+    @wrp
+    let far = siz.max + 1;
+    asr far == siz.min;
+    let list = [1, 2, 3];
+    @wrp
+    asr (list.get(far - 1) ?? 7) == 7 && (list.get(siz.max + siz.min + 2) ?? 7) == 2;
+}
+tst "what is no whole number is as always" {
+    asr sum(1.5, 2) == "3.5 -0.5 3" && sum(1.5f32, 2) == "3.5 -0.5 3";
+    asr steps(1.5, 2.0) == "f64 3.5 -0.5 -1";
+    @wrp
+    let (s, h, x) = ("a" + "b", Half {} + 1, -1.5);
+    asr s == "ab" && h.x == i32.min && x == -1.5;
+}
+tst "in front of each kind of declaration" {
+    let c = Clock {};
+    c.tick(10);
+    asr c.at == 4 && c.back(5) == 255;
+    let h = Half {};
+    asr h.twice() == -2 && h.less() == i32.max && h.same() == i32.max;
+    asr Kind.None.next() == i32.min && Kind.Of(i32.max).next() == i32.min;
+    let low: Low = Least {};
+    asr low.lower() == i32.max;
+    asr start == i32.min + 1 && End == i32.max;
+    asr part() == i32.min + 6 && calls(i32.max - 1) == -3;
+}
+tst "a statement, a block and what is inside of them" {
+    let x = i32.max;
+    @wrp { let up = fn(n: i32) => n + 1; x = up(x); { x -= 1; } }
+    asr x == i32.max;
+    @wrp
+    if x + 1 < 0 { x += 1; } el { x = 0; }
+    asr x == i32.min;
+    let n = 0;
+    @wrp
+    lop x < 0 { x -= 1; n += 1; }
+    asr x == i32.max && n == 1;
+    @wrp
+    @shh
+    let y = x * 2;
+    let z = { @wrp x += 1; x };
+    asr z == i32.min;
+}
+tst "`_` can be there more than once" {
+    let last = fn(_, _, x) => x;
+    asr last(1, "a", 3) == 3;
+    asr [3, 1, 2].fold(0, fn(_, x) => x) == 2;
+    let (_, b, _) = (1, 2, 3);
+    asr third(1, 2, 3) == 3 && b == 2;
+    let _ = b;
+    lop |_, _| [1] {}
+}
+fn third(_: i32, _: i32, c: i32): i32 => c;
+@shh
+tst "a test can have one as well" {
+    let nobody = 1;
+}

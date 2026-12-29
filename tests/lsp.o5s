@@ -380,7 +380,7 @@ tst "what could follow" {
     asr e.offers("a.o5s", "con A = @(\"std.¦").has("std.jsn") && e.offers("a.o5s", "// v.¦").len == 0;
     let of = e.offers("a.o5s", Shapes + "u8.¦\n");
     asr of.has("max") && of.has("wrap") && of.has("fit") && !of.has("abs"), "{of}";
-    asr e.offers("a.o5s", Shapes + "if @c¦").same(["bare", "chip", "cpu", "gz", "os", "str", "type"]);
+    asr e.offers("a.o5s", Shapes + "if @c¦").same(["bare", "chip", "cpu", "gz", "os", "shh", "str", "type", "wrp"]);
     asr e.offers("a.o5s", Shapes + "let x: ¦").has("u16") && e.offers("a.o5s", Shapes + "let x = 5u8;\nx.¦\n").has("abs");
     // A long file costs no more than it has to, however far away the next declaration is.
     asr e.offers("a.o5s", "fn g(v: []i64) \{ v.¦\n" + "    // nothing\n".times(20000) + "fn h() \{ }\n").has("push");
@@ -474,6 +474,21 @@ tst "what could follow a `$` and an `op`" {
     asr words.has("fn") && words.has("op") && words.count(fn(w) => w == "panic") == 1;
     asr e.offers("a.o5s", Points.replace("op show(): str =>", "op ¦(): str =>")).join(" ").starts("cmp next show wait");
     asr e.offers("a.o5s", Points + "op ¦").has("Shape") && e.offers("a.o5s", Points + "fn ¦").len == 0;
+    asr e.end() == "0";
+}
+
+tst "`@shh` and `@wrp`" {
+    let e = started();
+    let text = "// Mixes them.\n@wrp\n@shh\nfn mix(@shh a: i64, b: i64): i64 => a * 31 + b;\n@shh stu P \{\n    // How far.\n    @wrp\n    x: i64,\n}\n// Not this one.\nlet c = 1; @shh let d = mix(1, b: 2); let p = P \{ 3 }; p.x;\n";
+    e.open("a.o5s", text);
+    let found = e.wait("a.o5s");
+    asr found.has("`c` is never used") && found.lines().len == 1, found;
+    let said = e.hover("a.o5s", "mix(1");
+    asr said.has("fn mix(@shh a: i64, b: i64): i64") && said.has("Mixes them."), said;
+    asr e.hover("a.o5s", "p.x;", 2).has("How far."), e.hover("a.o5s", "p.x;", 2);
+    asr !e.hover("a.o5s", "d = mix").has("Not this one"), e.hover("a.o5s", "d = mix");
+    asr e.line(e.about("definition", "a.o5s", "mix(1")).starts("a.o5s:4 ");
+    asr e.ask("textDocument/documentSymbol", e.doc("a.o5s")).list()!.len == 2;
     asr e.end() == "0";
 }
 

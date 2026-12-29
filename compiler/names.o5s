@@ -68,8 +68,11 @@ stu Walker {
     // A declaration at the start of a line ends whatever is still open.
     fn starts(i: siz): bool {
         let t = $toks[i];
-        if t.pos > 0 && $to.src.text[t.pos - 1] != '\n' { ret fls; }
-        ret jmp t.k { .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => $toks[i + 1].k != Tok.LParen, .Id => i + 2 < $toks.len && Lex.is_far_op(t, $toks[i + 1].k, $toks[i + 2].k), _ => fls };
+        ret (t.pos == 0 || $to.src.text[t.pos - 1] == '\n') && $declares(i);
+    }
+    fn declares(i: siz): bool {
+        let t = $toks[i];
+        ret jmp t.k { .Shh | .Wrp => i + 1 < $toks.len && $declares(i + 1), .Stu | .Enm | .Itf | .Pub | .Ext | .Tst => tru, .Fun => $toks[i + 1].k != Tok.LParen, .Id => i + 2 < $toks.len && Lex.is_far_op(t, $toks[i + 1].k, $toks[i + 2].k), _ => fls };
     }
     fn look() {
         let s = $to.spot;
@@ -92,6 +95,8 @@ stu Walker {
     fn eat(k: Tok): bool { if $t.k != k { ret fls; } $adv(); ret tru; }
     // After a dot and for fields, keywords are names too.
     fn word(): bool => $t.s != "" && !$is(Tok.Str) && !$is(Tok.StrBeg) && !$is(Tok.StrMid) && !$is(Tok.StrEnd),
+    // `@shh` and `@wrp` in front of something say nothing about names.
+    fn attrs() { lop Lex.is_attr($t.k) { $adv(); } }
     // Where the last token ended.
     fn end(): siz => $at == 0 ? 0 : $toks[$at - 1].end,
     fn closes(): bool => jmp $t.k { .RParen | .RBrack | .RBrace | .StrMid | .StrEnd | .Eof => tru, _ => fls },
@@ -478,6 +483,7 @@ stu Walker {
         $adv();
         lop !$closes() {
             let from = $at;
+            $attrs();
             let pos = $t.pos;
             $eat(Tok.Con);
             let first = to.len;
@@ -527,6 +533,7 @@ stu Walker {
         $eat(Tok.RBrace);
     }
     fn stmt() {
+        $attrs();
         jmp $t.k {
             .Let => $bind(Kind.Let),
             .Con => $bind(Kind.Con),
@@ -560,6 +567,7 @@ stu Walker {
     }
     fn item() {
         $t = $toks[$at];
+        $attrs();
         let from = $t.pos;
         // Declarations do not see the variables of the main program.
         let main = $scope;
@@ -673,6 +681,7 @@ stu Walker {
         $needs.push("}");
         $adv();
         lop !$is(Tok.RBrace) && !$is(Tok.Eof) {
+            $attrs();
             let from = $t.pos;
             if d.k != Kind.Enm && Lex.is_op($t, $ahead(1), $ahead(2)) { $adv(); d.kids.push($fun_(from, d, tru)); skp; }
             if $is(Tok.Fun) && $ahead(1) != Tok.Colon { $adv(); }

@@ -229,7 +229,7 @@ public class ProgramTests {
         Assert.Equal((2, 9), (e.Line, e.Column));
         Assert.StartsWith("hud.o5s:2:9: error: ", e.Message);
         using var p = O5ScriptEngine.Compile("let a = 1;\n2");
-        Assert.Equal("1:5: warning: `a` is never used; a name that starts with `_` may be", Assert.Single(p.Warnings).ToString());
+        Assert.Equal("1:5: warning: `a` is never used; put `@shh` in front if that is meant", Assert.Single(p.Warnings).ToString());
     }
 
     [Theory]

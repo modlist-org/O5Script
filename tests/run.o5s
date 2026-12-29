@@ -189,21 +189,72 @@ Io.out("{100u8 + 100} {-128i8} {i32.max - 1} {-i32.max} {i32.min / 1} {i32.max +
 Io.out("{u64.max - 1} {1u64 << 63} {i64.max + 0} {i64.min / -2} {u64.max *% 2} {~0} {1i64 << 40} {0x7FFF_FFFFi64 + 1} {3u64 * 5}");
 Io.out("{bytes[0]} {bytes[1]} {more[1]} {row[0]} {same[2]} {wide[2]} {bare[0]} {signed[3]}");
 `;
-fn warned(o5s: str, dir: str): str {
-    Io.write("{dir}/cut.o5s", Cut)!;
-    let said = Os.sh(for_shell("{o5s} check {dir}/cut.o5s 2>&1")).out.lines().map_some(fn(l) => l.split_once("cut.o5s:")).map(fn(x) => "{x.1.split(":")[0]}: {x.1.split_once("warning: ") ?? x}");
+fn warned(o5s: str, dir: str, name: str, body: str, kept: str): str {
+    let file = "{dir}/{name}.o5s";
+    Io.write(file, body)!;
+    let said = Os.sh(for_shell("{o5s} check {file} 2>&1")).out.lines().map_some(fn(l) => l.split_once("{name}.o5s:")).map(fn(x) => "{x.1.split(":")[0]}: {x.1.split_once("warning: ") ?? x}");
     let want: []str;
-    lop |l, i| Cut.lines() { if l.ends("// !") { want.push("{i + 1}: "); } }
-    lop |w| want { if !said.any(fn(l) => l.starts(w)) { ret "FAIL no warning about the numbers in line {w}{Cut.lines()[(w.split(":")[0].int() ?? 1) - 1]}"; } }
-    if said.len != want.len { ret "FAIL {said.len} warnings, not {want.len}:\n{said.join("\n")}"; }
-    let got = Os.sh("{o5s} run {dir}/cut.o5s 2> {dir}/cut.err").out;
-    ret got == Kept ? "" : "FAIL with numbers that are cut\n{got}";
+    lop |l, i| body.lines() { if l.ends("// !") { want.push("{i + 1}: "); } }
+    lop |w| want { if !said.any(fn(l) => l.starts(w)) { ret "FAIL no warning in line {w}{body.lines()[(w.split(":")[0].int() ?? 1) - 1]}"; } }
+    if said.len != want.len { ret "FAIL {said.len} warnings in {name}.o5s, not {want.len}:\n{said.join("\n")}"; }
+    let got = Os.sh("{o5s} run {file} 2> {dir}/{name}.err").out;
+    ret got == kept ? "" : "FAIL {name}.o5s says\n{got}";
 }
 con Kept = `200 -128 2147483646 -2147483647 -2147483648 -2147483648
 18446744073709551614 9223372036854775808 9223372036854775807 4611686018427387904 18446744073709551614 -1 1099511627776 2147483648 15
 44 5 44 255 5 -13408615 4294967295 -128
 `;
 
+// The same for what nobody uses: `@shh` holds for all that is inside of what it stands in
+// front of, and for nothing else.
+con Hush = `con Io = @("std.io");
+let a = 1; // !
+let _b = 1; // !
+@shh
+let c = 1;
+@shh let d = 1; let e = 1; // !
+let (f, _) = (1, 2); // !
+@shh let (g, h) = (1, 2);
+fn nobody() {} // !
+@shh
+fn silent() { let x = 1; { let y = [1]u8{ 300 }; } }
+fn calls() {
+    let x = 1; // !
+    @shh { let y = 1; { let z = 2; } }
+    @shh
+    if tru { let y = 1; }
+    let z = 1; // !
+}
+stu Some {
+    n: i32,
+    @shh
+    fn quiet() { let x = 1; }
+    fn loud() { let x = 1; } // !
+    @shh op +(o: Some): Some { let x = 1; o }
+}
+@shh
+enm Kind { A, B }
+enm Other { A, B } // !
+@shh
+itf Any { fn one(): i32 }
+@shh
+@wrp
+sta total = 0;
+@wrp
+@shh
+sta more = 0;
+sta less = 0; // !
+@wrp
+let i = i32.max + 1;
+fn late() { Io.out(i32.max + 1); } // !
+@shh
+fn later() { Io.out(i32.max + 1); }
+Io.out("{i} {(Some { 3 } + Some { 4 }).n}");
+calls();
+Some { 1 }.quiet();
+Some { 1 }.loud();
+if fls { late(); later(); }
+`;
 // `o5s fmt` with a file that nobody took care of.
 con Messy = `con Io=@("std.io");
 fn  f( a:i64,b : i64=2 ):i64=>a+b*-1;   // stays here
@@ -250,6 +301,20 @@ op  E.==;op E.[]=(i:i64,v:i64){}
 fn E.up(){$a:lop|i|$op..$l.len{out $a;}ret $op?$x:$l;}
 fn half(n:i64):!i64=>n<0?!"below":a===b||a!==b?panic  "no":panic "no";
 let op=1;let d=[op,op+1,op-1,-op];let e=op==op;
+@shh   fn  g( @shh   a:i64,_:i64 , @wrp   b:i64=1 ){}
+@wrp
+     @shh let  k=1;
+  @shh
+stu Q{@shh x:i64,
+@shh
+y:i64,   @wrp op+(o:Q):Q=>o,
+@wrp
+@shh   fn up(){}
+}
+@wrp{let h=1;@shh h+=-h;}
+enm R{@shh   A,
+@shh
+B}
 `;
 con Neat = `con Io = @("std.io");
 fn f(a: i64, b: i64 = 2): i64 => a + b * -1;   // stays here
@@ -295,6 +360,20 @@ op E.==; op E.[]=(i: i64, v: i64) {}
 fn E.up() { $a: lop |i| $op..$l.len { out $a; } ret $op ? $x : $l; }
 fn half(n: i64): !i64 => n < 0 ? !"below" : a === b || a !== b ? panic "no" : panic "no";
 let op = 1; let d = [op, op + 1, op - 1, -op]; let e = op == op;
+@shh fn g(@shh a: i64, _: i64, @wrp b: i64 = 1) {}
+@wrp
+@shh let k = 1;
+@shh
+stu Q { @shh x: i64,
+    @shh
+    y: i64, @wrp op +(o: Q): Q => o,
+    @wrp
+    @shh fn up() {}
+}
+@wrp { let h = 1; @shh h += -h; }
+enm R { @shh A,
+    @shh
+    B }
 `;
 fn formats(o5s: str, dir: str): str {
     Io.write("{dir}/messy.o5s", Messy)!;
@@ -454,7 +533,7 @@ fn mishaps(o5s: str, dir: str): str {
         "lines.o5s": "con A = @(\"a\\nb\");\n",
         "leaves.o5s": "con Io = @(\"std.io\");\ntst \"a\\nb\\\\\" \{ asr 1 == 1; }\ntst \"leaves\" \{ Io.exit(0); }\n",
         "loop.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); con Os = @(\"std.os\"); con Part = @(\"part.o5s\");\nIo.out(\"\{Part.word()} \{Os.pid()}\");\nlop \{ Tim.sleep(0.01); }\n",
-        "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _t = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
+        "waits.o5s": "con Io = @(\"std.io\"); con Tim = @(\"std.tim\"); let _ = asy Io.line(); Tim.sleep(0.02); Io.exit(3);\n",
         "tested.o5s": "fn helper(): i64 => 1;\nfn other(): i64 => 1;\ntst \"x\" \{ asr helper() == 1; }\n",
         "part.o5s": "pub fn word(): str => \"one\";\n",
         "values.o5s": "fn f(a: str, b: str) \{ asr a == b; }\nf(\"x (y\", \"z\");\n",
@@ -608,8 +687,10 @@ pub stu Vec {
     op [](i: i64): f64 => $x,
 
     // How long.
+    @wrp
+    @shh
     fn len(): f64 => $x,
-    fn more(): f64 => $x + 1,
+    @wrp fn more(): f64 => $x + 1,
 
     // Names like any other.
     opacity: f64, op: f64,
@@ -618,9 +699,12 @@ pub stu Vec {
 pub itf Sum { op -(): slf, op show(): str, fn total(): i64 }
 pub enm Shape { Dot, Circle(r: f64) }
 // A bigger one.
-op Shape.*(by: f64): Shape => slf;
+@shh
+op Shape.*(@shh by: f64): Shape => slf;
 // Half of it.
-pub fn half(n: f64): !f64 { if n < 0 { ret !"below"; } ret n / 2; }
+@shh
+@wrp
+pub fn half(@wrp n: f64): !f64 { if n < 0 { ret !"below"; } ret n / 2; }
 `;
 con Pointed = `
   ◆ main.o5s
@@ -1033,7 +1117,7 @@ let dir = Fs.temp_dir("o5s-tests")!;
 fin Fs.remove_all(dir)!;
 
 jit = Os.sh("{o5s} doctor").out.has("makes machine code itself");
-let work = [asy formats(o5s, dir), asy quiet(o5s), asy warned(o5s, dir), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
+let work = [asy formats(o5s, dir), asy quiet(o5s), asy warned(o5s, dir, "cut", Cut, Kept), asy warned(o5s, dir, "hush", Hush, "-2147483648 4\n"), asy frames(o5s, dir), asy project(o5s, dir), asy input(o5s, dir), asy large(o5s, dir)];
 if jit { work.push(asy lines(o5s, dir)); }
 if Os.name() != "windows" { work.append([asy mishaps(o5s, dir), asy pages(o5s, dir)]); }
 if jit && Os.name() != "windows" { work.append([asy profiles(o5s, dir), asy covers(o5s, dir)]); }

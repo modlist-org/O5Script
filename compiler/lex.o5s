@@ -27,7 +27,10 @@ pub enm Tok {
     AmpEq = "&=", PipeEq = "|=", CaretEq = "^=", ShlEq = "<<=", ShrEq = ">>=",
     LParen = "(", RParen = ")", LBrace = "\{", RBrace = "}", LBrack = "[", RBrack = "]",
     Comma = ",", Semi = ";", Colon = ":", Dot = ".", DotDot = "..", DotDotEq = "..=", Arrow = "=>", At = "@",
+    // What stands in front of a declaration or a statement.
+    Shh = "@shh", Wrp = "@wrp",
 }
+pub fn is_attr(k: Tok): bool => k == Tok.Shh || k == Tok.Wrp;
 
 pub stu Token {
     k: Tok,
@@ -48,6 +51,8 @@ pub stu Source {
     id: siz,
     // Offsets just past each newline, made when first needed.
     lines: ?[]siz,
+    // What is under `@shh`, from the first of a pair up to the second.
+    quiet: [](siz, siz),
 
     // Where line `n` starts, counted from 1, and where it ends.
     fn start(n: siz): siz => n < 2 ? 0 : $ends()[n - 2],
@@ -113,6 +118,7 @@ pub sta told = 0;
 pub sta files: []str;
 
 pub fn note(src: Source, at: i64, what: str, warn: bool, near: ?Spot = nul) {
+    if warn && src.quiet.any(fn((from, to)) => at >= from && at < to) { ret; }
     // Copies of a generic function all have the same mistake.
     lop |d| diags { if d.src === src && d.at == at && d.what == what { ret; } }
     diags.push(Diag { src, at, what, warn, near });
@@ -374,7 +380,7 @@ stu Lexer {
             ',' => { ret Tok.Comma; }
             ';' => { ret Tok.Semi; }
             ':' => { ret Tok.Colon; }
-            '@' => { ret Tok.At; }
+            '@' => { ret $attribute(); }
             '+' => { if d == '%' { $at += 1; ret Tok.PlusW; } ret $with_eq(eq, Tok.PlusEq, Tok.Plus); }
             '-' => { if d == '%' { $at += 1; ret Tok.MinusW; } ret $with_eq(eq, Tok.MinusEq, Tok.Minus); }
             '*' => { if d == '%' { $at += 1; ret Tok.StarW; } ret $with_eq(eq, Tok.StarEq, Tok.Star); }
@@ -401,6 +407,14 @@ stu Lexer {
             _ => {}
         }
         fail($src, $at - 1, "unexpected character", $brace());
+    }
+    // Behind an `@`: the words of the attributes belong to it.
+    fn attribute(): Tok {
+        let end = $at;
+        lop end < $text.len && is_word($text[end]) { end += 1; }
+        let k = jmp $text[$at..end] { "shh" => Tok.Shh, "wrp" => Tok.Wrp, _ => ret Tok.At };
+        $at = end;
+        ret k;
     }
     // The first `{` in a text that is still open, which may be the real mistake:
     // from there on the lexer takes text for code and code for text.
